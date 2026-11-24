@@ -702,11 +702,11 @@ func upsertReportGroup(
 	}
 	// Return conflicts from inside the transaction so no fields from a
 	// rejected request take effect, even if one of them was unset.
-	if totalReportsExpected != nil && storedTotal != nil && *storedTotal != *totalReportsExpected {
+	if !group.created && totalReportsExpected != nil && storedTotal != nil && *storedTotal != *totalReportsExpected {
 		return reportGroupUpsert{}, fmt.Errorf("%w: requested=%d stored=%d",
 			errExpectedReportsMismatch, *totalReportsExpected, *storedTotal)
 	}
-	if runGroupArg != "" && storedRunGroup != nil && *storedRunGroup != "" && runGroupArg != *storedRunGroup {
+	if !group.created && runGroupArg != "" && storedRunGroup != nil && *storedRunGroup != "" && runGroupArg != *storedRunGroup {
 		return reportGroupUpsert{}, fmt.Errorf("%w: requested=%s stored=%s",
 			errRunGroupMismatch, runGroupArg, *storedRunGroup)
 	}

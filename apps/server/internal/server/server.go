@@ -261,7 +261,7 @@ func Build(d Deps) chi.Router {
 			jsonRoutes.Delete("/reports/{id}", reportsH.Delete)
 
 			jsonRoutes.Get("/artifacts/{id}", artifactsH.Get)
-			jsonRoutes.Post("/verdicts", verdictsH.Create)
+			r.With(validate(verdictsapi.MaxCreateBodyBytes)).Post("/verdicts", verdictsH.Create)
 
 			// Test shard orchestration.
 			orchH := &orchapi.Handlers{

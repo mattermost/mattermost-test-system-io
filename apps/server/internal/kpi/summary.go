@@ -24,15 +24,33 @@ func (s *Store) QuerySummaryWithRecurring(
 	if s == nil || s.Pool == nil {
 		return SummaryResponse{}, errors.New("kpi store pool is nil")
 	}
-	return cachedQuery(ctx, s, filterCacheKey("summary", f, ""), func(ctx context.Context) (SummaryResponse, error) {
-		return s.querySummaryUncached(ctx, f, precomputed)
+	resp, err := cachedQuery(ctx, s, filterCacheKey("summary-core", f, ""), func(ctx context.Context) (SummaryResponse, error) {
+		return s.querySummaryCoreUncached(ctx, f)
 	})
+	if err != nil {
+		return SummaryResponse{}, err
+	}
+	if precomputed != nil {
+		cp := *precomputed
+		resp.RecurringFailures = &cp
+		return resp, nil
+	}
+	recurring, err := cachedQuery(ctx, s, filterCacheKey("summary-recurring", f, ""), func(ctx context.Context) (*RecurringFailuresSummary, error) {
+		return s.queryRecurringFailuresSummary(ctx, f)
+	})
+	if err != nil {
+		return SummaryResponse{}, err
+	}
+	if recurring != nil {
+		cp := *recurring
+		resp.RecurringFailures = &cp
+	}
+	return resp, nil
 }
 
-func (s *Store) querySummaryUncached(
+func (s *Store) querySummaryCoreUncached(
 	ctx context.Context,
 	f FilterParams,
-	precomputed *RecurringFailuresSummary,
 ) (SummaryResponse, error) {
 
 	topCoverage, err := s.queryLaneCoverage(ctx, f, "", true, nil)
@@ -82,17 +100,6 @@ func (s *Store) querySummaryUncached(
 		return SummaryResponse{}, err
 	}
 
-	recurring := precomputed
-	if recurring == nil {
-		recurring, err = s.queryRecurringFailuresSummary(ctx, f)
-		if err != nil {
-			return SummaryResponse{}, err
-		}
-	} else {
-		cp := *recurring
-		recurring = &cp
-	}
-
 	triage, err := s.queryTriageSummary(ctx, f)
 	if err != nil {
 		return SummaryResponse{}, err
@@ -104,15 +111,14 @@ func (s *Store) querySummaryUncached(
 	}
 
 	return SummaryResponse{
-		Filters:           f,
-		LaneCoverage:      topCoverage,
-		MainPassRate:      mainPassRate,
-		FlakyTests:        flakySummary,
-		E2EDuration:       e2eDuration,
-		WeeklySeries:      weekly,
-		PRFalseRed:        &prFalseRed,
-		RecurringFailures: recurring,
-		Triage:            triage,
+		Filters:      f,
+		LaneCoverage: topCoverage,
+		MainPassRate: mainPassRate,
+		FlakyTests:   flakySummary,
+		E2EDuration:  e2eDuration,
+		WeeklySeries: weekly,
+		PRFalseRed:   &prFalseRed,
+		Triage:       triage,
 	}, nil
 }
 

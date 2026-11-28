@@ -32,6 +32,8 @@ const (
 	appMattermost         = "mattermost"
 	appMobile             = "mobile"
 	appDesktop            = "desktop"
+	kpiShowAll            = "all"
+	kpiShowActive         = "active"
 )
 
 // KPIFilterOption represents one <option> in a KPI filter or sort dropdown.
@@ -78,6 +80,7 @@ type KPIFilterState struct {
 	Page          int
 	Limit         int
 	ShowAll       bool
+	ShowActive    bool
 	DefaultSort   string
 	ActionPath    string
 	ResetHref     string
@@ -246,18 +249,30 @@ func buildKPIFilterBar(
 	actionPath, defaultSort string,
 	sortOpts []KPIFilterOption,
 ) KPIFilterBar {
-	return buildKPIFilterBarWithShow(f, opts, actionPath, defaultSort, sortOpts, false)
+	return buildKPIFilterBarWithShowMode(f, opts, actionPath, defaultSort, sortOpts, "")
 }
 
-func buildKPIFilterBarWithShow(
+func parseKPIShowMode(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case kpiShowAll:
+		return kpiShowAll
+	case kpiShowActive:
+		return kpiShowActive
+	default:
+		return ""
+	}
+}
+
+func buildKPIFilterBarWithShowMode(
 	f kpi.FilterParams,
 	opts kpi.FilterOptions,
 	actionPath, defaultSort string,
 	sortOpts []KPIFilterOption,
-	showAll bool,
+	showMode string,
 ) KPIFilterBar {
 	state := kpiFilterStateFromParams(f, actionPath, defaultSort)
-	state.ShowAll = showAll && (actionPath == "/kpi" || strings.HasPrefix(actionPath, "/kpi/failures/"))
+	state.ShowAll = showMode == kpiShowAll && (actionPath == "/kpi" || strings.HasPrefix(actionPath, "/kpi/failures/"))
+	state.ShowActive = showMode == kpiShowActive
 
 	windows := make([]KPIFilterOption, len(kpiWindowOptions))
 	windowPills := make([]KPIWindowPill, len(kpiWindowOptions))
@@ -298,7 +313,8 @@ func buildKPIFilterBarWithShow(
 	allState := KPIFilterState{
 		Window:      state.Window,
 		Limit:       state.Limit,
-		ShowAll:     showAll,
+		ShowAll:     state.ShowAll,
+		ShowActive:  state.ShowActive,
 		DefaultSort: state.DefaultSort,
 		ActionPath:  actionPath,
 		ResetHref:   actionPath,
@@ -441,8 +457,12 @@ func kpiQueryStringWithShow(f KPIFilterState, page int, sort string, includeSort
 	if f.Window != "" && f.Window != f.defaultWindow() {
 		v.Set("window", f.Window)
 	}
-	if includeShow && f.ShowAll {
-		v.Set("show", "all")
+	if includeShow {
+		if f.ShowAll {
+			v.Set("show", kpiShowAll)
+		} else if f.ShowActive {
+			v.Set("show", kpiShowActive)
+		}
 	}
 	if includeSort && sort != "" && sort != f.DefaultSort {
 		v.Set("sort", sort)
@@ -461,17 +481,18 @@ func kpiQueryStringWithShow(f KPIFilterState, page int, sort string, includeSort
 
 func kpiHref(base string, f KPIFilterState, page int, sort string, includeSort bool) string {
 	f.DefaultWindow = defaultWindowFor(base)
-	includeShow := f.ShowAll && (base == "/kpi" || strings.HasPrefix(base, "/kpi/failures/"))
+	includeShow := (f.ShowAll || f.ShowActive) && (base == "/kpi" || strings.HasPrefix(base, "/kpi/failures/"))
 	return base + kpiQueryStringWithShow(f, page, sort, includeSort, includeShow)
 }
 
 func kpiScopeHref(base KPIFilterState, repo, lane string) string {
 	return kpiHref("/kpi", KPIFilterState{
-		Repo:    repo,
-		Lane:    lane,
-		Window:  base.Window,
-		Limit:   base.Limit,
-		ShowAll: base.ShowAll,
+		Repo:       repo,
+		Lane:       lane,
+		Window:     base.Window,
+		Limit:      base.Limit,
+		ShowAll:    base.ShowAll,
+		ShowActive: base.ShowActive,
 	}, 1, "", false)
 }
 
@@ -486,7 +507,10 @@ func safeRunHref(raw string) string {
 
 func kpiOverviewHref(f KPIFilterState, showAll bool) string {
 	f.ShowAll = showAll
-	return "/kpi" + kpiQueryStringWithShow(f, 1, f.Sort, true, showAll)
+	if showAll {
+		f.ShowActive = false
+	}
+	return "/kpi" + kpiQueryStringWithShow(f, 1, f.Sort, true, f.ShowAll || f.ShowActive)
 }
 
 func kpiFlakyHref(f KPIFilterState) string {
@@ -565,7 +589,7 @@ func githubCommitURL(repo, sha string) string {
 }
 
 func kpiPageQuery(f KPIFilterState, page int) string {
-	q := kpiQueryStringWithShow(f, page, f.Sort, true, f.ShowAll)
+	q := kpiQueryStringWithShow(f, page, f.Sort, true, f.ShowAll || f.ShowActive)
 	if q == "" {
 		return "?"
 	}

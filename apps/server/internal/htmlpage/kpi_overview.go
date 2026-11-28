@@ -199,11 +199,28 @@ func BuildKPIOverviewPageWithShow(
 	now time.Time,
 	showAll bool,
 ) KPIOverviewPage {
+	mode := ""
+	if showAll {
+		mode = kpiShowAll
+	}
+	return BuildKPIOverviewPageWithShowMode(site, opts, summary, failures, now, mode)
+}
+
+// BuildKPIOverviewPageWithShowMode maps KPI summary and failures into KPIOverviewPage while preserving explicit show mode ("", "all", "active").
+func BuildKPIOverviewPageWithShowMode(
+	site SiteInfo,
+	opts kpi.FilterOptions,
+	summary kpi.SummaryResponse,
+	failures kpi.FailuresResponse,
+	now time.Time,
+	showMode string,
+) KPIOverviewPage {
+	showAll := showMode == kpiShowAll
 	filterParams := failures.Filters
 	if filterParams.Window == "" {
 		filterParams = summary.Filters
 	}
-	filterBar := buildKPIFilterBarWithShow(filterParams, opts, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, showAll)
+	filterBar := buildKPIFilterBarWithShowMode(filterParams, opts, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, showMode)
 
 	overviewHref := kpiHref("/kpi", filterBar.State, 1, "", false)
 	prsHref := kpiHref("/kpi/prs", filterBar.State, 1, "", false)
@@ -244,11 +261,9 @@ func BuildKPIOverviewPageWithShow(
 	activeTotal := recSum.ActiveCount + recSum.ResurfacedCount
 	dormantTotal := recSum.QuietCount + recSum.NotEnoughRunsCount
 	if activeTotal == 0 && recSum.TotalSignatures > 0 {
-		sep := "?"
-		if strings.Contains(activeOnlyHref, "?") {
-			sep = "&"
-		}
-		activeOnlyHref += sep + "show=active"
+		activeState := filterBar.State
+		activeState.ShowActive = true
+		activeOnlyHref = kpiOverviewHref(activeState, false)
 	}
 
 	if filterBar.State.Lane != "" {
@@ -778,6 +793,7 @@ func buildLaneBreakdown(summary kpi.SummaryResponse, state KPIFilterState) []KPI
 		prRedText := kpiDash
 		prsHref := ""
 		lState := state
+		lState.Repo = a.repo
 		lState.Lane = a.lane
 		if a.prRow != nil && (a.prRow.SettledRedLanes > 0 || a.prRow.UnsettledRedLanes > 0) {
 			prsHref = kpiHref("/kpi/prs", lState, 1, "", false)

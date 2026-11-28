@@ -1094,7 +1094,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	// SSR GET /kpi/prs
 	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
 	for _, want := range []string{
-		`at least 12.5%`,
+		`12.5%`,
 		`Passed on rerun`,
 		`Failing on main or ≥3 PRs`,
 		`E2E red`,
@@ -1106,8 +1106,8 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 			t.Fatalf("SSR /kpi/prs missing %q", want)
 		}
 	}
-	if strings.Contains(strings.ToLower(prsHTML), "blocked") || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("SSR /kpi/prs violated copy guardrails ('blocked' or 'Fixed')")
+	if strings.Contains(prsHTML, `kpi-status-e2e-red">Blocked`) || strings.Contains(prsHTML, "Fixed") {
+		t.Fatal("SSR /kpi/prs violated copy guardrails ('Blocked' on E2E red status or 'Fixed')")
 	}
 }
 
@@ -1706,7 +1706,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		`Web &amp; Server`,
 		`Mobile`,
 		`Desktop`,
-		`at least 33.3%`,
+		`33.3%`,
 		`4m 10s`,
 		`6m 10s`,
 		`10m`,
@@ -1722,7 +1722,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	if strings.Contains(ovHTML, `Not enough runs`) || strings.Contains(ovHTML, `Quiet (10d)`) {
 		t.Fatal("unified SSR /kpi default Active view must hide Quiet and Dormant/Not enough runs rows")
 	}
-	if strings.Contains(strings.ToLower(ovHTML), "blocked") || strings.Contains(ovHTML, "Fixed") {
+	if strings.Contains(ovHTML, "Fixed") {
 		t.Fatal("unified SSR /kpi violated copy guardrails")
 	}
 
@@ -1750,7 +1750,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
 	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret}, true)
 	for _, want := range []string{
-		`at least 33.3%`,
+		`33.3%`,
 		`Passed on rerun`,
 		`Failing on main or ≥3 PRs`,
 		`E2E red`,
@@ -1760,7 +1760,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 			t.Fatalf("unified SSR /kpi/prs missing %q", want)
 		}
 	}
-	if strings.Contains(strings.ToLower(prsHTML), "blocked") || strings.Contains(prsHTML, "Fixed") {
+	if strings.Contains(prsHTML, `kpi-status-e2e-red">Blocked`) || strings.Contains(prsHTML, "Fixed") {
 		t.Fatal("unified SSR /kpi/prs violated copy guardrails")
 	}
 
@@ -1875,5 +1875,226 @@ func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []s
 	}
 	if forbidRedactedToken && strings.Contains(body, "[REDACTED]") {
 		t.Fatalf("%s leaked [REDACTED] error_context placeholder", label)
+	}
+}
+
+// TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts verifies:
+//   - A terminal orchestration run with 0 dispatch units and uploaded reports delegates to SPA fallback
+//     instead of rendering "No spec files dispatched", while an in_progress run with 0 units still renders SSR.
+//   - PR AI triage verdicts (`cleared` unblocked + `kept_red` blocked) render counts, reasons, AI analysis,
+//     and ?triage=unblocked / ?triage=blocked filters on /kpi and /kpi/prs without leaking error_context.
+func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
+	const triageSecret = "TRIAGE_SECRET_DO_NOT_LEAK_9911"
+
+	env := testenv.Start(
+		t,
+		testenv.WithHTMLView(),
+		testenv.WithReaperDisabled(),
+	)
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	day3 := todayMidnight.AddDate(0, 0, -3).Add(10 * time.Hour)
+
+	// 1. Terminal timed_out orchestration run with 0 dispatch_units + uploaded report -> falls back to SPA.
+	shaTerm := "d555a37768e7c14b2fa335fba58e956b3fcf7f23"
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO orchestration_runs (
+			repository, commit_sha, gh_run_id, name, gh_run_attempt, branch, framework,
+			lease_timeout_ms, idle_timeout_ms, status, abandoned_count, total_units,
+			dispatch_units_hash, started_at, last_activity_at, terminal_at, owner_oidc_subject
+		) VALUES (
+			$1, $2, '45847818582', 'cypress-full-enterprise', '1', 'pr-40409', 'cypress',
+			60000, 60000, 'timed_out', 421, 421, '\x00'::bytea, $3, $3, $3, 'test-owner'
+		)
+	`, secMMRepo, shaTerm, day3); err != nil {
+		t.Fatalf("insert terminal empty orchestration run: %v", err)
+	}
+	pr40409 := 40409
+	gidTerm := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "cypress", Name: "cypress-full-enterprise", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40409", Commit: shaTerm, RunID: "45847818582", Attempt: "1",
+		PRNum: &pr40409, Stage: "pr", CreatedAt: day3,
+	})
+	rTerm := insertReport(t, ctx, env.Pool, gidTerm, "cypress-full-enterprise", "")
+	sTerm := insertSuite(t, ctx, env.Pool, rTerm, "Enterprise")
+	tTerm := insertTest(t, ctx, env.Pool, secMMRepo, "cypress", "h:term-fallback", "Enterprise > passes")
+	insertCase(t, ctx, env.Pool, sTerm, tTerm, "passes", "passed", 0, "", 0)
+
+	// 2. Active in_progress orchestration run with 0 dispatch_units -> keeps SSR live dispatch view.
+	shaLive := "aaaa111122223333444455556666777788889999"
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO orchestration_runs (
+			repository, commit_sha, gh_run_id, name, gh_run_attempt, branch, framework,
+			lease_timeout_ms, idle_timeout_ms, status, pending_count, total_units,
+			dispatch_units_hash, started_at, last_activity_at, owner_oidc_subject
+		) VALUES (
+			$1, $2, '45847818599', 'cypress-live-empty', '1', 'pr-40410', 'cypress',
+			60000, 60000, 'in_progress', 10, 10, '\x00'::bytea, $3, $3, 'test-owner'
+		)
+	`, secMMRepo, shaLive, now.Add(-time.Minute)); err != nil {
+		t.Fatalf("insert live empty orchestration run: %v", err)
+	}
+
+	termHTML := getRaw(t, env.ServerURL+"/reports/mattermost/pr-40409/d555a37/cypress-full-enterprise?gh_run_id=45847818582&gh_run_attempt=1")
+	if !strings.Contains(termHTML, `<div id="root">`) || strings.Contains(termHTML, "No spec files dispatched") {
+		t.Fatalf("terminal empty orchestration run with uploaded report must fall back to SPA, got %q", termHTML[:min(len(termHTML), 250)])
+	}
+	liveHTML := getRaw(t, env.ServerURL+"/reports/mattermost/pr-40410/aaaa111/cypress-live-empty?gh_run_id=45847818599&gh_run_attempt=1")
+	if !strings.Contains(liveHTML, "No spec files dispatched") {
+		t.Fatal("in_progress orchestration run with 0 dispatch units should keep SSR dispatch view")
+	}
+
+	// 3. AI triage verdicts (cleared unblocked + kept_red blocked) on PR #40217 across upgrade lanes.
+	shaTri := "8ef4397d64000000000000000000000000000000"
+	pr40217 := 40217
+	gidClear := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.0", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
+		PRNum: &pr40217, Stage: "pr", CreatedAt: day3,
+	})
+	gidKeep := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.1", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
+		PRNum: &pr40217, Stage: "pr", CreatedAt: day3.Add(time.Minute),
+	})
+	rClear := insertReport(t, ctx, env.Pool, gidClear, "pw-upgrade-12.0", "")
+	sClear := insertSuite(t, ctx, env.Pool, rClear, "Upgrade")
+	tTri := insertTest(t, ctx, env.Pool, secMMRepo, "playwright", "h:triage-pr", "Upgrade > api check")
+	var sigTri uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (
+			fingerprint, algo_version, error_class, normalized_message, first_seen_at, first_seen_report_group_id
+		) VALUES ('fp:triage-ui-check', 2, 'AssertionError', 'expected upgrade ready', $1, $2)
+		RETURNING id
+	`, day3, gidClear).Scan(&sigTri); err != nil {
+		t.Fatalf("insert triage failure sig: %v", err)
+	}
+	insertCaseWithSig(t, ctx, env.Pool, sClear, tTri, sigTri, "api check", "failed", 0, 0)
+	rKeep := insertReport(t, ctx, env.Pool, gidKeep, "pw-upgrade-12.1", "")
+	sKeep := insertSuite(t, ctx, env.Pool, rKeep, "Upgrade")
+	insertCaseWithSig(t, ctx, env.Pool, sKeep, tTri, sigTri, "api check", "failed", 0, 0)
+	mustRefresh(t, ctx, env.Pool, gidClear)
+	mustRefresh(t, ctx, env.Pool, gidKeep)
+
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO verdicts (
+			report_group_id, repository, test_id, signature_id, label, decided_by, rule,
+			confidence, summary, model, triage_url, error_context
+		) VALUES
+		($1, $3, $4, $5, 'cleared', 'rules+ai', 'R-04', 0.92, 'Cleared by known upgrade infra rule R-04.', 'claude-sonnet', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text)),
+		($2, $3, $4, $5, 'kept_red', 'ai', NULL, 0.87, 'Kept red due to matching PR API regression.', 'claude-opus', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text))
+	`, gidClear, gidKeep, secMMRepo, tTri, sigTri, triageSecret); err != nil {
+		t.Fatalf("insert PR verdicts: %v", err)
+	}
+
+	ovHTML := getRaw(t, env.ServerURL+"/kpi")
+	assertNoSecretOrContextLeak(t, "triage SSR /kpi", ovHTML, []string{triageSecret}, false)
+	for _, want := range []string{`AI triage verdicts (PRs)`, `1 PRs`, `1 cleared`, `1 kept red`, `R-04 (1)`, `ai (1)`} {
+		if !strings.Contains(ovHTML, want) {
+			t.Fatalf("SSR /kpi missing %q", want)
+		}
+	}
+
+	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo))
+	assertNoSecretOrContextLeak(t, "triage SSR /kpi/prs", prsHTML, []string{triageSecret}, false)
+	for _, want := range []string{
+		`Unblocked (cleared)`,
+		`Blocked (kept red)`,
+		`Cleared by known upgrade infra rule R-04.`,
+		`Kept red due to matching PR API regression.`,
+		`View triage summary &rarr;`,
+		`/kpi/triage/` + gidClear.String(),
+		`R-04`,
+		`92%`,
+		`claude-sonnet`,
+		`claude-opus`,
+	} {
+		if !strings.Contains(prsHTML, want) {
+			t.Fatalf("SSR /kpi/prs missing %q", want)
+		}
+	}
+	if strings.Contains(prsHTML, `<span class="kpi-badge kpi-badge-neutral">ai</span>`) {
+		t.Fatal("SSR /kpi/prs must not duplicate ai decided_by as a neutral rule badge")
+	}
+
+	unblockedHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage=unblocked")
+	if !strings.Contains(unblockedHTML, `Cleared by known upgrade infra rule R-04.`) || strings.Contains(unblockedHTML, `Kept red due to matching PR API regression.`) {
+		t.Fatal("/kpi/prs?triage=unblocked must filter strictly to cleared verdicts")
+	}
+	blockedHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage=blocked")
+	if !strings.Contains(blockedHTML, `Kept red due to matching PR API regression.`) || strings.Contains(blockedHTML, `Cleared by known upgrade infra rule R-04.`) {
+		t.Fatal("/kpi/prs?triage=blocked must filter strictly to kept_red verdicts")
+	}
+
+	// 4. Native triage summary page (/kpi/triage/{id}): with stored redacted Markdown AND fallback without Markdown.
+	const summarySecret = "ghp_Sec11515TriageSummaryPAT1234567890"
+	gidSummary := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-11.7-esr", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
+		PRNum: &pr40217, Stage: "pr", CreatedAt: day3.Add(2 * time.Minute),
+	})
+	rSum := insertReport(t, ctx, env.Pool, gidSummary, "pw-upgrade-11.7", "")
+	sSum := insertSuite(t, ctx, env.Pool, rSum, "Upgrade")
+	insertCaseWithSig(t, ctx, env.Pool, sSum, tTri, sigTri, "api check", "failed", 0, 0)
+	mustRefresh(t, ctx, env.Pool, gidSummary)
+
+	triageKey := env.IssueAPIKey(t, "triage-summary-e2e")
+	mdSummary := "## E2E Triage Summary\n\n| Test | Label |\n| --- | --- |\n| `Upgrade > api check` | **flaky** |\n\nAuth: " + summarySecret + "\n"
+	sumCode, sumResp := postJSONWithAPIKey(t, env.ServerURL+"/api/v1/verdicts", triageKey, map[string]any{
+		"repository":      secMMRepo,
+		"report_group_id": gidSummary.String(),
+		"triage_summary":  mdSummary,
+		"verdicts": []any{
+			map[string]any{
+				"test_id":      tTri.String(),
+				"signature_id": sigTri.String(),
+				"label":        "flaky",
+				"decided_by":   "ai",
+				"confidence":   0.95,
+				"summary":      "Real prod label flaky triaged during CI.",
+				"model":        "claude-sonnet",
+				"triage_url":   "https://github.com/mattermost/mattermost/actions/runs/46067058066",
+			},
+		},
+	})
+	if sumCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/verdicts with triage_summary status = %d: %s", sumCode, sumResp)
+	}
+	assertNoSecretOrContextLeak(t, "POST /api/v1/verdicts (triage_summary)", string(sumResp), []string{summarySecret}, false)
+
+	var storedSummary string
+	if err := env.Pool.QueryRow(ctx, `SELECT COALESCE(triage_summary, '') FROM report_groups WHERE id = $1`, gidSummary).Scan(&storedSummary); err != nil {
+		t.Fatalf("query stored report_groups.triage_summary: %v", err)
+	}
+	if !strings.Contains(storedSummary, "## E2E Triage Summary") || strings.Contains(storedSummary, summarySecret) {
+		t.Fatalf("stored triage_summary invalid/unredacted: %q", storedSummary)
+	}
+
+	triageSummaryHTML := getRaw(t, env.ServerURL+"/kpi/triage/"+gidSummary.String())
+	assertNoSecretOrContextLeak(t, "SSR /kpi/triage/{gidSummary}", triageSummaryHTML, []string{summarySecret}, false)
+	for _, want := range []string{
+		`Workflow Triage Summary`,
+		`<h4>E2E Triage Summary</h4>`,
+		`<table class="kpi-table kpi-triage-md-table">`,
+		`<strong>flaky</strong>`,
+		`Real prod label flaky triaged during CI.`,
+		`<span class="kpi-chip mono">flaky</span>`,
+	} {
+		if !strings.Contains(triageSummaryHTML, want) {
+			t.Fatalf("SSR /kpi/triage/{gidSummary} missing %q", want)
+		}
+	}
+
+	triageFallbackHTML := getRaw(t, env.ServerURL+"/kpi/triage/"+gidKeep.String())
+	assertNoSecretOrContextLeak(t, "SSR /kpi/triage/{gidKeep}", triageFallbackHTML, []string{triageSecret}, false)
+	for _, want := range []string{
+		`No Markdown workflow summary stored for this run`,
+		`Kept red due to matching PR API regression.`,
+	} {
+		if !strings.Contains(triageFallbackHTML, want) {
+			t.Fatalf("SSR /kpi/triage/{gidKeep} missing %q", want)
+		}
 	}
 }

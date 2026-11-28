@@ -2,6 +2,8 @@ package htmlpage
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
@@ -50,6 +52,63 @@ type KPIRedPRRow struct {
 	RunURL          string
 }
 
+// KPITriageReasonChip shows one rule/source reason and count for unblocked or blocked verdicts.
+type KPITriageReasonChip struct {
+	Label string
+	Count int
+}
+
+// KPITriageVerdictView holds one PR AI-triage verdict row rendered on /kpi/prs#ai-triage.
+type KPITriageVerdictView struct {
+	OutcomeLabel       string
+	OutcomeClass       string
+	RawLabel           string
+	ShowRawLabel       bool
+	Reason             string
+	DecidedBy          string
+	ConfidenceText     string
+	Model              string
+	Reused             bool
+	PRNumber           int
+	Repository         string
+	RepoShort          string
+	Lane               string
+	LaneHref           string
+	ShortSHA           string
+	GitHubPRURL        string
+	GitHubCommitURL    string
+	RunURL             string
+	TestTitle          string
+	ErrorText          string
+	SignatureHref      string
+	Summary            string
+	TriageURL          string
+	SummaryHref        string
+	HasWorkflowSummary bool
+	CreatedISO         string
+	CreatedRel         string
+}
+
+// KPITriagePRSection holds the AI-triage PR summary (unblocked vs blocked) and verdict rows.
+type KPITriagePRSection struct {
+	HasAny                bool
+	UnblockedPRCount      int
+	UnblockedVerdictCount int
+	BlockedPRCount        int
+	BlockedVerdictCount   int
+	OtherVerdictCount     int
+	TotalTriagedPRCount   int
+	TotalVerdicts         int
+	ReusedCount           int
+	UnblockReasons        []KPITriageReasonChip
+	BlockReasons          []KPITriageReasonChip
+	FilterMode            string // "" | "unblocked" | "blocked"
+	AllHref               string
+	UnblockedHref         string
+	BlockedHref           string
+	Verdicts              []KPITriageVerdictView
+}
+
 // KPIPRsPage is the V2 view model for GET /kpi/prs.
 type KPIPRsPage struct {
 	Title                string
@@ -73,6 +132,7 @@ type KPIPRsPage struct {
 	ReasonMixTotal       int
 	ReasonMixTotalText   string
 	ReasonMix            []KPIReasonMixSegment
+	Triage               KPITriagePRSection
 	HasLanes             bool
 	Lanes                []KPIRedPRRow
 	Total                int
@@ -88,11 +148,39 @@ type KPIPRsPage struct {
 	NextHref             string
 }
 
+const (
+	kpiTriageUnblocked = "unblocked"
+	kpiTriageBlocked   = "blocked"
+)
+
+func parseKPITriageFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case kpiTriageUnblocked, verdictLabelCleared:
+		return kpiTriageUnblocked
+	case kpiTriageBlocked, verdictLabelKeptRed:
+		return kpiTriageBlocked
+	default:
+		return ""
+	}
+}
+
 // BuildKPIPRsPage maps kpi.PRRedResponse into KPIPRsPage.
 func BuildKPIPRsPage(
 	site SiteInfo,
 	opts kpi.FilterOptions,
 	data kpi.PRRedResponse,
+	now time.Time,
+) KPIPRsPage {
+	return BuildKPIPRsPageWithTriage(site, opts, data, kpi.PRTriageVerdictsResponse{}, "", now)
+}
+
+// BuildKPIPRsPageWithTriage maps kpi.PRRedResponse and AI-triage verdicts into KPIPRsPage.
+func BuildKPIPRsPageWithTriage(
+	site SiteInfo,
+	opts kpi.FilterOptions,
+	data kpi.PRRedResponse,
+	triageData kpi.PRTriageVerdictsResponse,
+	triageFilter string,
 	now time.Time,
 ) KPIPRsPage {
 	filterBar := buildKPIFilterBar(data.Filters, opts, "/kpi/prs", kpi.SortCreatedDesc, kpiPRSortOptions)
@@ -104,11 +192,6 @@ func BuildKPIPRsPage(
 	if settledHours <= 0 {
 		settledHours = 24
 	}
-	qualifier := data.RateQualifier
-	if qualifier == "" {
-		qualifier = "at least"
-	}
-
 	headlineRate := kpiNotAvailable
 	hasRateData := false
 	var healthLabel, healthClass string
@@ -117,10 +200,10 @@ func BuildKPIPRsPage(
 		reasonTotal = data.ReasonMix.WentGreenOnRerun + data.ReasonMix.FailingElsewhere + data.ReasonMix.Other
 	}
 	if data.FalseRedRate != nil {
-		headlineRate = fmt.Sprintf("%s %.1f%%", qualifier, *data.FalseRedRate)
+		headlineRate = fmt.Sprintf("%.1f%%", *data.FalseRedRate)
 		hasRateData = true
 		if reasonTotal > 0 && data.ReasonMix.Other == reasonTotal {
-			healthLabel = "0% passed rerun (>24h)"
+			healthLabel = "No reruns green"
 			healthClass = kpiBadgeNeutral
 		} else {
 			healthLabel, healthClass = healthBadgeLowerGood(data.FalseRedRate, 5, 15)
@@ -128,7 +211,7 @@ func BuildKPIPRsPage(
 	}
 
 	deltaText, deltaClass := formatPRFalseRedDelta(data.DeltaPP, data.SettledRedLanes, data.PriorSettledRedLanes)
-	settledNote := fmt.Sprintf("Runs >%dh old; excludes failures resolved by pushing a new commit.", settledHours)
+	settledNote := fmt.Sprintf("Lower bound · runs >%dh old; excludes failures fixed on a new commit.", settledHours)
 
 	reasonSegments := []KPIReasonMixSegment{
 		buildReasonSegment(kpi.ReasonWentGreenOnRerun, "Passed on rerun", "Same PR & commit later passed on CI rerun without new commits", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
@@ -214,6 +297,7 @@ func BuildKPIPRsPage(
 		ReasonMixTotal:       reasonTotal,
 		ReasonMixTotalText:   pluralize(reasonTotal, "red run (>24h)", "red runs (>24h)"),
 		ReasonMix:            reasonSegments,
+		Triage:               buildKPITriagePRSection(filterBar.State, prsHref, triageData, triageFilter, now),
 		HasLanes:             len(rows) > 0,
 		Lanes:                rows,
 		Total:                data.Pagination.Total,
@@ -259,6 +343,112 @@ func resolvePRCause(lane kpi.RedPRLaneRow, settledHours int) (label, cssClass st
 		return fmt.Sprintf("Seen on %s (<3 PR threshold)", pluralize(lane.OtherPRsCount, "other PR", "other PRs")), kpiBadgeReasonOther
 	}
 	return "Only this PR so far", kpiBadgeReasonOther
+}
+
+func buildKPITriagePRSection(
+	state KPIFilterState,
+	prsBaseHref string,
+	data kpi.PRTriageVerdictsResponse,
+	triageFilter string,
+	now time.Time,
+) KPITriagePRSection {
+	mapReasons := func(in []kpi.TriageReasonCount) []KPITriageReasonChip {
+		if len(in) == 0 {
+			return nil
+		}
+		out := make([]KPITriageReasonChip, 0, len(in))
+		for _, r := range in {
+			out = append(out, KPITriageReasonChip{Label: r.Reason, Count: r.Count})
+		}
+		return out
+	}
+
+	views := buildKPITriageVerdictViews(state, data.Verdicts, now)
+
+	return KPITriagePRSection{
+		HasAny:                data.TotalVerdicts > 0,
+		UnblockedPRCount:      data.UnblockedPRCount,
+		UnblockedVerdictCount: data.UnblockedVerdictCount,
+		BlockedPRCount:        data.BlockedPRCount,
+		BlockedVerdictCount:   data.BlockedVerdictCount,
+		OtherVerdictCount:     data.OtherVerdictCount,
+		TotalTriagedPRCount:   data.TotalTriagedPRCount,
+		TotalVerdicts:         data.TotalVerdicts,
+		ReusedCount:           data.ReusedCount,
+		UnblockReasons:        mapReasons(data.UnblockReasons),
+		BlockReasons:          mapReasons(data.BlockReasons),
+		FilterMode:            triageFilter,
+		AllHref:               prsBaseHref + "#ai-triage",
+		UnblockedHref:         appendQueryParam(prsBaseHref, "triage", kpiTriageUnblocked) + "#ai-triage",
+		BlockedHref:           appendQueryParam(prsBaseHref, "triage", kpiTriageBlocked) + "#ai-triage",
+		Verdicts:              views,
+	}
+}
+
+func buildKPITriageVerdictViews(
+	state KPIFilterState,
+	verdicts []kpi.PRTriageVerdictRow,
+	now time.Time,
+) []KPITriageVerdictView {
+	views := make([]KPITriageVerdictView, 0, len(verdicts))
+	for _, v := range verdicts {
+		outcomeLabel, outcomeClass := humanizeVerdictLabel(v.Label), "kpi-badge kpi-verdict-badge"
+		switch v.Outcome {
+		case kpiTriageUnblocked:
+			outcomeLabel = "Unblocked"
+			outcomeClass = kpiBadgeGood
+		case kpiTriageBlocked:
+			outcomeLabel = "Blocked"
+			outcomeClass = kpiBadgeBad
+		}
+		reason := strings.TrimSpace(v.Rule)
+		confText := ""
+		if v.Confidence != nil {
+			confText = fmt.Sprintf("%.0f%%", *v.Confidence*100)
+		}
+		errText := strings.TrimSpace(v.ErrorMessage)
+		if v.ErrorClass != "" && errText != "" {
+			errText = v.ErrorClass + ": " + errText
+		} else if v.ErrorClass != "" {
+			errText = v.ErrorClass
+		}
+		sigHref := ""
+		if v.SignatureID != "" {
+			sigHref = kpiHref("/kpi/failures/"+url.PathEscape(v.SignatureID), state, 1, "", false)
+		}
+		triageURL := v.TriageURL
+		createdISO, createdRel := formatKPITimestamp(v.CreatedAt, now)
+		views = append(views, KPITriageVerdictView{
+			OutcomeLabel:       outcomeLabel,
+			OutcomeClass:       outcomeClass,
+			RawLabel:           v.Label,
+			ShowRawLabel:       v.Label != verdictLabelCleared && v.Label != verdictLabelKeptRed,
+			Reason:             reason,
+			DecidedBy:          v.DecidedBy,
+			ConfidenceText:     confText,
+			Model:              v.Model,
+			Reused:             v.Reused,
+			PRNumber:           v.PRNumber,
+			Repository:         v.Repository,
+			RepoShort:          friendlyRepoName(v.Repository),
+			Lane:               v.Lane,
+			LaneHref:           kpiScopeHref(state, v.Repository, v.Lane),
+			ShortSHA:           shortSHA(v.CommitSHA),
+			GitHubPRURL:        githubPRURL(v.Repository, v.PRNumber),
+			GitHubCommitURL:    githubCommitURL(v.Repository, v.CommitSHA),
+			RunURL:             safeRunHref(v.RunURL),
+			TestTitle:          v.TestTitle,
+			ErrorText:          errText,
+			SignatureHref:      sigHref,
+			Summary:            v.Summary,
+			TriageURL:          safeExternalURL(&triageURL),
+			SummaryHref:        kpiTriageDetailHref(v.ReportGroupID),
+			HasWorkflowSummary: v.HasWorkflowSummary,
+			CreatedISO:         createdISO,
+			CreatedRel:         createdRel,
+		})
+	}
+	return views
 }
 
 func buildReasonSegment(key, label, tooltip string, count, total int, colorClass string) KPIReasonMixSegment {

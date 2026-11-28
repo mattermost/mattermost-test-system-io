@@ -225,6 +225,8 @@ func (h *Handler) ServeRun(w http.ResponseWriter, r *http.Request) {
 		GHRunAttempt: strings.TrimSpace(r.URL.Query().Get("gh_run_attempt")),
 		Page:         pageNum,
 		StatusRule:   h.StatusRule,
+		HasFallback:  h.Fallback != nil,
+		Logger:       h.Logger,
 	}
 	page, redirectQ, err := BuildRunPage(r.Context(), h.Pool, h.Orch, h.Site, repo, branch, sha, name, opts)
 	if err != nil {
@@ -365,8 +367,15 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi summary failed", "failed to load kpi summary", err)
 		return
 	}
+	triagePR, triageErr := h.KPI.QueryPRTriageVerdicts(ctx, summaryParams, "", 0)
+	if triageErr != nil && h.Logger != nil {
+		h.Logger.Warn("htmlpage kpi pr triage summary failed", slog.String("error", triageErr.Error()))
+	}
 
 	page := BuildKPIOverviewPageWithShowMode(h.Site, opts, summary, failures, now, showMode)
+	if triageErr == nil {
+		ApplyPRTriageOverview(&page, triagePR)
+	}
 	html, err := RenderKPIOverview(page)
 	if err != nil {
 		if h.Logger != nil {
@@ -414,8 +423,13 @@ func (h *Handler) ServeKPIPRs(w http.ResponseWriter, r *http.Request) {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi prs failed", "failed to load pr e2e metrics", err)
 		return
 	}
+	triageFilter := parseKPITriageFilter(q.Get("triage"))
+	triagePR, triageErr := h.KPI.QueryPRTriageVerdicts(ctx, params, triageFilter, 50)
+	if triageErr != nil && h.Logger != nil {
+		h.Logger.Warn("htmlpage kpi pr triage failed", slog.String("error", triageErr.Error()))
+	}
 
-	page := BuildKPIPRsPage(h.Site, opts, prResp, now)
+	page := BuildKPIPRsPageWithTriage(h.Site, opts, prResp, triagePR, triageFilter, now)
 	html, err := RenderKPIPRs(page)
 	if err != nil {
 		if h.Logger != nil {
@@ -524,6 +538,43 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		if h.Logger != nil {
 			h.Logger.Warn("htmlpage kpi failure detail render failed", slog.String("error", err.Error()))
+		}
+		http.Error(w, "failed to render page", http.StatusInternalServerError)
+		return
+	}
+	writeKPIHTML(w, html)
+}
+
+// ServeKPITriageDetail serves GET /kpi/triage/{id}.
+func (h *Handler) ServeKPITriageDetail(w http.ResponseWriter, r *http.Request) {
+	if h.KPI == nil {
+		http.NotFound(w, r)
+		return
+	}
+	groupID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		http.Error(w, "invalid report group id", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
+	defer cancel()
+
+	detail, err := h.KPI.QueryTriageSummaryByGroup(ctx, groupID)
+	if err != nil {
+		if errors.Is(err, kpi.ErrNotFound) {
+			http.Error(w, "triage summary not found", http.StatusNotFound)
+			return
+		}
+		handleKPIHTMLError(w, h.Logger, "htmlpage kpi triage detail failed", "failed to load triage summary", err)
+		return
+	}
+
+	page := BuildKPITriageDetailPage(h.Site, detail, h.KPI.NowTime())
+	html, err := RenderKPITriageDetail(page)
+	if err != nil {
+		if h.Logger != nil {
+			h.Logger.Warn("htmlpage kpi triage detail render failed", slog.String("error", err.Error()))
 		}
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
 		return

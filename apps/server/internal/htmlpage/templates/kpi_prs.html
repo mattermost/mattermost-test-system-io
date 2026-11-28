@@ -25,7 +25,7 @@
     </div>
     <div class="kpi-card-value tabular">{{.HeadlineRate}}</div>
     {{if .HasRateData}}
-    <p class="kpi-card-meta tabular">{{.SettledFalseRedLanes}} of {{.SettledRedLanes}} red PR runs (&gt;24h) passed on rerun</p>
+    <p class="kpi-card-meta tabular">{{.SettledFalseRedLanes}} of {{.SettledRedLanes}} red PR runs passed on rerun</p>
     {{else}}
     <p class="kpi-card-empty">No red PR runs (&gt;24h) in this window</p>
     {{end}}
@@ -59,6 +59,115 @@
       {{end}}
     </div>
   </article>
+</section>
+
+<section class="kpi-panel" id="ai-triage" aria-label="AI triage verdicts">
+  <header class="kpi-panel-head">
+    <div>
+      <h3 class="kpi-panel-title">AI triage verdicts</h3>
+      <span class="kpi-panel-subtitle tabular">
+        {{if .Triage.HasAny}}{{.Triage.TotalTriagedPRCount}} PRs triaged · {{.Triage.TotalVerdicts}} verdicts{{if gt .Triage.ReusedCount 0}} · {{.Triage.ReusedCount}} reused{{end}}{{else}}No AI-triage verdicts recorded for PR runs in this window{{end}}
+      </span>
+    </div>
+    {{if .Triage.HasAny}}
+    <div class="kpi-pill-group" role="group" aria-label="Filter verdicts by outcome">
+      <a href="{{.Triage.AllHref}}" class="kpi-pill{{if eq .Triage.FilterMode ""}} is-active{{end}}">All ({{.Triage.TotalVerdicts}})</a>
+      <a href="{{.Triage.UnblockedHref}}" class="kpi-pill{{if eq .Triage.FilterMode "unblocked"}} is-active{{end}}">Unblocked ({{.Triage.UnblockedVerdictCount}})</a>
+      <a href="{{.Triage.BlockedHref}}" class="kpi-pill{{if eq .Triage.FilterMode "blocked"}} is-active{{end}}">Blocked ({{.Triage.BlockedVerdictCount}})</a>
+    </div>
+    {{end}}
+  </header>
+  {{if .Triage.HasAny}}
+  <div class="kpi-triage-summary-grid">
+    <div class="kpi-triage-box">
+      <div class="kpi-triage-box-head">
+        <span class="kpi-badge kpi-state-quiet">Unblocked (cleared)</span>
+        <strong class="tabular">{{.Triage.UnblockedPRCount}} PRs</strong>
+        <span class="kpi-muted-text tabular">({{.Triage.UnblockedVerdictCount}} verdicts)</span>
+      </div>
+      {{if .Triage.UnblockReasons}}
+      <div class="kpi-triage-reasons">
+        <span class="kpi-muted-text">Reasons:</span>
+        {{range .Triage.UnblockReasons}}<span class="kpi-chip">{{.Label}} <strong class="tabular">({{.Count}})</strong></span>{{end}}
+      </div>
+      {{end}}
+    </div>
+    <div class="kpi-triage-box">
+      <div class="kpi-triage-box-head">
+        <span class="kpi-badge kpi-state-active">Blocked (kept red)</span>
+        <strong class="tabular">{{.Triage.BlockedPRCount}} PRs</strong>
+        <span class="kpi-muted-text tabular">({{.Triage.BlockedVerdictCount}} verdicts)</span>
+      </div>
+      {{if .Triage.BlockReasons}}
+      <div class="kpi-triage-reasons">
+        <span class="kpi-muted-text">Reasons:</span>
+        {{range .Triage.BlockReasons}}<span class="kpi-chip">{{.Label}} <strong class="tabular">({{.Count}})</strong></span>{{end}}
+      </div>
+      {{end}}
+    </div>
+  </div>
+  {{if .Triage.Verdicts}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table kpi-prs-table">
+      <thead>
+        <tr>
+          <th>Verdict &amp; Reason</th>
+          <th>PR &amp; Lane</th>
+          <th>AI analysis &amp; signature</th>
+          <th class="num">When</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Triage.Verdicts}}
+        <tr>
+          <td>
+            <div class="kpi-badge-stack">
+              <span class="{{.OutcomeClass}}">{{.OutcomeLabel}}</span>
+              {{if .ShowRawLabel}}<span class="kpi-chip mono">{{.RawLabel}}</span>{{end}}
+              {{if .Reason}}<span class="kpi-badge kpi-badge-neutral">{{.Reason}}</span>{{end}}
+            </div>
+            <div class="kpi-sig-meta">
+              {{if .DecidedBy}}<span>{{.DecidedBy}}</span>{{end}}
+              {{if .ConfidenceText}}<span class="tabular">{{.ConfidenceText}}</span>{{end}}
+              {{if .Model}}<span class="mono">{{.Model}}</span>{{end}}
+              {{if .Reused}}<span>reused</span>{{end}}
+            </div>
+          </td>
+          <td>
+            <div class="tabular">
+              {{if .GitHubPRURL}}<a href="{{.GitHubPRURL}}" class="kpi-sig-link" target="_blank" rel="noopener noreferrer">#{{.PRNumber}}</a>{{else}}#{{.PRNumber}}{{end}}
+              {{if .GitHubCommitURL}} · <a href="{{.GitHubCommitURL}}" class="kpi-inline-link mono" target="_blank" rel="noopener noreferrer">{{.ShortSHA}}</a>{{else if .ShortSHA}} · <span class="mono">{{.ShortSHA}}</span>{{end}}
+              {{if .RunURL}} · <a href="{{.RunURL}}" class="kpi-inline-link">Run &rarr;</a>{{end}}
+            </div>
+            <div class="kpi-lane-name mono"><a href="{{.LaneHref}}" class="kpi-sig-link mono">{{.Lane}}</a></div>
+            <div class="kpi-sig-meta">{{if $.ShowRepoBadge}}{{.RepoShort}} · {{end}}{{.Repository}}</div>
+          </td>
+          <td class="kpi-sig-cell">
+            {{if .Summary}}<div class="kpi-verdict-summary">{{.Summary}}</div>{{end}}
+            {{if .TestTitle}}<div class="kpi-sig-meta mono">{{.TestTitle}}</div>{{end}}
+            {{if .ErrorText}}
+            <div class="kpi-sig-meta">
+              {{if .SignatureHref}}<a href="{{.SignatureHref}}" class="kpi-inline-link">{{.ErrorText}}</a>{{else}}<span>{{.ErrorText}}</span>{{end}}
+            </div>
+            {{end}}
+            {{if or .SummaryHref .TriageURL}}
+            <div class="kpi-sig-meta">
+              {{if .SummaryHref}}<a href="{{.SummaryHref}}" class="kpi-inline-link">View triage summary &rarr;</a>{{end}}{{if and .SummaryHref .TriageURL}} · {{end}}{{if .TriageURL}}<a href="{{.TriageURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">GitHub run &nearr;</a>{{end}}
+            </div>
+            {{end}}
+          </td>
+          <td class="num tabular"><time datetime="{{.CreatedISO}}" title="{{.CreatedISO}}">{{.CreatedRel}}</time></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state empty-state-inline">
+    <p class="empty-hint">No verdicts matched this outcome filter.</p>
+  </div>
+  {{end}}
+  {{end}}
 </section>
 
 <section class="kpi-panel" aria-label="Red PR E2E runs queue">

@@ -25,6 +25,8 @@ import (
 const (
 	// MaxBatchSize caps the number of verdicts accepted in one POST /api/v1/verdicts call.
 	MaxBatchSize = 500
+	// MaxTriageSummaryBytes caps the optional Markdown workflow summary attached to a batch.
+	MaxTriageSummaryBytes = 64 << 10 // 64 KiB
 	// DefaultWindowDays is the default lookback window for signature verdict lookup.
 	DefaultWindowDays = 90
 	// MinWindowDays is the minimum allowed lookback window for signature verdict lookup.
@@ -42,6 +44,7 @@ type Store struct {
 type BatchInput struct {
 	Repository    string
 	ReportGroupID *uuid.UUID
+	TriageSummary *string
 	Items         []CreateItem
 }
 
@@ -133,6 +136,10 @@ func (s *Store) CreateBatch(ctx context.Context, in BatchInput) ([]CreatedVerdic
 	if err != nil {
 		return nil, err
 	}
+	triageSummary, err := prepareTriageSummary(in.ReportGroupID, in.TriageSummary)
+	if err != nil {
+		return nil, err
+	}
 
 	results := make([]CreatedVerdict, len(prepared))
 	err = db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -165,6 +172,14 @@ func (s *Store) CreateBatch(ctx context.Context, in BatchInput) ([]CreatedVerdic
 				mutated = true
 			}
 			results[i] = res
+		}
+		if in.ReportGroupID != nil && triageSummary != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE report_groups SET triage_summary = $1 WHERE id = $2`,
+				*triageSummary, *in.ReportGroupID,
+			); err != nil {
+				return fmt.Errorf("store triage_summary on report_group: %w", err)
+			}
 		}
 		if in.ReportGroupID != nil && mutated {
 			if _, err := tx.Exec(ctx,
@@ -326,6 +341,24 @@ func prepareBatchInput(in BatchInput) (string, []preparedItem, error) {
 		}
 	}
 	return repo, out, nil
+}
+
+func prepareTriageSummary(reportGroupID *uuid.UUID, raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	cleaned := strings.TrimSpace(sanitizeUTF8(*raw))
+	if cleaned == "" {
+		return nil, nil
+	}
+	if reportGroupID == nil {
+		return nil, fmt.Errorf("%w: triage_summary requires report_group_id", ErrValidation)
+	}
+	if len(cleaned) > MaxTriageSummaryBytes {
+		return nil, fmt.Errorf("%w: triage_summary exceeds max size %d bytes", ErrValidation, MaxTriageSummaryBytes)
+	}
+	redacted := RedactString(cleaned)
+	return &redacted, nil
 }
 
 func validateTriageURL(raw *string) (*string, error) {

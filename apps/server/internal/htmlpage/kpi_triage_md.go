@@ -193,8 +193,18 @@ func isPipeTableHeader(lines []string, idx int) bool {
 	return true
 }
 
+const (
+	maxTriageTableCols  = 64
+	maxTriageTableCells = 4000
+)
+
 func renderTriageTable(sb *strings.Builder, lines []string, start int) int {
 	headers := splitPipeCells(lines[start])
+	truncated := false
+	if len(headers) > maxTriageTableCols {
+		headers = headers[:maxTriageTableCols]
+		truncated = true
+	}
 	sb.WriteString("<div class=\"kpi-table-scroll\"><table class=\"kpi-table kpi-triage-md-table\">\n<thead><tr>")
 	for _, h := range headers {
 		sb.WriteString("<th>")
@@ -202,10 +212,18 @@ func renderTriageTable(sb *strings.Builder, lines []string, start int) int {
 		sb.WriteString("</th>")
 	}
 	sb.WriteString("</tr></thead>\n<tbody>\n")
+	emittedCells := len(headers)
 	i := start + 2
 	for i < len(lines) {
 		t := strings.TrimSpace(lines[i])
 		if !strings.HasPrefix(t, "|") {
+			break
+		}
+		if emittedCells+len(headers) > maxTriageTableCells {
+			truncated = true
+			for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|") {
+				i++
+			}
 			break
 		}
 		cells := splitPipeCells(t)
@@ -220,9 +238,13 @@ func renderTriageTable(sb *strings.Builder, lines []string, start int) int {
 			sb.WriteString("</td>")
 		}
 		sb.WriteString("</tr>\n")
+		emittedCells += len(headers)
 		i++
 	}
 	sb.WriteString("</tbody></table></div>\n")
+	if truncated {
+		sb.WriteString("<p class=\"kpi-muted-text\">Table truncated to display limit.</p>\n")
+	}
 	return i
 }
 

@@ -320,7 +320,10 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   const orchestrationHasData = !!orchestrationRun;
   const orchestrationHasUnits =
     !!orchestrationRun &&
-    ((orchestrationRun.units?.length ?? 0) > 0 || orchestrationRun.status === 'in_progress');
+    (orchestrationRun.status === 'in_progress' ||
+      (orchestrationRun.units !== undefined
+        ? orchestrationRun.units.length > 0
+        : orchestrationRun.total_units > 0));
   const tabFromUrl = search_params.get('tab');
   const isValidTab =
     tabFromUrl === 'combine' || tabFromUrl === 'dispatch' || tabFromUrl === 'reports';

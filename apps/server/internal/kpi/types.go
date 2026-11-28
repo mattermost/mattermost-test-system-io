@@ -27,6 +27,8 @@ type Store struct {
 	CacheTTL time.Duration
 	// CacheMaxEntries caps cached KPI entries (default 512 when CacheTTL > 0).
 	CacheMaxEntries int
+	// QueryTimeout bounds shared singleflight SQL execution (default 10s when <= 0).
+	QueryTimeout time.Duration
 	// MaxConcurrentQueries caps uncached concurrent DB flights on the shared pool when > 0.
 	MaxConcurrentQueries int
 

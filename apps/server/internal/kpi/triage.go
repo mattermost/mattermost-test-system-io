@@ -616,6 +616,16 @@ func (s *Store) QueryTriageSummaryByGroup(ctx context.Context, groupID uuid.UUID
 	if s == nil || s.Pool == nil {
 		return TriageGroupDetail{}, errors.New("kpi store pool is nil")
 	}
+	raw, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
+		return s.queryTriageSummaryByGroupUncached(ctx, groupID)
+	})
+	if err != nil {
+		return TriageGroupDetail{}, err
+	}
+	return raw.(TriageGroupDetail), nil
+}
+
+func (s *Store) queryTriageSummaryByGroupUncached(ctx context.Context, groupID uuid.UUID) (TriageGroupDetail, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,

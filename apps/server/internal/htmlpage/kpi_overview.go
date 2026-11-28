@@ -177,6 +177,74 @@ type KPIOverviewPage struct {
 	HasNext           bool
 	PrevHref          string
 	NextHref          string
+	TriageVerdicts    KPITriageOverviewSummary
+}
+
+// KPITriageOverviewSummary holds compact PR AI-triage unblock/block counts for GET /kpi.
+type KPITriageOverviewSummary struct {
+	HasVerdicts           bool
+	UnblockedPRCount      int
+	UnblockedVerdictCount int
+	BlockedPRCount        int
+	BlockedVerdictCount   int
+	OtherVerdictCount     int
+	TotalTriagedPRCount   int
+	TotalVerdicts         int
+	UnblockReasonsText    string
+	BlockReasonsText      string
+	ViewAllHref           string
+	UnblockedHref         string
+	BlockedHref           string
+}
+
+// ApplyPRTriageOverview attaches AI-triage PR verdict summary metrics and deep-links to KPIOverviewPage.
+func ApplyPRTriageOverview(page *KPIOverviewPage, tr kpi.PRTriageVerdictsResponse) {
+	if page == nil {
+		return
+	}
+	base := page.PRsHref
+	s := KPITriageOverviewSummary{
+		HasVerdicts:           tr.TotalVerdicts > 0,
+		UnblockedPRCount:      tr.UnblockedPRCount,
+		UnblockedVerdictCount: tr.UnblockedVerdictCount,
+		BlockedPRCount:        tr.BlockedPRCount,
+		BlockedVerdictCount:   tr.BlockedVerdictCount,
+		OtherVerdictCount:     tr.OtherVerdictCount,
+		TotalTriagedPRCount:   tr.TotalTriagedPRCount,
+		TotalVerdicts:         tr.TotalVerdicts,
+		UnblockReasonsText:    formatReasonCountList(tr.UnblockReasons, 3),
+		BlockReasonsText:      formatReasonCountList(tr.BlockReasons, 3),
+		ViewAllHref:           base + "#ai-triage",
+		UnblockedHref:         appendQueryParam(base, "triage", kpiTriageUnblocked) + "#ai-triage",
+		BlockedHref:           appendQueryParam(base, "triage", kpiTriageBlocked) + "#ai-triage",
+	}
+	page.TriageVerdicts = s
+}
+
+func formatReasonCountList(items []kpi.TriageReasonCount, maxItems int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	limit := len(items)
+	if maxItems > 0 && limit > maxItems {
+		limit = maxItems
+	}
+	parts := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		parts = append(parts, fmt.Sprintf("%s (%d)", items[i].Reason, items[i].Count))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func appendQueryParam(rawURL, key, val string) string {
+	if val == "" {
+		return rawURL
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + url.QueryEscape(key) + "=" + url.QueryEscape(val)
 }
 
 // BuildKPIOverviewPage maps KPI summary and failures into KPIOverviewPage defaulting to Active-only.
@@ -655,9 +723,14 @@ func formatRepoScorecardRow(
 func formatRepoPRFalseRedCell(a *repoAccum) (text, sub string) {
 	if a.settledRed > 0 {
 		pct := float64(a.settledFalse) * 100.0 / float64(a.settledRed)
-		text = fmt.Sprintf("at least %.1f%% (%d/%d)", pct, a.settledFalse, a.settledRed)
-		if a.wentGreen == 0 && a.failingElsewhere == 0 {
-			sub = "0% passed rerun"
+		text = fmt.Sprintf("%.1f%% (%d/%d)", pct, a.settledFalse, a.settledRed)
+		switch {
+		case a.wentGreen > 0:
+			sub = "passed rerun"
+		case a.failingElsewhere > 0:
+			sub = "failing elsewhere"
+		default:
+			sub = "none passed rerun"
 		}
 	} else {
 		text = "0 >24h runs"
@@ -879,7 +952,7 @@ func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRe
 		ShowCard:     true,
 		HeadlineRate: kpiNotAvailable,
 		DeltaClass:   kpiDeltaNeutral,
-		SettledNote:  "Runs >24h old; excludes failures resolved by pushing a new commit.",
+		SettledNote:  "Lower bound · runs >24h old; excludes failures fixed on a new commit.",
 		PRsHref:      prsHref,
 	}
 	if pr == nil {
@@ -889,10 +962,6 @@ func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRe
 	if settledHours <= 0 {
 		settledHours = 24
 	}
-	qualifier := pr.RateQualifier
-	if qualifier == "" {
-		qualifier = "at least"
-	}
 	card.SettledFalseRedLanes = pr.SettledFalseRedLanes
 	card.SettledRedLanes = pr.SettledRedLanes
 	card.UnsettledRedLanes = pr.UnsettledRedLanes
@@ -901,16 +970,16 @@ func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRe
 	switch {
 	case pr.FalseRedRate != nil:
 		card.HasData = true
-		card.HeadlineRate = fmt.Sprintf("%s %.1f%%", qualifier, *pr.FalseRedRate)
+		card.HeadlineRate = fmt.Sprintf("%.1f%%", *pr.FalseRedRate)
 		if pr.ReasonMix.Total > 0 && pr.ReasonMix.Other == pr.ReasonMix.Total {
-			card.HealthLabel = "0% passed rerun (>24h)"
+			card.HealthLabel = "No reruns green"
 			card.HealthClass = kpiBadgeNeutral
 		} else {
 			card.HealthLabel, card.HealthClass = healthBadgeLowerGood(pr.FalseRedRate, 5, 15)
 		}
-		card.SettledNote = fmt.Sprintf("Runs >%dh old; excludes failures resolved by pushing a new commit.", settledHours)
+		card.SettledNote = fmt.Sprintf("Lower bound · runs >%dh old; excludes failures fixed on a new commit.", settledHours)
 	case pr.UnsettledRedLanes > 0:
-		card.SettledNote = fmt.Sprintf("%d recent red runs (<%dh old); excludes failures resolved by pushing a new commit.", pr.UnsettledRedLanes, settledHours)
+		card.SettledNote = fmt.Sprintf("%d recent red runs (<%dh old); excludes failures fixed on a new commit.", pr.UnsettledRedLanes, settledHours)
 	default:
 		card.SettledNote = fmt.Sprintf("No red PR runs >%dh old in window.", settledHours)
 	}

@@ -1,0 +1,105 @@
+{{define "kpi-triage-content"}}
+<header class="kpi-page-header">
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    {{range $i, $c := .Breadcrumbs}}
+    <span class="breadcrumb-item">
+      {{if $i}}{{template "icon-chevron-right"}}{{end}}
+      {{if $c.Href}}<a href="{{$c.Href}}" class="breadcrumb-link">{{$c.Label}}</a>{{else}}<span class="breadcrumb-current">{{$c.Label}}</span>{{end}}
+    </span>
+    {{end}}
+  </nav>
+
+  <div class="kpi-failure-hero">
+    <div class="kpi-failure-title-row">
+      {{if gt .UnblockedCount 0}}<span class="kpi-badge kpi-state-quiet tabular">{{.UnblockedCount}} Unblocked</span>{{end}}
+      {{if gt .BlockedCount 0}}<span class="kpi-badge kpi-state-active tabular">{{.BlockedCount}} Blocked</span>{{end}}
+      {{if gt .OtherCount 0}}<span class="kpi-badge kpi-verdict-badge tabular">{{.OtherCount}} Other</span>{{end}}
+      <span class="kpi-badge kpi-badge-neutral">Recorded <time datetime="{{.CreatedISO}}" title="{{.CreatedISO}}">{{.CreatedRel}}</time></span>
+      {{if .RunURL}}<a href="{{.RunURL}}" class="kpi-inline-link">Open test report &rarr;</a>{{end}}
+      {{if .TriageURL}}<a href="{{.TriageURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">GitHub Actions run &nearr;</a>{{end}}
+    </div>
+    <h2 class="kpi-failure-message mono">{{.Lane}}</h2>
+    <div class="kpi-failure-meta">
+      {{if .Repository}}<span><strong>Repo:</strong> {{.Repository}}</span>{{end}}
+      {{if gt .PRNumber 0}}<span><strong>PR:</strong> {{if .GitHubPRURL}}<a href="{{.GitHubPRURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">#{{.PRNumber}}</a>{{else}}#{{.PRNumber}}{{end}}</span>{{end}}
+      {{if .Branch}}<span><strong>Branch:</strong> <span class="mono">{{.Branch}}</span></span>{{end}}
+      {{if .ShortSHA}}<span><strong>Commit:</strong> {{if .GitHubCommitURL}}<a href="{{.GitHubCommitURL}}" class="kpi-inline-link mono" target="_blank" rel="noopener noreferrer">{{.ShortSHA}}</a>{{else}}<span class="mono">{{.ShortSHA}}</span>{{end}}</span>{{end}}
+      {{if .Framework}}<span><strong>Framework:</strong> {{.Framework}}</span>{{end}}
+    </div>
+  </div>
+</header>
+
+<section class="kpi-panel" aria-label="Workflow triage summary">
+  <header class="kpi-panel-head">
+    <div>
+      <h3 class="kpi-panel-title">Workflow Triage Summary</h3>
+      <span class="kpi-panel-subtitle">Native TSIO view of the PR triage summary</span>
+    </div>
+    <a href="{{.PRsHref}}" class="kpi-inline-link">&larr; All PR AI verdicts</a>
+  </header>
+  {{if .HasWorkflowSummary}}
+  <div class="kpi-triage-md">{{.RenderedSummary}}</div>
+  {{else}}
+  <div class="empty-state empty-state-inline">
+    <p class="empty-title">No Markdown workflow summary stored for this run</p>
+    <p class="empty-hint">This run pushed structured verdicts below without attaching <code>triage_summary</code> Markdown (see recorded verdicts below or open the GitHub Actions run).</p>
+  </div>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-label="Recorded verdicts for this run">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title">Recorded Verdicts</h3>
+    <span class="kpi-panel-subtitle tabular">{{len .Verdicts}} active</span>
+  </header>
+  {{if not .Verdicts}}
+  <div class="empty-state empty-state-inline">
+    <p class="empty-hint">No active verdicts found for this report group.</p>
+  </div>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table kpi-prs-table">
+      <thead>
+        <tr>
+          <th>Verdict &amp; Reason</th>
+          <th>Test &amp; Signature</th>
+          <th>AI analysis</th>
+          <th class="num">When</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Verdicts}}
+        <tr>
+          <td>
+            <div class="kpi-badge-stack">
+              <span class="{{.OutcomeClass}}">{{.OutcomeLabel}}</span>
+              {{if .ShowRawLabel}}<span class="kpi-chip mono">{{.RawLabel}}</span>{{end}}
+              {{if .Reason}}<span class="kpi-badge kpi-badge-neutral">{{.Reason}}</span>{{end}}
+            </div>
+            <div class="kpi-sig-meta">
+              {{if .DecidedBy}}<span>{{.DecidedBy}}</span>{{end}}
+              {{if .ConfidenceText}}<span class="tabular">{{.ConfidenceText}}</span>{{end}}
+              {{if .Model}}<span class="mono">{{.Model}}</span>{{end}}
+              {{if .Reused}}<span>reused</span>{{end}}
+            </div>
+          </td>
+          <td class="kpi-sig-cell">
+            {{if .TestTitle}}<div class="kpi-lane-name mono">{{.TestTitle}}</div>{{end}}
+            {{if .ErrorText}}
+            <div class="kpi-sig-meta">
+              {{if .SignatureHref}}<a href="{{.SignatureHref}}" class="kpi-inline-link">{{.ErrorText}}</a>{{else}}<span>{{.ErrorText}}</span>{{end}}
+            </div>
+            {{end}}
+          </td>
+          <td class="kpi-sig-cell">
+            {{if .Summary}}<div class="kpi-verdict-summary">{{.Summary}}</div>{{else}}<span class="kpi-muted-text">—</span>{{end}}
+          </td>
+          <td class="num tabular"><time datetime="{{.CreatedISO}}" title="{{.CreatedISO}}">{{.CreatedRel}}</time></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+{{end}}

@@ -220,9 +220,9 @@ func TestRenderKPIOverview_PopulatedAndGuardrails(t *testing.T) {
 		`88.0%`,
 		`94.2%`,
 		`No CI retests`,
-		`at least 18.5%`,
+		`18.5%`,
 		`Down 2.5 pts`,
-		`excludes failures resolved by pushing a new commit`,
+		`excludes failures fixed on a new commit`,
 		`Last 14d`,
 		`Active (2)`,
 		`All (4)`,
@@ -385,8 +385,8 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 
 	for _, want := range []string{
 		`PR E2E Reliability`,
-		`at least 22.5%`,
-		`excludes failures resolved by pushing a new commit`,
+		`22.5%`,
+		`excludes failures fixed on a new commit`,
 		`Passed on rerun`,
 		`Failing on main or ≥3 PRs`,
 		`Only this PR (or &lt;3 PRs)`,
@@ -454,7 +454,7 @@ func TestBuildKPIOverviewAndPRs_PRFalseRedZeroSettledAndUnsettledStates(t *testi
 		`N/A`,
 		`No data`,
 		`3 recent (&lt;24h)`,
-		`3 recent red runs (&lt;24h old); excludes failures resolved by pushing a new commit.`,
+		`3 recent red runs (&lt;24h old); excludes failures fixed on a new commit.`,
 	} {
 		if !strings.Contains(ovStr, want) {
 			t.Fatalf("unsettled overview missing %q", want)
@@ -1281,8 +1281,8 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		t.Fatalf("RenderKPIPRs desktop noise suppression: %v", err)
 	}
 	prs := string(prHTMLBytes)
-	if !strings.Contains(prs, `0% passed rerun (&gt;24h)`) {
-		t.Fatal("expected '0% passed rerun (>24h)' badge when ReasonMix is 100% Other")
+	if !strings.Contains(prs, `No reruns green`) {
+		t.Fatal("expected 'No reruns green' badge when ReasonMix is 100% Other")
 	}
 	for _, forbid := range []string{`-100.0 pp`, `Healthy`, `Configured E2E lanes:`, `test_stats_json`, `total_duration_ms`} {
 		if strings.Contains(prs, forbid) {
@@ -1808,5 +1808,234 @@ func TestKPIHardeningPass_P0AndP1(t *testing.T) {
 		!strings.Contains(lanePRPage.LaneRows[0].PRsHref, "repo=mattermost%2Fdesktop") ||
 		!strings.Contains(lanePRPage.LaneRows[0].PRsHref, "lane=e2e-desktop") {
 		t.Fatalf("lane PR drilldown must preserve both repo and lane: %+v", lanePRPage.LaneRows)
+	}
+}
+
+func TestKPIOverviewAndPRs_TriageVerdicts(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	prParams, _ := kpi.ParsePRsRedParams(url.Values{"repo": {"mattermost/mattermost"}}, now)
+	conf := 0.92
+	triageData := kpi.PRTriageVerdictsResponse{
+		UnblockedPRCount:      1,
+		UnblockedVerdictCount: 2,
+		BlockedPRCount:        1,
+		BlockedVerdictCount:   1,
+		TotalTriagedPRCount:   1,
+		TotalVerdicts:         3,
+		ReusedCount:           1,
+		UnblockReasons:        []kpi.TriageReasonCount{{Reason: "R-04", Count: 1}, {Reason: "ai", Count: 1}},
+		BlockReasons:          []kpi.TriageReasonCount{{Reason: "ai", Count: 1}},
+		Verdicts: []kpi.PRTriageVerdictRow{
+			{
+				ID:            "v-1",
+				ReportGroupID: "01a220ad-cc60-4f7c-823a-111111111111",
+				Repository:    "mattermost/mattermost",
+				PRNumber:      40217,
+				Lane:          "playwright-full-enterprise-upgrade-from-release-12.0",
+				CommitSHA:     "8ef4397d64",
+				RunURL:        "/reports/mattermost/pr-40217/8ef4397/playwright-full-enterprise-upgrade-from-release-12.0",
+				TestTitle:     "Upgrade > login",
+				SignatureID:   "sig-123",
+				ErrorClass:    "TimeoutError",
+				ErrorMessage:  "element missing",
+				Label:         "cleared",
+				Outcome:       "unblocked",
+				DecidedBy:     "rules+ai",
+				Rule:          "R-04",
+				Confidence:    &conf,
+				Model:         "claude-sonnet",
+				Summary:       "Known infra flake unrelated to PR diff.",
+				TriageURL:     "https://github.com/mattermost/mattermost/actions/runs/46067058066",
+				Reused:        true,
+				CreatedAt:     now.Add(-time.Hour),
+			},
+			{
+				ID:            "v-2",
+				ReportGroupID: "01a220ad-ff05-4f7c-823a-222222222222",
+				Repository:    "mattermost/mattermost",
+				PRNumber:      40217,
+				Lane:          "playwright-full-enterprise-upgrade-from-release-12.1",
+				CommitSHA:     "8ef4397d64",
+				Label:         "kept_red",
+				Outcome:       "blocked",
+				DecidedBy:     "ai",
+				Model:         "claude-opus",
+				Summary:       "Regression matches modified plugin API handler.",
+				TriageURL:     "javascript:alert(1)",
+				CreatedAt:     now.Add(-30 * time.Minute),
+			},
+		},
+	}
+
+	ovPage := BuildKPIOverviewPage(SiteInfo{}, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost"},
+	}, kpi.SummaryResponse{Filters: prParams}, kpi.FailuresResponse{Filters: prParams}, now)
+	ApplyPRTriageOverview(&ovPage, triageData)
+	ovHTML, err := RenderKPIOverview(ovPage)
+	if err != nil {
+		t.Fatalf("RenderKPIOverview: %v", err)
+	}
+	os := string(ovHTML)
+	for _, want := range []string{
+		`AI triage verdicts (PRs)`,
+		`1 PRs`,
+		`2 cleared`,
+		`1 kept red`,
+		`R-04 (1)`,
+		`#ai-triage`,
+	} {
+		if !strings.Contains(os, want) {
+			t.Fatalf("RenderKPIOverview missing %q", want)
+		}
+	}
+
+	prsPage := BuildKPIPRsPageWithTriage(SiteInfo{}, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost"},
+	}, kpi.PRRedResponse{Filters: prParams}, triageData, "", now)
+	prsHTML, err := RenderKPIPRs(prsPage)
+	if err != nil {
+		t.Fatalf("RenderKPIPRs: %v", err)
+	}
+	ps := string(prsHTML)
+	for _, want := range []string{
+		`AI triage verdicts`,
+		`Unblocked (cleared)`,
+		`Blocked (kept red)`,
+		`Known infra flake unrelated to PR diff.`,
+		`Regression matches modified plugin API handler.`,
+		`R-04`,
+		`92%`,
+		`claude-sonnet`,
+		`/kpi/failures/sig-123`,
+		`/kpi/triage/01a220ad-cc60-4f7c-823a-111111111111`,
+		`View triage summary &rarr;`,
+		`GitHub run &nearr;`,
+		`https://github.com/mattermost/mattermost/actions/runs/46067058066`,
+	} {
+		if !strings.Contains(ps, want) {
+			t.Fatalf("RenderKPIPRs missing %q", want)
+		}
+	}
+	for _, forbid := range []string{
+		`javascript:alert(1)`,
+		`<span class="kpi-badge kpi-badge-neutral">ai</span>`,
+		`<span class="kpi-chip mono">cleared</span>`,
+		`<span class="kpi-chip mono">kept_red</span>`,
+	} {
+		if strings.Contains(ps, forbid) {
+			t.Fatalf("RenderKPIPRs must not contain %q", forbid)
+		}
+	}
+}
+
+func TestKPITriageDetail_RenderMarkdownAndSafety(t *testing.T) {
+	md := renderSafeTriageMarkdown("### Triage Overview\n> Automated PR gate\n\n| Test | Verdict |\n| --- | --- |\n| `login.spec.ts` | **flaky** [PR](https://github.com/mattermost/mattermost/pull/1) |\n\n- Check [bad](javascript:alert(1))\n- <script>alert(1)</script>\n\n<details>\n<summary>Reasoning</summary>\n\nRetry passed on clean agent.\n\n</details>")
+	ms := string(md)
+	for _, want := range []string{
+		`<h5>Triage Overview</h5>`,
+		`<blockquote>Automated PR gate</blockquote>`,
+		`<table class="kpi-table kpi-triage-md-table">`,
+		`<code>login.spec.ts</code>`,
+		`<strong>flaky</strong>`,
+		`<a href="https://github.com/mattermost/mattermost/pull/1"`,
+		`<details class="kpi-triage-details">`,
+		`<summary>Reasoning</summary>`,
+		`&lt;script&gt;alert(1)&lt;/script&gt;`,
+	} {
+		if !strings.Contains(ms, want) {
+			t.Fatalf("renderSafeTriageMarkdown missing %q in:\n%s", want, ms)
+		}
+	}
+	for _, forbid := range []string{`<script>`, `href="javascript:`} {
+		if strings.Contains(ms, forbid) {
+			t.Fatalf("renderSafeTriageMarkdown must not contain %q", forbid)
+		}
+	}
+
+	// Regression: # H1, #### H4, #hashtag, and multiline <summary> must never infinite-loop in renderTriageParagraph.
+	edgeMD := string(renderSafeTriageMarkdown("# H1 Title\n#### H4 Sub\n#hashtag line\n<details>\n<summary>\nmultiline summary\n</summary>\n</details>"))
+	for _, want := range []string{
+		`<h4>H1 Title</h4>`,
+		`<h5>H4 Sub</h5>`,
+		`<p>#hashtag line</p>`,
+		`<p>&lt;summary&gt; multiline summary &lt;/summary&gt;</p>`,
+	} {
+		if !strings.Contains(edgeMD, want) {
+			t.Fatalf("edge renderSafeTriageMarkdown missing %q in:\n%s", want, edgeMD)
+		}
+	}
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	pr := 40217
+	page := BuildKPITriageDetailPage(SiteInfo{}, kpi.TriageGroupDetail{
+		ReportGroupID: "01a220ad-cc60-4f7c-823a-111111111111",
+		Repository:    "mattermost/mattermost",
+		Branch:        "pr-40217",
+		CommitSHA:     "8ef4397d64",
+		Lane:          "playwright-full-enterprise-upgrade-from-release-12.0",
+		Framework:     "playwright",
+		Stage:         "pr",
+		Status:        "completed",
+		PRNumber:      &pr,
+		TriageURL:     "https://github.com/mattermost/mattermost/actions/runs/46067058066",
+		TriageSummary: "## Triage Summary\n| Spec | Result |\n| --- | --- |\n| `display.spec.ts` | caused by PR |\n",
+		CreatedAt:     now.Add(-2 * time.Hour),
+		Verdicts: []kpi.PRTriageVerdictRow{
+			{
+				ID:            "v-prod",
+				ReportGroupID: "01a220ad-cc60-4f7c-823a-111111111111",
+				Repository:    "mattermost/mattermost",
+				PRNumber:      40217,
+				Lane:          "playwright-full-enterprise-upgrade-from-release-12.0",
+				Label:         "caused by PR",
+				Outcome:       "blocked",
+				DecidedBy:     "ai",
+				Summary:       "Selector changed in PR.",
+				CreatedAt:     now.Add(-time.Hour),
+			},
+		},
+	}, now)
+	html, err := RenderKPITriageDetail(page)
+	if err != nil {
+		t.Fatalf("RenderKPITriageDetail: %v", err)
+	}
+	hs := string(html)
+	for _, want := range []string{
+		`Workflow Triage Summary`,
+		`<h4>Triage Summary</h4>`,
+		`<table class="kpi-table kpi-triage-md-table">`,
+		`<code>display.spec.ts</code>`,
+		`<span class="kpi-chip mono">caused by PR</span>`,
+		`Selector changed in PR.`,
+	} {
+		if !strings.Contains(hs, want) {
+			t.Fatalf("RenderKPITriageDetail missing %q", want)
+		}
+	}
+
+	emptyPage := BuildKPITriageDetailPage(SiteInfo{}, kpi.TriageGroupDetail{
+		ReportGroupID: "01a220ad-ff05-4f7c-823a-222222222222",
+		Repository:    "mattermost/mattermost",
+		Lane:          "playwright-full-enterprise",
+		CreatedAt:     now.Add(-time.Hour),
+	}, now)
+	emptyHTML, err := RenderKPITriageDetail(emptyPage)
+	if err != nil {
+		t.Fatalf("RenderKPITriageDetail (empty): %v", err)
+	}
+	if !strings.Contains(string(emptyHTML), `No Markdown workflow summary stored for this run`) {
+		t.Fatal("RenderKPITriageDetail without markdown should show helpful empty state")
+	}
+
+	// Regression (CodeRabbit): do not display "passed rerun" when wentGreen == 0 && failingElsewhere > 0.
+	subText, subClass := formatRepoPRFalseRedCell(&repoAccum{
+		settledRed:       4,
+		settledFalse:     2,
+		wentGreen:        0,
+		failingElsewhere: 2,
+	})
+	_ = subText
+	if subClass != "failing elsewhere" {
+		t.Fatalf("formatRepoPRFalseRedCell sub = %q, want %q", subClass, "failing elsewhere")
 	}
 }

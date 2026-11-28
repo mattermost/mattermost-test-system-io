@@ -76,31 +76,27 @@ func (c *kpiCache) get(
 		defer cancel()
 		defer func() {
 			if r := recover(); r != nil {
-				e.err = fmt.Errorf("kpi cache compute panic: %v", r)
-				close(e.done)
 				c.mu.Lock()
+				e.err = fmt.Errorf("kpi cache compute panic: %v", r)
 				if c.entries[key] == e {
 					c.deleteEntryLocked(key, e)
 				}
+				close(e.done)
 				c.mu.Unlock()
 			}
 		}()
 
 		val, err := compute(flightCtx)
+
+		c.mu.Lock()
 		e.val = val
 		e.err = err
 		e.expiresAt = time.Now().Add(c.ttl)
-		close(e.done)
-
-		c.mu.Lock()
 		if err != nil {
 			if c.entries[key] == e {
 				c.deleteEntryLocked(key, e)
 			}
-			c.mu.Unlock()
-			return
-		}
-		if c.entries[key] == e {
+		} else if c.entries[key] == e {
 			e.timer = time.AfterFunc(c.ttl, func() {
 				c.mu.Lock()
 				if cur, ok := c.entries[key]; ok && cur == e {
@@ -109,6 +105,7 @@ func (c *kpiCache) get(
 				c.mu.Unlock()
 			})
 		}
+		close(e.done)
 		c.mu.Unlock()
 	}()
 

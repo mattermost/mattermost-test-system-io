@@ -818,11 +818,16 @@ func formatPRFalseRedDelta(deltaPP *float64, curSettled, priorSettled int) (text
 	return "No change", kpiDeltaNeutral
 }
 
+const (
+	verdictLabelCleared = "cleared"
+	verdictLabelKeptRed = "kept_red"
+)
+
 func humanizeVerdictLabel(raw string) string {
 	switch raw {
-	case "cleared":
+	case verdictLabelCleared:
 		return "Cleared"
-	case "kept_red":
+	case verdictLabelKeptRed:
 		return "Kept red"
 	default:
 		return raw

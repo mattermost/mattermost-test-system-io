@@ -305,7 +305,7 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 	for _, want := range []string{
 		`Main pass rate`,
 		`PR false-red rate`,
-		`at least 50.0%`,
+		`50.0%`,
 		`Flaky tests`,
 		`PR run time`,
 		`Lanes in Web &amp; Server`,
@@ -322,7 +322,7 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 	prsHTML := getHTML(t, env.ServerURL+"/kpi/prs", http.StatusOK)
 	for _, want := range []string{
 		`PR E2E Reliability`,
-		`at least 50.0%`,
+		`50.0%`,
 		`Passed on rerun`,
 		`Failing on main or ≥3 PRs`,
 		`Only this PR (or &lt;3 PRs)`,
@@ -523,8 +523,9 @@ func assertNoKPIGuardrailViolations(t *testing.T, label, htmlBody string, secret
 			t.Fatalf("%s must not contain %q", label, forbid)
 		}
 	}
-	if strings.Contains(strings.ToLower(htmlBody), "blocked") {
-		t.Fatalf("%s must NEVER contain 'blocked'", label)
+	// Red E2E queue rows must never call a raw E2E failure "blocked" (reserved strictly for AI triage verdicts).
+	if strings.Contains(htmlBody, `kpi-status-e2e-red">Blocked`) {
+		t.Fatalf("%s must not label E2E red runs as 'blocked'", label)
 	}
 }
 

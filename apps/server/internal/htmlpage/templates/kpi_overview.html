@@ -109,7 +109,7 @@
     </div>
     <div class="kpi-card-value tabular">{{.PRFalseRed.HeadlineRate}}</div>
     {{if .PRFalseRed.HasData}}
-    <p class="kpi-card-meta tabular">{{.PRFalseRed.SettledFalseRedLanes}} of {{.PRFalseRed.SettledRedLanes}} red PR runs (&gt;24h){{if gt .PRFalseRed.UnsettledRedLanes 0}} · {{.PRFalseRed.UnsettledRedLanes}} recent (&lt;24h){{end}}</p>
+    <p class="kpi-card-meta tabular">{{.PRFalseRed.SettledFalseRedLanes}} of {{.PRFalseRed.SettledRedLanes}} red PR runs passed on rerun{{if gt .PRFalseRed.UnsettledRedLanes 0}} · {{.PRFalseRed.UnsettledRedLanes}} recent (&lt;24h){{end}}</p>
     {{else}}
     <p class="kpi-card-empty">No data{{if gt .PRFalseRed.UnsettledRedLanes 0}} · {{.PRFalseRed.UnsettledRedLanes}} recent (&lt;24h){{end}}</p>
     {{end}}
@@ -218,6 +218,33 @@
   </div>
 </section>
 {{end}}
+{{end}}
+
+{{if .TriageVerdicts.HasVerdicts}}
+<section class="kpi-panel kpi-triage-strip" aria-label="AI triage verdicts">
+  <div class="kpi-panel-head">
+    <div>
+      <h3 class="kpi-panel-title">AI triage verdicts (PRs)</h3>
+      <span class="kpi-panel-subtitle tabular">{{.TriageVerdicts.TotalTriagedPRCount}} PRs triaged · {{.TriageVerdicts.TotalVerdicts}} active verdicts</span>
+    </div>
+    <a href="{{.TriageVerdicts.ViewAllHref}}" class="kpi-inline-link">View AI triage analysis &rarr;</a>
+  </div>
+  <div class="kpi-triage-stats">
+    <a href="{{.TriageVerdicts.UnblockedHref}}" class="kpi-triage-stat">
+      <span class="kpi-badge kpi-state-quiet">Unblocked</span>
+      <strong class="tabular">{{.TriageVerdicts.UnblockedPRCount}} PRs</strong>
+      <span class="kpi-muted-text tabular">({{.TriageVerdicts.UnblockedVerdictCount}} cleared){{if .TriageVerdicts.UnblockReasonsText}} · reasons: {{.TriageVerdicts.UnblockReasonsText}}{{end}}</span>
+    </a>
+    <a href="{{.TriageVerdicts.BlockedHref}}" class="kpi-triage-stat">
+      <span class="kpi-badge kpi-state-active">Blocked</span>
+      <strong class="tabular">{{.TriageVerdicts.BlockedPRCount}} PRs</strong>
+      <span class="kpi-muted-text tabular">({{.TriageVerdicts.BlockedVerdictCount}} kept red){{if .TriageVerdicts.BlockReasonsText}} · reasons: {{.TriageVerdicts.BlockReasonsText}}{{end}}</span>
+    </a>
+    {{if gt .TriageVerdicts.OtherVerdictCount 0}}
+    <span class="kpi-muted-text tabular">{{.TriageVerdicts.OtherVerdictCount}} other labeled</span>
+    {{end}}
+  </div>
+</section>
 {{end}}
 
 <section class="kpi-panel" aria-label="Failure patterns">

@@ -342,6 +342,7 @@ func Build(d Deps) chi.Router {
 			r.Get("/kpi/prs", htmlH.ServeKPIPRs)
 			r.Get("/kpi/flaky", htmlH.ServeKPIFlaky)
 			r.Get("/kpi/failures/{id}", htmlH.ServeKPIFailureDetail)
+			r.Get("/kpi/triage/{id}", htmlH.ServeKPITriageDetail)
 		})
 		r.Get("/reports/fragment/home-live", htmlH.ServeHomeLiveFragment)
 		r.Get("/reports/fragment/run-dispatch-live", htmlH.ServeRunDispatchLiveFragment)

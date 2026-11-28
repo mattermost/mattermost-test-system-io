@@ -324,4 +324,37 @@ describe('FilteredReportPage', () => {
       '45847818582',
     );
   });
+
+  it('preserves orchestration units and failure verdict when completed snapshot omits units array', () => {
+    useConsolidatedResultsMock.mockReturnValue({
+      data: populatedConsolidated(),
+      isLoading: false,
+      error: null,
+    });
+    useReportDetailMock.mockReturnValue({ data: reportDetail() });
+    useOrchestrationRunMock.mockReturnValue({
+      data: {
+        ...orchestrationSnapshot(),
+        status: 'completed',
+        total_units: 4,
+        counts: {
+          ...orchestrationSnapshot().counts,
+          pending: 0,
+          completed_pass: 3,
+          completed_fail: 1,
+        },
+        units: undefined,
+      },
+    });
+
+    // Combine stays in dispatch view rather than falling back to passed uploaded reports.
+    const combine = renderPage();
+    expect(screen.getByText(/No spec files dispatched/i)).toBeInTheDocument();
+    combine.unmount();
+
+    // Reports tab derives Failed from orchestration counts instead of Passed from uploaded reports.
+    renderPage({ search: '?tab=reports' });
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.queryByText('Passed')).toBeNull();
+  });
 });

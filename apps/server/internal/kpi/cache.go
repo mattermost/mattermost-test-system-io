@@ -8,11 +8,15 @@ import (
 	"time"
 )
 
-const defaultKPICacheMaxEntries = 512
+const (
+	defaultKPICacheMaxEntries = 512
+	defaultKPIFlightTimeout   = 10 * time.Second
+)
 
 type kpiCache struct {
-	ttl        time.Duration
-	maxEntries int
+	ttl          time.Duration
+	queryTimeout time.Duration
+	maxEntries   int
 
 	mu      sync.Mutex
 	entries map[string]*kpiCacheEntry
@@ -21,20 +25,27 @@ type kpiCache struct {
 type kpiCacheEntry struct {
 	done      chan struct{}
 	waiters   atomic.Int32
+	active    int
+	completed bool
+	cancel    context.CancelFunc
 	expiresAt time.Time
 	timer     *time.Timer
 	val       any
 	err       error
 }
 
-func newKPICache(ttl time.Duration, maxEntries int) *kpiCache {
+func newKPICache(ttl, queryTimeout time.Duration, maxEntries int) *kpiCache {
 	if maxEntries <= 0 {
 		maxEntries = defaultKPICacheMaxEntries
 	}
+	if queryTimeout <= 0 {
+		queryTimeout = defaultKPIFlightTimeout
+	}
 	return &kpiCache{
-		ttl:        ttl,
-		maxEntries: maxEntries,
-		entries:    make(map[string]*kpiCacheEntry),
+		ttl:          ttl,
+		queryTimeout: queryTimeout,
+		maxEntries:   maxEntries,
+		entries:      make(map[string]*kpiCacheEntry),
 	}
 }
 
@@ -43,11 +54,25 @@ func (c *kpiCache) get(
 	key string,
 	compute func(context.Context) (any, error),
 ) (any, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok {
-		e.waiters.Add(1)
-		c.mu.Unlock()
-		return c.waitEntry(ctx, key, e, compute, func() { e.waiters.Add(-1) })
+		if e.completed {
+			if e.err == nil && time.Now().Before(e.expiresAt) {
+				val := e.val
+				c.mu.Unlock()
+				return val, nil
+			}
+			c.deleteEntryLocked(key, e)
+		} else {
+			e.active++
+			e.waiters.Add(1)
+			c.mu.Unlock()
+			return c.waitEntry(ctx, key, e, compute, true)
+		}
 	}
 
 	if len(c.entries) >= c.maxEntries {
@@ -55,28 +80,29 @@ func (c *kpiCache) get(
 		if len(c.entries) >= c.maxEntries {
 			// All slots are occupied by in-flight queries; compute directly without exceeding maxEntries.
 			c.mu.Unlock()
-			return compute(ctx)
+			directCtx, directCancel := context.WithTimeout(ctx, c.queryTimeout)
+			defer directCancel()
+			return compute(directCtx)
 		}
 	}
-	e := &kpiCacheEntry{done: make(chan struct{})}
+
+	// Bound shared singleflight SQL work to queryTimeout independently of cache TTL,
+	// canceling the flight automatically only when all active callers leave.
+	flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.queryTimeout)
+	e := &kpiCacheEntry{
+		done:   make(chan struct{}),
+		active: 1,
+		cancel: cancel,
+	}
 	c.entries[key] = e
 	c.mu.Unlock()
-
-	// Decouple shared singleflight compute from the first caller's cancellation
-	// so aborting the first caller returns immediately without poisoning waiters.
-	flightTimeout := max(c.ttl, 30*time.Second)
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl); rem > flightTimeout {
-			flightTimeout = rem
-		}
-	}
-	flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
 
 	go func() {
 		defer cancel()
 		defer func() {
 			if r := recover(); r != nil {
 				c.mu.Lock()
+				e.completed = true
 				e.err = fmt.Errorf("kpi cache compute panic: %v", r)
 				if c.entries[key] == e {
 					c.deleteEntryLocked(key, e)
@@ -89,6 +115,7 @@ func (c *kpiCache) get(
 		val, err := compute(flightCtx)
 
 		c.mu.Lock()
+		e.completed = true
 		e.val = val
 		e.err = err
 		e.expiresAt = time.Now().Add(c.ttl)
@@ -109,7 +136,7 @@ func (c *kpiCache) get(
 		c.mu.Unlock()
 	}()
 
-	return c.waitEntry(ctx, key, e, compute, nil)
+	return c.waitEntry(ctx, key, e, compute, false)
 }
 
 func (c *kpiCache) waitEntry(
@@ -117,12 +144,12 @@ func (c *kpiCache) waitEntry(
 	key string,
 	e *kpiCacheEntry,
 	compute func(context.Context) (any, error),
-	onExit func(),
+	isFollower bool,
 ) (any, error) {
 	select {
 	case <-e.done:
-		if onExit != nil {
-			onExit()
+		if isFollower {
+			e.waiters.Add(-1)
 		}
 		if e.err != nil {
 			return nil, e.err
@@ -137,9 +164,20 @@ func (c *kpiCache) waitEntry(
 		c.mu.Unlock()
 		return c.get(ctx, key, compute)
 	case <-ctx.Done():
-		if onExit != nil {
-			onExit()
+		c.mu.Lock()
+		if isFollower {
+			e.waiters.Add(-1)
 		}
+		e.active--
+		if !e.completed && e.active == 0 {
+			if e.cancel != nil {
+				e.cancel()
+			}
+			if cur, ok := c.entries[key]; ok && cur == e {
+				c.deleteEntryLocked(key, e)
+			}
+		}
+		c.mu.Unlock()
 		return nil, ctx.Err()
 	}
 }
@@ -183,7 +221,7 @@ func (s *Store) getCache() *kpiCache {
 		return nil
 	}
 	s.cacheOnce.Do(func() {
-		s.cache = newKPICache(s.CacheTTL, s.CacheMaxEntries)
+		s.cache = newKPICache(s.CacheTTL, s.QueryTimeout, s.CacheMaxEntries)
 	})
 	return s.cache
 }

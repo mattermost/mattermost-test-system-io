@@ -1,6 +1,7 @@
 package htmlpage
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1963,6 +1964,29 @@ func TestKPITriageDetail_RenderMarkdownAndSafety(t *testing.T) {
 		if !strings.Contains(edgeMD, want) {
 			t.Fatalf("edge renderSafeTriageMarkdown missing %q in:\n%s", want, edgeMD)
 		}
+	}
+
+	// Regression: wide/tall Markdown tables cap emitted cells to prevent quadratic HTML bloat.
+	const wideCols = 50
+	var tbl strings.Builder
+	tbl.WriteByte('|')
+	for c := range wideCols {
+		fmt.Fprintf(&tbl, " C%d |", c)
+	}
+	tbl.WriteString("\n|")
+	for range wideCols {
+		tbl.WriteString(" --- |")
+	}
+	tbl.WriteByte('\n')
+	for r := range 120 {
+		fmt.Fprintf(&tbl, "| r%d |\n", r)
+	}
+	wideOut := string(renderSafeTriageMarkdown(tbl.String()))
+	if tdCount := strings.Count(wideOut, "<td>"); tdCount > 4000 {
+		t.Fatalf("table cell count = %d, want <= 4000", tdCount)
+	}
+	if !strings.Contains(wideOut, "Table truncated to display limit.") {
+		t.Fatal("truncated table missing display-limit notice")
 	}
 
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)

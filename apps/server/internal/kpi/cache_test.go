@@ -8,6 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestKPICache_SingleflightCollapsesConcurrentCalls(t *testing.T) {
@@ -366,5 +369,153 @@ func TestKPICache_LeaderCancelDoesNotPoisonWaiters(t *testing.T) {
 	})
 	if err3 != nil || v3 != 77 || calls.Load() != 1 {
 		t.Fatalf("cached follow-up = (%d, %v) calls=%d, want (77, nil) calls=1", v3, err3, calls.Load())
+	}
+}
+
+func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
+	s := &Store{
+		CacheTTL:             time.Minute,
+		CacheMaxEntries:      4,
+		MaxConcurrentQueries: 1,
+	}
+
+	// Occupy the single bulkhead slot so the queued cache-miss flight stays waiting for admission.
+	slotBusy := make(chan struct{})
+	releaseSlot := make(chan struct{})
+	slotDone := make(chan struct{})
+	go func() {
+		defer close(slotDone)
+		_, _ = s.withBulkhead(t.Context(), func(context.Context) (any, error) {
+			close(slotBusy)
+			<-releaseSlot
+			return nil, nil
+		})
+	}()
+	<-slotBusy
+
+	var computeEntered atomic.Int32
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := cachedQuery(ctx1, s, "abandoned-key", func(context.Context) (int, error) {
+			computeEntered.Add(1)
+			return 1, nil
+		})
+		errCh <- err
+	}()
+
+	// Wait until the singleflight entry is registered before canceling its lone caller.
+	c := s.getCache()
+	deadline := time.Now().Add(time.Second)
+	registered := false
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		_, registered = c.entries["abandoned-key"]
+		c.mu.Unlock()
+		if registered {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !registered {
+		close(releaseSlot)
+		<-slotDone
+		t.Fatal("timed out waiting for flight registration")
+	}
+
+	cancel1()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			close(releaseSlot)
+			<-slotDone
+			t.Fatalf("caller err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		close(releaseSlot)
+		<-slotDone
+		t.Fatal("abandoned caller did not unblock promptly")
+	}
+
+	// Retired entry must already be removed from cache and canceled before bulkhead opens.
+	c.mu.Lock()
+	_, stillPresent := c.entries["abandoned-key"]
+	c.mu.Unlock()
+	if stillPresent {
+		close(releaseSlot)
+		<-slotDone
+		t.Fatal("abandoned flight entry still present after last caller left")
+	}
+
+	close(releaseSlot)
+	<-slotDone
+	time.Sleep(20 * time.Millisecond)
+	if got := computeEntered.Load(); got != 0 {
+		t.Fatalf("abandoned compute ran %d times after caller cancellation, want 0", got)
+	}
+
+	// Next request for the same key runs a fresh flight cleanly.
+	val, err := cachedQuery(t.Context(), s, "abandoned-key", func(context.Context) (int, error) {
+		return 123, nil
+	})
+	if err != nil || val != 123 {
+		t.Fatalf("fresh flight after abandonment = (%d, %v), want (123, nil)", val, err)
+	}
+}
+
+func TestKPICache_FlightRespectsQueryTimeoutIndependentOfTTL(t *testing.T) {
+	s := &Store{
+		CacheTTL:        time.Minute,
+		QueryTimeout:    40 * time.Millisecond,
+		CacheMaxEntries: 4,
+	}
+
+	start := time.Now()
+	_, err := cachedQuery(t.Context(), s, "slow-query", func(fctx context.Context) (int, error) {
+		select {
+		case <-fctx.Done():
+			return 0, fctx.Err()
+		case <-time.After(2 * time.Second):
+			return 1, nil
+		}
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow flight err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("slow flight took %v, expected ~40ms QueryTimeout (not 1m CacheTTL)", elapsed)
+	}
+}
+
+func TestKPIBulkhead_AppliesToTriageSummaryByGroup(t *testing.T) {
+	s := &Store{
+		Pool:                 new(pgxpool.Pool),
+		MaxConcurrentQueries: 1,
+	}
+
+	busy := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.withBulkhead(t.Context(), func(context.Context) (any, error) {
+			close(busy)
+			<-release
+			return nil, nil
+		})
+	}()
+	<-busy
+	defer func() {
+		close(release)
+		<-done
+	}()
+
+	shortCtx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	_, err := s.QueryTriageSummaryByGroup(shortCtx, uuid.New())
+	if !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("QueryTriageSummaryByGroup err = %v, want ErrOverloaded", err)
 	}
 }

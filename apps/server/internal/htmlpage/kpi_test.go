@@ -1770,4 +1770,43 @@ func TestKPIHardeningPass_P0AndP1(t *testing.T) {
 	if strings.Contains(ds, "· <time") && strings.Contains(ds, ">\n      · <time") {
 		t.Fatal("empty DecidedBy must not produce leading middot")
 	}
+
+	// Explicit ?show=active is preserved on window pills, repo tabs, and failure drilldown links.
+	activePage := BuildKPIOverviewPageWithShowMode(SiteInfo{}, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost", "mattermost/desktop"},
+	}, kpi.SummaryResponse{Filters: ovParams}, kpi.FailuresResponse{
+		Filters: ovParams,
+		Failures: []kpi.RecurringFailureRow{
+			{SignatureID: "sig-act", NormalizedMessage: "act err", State: kpi.FailureStateActive, OccurrenceCount: 1, LastSeenAt: now},
+		},
+	}, now, "active")
+	if !strings.Contains(activePage.Filters.WindowPills[0].Href, "show=active") ||
+		!strings.Contains(activePage.Filters.RepoTabs[0].Href, "show=active") ||
+		!strings.Contains(activePage.Failures[0].Href, "show=active") {
+		t.Fatalf("show=active must be preserved on window pills, repo tabs, and failure links: pills=%+v tabs=%+v fail=%q",
+			activePage.Filters.WindowPills, activePage.Filters.RepoTabs, activePage.Failures[0].Href)
+	}
+
+	// Lane breakdown PR drilldown preserves both repo= and lane= even under All Repos.
+	allReposParams, _ := kpi.ParseFailuresParams(url.Values{}, now)
+	lanePRPage := BuildKPIOverviewPage(SiteInfo{}, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost", "mattermost/desktop"},
+	}, kpi.SummaryResponse{
+		Filters: allReposParams,
+		E2EDuration: kpi.E2EDurationSummary{
+			ByLane: []kpi.DurationLaneRow{
+				{Repository: "mattermost/desktop", Lane: "e2e-desktop", OrchestratedRuns: 2},
+			},
+		},
+		PRFalseRed: &kpi.PRFalseRedSummary{
+			ByLane: []kpi.PRFalseRedLaneRow{
+				{Repository: "mattermost/desktop", Lane: "e2e-desktop", SettledRedLanes: 2, SettledFalseRedLanes: 1},
+			},
+		},
+	}, kpi.FailuresResponse{Filters: allReposParams}, now)
+	if len(lanePRPage.LaneRows) != 1 ||
+		!strings.Contains(lanePRPage.LaneRows[0].PRsHref, "repo=mattermost%2Fdesktop") ||
+		!strings.Contains(lanePRPage.LaneRows[0].PRsHref, "lane=e2e-desktop") {
+		t.Fatalf("lane PR drilldown must preserve both repo and lane: %+v", lanePRPage.LaneRows)
+	}
 }

@@ -435,15 +435,16 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	day5 := todayMidnight.AddDate(0, 0, -5).Add(12 * time.Hour)
 	day2 := todayMidnight.AddDate(0, 0, -2).Add(12 * time.Hour)
-	outOfWindow := todayMidnight.AddDate(0, 0, -25).Add(12 * time.Hour)
+	outOfWindowNewer := todayMidnight.AddDate(0, 0, 2).Add(12 * time.Hour)
 
 	tFlaky := insertTest(t, ctx, env.Pool, secMMRepo, "playwright", "h:flaky-lane-pick", "Flaky > lane precision")
 
-	// Older out-of-window run sharing the latest flaky commit SHA must NEVER be linked on 14d window.
+	// Future out-of-window run that is NEWER than day2 in lane-b-flaky: without the window upper-bound
+	// filter on populateFlakyLastRunURLs, DISTINCT ON ... created_at DESC would wrongly link run 900.
 	insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "900", Attempt: "1",
-		Stage: "main", CreatedAt: outOfWindow,
+		Stage: "main", CreatedAt: outOfWindowNewer,
 	})
 
 	// Commit 1 (day5): mixed in lane-b-flaky, plus failure signature attached for LatestRunURL baseline.
@@ -504,6 +505,49 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	}
 	if !strings.Contains(detailHTML, `/reports/mattermost/main/cafe000/lane-b-flaky?gh_run_id=901&amp;gh_run_attempt=1`) {
 		t.Fatalf("/kpi/failures/{id} View first run must link run 901")
+	}
+
+	// Same (repository, commit_sha, name) across two separate report_groups with different platforms:
+	// populateFlakyLastRunURLs must pick the android run (904) for the android flaky row rather than the newer ios run (905).
+	tPlat := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:flaky-plat-pick", "Mobile > platform run precision")
+	gidPlatOld := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
+		Repo: secMobRepo, Branch: "main", Commit: "feed00001111", RunID: "903b", Attempt: "1",
+		Stage: "main", CreatedAt: day5,
+	})
+	rPlatOld := insertReport(t, ctx, env.Pool, gidPlatOld, "detox-android", "android")
+	sPlatOld := insertSuite(t, ctx, env.Pool, rPlatOld, "Mob")
+	insertCase(t, ctx, env.Pool, sPlatOld, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
+	insertCase(t, ctx, env.Pool, sPlatOld, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
+	mustRefresh(t, ctx, env.Pool, gidPlatOld)
+
+	gidPlatAnd := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
+		Repo: secMobRepo, Branch: "main", Commit: "feedface1111", RunID: "904", Attempt: "1",
+		Stage: "main", CreatedAt: day2.Add(-time.Hour),
+	})
+	rPlatAnd := insertReport(t, ctx, env.Pool, gidPlatAnd, "detox-android", "android")
+	sPlatAnd := insertSuite(t, ctx, env.Pool, rPlatAnd, "Mob")
+	insertCase(t, ctx, env.Pool, sPlatAnd, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
+	insertCase(t, ctx, env.Pool, sPlatAnd, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
+	mustRefresh(t, ctx, env.Pool, gidPlatAnd)
+
+	gidPlatIOS := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
+		Repo: secMobRepo, Branch: "main", Commit: "feedface1111", RunID: "905", Attempt: "1",
+		Stage: "main", CreatedAt: day2,
+	})
+	rPlatIOS := insertReport(t, ctx, env.Pool, gidPlatIOS, "detox-ios", "ios")
+	sPlatIOS := insertSuite(t, ctx, env.Pool, rPlatIOS, "Mob")
+	insertCase(t, ctx, env.Pool, sPlatIOS, tPlat, "platform run precision", "passed", 0, "detox-e2e", 0)
+	mustRefresh(t, ctx, env.Pool, gidPlatIOS)
+
+	platFlakyHTML := getRaw(t, env.ServerURL+"/kpi/flaky?app=mobile&platform=android&window=14d")
+	if !strings.Contains(platFlakyHTML, `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&amp;gh_run_attempt=1`) {
+		t.Fatalf("/kpi/flaky android must link android run 904, got HTML without expected URL")
+	}
+	if strings.Contains(platFlakyHTML, `gh_run_id=905`) {
+		t.Fatalf("/kpi/flaky android must NOT link newer ios run 905 on same commit+lane")
 	}
 }
 

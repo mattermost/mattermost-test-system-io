@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
+import { HtmlViewEnabledContext } from '@/contexts/html_view_context';
 import { ReportSummary } from './report_summary';
 
 describe('ReportSummary KPI links', () => {
@@ -42,6 +43,25 @@ describe('ReportSummary KPI links', () => {
       'href',
       '/kpi?repo=mattermost%2Fdesktop',
     );
+    expect(screen.queryByRole('link', { name: 'Lane KPIs' })).not.toBeInTheDocument();
+  });
+
+  it('hides Repo KPIs and Lane KPIs when htmlViewEnabled is false', () => {
+    render(
+      <HtmlViewEnabledContext.Provider value={false}>
+        <ReportSummary
+          name="mobile-main-detox-android"
+          passed={5}
+          failed={0}
+          flaky={0}
+          skipped={0}
+          total={5}
+          repository="mattermost/mattermost-mobile"
+        />
+      </HtmlViewEnabledContext.Provider>,
+    );
+
+    expect(screen.queryByRole('link', { name: 'Repo KPIs' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Lane KPIs' })).not.toBeInTheDocument();
   });
 });

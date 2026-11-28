@@ -609,7 +609,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 }
 
 func failureHistoryStart(f FilterParams) time.Time {
-	historyDays := max(f.WindowDays+30, 90)
+	historyDays := max(f.WindowDays+30, failureHistoryMaxDays)
 	historyFrom := f.CurToDate.AddDate(0, 0, -historyDays)
 	if f.CurFromDate.Before(historyFrom) {
 		return f.CurFromDate

@@ -114,8 +114,18 @@ func BuildKPIFailureDetailPage(site SiteInfo, d kpi.FailureDetailResponse, now t
 
 // BuildKPIFailureDetailPageWithShow maps kpi.FailureDetailResponse into KPIFailureDetailPage while preserving ?show=all.
 func BuildKPIFailureDetailPageWithShow(site SiteInfo, d kpi.FailureDetailResponse, now time.Time, showAll bool) KPIFailureDetailPage {
+	mode := ""
+	if showAll {
+		mode = kpiShowAll
+	}
+	return BuildKPIFailureDetailPageWithShowMode(site, d, now, mode)
+}
+
+// BuildKPIFailureDetailPageWithShowMode maps kpi.FailureDetailResponse into KPIFailureDetailPage while preserving show mode ("", "all", "active").
+func BuildKPIFailureDetailPageWithShowMode(site SiteInfo, d kpi.FailureDetailResponse, now time.Time, showMode string) KPIFailureDetailPage {
 	filterState := kpiFilterStateFromParams(d.Filters, "/kpi", kpi.SortOccurrencesDesc)
-	filterState.ShowAll = showAll
+	filterState.ShowAll = showMode == kpiShowAll
+	filterState.ShowActive = showMode == kpiShowActive
 	overviewHref := kpiHref("/kpi", filterState, 1, "", false)
 	prsHref := kpiHref("/kpi/prs", filterState, 1, "", false)
 
@@ -266,10 +276,11 @@ func buildFailureBreadcrumbs(filterState KPIFilterState, overviewHref, errClass 
 		})
 	} else if filterState.App != "" {
 		appState := KPIFilterState{
-			App:     filterState.App,
-			Window:  filterState.Window,
-			Limit:   filterState.Limit,
-			ShowAll: filterState.ShowAll,
+			App:        filterState.App,
+			Window:     filterState.Window,
+			Limit:      filterState.Limit,
+			ShowAll:    filterState.ShowAll,
+			ShowActive: filterState.ShowActive,
 		}
 		breadcrumbs = append(breadcrumbs, Crumb{
 			Label: friendlyAppName(filterState.App),

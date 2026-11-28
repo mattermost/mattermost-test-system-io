@@ -890,3 +890,17 @@ func TestNilPoolAndStoreGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureHistoryStart_CoversFullClassifierWindow(t *testing.T) {
+	to := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	from14d := to.AddDate(0, 0, -13)
+	got := failureHistoryStart(FilterParams{
+		WindowDays:  14,
+		CurFromDate: from14d,
+		CurToDate:   to,
+	})
+	want := to.AddDate(0, 0, -failureHistoryMaxDays)
+	if !got.Equal(want) {
+		t.Fatalf("failureHistoryStart(14d) = %s, want %s (365d classifier history)", got, want)
+	}
+}

@@ -335,8 +335,7 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	summaryParams := failuresParams
 	summaryParams.Sort = kpi.SortLaneAsc
-	rawShow := strings.TrimSpace(q.Get("show"))
-	showAll := rawShow == "all"
+	showMode := parseKPIShowMode(q.Get("show"))
 
 	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
 	defer cancel()
@@ -346,15 +345,15 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi filter options failed", "failed to load kpi filters", err)
 		return
 	}
-	failures, err := h.KPI.QueryFailuresFiltered(ctx, failuresParams, !showAll)
+	failures, err := h.KPI.QueryFailuresFiltered(ctx, failuresParams, showMode != kpiShowAll)
 	if err != nil {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi failures failed", "failed to load recurring failures", err)
 		return
 	}
 	// If a narrow scope (e.g. a single lane) has 0 Active/Resurfaced rows but dormant
 	// patterns exist, show All automatically unless the user explicitly chose ?show=active.
-	if rawShow == "" && !showAll && failures.Pagination.Total == 0 && failures.Summary.TotalSignatures > 0 {
-		showAll = true
+	if showMode == "" && failures.Pagination.Total == 0 && failures.Summary.TotalSignatures > 0 {
+		showMode = kpiShowAll
 		failures, err = h.KPI.QueryFailuresFiltered(ctx, failuresParams, false)
 		if err != nil {
 			handleKPIHTMLError(w, h.Logger, "htmlpage kpi failures failed", "failed to load recurring failures", err)
@@ -367,7 +366,7 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	page := BuildKPIOverviewPageWithShow(h.Site, opts, summary, failures, now, showAll)
+	page := BuildKPIOverviewPageWithShowMode(h.Site, opts, summary, failures, now, showMode)
 	html, err := RenderKPIOverview(page)
 	if err != nil {
 		if h.Logger != nil {
@@ -459,7 +458,7 @@ func (h *Handler) ServeKPIFlaky(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flResp, err := h.KPI.QueryFlaky(ctx, params)
+	flResp, err := h.KPI.QueryFlakyWithRunURLs(ctx, params)
 	if err != nil {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi flaky failed", "failed to load flaky tests", err)
 		return
@@ -518,8 +517,9 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	showAll := strings.TrimSpace(q.Get("show")) == "all"
-	page := BuildKPIFailureDetailPageWithShow(h.Site, detail, now, showAll)
+	showMode := parseKPIShowMode(q.Get("show"))
+
+	page := BuildKPIFailureDetailPageWithShowMode(h.Site, detail, now, showMode)
 	html, err := RenderKPIFailureDetail(page)
 	if err != nil {
 		if h.Logger != nil {

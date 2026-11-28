@@ -71,9 +71,9 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 }
 
 func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfter time.Duration) {
-	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := l.now()
 
 	b, ok := l.buckets[ip]
 	if !ok {

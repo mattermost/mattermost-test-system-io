@@ -2916,6 +2916,35 @@ html.dark .kpi-heatmap-footer { color: #9ca3af; }
 html.dark .kpi-active-bar-track { background: #1f2937; }
 html.dark .kpi-active-bar-fill { background: #f87171; }
 
+/* Uniform column layout for /kpi/flaky across all repository tabs */
+.kpi-flaky-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 54rem;
+}
+.kpi-flaky-col-test { width: auto; }
+.kpi-flaky-col-repo { width: 26%; }
+.kpi-flaky-col-commits { width: 8.5rem; }
+.kpi-flaky-col-rate { width: 7rem; }
+.kpi-flaky-col-runs { width: 5.5rem; }
+.kpi-flaky-col-last { width: 9.5rem; }
+.kpi-flaky-table .kpi-chip {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
+.kpi-flaky-last-meta {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: #6b7280;
+  text-align: right;
+  white-space: nowrap;
+}
+html.dark .kpi-flaky-last-meta { color: #9ca3af; }
+
 /* Native rendered workflow triage summary markdown */
 .kpi-triage-md {
   padding: 14px 16px;

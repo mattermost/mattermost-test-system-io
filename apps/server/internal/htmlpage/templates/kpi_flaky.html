@@ -36,7 +36,15 @@
   </div>
   {{else}}
   <div class="kpi-table-scroll">
-    <table class="kpi-table">
+    <table class="kpi-table kpi-flaky-table">
+      <colgroup>
+        <col class="kpi-flaky-col-test"/>
+        <col class="kpi-flaky-col-repo"/>
+        <col class="kpi-flaky-col-commits"/>
+        <col class="kpi-flaky-col-rate"/>
+        <col class="kpi-flaky-col-runs"/>
+        <col class="kpi-flaky-col-last"/>
+      </colgroup>
       <thead>
         <tr>
           <th>Test</th>
@@ -58,7 +66,7 @@
             <div><a href="{{.RepoHref}}" class="kpi-inline-link">{{.RepoShort}}</a></div>
             {{if .Lanes}}
             <div class="kpi-chip-list">
-              {{range .Lanes}}<a href="{{.Href}}" class="kpi-chip kpi-inline-link mono">{{.Label}}</a>{{end}}
+              {{range .Lanes}}<a href="{{.Href}}" class="kpi-chip kpi-inline-link mono" title="{{.Label}}">{{.Label}}</a>{{end}}
             </div>
             {{end}}
           </td>
@@ -67,7 +75,7 @@
           <td class="num tabular">{{.TotalRuns}}</td>
           <td class="num tabular">
             <time datetime="{{.LastFlakyISO}}" title="{{.LastFlakyISO}}">{{.LastFlakyRel}}</time>
-            {{if or .LastShortSHA .LastRunURL}}<div class="kpi-sig-meta mono">{{if .LastShortSHA}}{{if .LastCommitURL}}<a href="{{.LastCommitURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">{{.LastShortSHA}}</a>{{else}}{{.LastShortSHA}}{{end}}{{end}}{{if .LastRunURL}}{{if .LastShortSHA}} · {{end}}<a href="{{.LastRunURL}}" class="kpi-inline-link">Run &rarr;</a>{{end}}</div>{{end}}
+            {{if or .LastShortSHA .LastRunURL}}<div class="kpi-flaky-last-meta mono">{{if .LastShortSHA}}{{if .LastCommitURL}}<a href="{{.LastCommitURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">{{.LastShortSHA}}</a>{{else}}{{.LastShortSHA}}{{end}}{{end}}{{if .LastRunURL}}{{if .LastShortSHA}} · {{end}}<a href="{{.LastRunURL}}" class="kpi-inline-link">Run &rarr;</a>{{end}}</div>{{end}}
           </td>
         </tr>
         {{end}}

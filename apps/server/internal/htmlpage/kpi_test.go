@@ -1,6 +1,7 @@
 package htmlpage
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -2370,5 +2371,131 @@ func TestFailureFormatAndOverviewRedesign(t *testing.T) {
 	idx7d := strings.Index(rs, `>7d</a>`)
 	if idxReset == -1 || idx7d == -1 || idxReset > idx7d {
 		t.Fatalf("expected Reset (%d) before 7d pill (%d) so window pills stay pinned right", idxReset, idx7d)
+	}
+}
+
+func TestKPIPRsTriagePagination(t *testing.T) {
+	for _, raw := range []string{"0", "-2", "abc", "999999999999999999"} {
+		if _, err := kpi.ParseTriagePage(raw); !errors.Is(err, kpi.ErrValidation) {
+			t.Fatalf("ParseTriagePage(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+	if p, err := kpi.ParseTriagePage(""); err != nil || p != 1 {
+		t.Fatalf("ParseTriagePage(\"\") = (%d, %v), want (1, nil)", p, err)
+	}
+	if p, err := kpi.ParseTriagePage("4"); err != nil || p != 4 {
+		t.Fatalf("ParseTriagePage(\"4\") = (%d, %v), want (4, nil)", p, err)
+	}
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	prParams, _ := kpi.ParsePRsRedParams(url.Values{"repo": {"mattermost/mattermost"}, "page": {"3"}, "sort": {kpi.SortPRDesc}}, now)
+
+	verdicts := make([]kpi.PRTriageVerdictRow, 20)
+	for i := range verdicts {
+		verdicts[i] = kpi.PRTriageVerdictRow{
+			Label:        "cleared",
+			Outcome:      "unblocked",
+			DecidedBy:    "rules+ai",
+			Rule:         "R-04",
+			PRNumber:     40000 + i,
+			CommitSHA:    "8ef4397abc",
+			Lane:         "playwright-pr",
+			Repository:   "mattermost/mattermost",
+			Summary:      fmt.Sprintf("Cleared lane %d", i),
+			ErrorClass:   "Error",
+			ErrorMessage: "timeout",
+			CreatedAt:    now.Add(-time.Duration(i) * time.Minute),
+		}
+	}
+
+	redResp := kpi.PRRedResponse{
+		Filters:    prParams,
+		Pagination: kpi.Pagination{Page: 3, Limit: 25, Total: 100, TotalPages: 4},
+	}
+
+	// Page 1 of 63 (1250 total verdicts).
+	p1 := BuildKPIPRsPageWithTriage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, redResp, kpi.PRTriageVerdictsResponse{
+		UnblockedVerdictCount: 800,
+		BlockedVerdictCount:   450,
+		TotalTriagedPRCount:   300,
+		TotalVerdicts:         1250,
+		Verdicts:              verdicts,
+		Pagination:            kpi.Pagination{Page: 1, Limit: 20, Total: 1250, TotalPages: 63},
+	}, "", now)
+	if !p1.Triage.ShowPagination || p1.Triage.HasPrev || !p1.Triage.HasNext || p1.Triage.RowStart != 1 || p1.Triage.ShowEnd != 20 || p1.Triage.TotalPages != 63 {
+		t.Fatalf("unexpected page 1 triage pagination: %+v", p1.Triage)
+	}
+	if !strings.Contains(p1.Triage.NextHref, "triage_page=2") || !strings.Contains(p1.Triage.NextHref, "page=3") || !strings.Contains(p1.Triage.NextHref, "sort=pr_desc") {
+		t.Fatalf("expected NextHref to set triage_page=2 while preserving page=3 & sort=pr_desc, got %q", p1.Triage.NextHref)
+	}
+
+	// Page 2 with outcome filter + Red PR runs preserving triage & triage_page.
+	p2 := BuildKPIPRsPageWithTriage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, redResp, kpi.PRTriageVerdictsResponse{
+		UnblockedVerdictCount: 800,
+		BlockedVerdictCount:   450,
+		TotalTriagedPRCount:   300,
+		TotalVerdicts:         1250,
+		Verdicts:              verdicts,
+		Pagination:            kpi.Pagination{Page: 2, Limit: 20, Total: 800, TotalPages: 40},
+	}, kpiTriageUnblocked, now)
+	if !p2.Triage.HasPrev || !p2.Triage.HasNext || p2.Triage.RowStart != 21 || p2.Triage.ShowEnd != 40 {
+		t.Fatalf("unexpected page 2 triage pagination: %+v", p2.Triage)
+	}
+	if strings.Contains(p2.Triage.PrevHref, "triage_page=") || !strings.Contains(p2.Triage.PrevHref, "triage=unblocked") || !strings.Contains(p2.Triage.PrevHref, "page=3") {
+		t.Fatalf("expected PrevHref to omit triage_page=1 and preserve triage & page=3, got %q", p2.Triage.PrevHref)
+	}
+	if !strings.Contains(p2.Triage.NextHref, "triage_page=3") || !strings.Contains(p2.Triage.NextHref, "triage=unblocked") || !strings.Contains(p2.Triage.NextHref, "sort=pr_desc") {
+		t.Fatalf("expected NextHref to point to triage_page=3 preserving triage & sort, got %q", p2.Triage.NextHref)
+	}
+	if strings.Contains(p2.Triage.AllHref, "triage_page=") || !strings.Contains(p2.Triage.AllHref, "page=3") {
+		t.Fatalf("expected AllHref to reset triage_page while preserving Red PR page=3, got %q", p2.Triage.AllHref)
+	}
+	if !strings.Contains(p2.PrevHref, "triage=unblocked") || !strings.Contains(p2.PrevHref, "triage_page=2") {
+		t.Fatalf("expected Red PR PrevHref to preserve triage & triage_page=2, got %q", p2.PrevHref)
+	}
+
+	// Out-of-range page renders helpful empty state + Previous jump directly to last valid page.
+	pOut := BuildKPIPRsPageWithTriage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, redResp, kpi.PRTriageVerdictsResponse{
+		UnblockedVerdictCount: 800,
+		BlockedVerdictCount:   450,
+		TotalTriagedPRCount:   300,
+		TotalVerdicts:         1250,
+		Verdicts:              nil,
+		Pagination:            kpi.Pagination{Page: 99, Limit: 20, Total: 1250, TotalPages: 63},
+	}, "", now)
+	if !pOut.Triage.ShowPagination || !pOut.Triage.HasPrev || pOut.Triage.HasNext {
+		t.Fatalf("unexpected out-of-range triage pagination: %+v", pOut.Triage)
+	}
+	if !strings.Contains(pOut.Triage.PrevHref, "triage_page=63") {
+		t.Fatalf("expected out-of-range PrevHref to jump directly to triage_page=63, got %q", pOut.Triage.PrevHref)
+	}
+	outBytes, err := RenderKPIPRs(pOut)
+	if err != nil {
+		t.Fatalf("RenderKPIPRs out-of-range: %v", err)
+	}
+	outHTML := string(outBytes)
+	for _, want := range []string{
+		`No verdicts on page 99 (63 pages total).`,
+		`Page 99 of 63 (1250 verdicts)`,
+		`data-kpi-anchor="#ai-triage"`,
+		`triage_page=63`,
+	} {
+		if !strings.Contains(outHTML, want) {
+			t.Fatalf("out-of-range rendered HTML missing %q", want)
+		}
+	}
+
+	// Bare Red PR page 2 -> page 1 returns "?" which must not become "?&triage=..."
+	bareParams, _ := kpi.ParsePRsRedParams(url.Values{"page": {"2"}}, now)
+	barePage := BuildKPIPRsPageWithTriage(SiteInfo{}, kpi.FilterOptions{}, kpi.PRRedResponse{
+		Filters:    bareParams,
+		Pagination: kpi.Pagination{Page: 2, Limit: 25, Total: 50, TotalPages: 2},
+	}, kpi.PRTriageVerdictsResponse{
+		UnblockedVerdictCount: 25,
+		TotalVerdicts:         25,
+		Pagination:            kpi.Pagination{Page: 2, Limit: 20, Total: 25, TotalPages: 2},
+	}, kpiTriageUnblocked, now)
+	if barePage.PrevHref != "?triage=unblocked&triage_page=2" {
+		t.Fatalf("expected bare PrevHref \"?triage=unblocked&triage_page=2\", got %q", barePage.PrevHref)
 	}
 }

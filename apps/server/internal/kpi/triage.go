@@ -338,6 +338,7 @@ type PRTriageVerdictsResponse struct {
 	UnblockReasons        []TriageReasonCount
 	BlockReasons          []TriageReasonCount
 	Verdicts              []PRTriageVerdictRow
+	Pagination            Pagination
 }
 
 // TriageGroupDetail holds one report group's metadata, optional stored Markdown workflow summary,
@@ -402,11 +403,37 @@ func (s *Store) QueryPRTriageVerdicts(
 	outcomeFilter string,
 	limit int,
 ) (PRTriageVerdictsResponse, error) {
+	return s.QueryPRTriageVerdictsPage(ctx, f, outcomeFilter, 1, limit)
+}
+
+// QueryPRTriageVerdictsPage returns paginated AI-triage verdicts and aggregate counts for PR runs.
+func (s *Store) QueryPRTriageVerdictsPage(
+	ctx context.Context,
+	f FilterParams,
+	outcomeFilter string,
+	page, limit int,
+) (PRTriageVerdictsResponse, error) {
 	if s == nil || s.Pool == nil {
 		return PRTriageVerdictsResponse{}, errors.New("kpi store pool is nil")
 	}
-	return cachedQuery(ctx, s, filterCacheKey("pr-triage", f, fmt.Sprintf("%s:%d", outcomeFilter, limit)), func(ctx context.Context) (PRTriageVerdictsResponse, error) {
-		return s.queryPRTriageVerdictsUncached(ctx, f, outcomeFilter, limit)
+	if limit > 0 {
+		if page < 1 || page > maxPage {
+			return PRTriageVerdictsResponse{}, fmt.Errorf("%w: triage_page must be between 1 and %d", ErrValidation, maxPage)
+		}
+		if limit > maxLimit {
+			return PRTriageVerdictsResponse{}, fmt.Errorf("%w: limit must not exceed %d", ErrValidation, maxLimit)
+		}
+		pagFilter := f
+		pagFilter.Page = page
+		pagFilter.Limit = limit
+		if err := validatePaginationParams(pagFilter); err != nil {
+			return PRTriageVerdictsResponse{}, err
+		}
+	} else {
+		page = 1
+	}
+	return cachedQuery(ctx, s, filterCacheKey("pr-triage", f, fmt.Sprintf("%s:%d:%d", outcomeFilter, page, limit)), func(ctx context.Context) (PRTriageVerdictsResponse, error) {
+		return s.queryPRTriageVerdictsUncached(ctx, f, outcomeFilter, page, limit)
 	})
 }
 
@@ -414,7 +441,7 @@ func (s *Store) queryPRTriageVerdictsUncached(
 	ctx context.Context,
 	f FilterParams,
 	outcomeFilter string,
-	limit int,
+	page, limit int,
 ) (PRTriageVerdictsResponse, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
@@ -549,13 +576,31 @@ func (s *Store) queryPRTriageVerdictsUncached(
 		return resp, nil
 	}
 
+	filteredTotal := resp.TotalVerdicts
 	switch outcomeFilter {
 	case triageOutcomeUnblocked:
+		filteredTotal = resp.UnblockedVerdictCount
 		where.WriteString(" AND " + triageUnblockedSQL)
 	case triageOutcomeBlocked:
+		filteredTotal = resp.BlockedVerdictCount
 		where.WriteString(" AND " + triageBlockedSQL)
 	}
+	totalPages := 0
+	if filteredTotal > 0 {
+		totalPages = (filteredTotal + limit - 1) / limit
+	}
+	resp.Pagination = Pagination{
+		Page:       page,
+		Limit:      limit,
+		Total:      filteredTotal,
+		TotalPages: totalPages,
+	}
+	offset := (page - 1) * limit
+	if offset >= filteredTotal {
+		return resp, nil
+	}
 	limitPH := b.add(limit)
+	offsetPH := b.add(offset)
 
 	rows, err := tx.Query(ctx, `
 		SELECT
@@ -590,7 +635,7 @@ func (s *Store) queryPRTriageVerdictsUncached(
 		  LEFT JOIN failure_signatures fs ON fs.id = v.signature_id
 		 WHERE `+where.String()+`
 		 ORDER BY v.created_at DESC, v.id DESC
-		 LIMIT `+limitPH,
+		 LIMIT `+limitPH+` OFFSET `+offsetPH,
 		b.args...,
 	)
 	if err != nil {

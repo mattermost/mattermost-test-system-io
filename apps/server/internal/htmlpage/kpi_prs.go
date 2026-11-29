@@ -3,11 +3,14 @@ package htmlpage
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
+
+const kpiDefaultTriageLimit = 20
 
 var kpiPRSortOptions = []KPIFilterOption{
 	{Value: kpi.SortCreatedDesc, Label: "Newest first"},
@@ -110,6 +113,16 @@ type KPITriagePRSection struct {
 	UnblockedHref         string
 	BlockedHref           string
 	Verdicts              []KPITriageVerdictView
+	Page                  int
+	Total                 int
+	TotalPages            int
+	RowStart              int
+	ShowEnd               int
+	ShowPagination        bool
+	HasPrev               bool
+	HasNext               bool
+	PrevHref              string
+	NextHref              string
 }
 
 // KPIPRsPage is the V2 view model for GET /kpi/prs.
@@ -262,6 +275,13 @@ func BuildKPIPRsPageWithTriage(
 	}
 
 	pag := buildKPIPagination(filterBar.State, data.Pagination.Page, data.Pagination.Limit, data.Pagination.Total, data.Pagination.TotalPages)
+	triageSection := buildKPITriagePRSection(filterBar.State, triageData, triageFilter, now)
+	if pag.HasPrev {
+		pag.PrevHref = withTriageQueryParams(pag.PrevHref, triageFilter, triageSection.Page)
+	}
+	if pag.HasNext {
+		pag.NextHref = withTriageQueryParams(pag.NextHref, triageFilter, triageSection.Page)
+	}
 	totalLanesText := pluralize(data.Pagination.Total, "red PR run", "red PR runs")
 	if data.Pagination.Total > 0 {
 		totalLanesText = fmt.Sprintf("%s total · %d still red", totalLanesText, data.StillRedLanes)
@@ -288,7 +308,7 @@ func BuildKPIPRsPageWithTriage(
 		ReasonMixTotal:       reasonTotal,
 		ReasonMixTotalText:   pluralize(reasonTotal, "red run", "red runs"),
 		ReasonMix:            reasonSegments,
-		Triage:               buildKPITriagePRSection(filterBar.State, prsHref, triageData, triageFilter, now),
+		Triage:               triageSection,
 		HasLanes:             len(rows) > 0,
 		Lanes:                rows,
 		Total:                data.Pagination.Total,
@@ -336,9 +356,18 @@ func resolvePRCause(lane kpi.RedPRLaneRow) (label, cssClass string) {
 	return "PR-specific", kpiBadgeReasonOther
 }
 
+func withTriageQueryParams(rawURL, triageFilter string, triagePage int) string {
+	if triageFilter != "" {
+		rawURL = appendQueryParam(rawURL, "triage", triageFilter)
+	}
+	if triagePage > 1 {
+		rawURL = appendQueryParam(rawURL, "triage_page", strconv.Itoa(triagePage))
+	}
+	return rawURL
+}
+
 func buildKPITriagePRSection(
 	state KPIFilterState,
-	prsBaseHref string,
 	data kpi.PRTriageVerdictsResponse,
 	triageFilter string,
 	now time.Time,
@@ -363,6 +392,51 @@ func buildKPITriagePRSection(
 		}
 	}
 
+	page := data.Pagination.Page
+	if page < 1 {
+		page = 1
+	}
+	limit := data.Pagination.Limit
+	if limit <= 0 {
+		limit = kpiDefaultTriageLimit
+	}
+	total := data.Pagination.Total
+	if total == 0 && len(data.Verdicts) > 0 {
+		switch triageFilter {
+		case kpiTriageUnblocked:
+			total = data.UnblockedVerdictCount
+		case kpiTriageBlocked:
+			total = data.BlockedVerdictCount
+		default:
+			total = data.TotalVerdicts
+		}
+		if total == 0 {
+			total = len(data.Verdicts)
+		}
+	}
+	totalPages, rowStart, showEnd := paginateRange(page, limit, total)
+	if data.Pagination.TotalPages > 0 {
+		totalPages = data.Pagination.TotalPages
+	}
+	triageBaseHref := kpiHref("/kpi/prs", state, state.Page, state.Sort, true)
+	triageHref := func(targetPage int) string {
+		return withTriageQueryParams(triageBaseHref, triageFilter, targetPage)
+	}
+	hasPrev := total > 0 && page > 1
+	hasNext := total > 0 && page < totalPages
+	prevHref := ""
+	if hasPrev {
+		prevTarget := page - 1
+		if prevTarget > totalPages && totalPages > 0 {
+			prevTarget = totalPages
+		}
+		prevHref = triageHref(prevTarget)
+	}
+	nextHref := ""
+	if hasNext {
+		nextHref = triageHref(page + 1)
+	}
+
 	return KPITriagePRSection{
 		HasAny:                data.TotalVerdicts > 0,
 		HeaderSubtitle:        headerSub,
@@ -379,10 +453,20 @@ func buildKPITriagePRSection(
 		UnblockReasons:        mapReasons(data.UnblockReasons),
 		BlockReasons:          mapReasons(data.BlockReasons),
 		FilterMode:            triageFilter,
-		AllHref:               prsBaseHref,
-		UnblockedHref:         appendQueryParam(prsBaseHref, "triage", kpiTriageUnblocked),
-		BlockedHref:           appendQueryParam(prsBaseHref, "triage", kpiTriageBlocked),
+		AllHref:               triageBaseHref,
+		UnblockedHref:         appendQueryParam(triageBaseHref, "triage", kpiTriageUnblocked),
+		BlockedHref:           appendQueryParam(triageBaseHref, "triage", kpiTriageBlocked),
 		Verdicts:              views,
+		Page:                  page,
+		Total:                 total,
+		TotalPages:            totalPages,
+		RowStart:              rowStart,
+		ShowEnd:               showEnd,
+		ShowPagination:        total > 0,
+		HasPrev:               hasPrev,
+		HasNext:               hasNext,
+		PrevHref:              prevHref,
+		NextHref:              nextHref,
 	}
 }
 

@@ -163,6 +163,19 @@ func validatePaginationParams(f FilterParams) error {
 	return nil
 }
 
+// ParseTriagePage parses an optional triage_page query parameter, defaulting to 1.
+func ParseTriagePage(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > maxPage || n-1 > math.MaxInt/maxLimit {
+		return 0, fmt.Errorf("%w: triage_page must be an integer between 1 and %d", ErrValidation, maxPage)
+	}
+	return n, nil
+}
+
 // WindowDays returns the number of UTC days in a window literal.
 func WindowDays(w string) (int, bool) {
 	switch w {

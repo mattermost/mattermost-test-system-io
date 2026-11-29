@@ -6,6 +6,7 @@ import * as path from "node:path";
 import {
   aggregateMaestroReport,
   collectMaestroScreenshots,
+  maestroSpecResult,
   maestroStatus,
   parseMaestroEnv,
 } from "./maestro.ts";
@@ -137,4 +138,77 @@ test("parseMaestroEnv: only the first = splits key from value", () => {
 
 test("parseMaestroEnv: empty input returns empty object", () => {
   assert.deepEqual(parseMaestroEnv(""), {});
+});
+
+test("maestroSpecResult: a flow that exited without JUnit is interrupted with its exit code and last output", () => {
+  withTmpDir((dir) => {
+    const result = maestroSpecResult(
+      { status: 1, signal: null, timedOut: false, outputTail: "\nUnable to launch app\n" },
+      "flows/a.yml",
+      path.join(dir, "maestro-batch.xml"),
+      1500,
+      540_000,
+    );
+    assert.equal(result.status, "interrupted");
+    assert.equal(
+      result.error_message,
+      "maestro exited with code 1 without writing its JUnit report",
+    );
+    assert.equal(result.error_stack, "Unable to launch app");
+  });
+});
+
+test("maestroSpecResult: a timed-out flow is interrupted and names maestro-timeout-ms", () => {
+  withTmpDir((dir) => {
+    const result = maestroSpecResult(
+      { status: null, signal: "SIGKILL", timedOut: true, outputTail: "" },
+      "flows/a.yml",
+      path.join(dir, "maestro-batch.xml"),
+      9000,
+      9000,
+    );
+    assert.equal(result.status, "interrupted");
+    assert.equal(result.actual_duration_ms, 9000);
+    assert.match(result.error_message ?? "", /timed out after 9000ms \(maestro-timeout-ms\)/);
+    assert.equal(result.error_stack, undefined);
+  });
+});
+
+test("maestroSpecResult: an unparseable JUnit is interrupted with the parse error", () => {
+  withTmpDir((dir) => {
+    const junit = path.join(dir, "maestro-batch.xml");
+    fs.writeFileSync(junit, "<<");
+    const result = maestroSpecResult(
+      { status: null, signal: "SIGTERM", timedOut: false, outputTail: "bye" },
+      "flows/a.yml",
+      junit,
+      10,
+      540_000,
+    );
+    assert.equal(result.status, "interrupted");
+    assert.match(
+      result.error_message ?? "",
+      /^maestro was killed by SIGTERM; its JUnit report could not be parsed/,
+    );
+    assert.equal(result.error_stack, "bye");
+  });
+});
+
+test("maestroSpecResult: a JUnit report is the result, whatever the exit code", () => {
+  withTmpDir((dir) => {
+    const junit = path.join(dir, "maestro-batch.xml");
+    fs.writeFileSync(
+      junit,
+      '<testsuites><testsuite><testcase name="a" time="1" status="FAILED"><failure message="boom"/></testcase></testsuite></testsuites>',
+    );
+    const result = maestroSpecResult(
+      { status: 1, signal: null, timedOut: false, outputTail: "noise" },
+      "flows/a.yml",
+      junit,
+      10,
+      540_000,
+    );
+    assert.equal(result.status, "failed");
+    assert.equal(result.error_message, "boom");
+  });
 });

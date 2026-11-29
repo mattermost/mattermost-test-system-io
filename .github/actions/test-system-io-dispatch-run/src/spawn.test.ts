@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
 import * as os from "node:os";
-import { deadlineInterruptedResults, spawnWithDeadline } from "./spawn.ts";
+import { deadlineInterruptedResults, OutputTail, spawnWithDeadline } from "./spawn.ts";
 
 const cwd = os.tmpdir();
 
@@ -36,6 +36,53 @@ test("spawnWithDeadline: a missing binary resolves with error, not a throw", asy
   const out = await spawnWithDeadline("definitely-not-a-binary-tsio", [], { cwd, timeoutMs: 5000 });
   assert.ok(out.error instanceof Error);
   assert.equal(out.timedOut, false);
+});
+
+test("spawnWithDeadline: captureTailBytes keeps the end of stdout and stderr", async () => {
+  const out = await spawnWithDeadline(
+    process.execPath,
+    [
+      "-e",
+      "process.stdout.write('a'.repeat(100) + 'OUT'); process.stderr.write('ERR'); process.exit(2)",
+    ],
+    { cwd, timeoutMs: 30_000, captureTailBytes: 10 },
+  );
+  assert.equal(out.status, 2);
+  assert.equal(out.outputTail?.length, 10);
+  assert.match(out.outputTail ?? "", /OUT/);
+  assert.match(out.outputTail ?? "", /ERR$/);
+});
+
+test("spawnWithDeadline: without captureTailBytes there is no outputTail", async () => {
+  const out = await spawnWithDeadline(process.execPath, ["-e", "console.log('x')"], { cwd });
+  assert.equal(out.outputTail, undefined);
+});
+
+test("spawnWithDeadline: settles soon after the child exits when a daemon it started keeps the pipes open", async () => {
+  const started = Date.now();
+  const out = await spawnWithDeadline(
+    process.execPath,
+    [
+      "-e",
+      "const d = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'inherit' }); d.unref(); console.log('daemon ' + d.pid);",
+    ],
+    { cwd, timeoutMs: 30_000, captureTailBytes: 1024 },
+  );
+  const pid = Number(/daemon (\d+)/.exec(out.outputTail ?? "")?.[1]);
+  if (pid) process.kill(pid, "SIGKILL");
+  assert.equal(out.status, 0);
+  assert.ok(pid > 0, "daemon pid captured");
+  assert.ok(Date.now() - started < 10_000, "did not wait for the daemon");
+});
+
+test("OutputTail: keeps the last maxBytes and does not start mid-character", () => {
+  const tail = new OutputTail(4);
+  tail.push(Buffer.from("abc"));
+  tail.push(Buffer.from("dé"));
+  assert.equal(tail.toString(), "cdé");
+  const cut = new OutputTail(1);
+  cut.push(Buffer.from("é"));
+  assert.equal(cut.toString(), "");
 });
 
 test("deadlineInterruptedResults: every spec in the lease is interrupted, so /complete covers the lease", () => {

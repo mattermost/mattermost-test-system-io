@@ -24675,21 +24675,41 @@ var path2 = __toESM(require("path"));
 var import_node_child_process = require("child_process");
 var fs2 = __toESM(require("fs"));
 var path = __toESM(require("path"));
+var PIPE_CLOSE_GRACE_MS = 2e3;
 function spawnWithDeadline(command, args, opts) {
   return new Promise((resolve3) => {
+    const capture = opts.captureTailBytes !== void 0 && opts.captureTailBytes > 0;
     const child = (0, import_node_child_process.spawn)(command, args, {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: "inherit",
+      stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
       detached: opts.timeoutMs !== void 0 && process.platform !== "win32"
     });
     let settled = false;
     let timedOut = false;
     let timer;
+    let graceTimer;
+    const tail = new OutputTail(opts.captureTailBytes ?? 0);
+    if (capture) {
+      child.stdout?.on("data", (chunk) => {
+        process.stdout.write(chunk);
+        tail.push(chunk);
+      });
+      child.stderr?.on("data", (chunk) => {
+        process.stderr.write(chunk);
+        tail.push(chunk);
+      });
+    }
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (capture) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        outcome.outputTail = tail.toString();
+      }
       resolve3(outcome);
     };
     const killGroup = () => {
@@ -24718,8 +24738,36 @@ function spawnWithDeadline(command, args, opts) {
     }
     child.on("error", (error2) => finish({ status: null, signal: null, error: error2, timedOut }));
     child.on("close", (status, signal) => finish({ status, signal, timedOut }));
+    if (capture) {
+      child.on("exit", (status, signal) => {
+        graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
+      });
+    }
   });
 }
+var OutputTail = class {
+  maxBytes;
+  chunks = [];
+  size = 0;
+  constructor(maxBytes) {
+    this.maxBytes = maxBytes;
+  }
+  push(chunk) {
+    if (this.maxBytes <= 0) return;
+    this.chunks.push(chunk);
+    this.size += chunk.length;
+    while (this.size - this.chunks[0].length >= this.maxBytes) {
+      this.size -= this.chunks.shift().length;
+    }
+  }
+  toString() {
+    const all = Buffer.concat(this.chunks);
+    const start = Math.max(0, all.length - this.maxBytes);
+    let i = start;
+    while (i < all.length && i - start < 4 && (all[i] & 192) === 128) i++;
+    return all.subarray(i).toString("utf8");
+  }
+};
 var DEADLINE_MESSAGE = "killed at worker deadline (deadline-minutes); spec did not finish in this worker";
 function deadlineInterruptedResults(specPaths, durationMs) {
   return specPaths.map((spec_path) => ({
@@ -25327,7 +25375,6 @@ function aggregateDetoxFile(file, specPath) {
 // src/maestro.ts
 var fs6 = __toESM(require("fs"));
 var path5 = __toESM(require("path"));
-var import_node_child_process3 = require("child_process");
 
 // node_modules/fast-xml-parser/src/util.js
 var nameStartChar = ":A-Za-z_\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD";
@@ -29361,6 +29408,7 @@ var XMLParser = class {
 };
 
 // src/maestro.ts
+var MAESTRO_OUTPUT_TAIL_BYTES = 4096;
 async function runUnit4(cfg, iterationSeq, specPaths) {
   const specPath = specPaths[0];
   if (specPaths.length > 1) {
@@ -29389,47 +29437,22 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
     specPath
   );
   const startedAt = Date.now();
-  const child = await spawnMaestro(args, cfg.maestroDir, cfg.maestroTimeoutMs);
+  const child = await spawnWithDeadline("maestro", args, {
+    cwd: cfg.maestroDir,
+    timeoutMs: cfg.maestroTimeoutMs,
+    captureTailBytes: MAESTRO_OUTPUT_TAIL_BYTES
+  });
   const durationMs = Date.now() - startedAt;
   info(
     `maestro exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " timedOut=true" : "") + (child.error ? ` error=${child.error.message}` : "") + (child.signal ? ` signal=${child.signal}` : "")
   );
-  let result;
-  if (child.timedOut) {
-    warning(
-      `maestro timed out after ${cfg.maestroTimeoutMs}ms; returning interrupted for ${specPath}`
-    );
-    result = {
-      spec_path: specPath,
-      status: "interrupted",
-      actual_duration_ms: durationMs,
-      test_cases: []
-    };
-  } else if (child.error) {
-    result = {
-      spec_path: specPath,
-      status: "failed",
-      actual_duration_ms: durationMs,
-      test_cases: [],
-      error_message: `maestro failed to start: ${child.error.message}`,
-      error_stack: child.error.stack
-    };
-  } else if (!fs6.existsSync(junitOutputPath)) {
-    warning(`maestro junit xml missing: ${junitOutputPath}`);
-    result = { spec_path: specPath, status: "interrupted", actual_duration_ms: 0, test_cases: [] };
-  } else {
-    try {
-      result = aggregateMaestroReport(fs6.readFileSync(junitOutputPath, "utf8"), specPath);
-    } catch (e) {
-      warning(`maestro junit xml parse failure: ${e.message}`);
-      result = {
-        spec_path: specPath,
-        status: "interrupted",
-        actual_duration_ms: 0,
-        test_cases: []
-      };
-    }
-  }
+  const result = maestroSpecResult(
+    child,
+    specPath,
+    junitOutputPath,
+    durationMs,
+    cfg.maestroTimeoutMs
+  );
   const screenshotsBySpec = collectMaestroScreenshots(artifactsDir, specPath);
   return {
     invocation: { specPath, iterDir, playwrightJsonPath: junitOutputPath },
@@ -29437,48 +29460,46 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
     screenshotsBySpec
   };
 }
-function spawnMaestro(args, cwd, timeoutMs) {
-  return new Promise((resolve3) => {
-    const child = (0, import_node_child_process3.spawn)("maestro", args, {
-      cwd,
-      stdio: "inherit",
-      // Own process group so timeout can signal Maestro and its descendants.
-      detached: process.platform !== "win32"
-    });
-    let settled = false;
-    let timedOut = false;
-    const finish = (outcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve3(outcome);
+function maestroSpecResult(child, specPath, junitOutputPath, durationMs, timeoutMs) {
+  if (child.error) {
+    return {
+      spec_path: specPath,
+      status: "failed",
+      actual_duration_ms: durationMs,
+      test_cases: [],
+      error_message: `maestro failed to start: ${child.error.message}`,
+      error_stack: child.error.stack
     };
-    const killTree = () => {
-      if (child.pid == null) return;
-      try {
-        if (process.platform === "win32") {
-          child.kill("SIGKILL");
-        } else {
-          process.kill(-child.pid, "SIGKILL");
-        }
-      } catch {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-        }
-      }
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree();
-    }, timeoutMs);
-    child.on("error", (error2) => {
-      finish({ status: null, signal: null, error: error2, timedOut });
-    });
-    child.on("close", (status, signal) => {
-      finish({ status, signal, timedOut });
-    });
-  });
+  }
+  let reason;
+  if (child.timedOut) {
+    reason = `maestro timed out after ${timeoutMs}ms (maestro-timeout-ms) and was killed`;
+    warning(`${reason}; returning interrupted for ${specPath}`);
+  } else if (!fs6.existsSync(junitOutputPath)) {
+    reason = `maestro ${exitDescription(child)} without writing its JUnit report`;
+    warning(`maestro junit xml missing: ${junitOutputPath} (${exitDescription(child)})`);
+  } else {
+    try {
+      return aggregateMaestroReport(fs6.readFileSync(junitOutputPath, "utf8"), specPath);
+    } catch (e) {
+      reason = `maestro ${exitDescription(child)}; its JUnit report could not be parsed: ${e.message}`;
+      warning(`maestro junit xml parse failure: ${e.message}`);
+    }
+  }
+  const result = {
+    spec_path: specPath,
+    status: "interrupted",
+    actual_duration_ms: child.timedOut ? durationMs : 0,
+    test_cases: [],
+    error_message: reason
+  };
+  const tail = child.outputTail?.trim();
+  if (tail) result.error_stack = tail;
+  return result;
+}
+function exitDescription(child) {
+  if (child.signal) return `was killed by ${child.signal}`;
+  return `exited with code ${child.status}`;
 }
 function parseMaestroEnv(raw) {
   const out = {};

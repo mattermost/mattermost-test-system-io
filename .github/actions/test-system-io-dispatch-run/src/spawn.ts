@@ -20,6 +20,8 @@ export interface SpawnOutcome {
   signal: NodeJS.Signals | null;
   error?: Error;
   timedOut: boolean;
+  /** The last captureTailBytes of the child's stdout and stderr, interleaved; set only when captured. */
+  outputTail?: string;
 }
 
 export interface SpawnWithDeadlineOptions {
@@ -27,12 +29,20 @@ export interface SpawnWithDeadlineOptions {
   env?: NodeJS.ProcessEnv;
   /** Kill the process group after this many ms. Undefined = no kill timer. */
   timeoutMs?: number;
+  /**
+   * Keep the last this-many bytes of the child's stdout and stderr in outcome.outputTail. The
+   * output still streams to this process's own stdout and stderr. Undefined = inherit stdio.
+   */
+  captureTailBytes?: number;
 }
 
+// A daemon the child started (e.g. an adb server) can hold the captured pipes open after the
+// child itself exited; wait this long for them to close before settling anyway.
+const PIPE_CLOSE_GRACE_MS = 2000;
+
 /**
- * Spawns command with inherited stdio and resolves with its exit status, its signal, and whether
- * the kill timer (opts.timeoutMs) ended it. It never rejects: a spawn failure comes back as
- * outcome.error.
+ * Spawns command and resolves with its exit status, its signal, and whether the kill timer
+ * (opts.timeoutMs) ended it. It never rejects: a spawn failure comes back as outcome.error.
  */
 export function spawnWithDeadline(
   command: string,
@@ -40,22 +50,42 @@ export function spawnWithDeadline(
   opts: SpawnWithDeadlineOptions,
 ): Promise<SpawnOutcome> {
   return new Promise((resolve) => {
+    const capture = opts.captureTailBytes !== undefined && opts.captureTailBytes > 0;
     const child = spawn(command, args, {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: "inherit",
+      stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
       detached: opts.timeoutMs !== undefined && process.platform !== "win32",
     });
 
     let settled = false;
     let timedOut = false;
     let timer: NodeJS.Timeout | undefined;
+    let graceTimer: NodeJS.Timeout | undefined;
+    const tail = new OutputTail(opts.captureTailBytes ?? 0);
 
-    /** Settles the promise once, clearing the kill timer. */
+    if (capture) {
+      child.stdout?.on("data", (chunk: Buffer) => {
+        process.stdout.write(chunk);
+        tail.push(chunk);
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        process.stderr.write(chunk);
+        tail.push(chunk);
+      });
+    }
+
+    /** Settles the promise once, clearing the timers and releasing the captured pipes. */
     const finish = (outcome: SpawnOutcome) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (capture) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        outcome.outputTail = tail.toString();
+      }
       resolve(outcome);
     };
 
@@ -92,7 +122,41 @@ export function spawnWithDeadline(
 
     child.on("error", (error) => finish({ status: null, signal: null, error, timedOut }));
     child.on("close", (status, signal) => finish({ status, signal, timedOut }));
+    if (capture) {
+      child.on("exit", (status, signal) => {
+        graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
+      });
+    }
   });
+}
+
+/** The last maxBytes bytes written to it, decoded as UTF-8 at the end. */
+export class OutputTail {
+  private readonly maxBytes: number;
+  private chunks: Buffer[] = [];
+  private size = 0;
+
+  constructor(maxBytes: number) {
+    this.maxBytes = maxBytes;
+  }
+
+  push(chunk: Buffer): void {
+    if (this.maxBytes <= 0) return;
+    this.chunks.push(chunk);
+    this.size += chunk.length;
+    while (this.size - this.chunks[0]!.length >= this.maxBytes) {
+      this.size -= this.chunks.shift()!.length;
+    }
+  }
+
+  toString(): string {
+    const all = Buffer.concat(this.chunks);
+    const start = Math.max(0, all.length - this.maxBytes);
+    // Skip UTF-8 continuation bytes so the tail doesn't start mid-character.
+    let i = start;
+    while (i < all.length && i - start < 4 && (all[i]! & 0xc0) === 0x80) i++;
+    return all.subarray(i).toString("utf8");
+  }
 }
 
 /** Why a killed lease's specs did not finish. E2E triage reads a lease with this message as unfinished, not failed. */

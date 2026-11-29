@@ -2,10 +2,14 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawn } from "node:child_process";
 import * as core from "@actions/core";
 import { XMLParser } from "fast-xml-parser";
+import { spawnWithDeadline, type SpawnOutcome } from "./spawn.ts";
 import type { InvocationRecord, SpecResult, TestCaseResult, TestStatus } from "./types";
+
+// How much of Maestro's own output an interrupted or failed-to-report flow keeps as its
+// error_stack, so the dashboard says why the flow left no result.
+export const MAESTRO_OUTPUT_TAIL_BYTES = 4096;
 
 export interface RunUnitConfig {
   maestroDir: string;
@@ -27,13 +31,6 @@ export interface MaestroUnitResult {
   results: SpecResult[];
   // Screenshot absolute paths, grouped by spec_path.
   screenshotsBySpec: Record<string, string[]>;
-}
-
-interface SpawnOutcome {
-  status: number | null;
-  signal: NodeJS.Signals | null;
-  error?: Error;
-  timedOut: boolean;
 }
 
 // batch_size is always 1 for Maestro (one flow file per invocation, mirroring
@@ -75,7 +72,11 @@ export async function runUnit(
   );
 
   const startedAt = Date.now();
-  const child = await spawnMaestro(args, cfg.maestroDir, cfg.maestroTimeoutMs);
+  const child = await spawnWithDeadline("maestro", args, {
+    cwd: cfg.maestroDir,
+    timeoutMs: cfg.maestroTimeoutMs,
+    captureTailBytes: MAESTRO_OUTPUT_TAIL_BYTES,
+  });
   const durationMs = Date.now() - startedAt;
   core.info(
     `maestro exit ${child.status} in ${Math.round(durationMs / 1000)}s` +
@@ -84,43 +85,13 @@ export async function runUnit(
       (child.signal ? ` signal=${child.signal}` : ""),
   );
 
-  let result: SpecResult;
-  if (child.timedOut) {
-    core.warning(
-      `maestro timed out after ${cfg.maestroTimeoutMs}ms; returning interrupted for ${specPath}`,
-    );
-    result = {
-      spec_path: specPath,
-      status: "interrupted",
-      actual_duration_ms: durationMs,
-      test_cases: [],
-    };
-  } else if (child.error) {
-    // Spawn failed to start Maestro (ENOENT, bad cwd, etc.) — not an interruption.
-    result = {
-      spec_path: specPath,
-      status: "failed",
-      actual_duration_ms: durationMs,
-      test_cases: [],
-      error_message: `maestro failed to start: ${child.error.message}`,
-      error_stack: child.error.stack,
-    };
-  } else if (!fs.existsSync(junitOutputPath)) {
-    core.warning(`maestro junit xml missing: ${junitOutputPath}`);
-    result = { spec_path: specPath, status: "interrupted", actual_duration_ms: 0, test_cases: [] };
-  } else {
-    try {
-      result = aggregateMaestroReport(fs.readFileSync(junitOutputPath, "utf8"), specPath);
-    } catch (e) {
-      core.warning(`maestro junit xml parse failure: ${(e as Error).message}`);
-      result = {
-        spec_path: specPath,
-        status: "interrupted",
-        actual_duration_ms: 0,
-        test_cases: [],
-      };
-    }
-  }
+  const result = maestroSpecResult(
+    child,
+    specPath,
+    junitOutputPath,
+    durationMs,
+    cfg.maestroTimeoutMs,
+  );
 
   // batch_size is always 1, so every screenshot under this invocation's
   // artifacts dir belongs to the single spec/test_case just run — unlike
@@ -134,55 +105,58 @@ export async function runUnit(
   };
 }
 
-/** Runs Maestro and kills its process group when maestroTimeoutMs elapses. */
-function spawnMaestro(args: string[], cwd: string, timeoutMs: number): Promise<SpawnOutcome> {
-  return new Promise((resolve) => {
-    const child = spawn("maestro", args, {
-      cwd,
-      stdio: "inherit",
-      // Own process group so timeout can signal Maestro and its descendants.
-      detached: process.platform !== "win32",
-    });
-
-    let settled = false;
-    let timedOut = false;
-
-    const finish = (outcome: SpawnOutcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(outcome);
+/**
+ * The spec result of one Maestro invocation: its JUnit when it wrote one, else failed (Maestro never
+ * started) or interrupted (timed out, or exited without a readable JUnit). A result without JUnit
+ * names the exit code or signal in error_message and keeps Maestro's last output as error_stack.
+ */
+export function maestroSpecResult(
+  child: SpawnOutcome,
+  specPath: string,
+  junitOutputPath: string,
+  durationMs: number,
+  timeoutMs: number,
+): SpecResult {
+  if (child.error) {
+    return {
+      spec_path: specPath,
+      status: "failed",
+      actual_duration_ms: durationMs,
+      test_cases: [],
+      error_message: `maestro failed to start: ${child.error.message}`,
+      error_stack: child.error.stack,
     };
+  }
+  let reason: string;
+  if (child.timedOut) {
+    reason = `maestro timed out after ${timeoutMs}ms (maestro-timeout-ms) and was killed`;
+    core.warning(`${reason}; returning interrupted for ${specPath}`);
+  } else if (!fs.existsSync(junitOutputPath)) {
+    reason = `maestro ${exitDescription(child)} without writing its JUnit report`;
+    core.warning(`maestro junit xml missing: ${junitOutputPath} (${exitDescription(child)})`);
+  } else {
+    try {
+      return aggregateMaestroReport(fs.readFileSync(junitOutputPath, "utf8"), specPath);
+    } catch (e) {
+      reason = `maestro ${exitDescription(child)}; its JUnit report could not be parsed: ${(e as Error).message}`;
+      core.warning(`maestro junit xml parse failure: ${(e as Error).message}`);
+    }
+  }
+  const result: SpecResult = {
+    spec_path: specPath,
+    status: "interrupted",
+    actual_duration_ms: child.timedOut ? durationMs : 0,
+    test_cases: [],
+    error_message: reason,
+  };
+  const tail = child.outputTail?.trim();
+  if (tail) result.error_stack = tail;
+  return result;
+}
 
-    const killTree = () => {
-      if (child.pid == null) return;
-      try {
-        if (process.platform === "win32") {
-          child.kill("SIGKILL");
-        } else {
-          process.kill(-child.pid, "SIGKILL");
-        }
-      } catch {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // already exited
-        }
-      }
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree();
-    }, timeoutMs);
-
-    child.on("error", (error) => {
-      finish({ status: null, signal: null, error, timedOut });
-    });
-    child.on("close", (status, signal) => {
-      finish({ status, signal, timedOut });
-    });
-  });
+function exitDescription(child: SpawnOutcome): string {
+  if (child.signal) return `was killed by ${child.signal}`;
+  return `exited with code ${child.status}`;
 }
 
 /**

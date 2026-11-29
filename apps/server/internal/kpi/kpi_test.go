@@ -61,6 +61,15 @@ func TestParseSummaryParams_DefaultsAndValidation(t *testing.T) {
 		t.Fatalf("unexpected parsed params: %+v", params)
 	}
 
+	// Repository normalization trims .git while preserving mixed case to match SQL storage.
+	mixedRepoParams, err := ParseSummaryParams(url.Values{"repo": {" Mattermost/Mattermost-Mobile.git "}}, now)
+	if err != nil {
+		t.Fatalf("unexpected error for mixed-case repo: %v", err)
+	}
+	if mixedRepoParams.Repo != "Mattermost/Mattermost-Mobile" {
+		t.Fatalf("mixedRepoParams.Repo = %q, want %q", mixedRepoParams.Repo, "Mattermost/Mattermost-Mobile")
+	}
+
 	// Multi-byte UTF-8 rune count boundary: 64 runes (128 bytes) and 256 runes (512 bytes) must be accepted.
 	okUnicode := url.Values{
 		"app":      {strings.Repeat("é", 64)},

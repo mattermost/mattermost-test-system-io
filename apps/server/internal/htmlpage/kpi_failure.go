@@ -2,7 +2,6 @@ package htmlpage
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -65,6 +64,18 @@ type KPIFailureRepoRow struct {
 	Lanes           []KPILink
 }
 
+// KPIFailureHeatmapDay represents one day tile and active-day row in Failure Activity.
+type KPIFailureHeatmapDay struct {
+	Date     string
+	Label    string
+	Count    int
+	TestRuns int
+	RateText string
+	Level    int
+	WidthPct int
+	Tooltip  string
+}
+
 // KPIFailureDetailPage is the V2 view model for GET /kpi/failures/{id}.
 type KPIFailureDetailPage struct {
 	Title                  string
@@ -84,11 +95,6 @@ type KPIFailureDetailPage struct {
 	IsLowSample            bool
 	WindowPrimaryValue     string
 	WindowMeta             string
-	Rate14d                string
-	Current14dText         string
-	Prior14dText           string
-	Delta14d               string
-	Delta14dClass          string
 	Trailing7dText         string
 	LastSeenISO            string
 	LastSeenRel            string
@@ -96,8 +102,11 @@ type KPIFailureDetailPage struct {
 	FirstSeen              KPIFailureFirstSeenView
 	LatestVerdict          *KPIFailureVerdictView
 	HasDaily               bool
-	DailyBars              []KPIChartBar
-	DailyChartW            int
+	HeatmapDays            []KPIFailureHeatmapDay
+	ActiveDays             []KPIFailureHeatmapDay
+	HeatmapStartLabel      string
+	HeatmapMidLabel        string
+	HeatmapEndLabel        string
 	ActiveDaysText         string
 	AffectedTests          []KPIFailureTestRow
 	AffectedTestsCountText string
@@ -152,7 +161,7 @@ func BuildKPIFailureDetailPageWithShowMode(site SiteInfo, d kpi.FailureDetailRes
 
 	firstSeen := buildFailureFirstSeenView(d.FirstSeen, filterState, now)
 	verdictView := buildFailureVerdictView(d.LatestVerdict, now)
-	dailyBars, dailyW, activeDays := buildFailureDailyBars(d.DailySeries)
+	hmDays, activeDayRows, startLbl, midLbl, endLbl := buildFailureActivityHeatmap(d.DailySeries)
 	tests := buildFailureAffectedTests(d.AffectedTests, filterState, now)
 	repos, singleRepo := buildFailureAffectedRepos(d.AffectedRepos, filterState)
 	prLinks := buildFailurePRLinks(d.PRNumbers, d.AffectedRepos)
@@ -169,14 +178,6 @@ func BuildKPIFailureDetailPageWithShowMode(site SiteInfo, d kpi.FailureDetailRes
 	if isLowSample {
 		windowPrimaryValue = pluralize(d.OccurrenceCount, "failure", "failures")
 		windowMeta = fmt.Sprintf("%s of %s · %s", lowSamplePct(rateText), pluralize(d.AffectedTestRuns, "affected test run", "affected test runs"), pluralize(d.AffectedTestCount, "test", "tests"))
-	}
-
-	rate14d, _ := formatFailureRate(d.RatePer1k14d, d.Occurrences14d, d.AffectedRuns14d)
-	delta14d, delta14dClass := formatFailureDelta14d(d.DeltaRatePer1k, d.Occurrences14d, d.AffectedRuns14d, d.PriorOccurrences14d, d.PriorAffectedRuns14d)
-	cur14dText := formatFailurePeriodSummary(d.RatePer1k14d, d.Occurrences14d, d.AffectedRuns14d)
-	prior14dText := "no prior affected test runs"
-	if d.PriorAffectedRuns14d > 0 {
-		prior14dText = formatFailurePeriodSummary(d.PriorRatePer1k14d, d.PriorOccurrences14d, d.PriorAffectedRuns14d)
 	}
 
 	windowDays := d.Filters.WindowDays
@@ -202,11 +203,6 @@ func BuildKPIFailureDetailPageWithShowMode(site SiteInfo, d kpi.FailureDetailRes
 		IsLowSample:            isLowSample,
 		WindowPrimaryValue:     windowPrimaryValue,
 		WindowMeta:             windowMeta,
-		Rate14d:                rate14d,
-		Current14dText:         cur14dText,
-		Prior14dText:           prior14dText,
-		Delta14d:               delta14d,
-		Delta14dClass:          delta14dClass,
 		Trailing7dText:         fmt.Sprintf("%s in %s", pluralize(d.Occurrences7d, "failure", "failures"), pluralize(d.AffectedRuns7d, "affected test run", "affected test runs")),
 		LastSeenISO:            lastISO,
 		LastSeenRel:            lastRel,
@@ -214,9 +210,12 @@ func BuildKPIFailureDetailPageWithShowMode(site SiteInfo, d kpi.FailureDetailRes
 		FirstSeen:              firstSeen,
 		LatestVerdict:          verdictView,
 		HasDaily:               hasObservedDailyFailureData(d.DailySeries),
-		DailyBars:              dailyBars,
-		DailyChartW:            dailyW,
-		ActiveDaysText:         pluralize(activeDays, "active day", "active days"),
+		HeatmapDays:            hmDays,
+		ActiveDays:             activeDayRows,
+		HeatmapStartLabel:      startLbl,
+		HeatmapMidLabel:        midLbl,
+		HeatmapEndLabel:        endLbl,
+		ActiveDaysText:         pluralize(len(activeDayRows), "active day", "active days"),
 		AffectedTests:          tests,
 		AffectedTestsCountText: pluralize(len(tests), "test", "tests"),
 		AffectedRepos:          repos,
@@ -247,17 +246,6 @@ func lowSamplePct(rateText string) string {
 		return rateText[:idx]
 	}
 	return rateText
-}
-
-func formatFailurePeriodSummary(ratePer1k *float64, occurrences, affectedRuns int) string {
-	if affectedRuns <= 0 {
-		return "0 affected test runs"
-	}
-	rateText, isLowSample := formatFailureRate(ratePer1k, occurrences, affectedRuns)
-	if isLowSample {
-		return fmt.Sprintf("%s (%d of %s)", lowSamplePct(rateText), occurrences, pluralize(affectedRuns, "affected test run", "affected test runs"))
-	}
-	return fmt.Sprintf("%s (%s in %s)", rateText, pluralize(occurrences, "failure", "failures"), pluralize(affectedRuns, "affected test run", "affected test runs"))
 }
 
 func buildFailureBreadcrumbs(filterState KPIFilterState, overviewHref, errClass string) []Crumb {
@@ -445,63 +433,69 @@ func hasObservedDailyFailureData(series []kpi.FailureDailyPoint) bool {
 	return false
 }
 
-func buildFailureDailyBars(series []kpi.FailureDailyPoint) (bars []KPIChartBar, chartW int, activeDays int) {
+func buildFailureActivityHeatmap(series []kpi.FailureDailyPoint) (days, active []KPIFailureHeatmapDay, startLabel, midLabel, endLabel string) {
 	if len(series) == 0 {
-		return nil, 0, 0
+		return nil, nil, "", "", ""
 	}
 	maxOcc := 1
 	for _, pt := range series {
 		if pt.OccurrenceCount > maxOcc {
 			maxOcc = pt.OccurrenceCount
 		}
-		if pt.OccurrenceCount > 0 {
-			activeDays++
-		}
 	}
 
-	const (
-		barW   = 18
-		gap    = 6
-		padX   = 10
-		maxH   = 76
-		baseY  = 84
-		minBar = 3
-	)
-	bars = make([]KPIChartBar, 0, len(series))
-	for i, pt := range series {
+	days = make([]KPIFailureHeatmapDay, 0, len(series))
+	for _, pt := range series {
 		rateText, _ := formatFailureRate(pt.RatePer1k, pt.OccurrenceCount, pt.AffectedTestRuns)
-		h := minBar
-		colorClass := "kpi-bar-empty"
+		lvl, widthPct := 0, 0
 		if pt.OccurrenceCount > 0 {
-			h = int(float64(pt.OccurrenceCount)/float64(maxOcc)*float64(maxH) + 0.5)
-			if h < minBar {
-				h = minBar
+			ratio := float64(pt.OccurrenceCount) / float64(maxOcc)
+			widthPct = int(ratio*100.0 + 0.5)
+			if widthPct < 4 {
+				widthPct = 4
 			}
-			colorClass = "kpi-bar-bad"
+			switch {
+			case ratio > 0.66:
+				lvl = 3
+			case ratio > 0.33:
+				lvl = 2
+			default:
+				lvl = 1
+			}
 		}
-		x := padX + i*(barW+gap)
-		y := baseY - h
-		label := pt.Date
-		if len(label) >= 10 {
-			label = label[5:10]
+		tooltip := fmt.Sprintf("%s: %s", pt.Date, pluralize(pt.OccurrenceCount, "failure", "failures"))
+		if pt.AffectedTestRuns > 0 {
+			tooltip += fmt.Sprintf(" (%s, %s)", rateText, pluralize(pt.AffectedTestRuns, "test run", "test runs"))
 		}
-		bars = append(bars, KPIChartBar{
-			Label:      label,
-			FullDate:   pt.Date,
-			ValueText:  strconv.Itoa(pt.OccurrenceCount),
-			TestRuns:   pt.AffectedTestRuns,
-			RateText:   rateText,
-			Tooltip:    fmt.Sprintf("%s: %s (%s, %s)", pt.Date, pluralize(pt.OccurrenceCount, "failure", "failures"), rateText, pluralize(pt.AffectedTestRuns, "test run", "test runs")),
-			X:          x,
-			Y:          y,
-			Width:      barW,
-			Height:     h,
-			ColorClass: colorClass,
+		lbl := pt.Date
+		if parsed, err := time.Parse("2006-01-02", pt.Date); err == nil {
+			lbl = parsed.Format("Jan 2")
+		} else if len(lbl) >= 10 {
+			lbl = lbl[5:10]
+		}
+		days = append(days, KPIFailureHeatmapDay{
+			Date:     pt.Date,
+			Label:    lbl,
+			Count:    pt.OccurrenceCount,
+			TestRuns: pt.AffectedTestRuns,
+			RateText: rateText,
+			Level:    lvl,
+			WidthPct: widthPct,
+			Tooltip:  tooltip,
 		})
 	}
-	chartW = padX*2 + len(series)*barW + (len(series)-1)*gap
-	if chartW < 200 {
-		chartW = 200
+
+	for i := len(days) - 1; i >= 0; i-- {
+		if days[i].Count > 0 {
+			active = append(active, days[i])
+		}
 	}
-	return bars, chartW, activeDays
+	startLabel = days[0].Label
+	if len(days) > 2 {
+		midLabel = days[len(days)/2].Label
+	}
+	if len(days) > 1 {
+		endLabel = days[len(days)-1].Label
+	}
+	return days, active, startLabel, midLabel, endLabel
 }

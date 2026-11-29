@@ -623,23 +623,6 @@ func formatFailureRate(ratePer1k *float64, occurrences, affectedRuns int) (text 
 	return fmt.Sprintf("%.1f%% (%d of %d)", pct, occurrences, affectedRuns), true
 }
 
-func formatFailureDelta14d(delta *float64, curOcc, curRuns, priorOcc, priorRuns int) (text, cssClass string) {
-	if priorRuns == 0 && curOcc > 0 {
-		return "No prior baseline", kpiDeltaNeutral
-	}
-	if (curRuns >= kpiMinRunsForPer1k && priorRuns >= kpiMinRunsForPer1k) || (curRuns == 0 && priorRuns == 0) {
-		return formatDeltaRatePer1k(delta), deltaClassLowerGood(delta)
-	}
-	if delta == nil || curRuns <= 0 || priorRuns <= 0 {
-		return kpiNotAvailable, kpiDeltaNeutral
-	}
-	deltaPP := (float64(curOcc)/float64(curRuns) - float64(priorOcc)/float64(priorRuns)) * 100.0
-	if math.Abs(deltaPP) <= 0.05 {
-		return kpiNoChange, kpiDeltaNeutral
-	}
-	return formatDeltaPP(&deltaPP), deltaClassLowerGood(&deltaPP)
-}
-
 func healthBadgeHigherGood(v *float64, goodMin, warnMin float64) (label, cssClass string) {
 	if v == nil {
 		return "", ""
@@ -739,19 +722,6 @@ func formatRatePer1k(v *float64) string {
 		return kpiNotAvailable
 	}
 	return fmt.Sprintf("%.1f / 1k", *v)
-}
-
-func formatDeltaRatePer1k(v *float64) string {
-	if v == nil {
-		return kpiNotAvailable
-	}
-	if *v > 0.05 {
-		return fmt.Sprintf("+%.1f / 1k", *v)
-	}
-	if *v < -0.05 {
-		return fmt.Sprintf("%.1f / 1k", *v)
-	}
-	return "0.0 / 1k"
 }
 
 func formatDurationMs(v *float64) string {

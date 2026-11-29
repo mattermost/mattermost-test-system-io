@@ -1277,10 +1277,14 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 		t.Fatalf("formatFailureDelta14d = (%q, %q), want (-5.0 pp, %q)", got, cls, kpiDeltaGood)
 	}
 
-	// 2. Repository normalization lowercases mixed-case ?repo= parameter.
-	norm, err := kpi.ParseSummaryParams(url.Values{"repo": {"Mattermost/Mattermost-Mobile"}}, now)
-	if err != nil || norm.Repo != "mattermost/mattermost-mobile" {
-		t.Fatalf("ParseSummaryParams mixed-case repo = (%q, %v), want mattermost/mattermost-mobile", norm.Repo, err)
+	// 2. Repository normalization trims .git and preserves mixed case to match SQL storage.
+	mixed, err := kpi.ParseSummaryParams(url.Values{"repo": {" Mattermost/Mattermost-Mobile.git "}}, now)
+	if err != nil || mixed.Repo != "Mattermost/Mattermost-Mobile" {
+		t.Fatalf("ParseSummaryParams mixed-case repo = (%q, %v), want Mattermost/Mattermost-Mobile", mixed.Repo, err)
+	}
+	norm, err := kpi.ParseSummaryParams(url.Values{"repo": {"mattermost/mattermost-mobile"}}, now)
+	if err != nil {
+		t.Fatalf("ParseSummaryParams lower repo: %v", err)
 	}
 
 	// 3. Overview filter bar preserves ?show=all across pills & ShowAllHref, and ShowLaneSelect >= 2 lanes.
@@ -1385,6 +1389,31 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 	}
 	if ov.RepoScorecard[0].TimeoutsText != "3 timeouts" {
 		t.Fatalf("scorecard web timeouts = %q, want 3 timeouts", ov.RepoScorecard[0].TimeoutsText)
+	}
+
+	// Empty duration row (e.g. repo with only main runs) must not inherit global duration from another repo.
+	mixedRows := buildRepoScorecard(kpi.FilterOptions{}, kpi.SummaryResponse{
+		MainPassRate: kpi.MainPassRate{
+			ByLane: []kpi.MainLaneRow{
+				{Repository: "mattermost/mattermost", App: "mattermost", LanesPassed: 4, LanesTotal: 5, TestsTotal: 100, FirstAttemptPassed: 95},
+				{Repository: "mattermost/mattermost-mobile", App: "mobile", LanesPassed: 3, LanesTotal: 3, TestsTotal: 50, FirstAttemptPassed: 50},
+			},
+		},
+		E2EDuration: kpi.E2EDurationSummary{
+			P50Ms:       floatPtr(60000),
+			P90Ms:       floatPtr(120000),
+			SampleCount: 10,
+			ByLane: []kpi.DurationLaneRow{
+				{Repository: "mattermost/mattermost", App: "mattermost", Lane: "l1", P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 10},
+			},
+		},
+	}, defaultState)
+	if len(mixedRows) != 2 {
+		t.Fatalf("expected 2 mixed scorecard rows, got %d", len(mixedRows))
+	}
+	if mixedRows[0].PRDurationText != "1m" || mixedRows[1].Repository != "mattermost/mattermost-mobile" || mixedRows[1].PRDurationText != kpiDash {
+		t.Fatalf("scorecard duration isolation failed: web=%q mobile=%q (want 1m and %q)",
+			mixedRows[0].PRDurationText, mixedRows[1].PRDurationText, kpiDash)
 	}
 }
 

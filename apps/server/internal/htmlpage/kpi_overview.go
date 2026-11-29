@@ -602,7 +602,7 @@ func formatRepoDurationCell(a *repoAccum, durReposWithSamples int, globalDur kpi
 		sub = fmt.Sprintf("p90: %s (%d)", formatDurationMs(exact.P90Ms), exact.SampleCount)
 		return text, sub
 	}
-	if durReposWithSamples == 1 && globalDur.P50Ms != nil {
+	if a.durSamples > 0 && durReposWithSamples == 1 && globalDur.P50Ms != nil {
 		text = formatDurationMs(globalDur.P50Ms)
 		sub = fmt.Sprintf("p90: %s (%d)", formatDurationMs(globalDur.P90Ms), a.durSamples)
 		return text, sub

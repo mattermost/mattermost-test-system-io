@@ -204,6 +204,19 @@ inputs:
       --env flags. Maestro only.
     required: false
     default: ""
+  maestro-env-file:
+    description: >
+      Path, relative to `repo-dir` (or absolute), of a file of `KEY=VALUE`
+      lines forwarded as `--env KEY=VALUE` like `maestro-env`, for values a
+      job writes at run time (e.g. a seed step's credentials). Takes dotenv
+      lines and POSIX shell assignments (`export KEY='value'`, with
+      single-quote, double-quote and backslash quoting); blank lines and `#`
+      comments are skipped. An expansion (`$VAR`, a command), a second word
+      or an unterminated quote fails the worker before it leases, since the
+      file is read, not run. Read once when the worker starts; a key also
+      set in `maestro-env` takes that value. Empty disables. Maestro only.
+    required: false
+    default: ""
   maestro-timeout-ms:
     description: >
       Ceiling (ms) for a single `maestro test` invocation. On expiry the

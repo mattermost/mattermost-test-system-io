@@ -18,7 +18,7 @@ import { fetchWithAuthRetry, getBearer } from "./auth";
 import { runUnit as runPlaywrightUnit } from "./playwright";
 import { runUnit as runCypressUnit } from "./cypress";
 import { runUnit as runDetoxUnit } from "./detox";
-import { runUnit as runMaestroUnit, parseMaestroEnv } from "./maestro";
+import { runUnit as runMaestroUnit, parseMaestroEnv, parseMaestroEnvFile } from "./maestro";
 import { screenshotContentType } from "./mime";
 import {
   deadlineAtFrom,
@@ -96,7 +96,15 @@ export async function run(): Promise<void> {
   const maestroDirInput = core.getInput("maestro-dir") || "detox/maestro";
   const maestroDevice = core.getInput("maestro-device");
   const maestroPlatform = core.getInput("maestro-platform");
-  const maestroEnv = parseMaestroEnv(core.getInput("maestro-env"));
+  // maestro-env lines override the same key from maestro-env-file.
+  const maestroEnvFile = core.getInput("maestro-env-file").trim();
+  const maestroEnv =
+    framework === "maestro"
+      ? {
+          ...(maestroEnvFile ? readMaestroEnvFile(path.resolve(repoDir, maestroEnvFile)) : {}),
+          ...parseMaestroEnv(core.getInput("maestro-env")),
+        }
+      : {};
   // Default 9m — keep below begin's lease-timeout-ms default (10m).
   const maestroTimeoutMs = intInput("maestro-timeout-ms", 540_000);
   if (maestroTimeoutMs <= 0) {
@@ -855,6 +863,19 @@ async function uploadOrchScreenshot(
     return null;
   }
   return { key: body.key, relative_path: relPath };
+}
+
+/** Reads and parses maestro-env-file; a missing or malformed file fails the worker before it leases. */
+function readMaestroEnvFile(file: string): Record<string, string> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    throw new Error(`maestro-env-file ${file} could not be read: ${(e as Error).message}`);
+  }
+  const env = parseMaestroEnvFile(text);
+  core.info(`maestro-env-file: ${Object.keys(env).length} variable(s) from ${file}`);
+  return env;
 }
 
 /** The test-system-io base URL: staging when use-staging is "true", else production. */

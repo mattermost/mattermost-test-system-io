@@ -193,6 +193,82 @@ export function parseMaestroEnv(raw: string): Record<string, string> {
   return out;
 }
 
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Parses a `maestro-env-file`: one `KEY=VALUE` assignment per line, optionally prefixed with
+ * `export `, as a dotenv file or a POSIX shell script of assignments writes them. VALUE is one
+ * shell word: single quotes are literal (`'it'\''s'` is `it's`), double quotes take `\"`, `\\`,
+ * `\$` and `` \` `` escapes, and a backslash outside quotes escapes the next character. Blank lines
+ * and `#` comments are skipped. Anything else (an expansion such as `$HOME`, a command, an
+ * unterminated quote, a second word) throws with its line number, since the file is not run by a
+ * shell and the value would silently differ.
+ */
+export function parseMaestroEnvFile(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const lines = text.split("\n");
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n]!.replace(/\r$/, "").trim();
+    if (!line || line.startsWith("#")) continue;
+    const assignment = line.startsWith("export ") ? line.slice("export ".length).trimStart() : line;
+    const eq = assignment.indexOf("=");
+    const key = eq === -1 ? "" : assignment.slice(0, eq);
+    if (!ENV_KEY_RE.test(key)) {
+      throw new Error(`maestro-env-file line ${n + 1}: expected KEY=VALUE`);
+    }
+    try {
+      out[key] = parseShellWord(assignment.slice(eq + 1));
+    } catch (e) {
+      throw new Error(`maestro-env-file line ${n + 1} (${key}): ${(e as Error).message}`);
+    }
+  }
+  return out;
+}
+
+function parseShellWord(raw: string): string {
+  let value = "";
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end === -1) throw new Error("unterminated single quote");
+      value += raw.slice(i + 1, end);
+      i = end + 1;
+    } else if (ch === '"') {
+      i++;
+      while (true) {
+        if (i >= raw.length) throw new Error("unterminated double quote");
+        const c = raw[i]!;
+        if (c === '"') break;
+        if (c === "$" || c === "`") throw new Error("expansions are not supported");
+        if (c === "\\" && i + 1 < raw.length && '"\\$`'.includes(raw[i + 1]!)) {
+          value += raw[i + 1];
+          i += 2;
+        } else {
+          value += c;
+          i++;
+        }
+      }
+      i++;
+    } else if (ch === "\\") {
+      if (i + 1 >= raw.length) throw new Error("trailing backslash");
+      value += raw[i + 1];
+      i += 2;
+    } else if (ch === " " || ch === "\t") {
+      const rest = raw.slice(i).trim();
+      if (rest && !rest.startsWith("#")) throw new Error("expected a single value");
+      break;
+    } else if (ch === "$" || ch === "`" || ch === ";" || ch === "|" || ch === "&") {
+      throw new Error("expansions and commands are not supported");
+    } else {
+      value += ch;
+      i++;
+    }
+  }
+  return value;
+}
+
 export function collectMaestroScreenshots(
   dirs: string | string[],
   specPath: string,

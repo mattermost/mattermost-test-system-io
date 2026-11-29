@@ -2140,4 +2140,29 @@ func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) 
 	if emptyDaily.HasDaily {
 		t.Fatal("HasDaily must be false when no day has failures or test runs")
 	}
+
+	// 7. Empty duration row (e.g. repo with only main runs) must not inherit global duration from another repo.
+	mixedRows := buildRepoScorecard(kpi.FilterOptions{}, kpi.SummaryResponse{
+		MainPassRate: kpi.MainPassRate{
+			ByLane: []kpi.MainLaneRow{
+				{Repository: "mattermost/mattermost", App: "mattermost", LanesPassed: 4, LanesTotal: 5, TestsTotal: 100, FirstAttemptPassed: 95},
+				{Repository: "mattermost/mattermost-mobile", App: "mobile", LanesPassed: 3, LanesTotal: 3, TestsTotal: 50, FirstAttemptPassed: 50},
+			},
+		},
+		E2EDuration: kpi.E2EDurationSummary{
+			P50Ms:       floatPtr(60000),
+			P90Ms:       floatPtr(120000),
+			SampleCount: 10,
+			ByLane: []kpi.DurationLaneRow{
+				{Repository: "mattermost/mattermost", App: "mattermost", Lane: "l1", P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 10},
+			},
+		},
+	}, KPIFilterState{Window: failParams.Window, Limit: failParams.Limit, ActionPath: "/kpi"})
+	if len(mixedRows) != 2 {
+		t.Fatalf("expected 2 mixed scorecard rows, got %d", len(mixedRows))
+	}
+	if mixedRows[0].PRDurationText != "1m" || mixedRows[1].Repository != "mattermost/mattermost-mobile" || mixedRows[1].PRDurationText != kpiDash {
+		t.Fatalf("scorecard duration isolation failed: web=%q mobile=%q (want 1m and %q)",
+			mixedRows[0].PRDurationText, mixedRows[1].PRDurationText, kpiDash)
+	}
 }

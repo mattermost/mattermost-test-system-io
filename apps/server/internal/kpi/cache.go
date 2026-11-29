@@ -237,6 +237,9 @@ func (s *Store) getSem() chan struct{} {
 }
 
 func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
+	}
 	sem := s.getSem()
 	if sem == nil {
 		return fn(ctx)
@@ -244,6 +247,9 @@ func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any,
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
+		}
 		return fn(ctx)
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, ctx.Err())

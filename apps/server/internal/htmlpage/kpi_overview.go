@@ -453,7 +453,7 @@ func buildMainPassCard(mp kpi.MainPassRate) KPIMainPassCard {
 }
 
 func buildFlakyCard(summary kpi.SummaryResponse, flakyHref string) KPIFlakyCard {
-	flakyHasData := summary.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
+	flakyHasData := summary.FlakyTests.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
 	var flakyHealthLabel, flakyHealthClass string
 	if flakyHasData {
 		cnt := float64(summary.FlakyTests.Count)
@@ -462,6 +462,13 @@ func buildFlakyCard(summary kpi.SummaryResponse, flakyHref string) KPIFlakyCard 
 	flakyBaselineNote := ""
 	if flakyHasData && summary.FlakyTests.Delta == nil {
 		flakyBaselineNote = " · no prior 14d baseline"
+	} else if flakyHasData && summary.FlakyTests.Delta != nil {
+		for _, a := range summary.FlakyTests.ByApp {
+			if a.Count > 0 && a.Delta == nil {
+				flakyBaselineNote = " · comparable apps only"
+				break
+			}
+		}
 	}
 	return KPIFlakyCard{
 		HasData:      flakyHasData,
@@ -528,8 +535,12 @@ func buildOverviewPulse(
 	if mainCard.HealthLabel == kpiLabelLowSample {
 		mainRateText += " (low sample)"
 	}
-	return fmt.Sprintf("%s (%s): Main pass rate %s · %s · %s.",
-		scopeLabel, window, mainRateText, flakyText, patternsText)
+	rateLabel := "Main pass rate"
+	if mainCard.LaneTotal == 0 {
+		rateLabel = "First-try test pass rate"
+	}
+	return fmt.Sprintf("%s (%s): %s %s · %s · %s.",
+		scopeLabel, window, rateLabel, mainRateText, flakyText, patternsText)
 }
 
 type repoAccum struct {

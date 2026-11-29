@@ -519,3 +519,21 @@ func TestKPIBulkhead_AppliesToTriageSummaryByGroup(t *testing.T) {
 		t.Fatalf("QueryTriageSummaryByGroup err = %v, want ErrOverloaded", err)
 	}
 }
+
+func TestKPIBulkhead_RejectsAlreadyCanceledContext(t *testing.T) {
+	s := &Store{MaxConcurrentQueries: 1}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var entered atomic.Int32
+	_, err := s.withBulkhead(ctx, func(context.Context) (any, error) {
+		entered.Add(1)
+		return nil, nil
+	})
+	if !errors.Is(err, ErrOverloaded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("withBulkhead canceled err = %v, want ErrOverloaded+Canceled", err)
+	}
+	if entered.Load() != 0 {
+		t.Fatalf("canceled context entered bulkhead callback %d times", entered.Load())
+	}
+}

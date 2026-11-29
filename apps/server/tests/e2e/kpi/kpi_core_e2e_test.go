@@ -1086,22 +1086,36 @@ func TestKPI_TimedOutStrictPassRate14dFlakyCoveragePerAppPriorAndFirstAttemptSki
 	}
 	assertNearPtr(t, "strict_pass_rate", summary.MainPassRate.LaneLevel.StrictPassRate, 50.0, 1e-6)
 
-	// Assert ?window=7d top-level coverage omits desktop-10d-ago, while flaky_tests.lane_coverage includes it!
+	// Assert ?window=7d top-level coverage AND flaky_tests honor 7d (omits 10d-old desktop-10d-ago),
+	// while ?window=14d includes desktop-10d-ago and matches /api/v1/kpi/flaky?window=14d.
 	for _, ln := range summary.LaneCoverage.CoveredLanes {
 		if ln == "desktop-10d-ago" {
 			t.Fatalf("7d top-level lane_coverage unexpectedly included desktop-10d-ago: %v", summary.LaneCoverage.CoveredLanes)
 		}
 	}
-	foundDesk10d := false
+	if summary.FlakyTests.WindowDays != 7 || summary.FlakyTests.Count != 0 {
+		t.Fatalf("7d flaky_tests = (window:%d count:%d), want (7, 0)", summary.FlakyTests.WindowDays, summary.FlakyTests.Count)
+	}
 	for _, ln := range summary.FlakyTests.LaneCoverage.CoveredLanes {
+		if ln == "desktop-10d-ago" {
+			t.Fatalf("7d flaky_tests.lane_coverage unexpectedly included desktop-10d-ago: %v", summary.FlakyTests.LaneCoverage.CoveredLanes)
+		}
+	}
+
+	summary14d := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=14d")
+	if summary14d.FlakyTests.WindowDays != 14 {
+		t.Fatalf("14d flaky_tests.window_days = %d, want 14", summary14d.FlakyTests.WindowDays)
+	}
+	foundDesk10d := false
+	for _, ln := range summary14d.FlakyTests.LaneCoverage.CoveredLanes {
 		if ln == "desktop-10d-ago" {
 			foundDesk10d = true
 			break
 		}
 	}
 	if !foundDesk10d {
-		t.Fatalf("flaky_tests.lane_coverage (%v) missing 10d-old flaky lane 'desktop-10d-ago'",
-			summary.FlakyTests.LaneCoverage.CoveredLanes)
+		t.Fatalf("14d flaky_tests.lane_coverage (%v) missing 10d-old flaky lane 'desktop-10d-ago'",
+			summary14d.FlakyTests.LaneCoverage.CoveredLanes)
 	}
 
 	// Assert per-app prior_count / delta: mattermost has numeric prior_count=0 (delta=1), desktop has nil prior_count & nil delta!
@@ -1120,7 +1134,7 @@ func TestKPI_TimedOutStrictPassRate14dFlakyCoveragePerAppPriorAndFirstAttemptSki
 			t.Fatalf("%s desktop by_app = %+v (exists=%v), want count=1 prior=nil delta=nil", endpoint, desk, ok)
 		}
 	}
-	assertAppFlaky("/kpi/summary?window=7d", summary.FlakyTests.ByApp)
+	assertAppFlaky("/kpi/summary?window=14d", summary14d.FlakyTests.ByApp)
 
 	flaky := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
 	assertAppFlaky("/kpi/flaky?window=14d", flaky.ByApp)

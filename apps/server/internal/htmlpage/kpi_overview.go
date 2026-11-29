@@ -117,17 +117,22 @@ type KPIDurationCard struct {
 type KPIRecurringFailureRow struct {
 	SignatureID        string
 	Href               string
-	Title              string
-	NormalizedMessage  string
+	Category           string
+	CategoryClass      string
+	Summary            string
+	RawTooltip         string
 	TopFrame           string
+	ShortFrame         string
 	StateLabel         string
 	StateClass         string
+	ShowStateInline    bool
 	OccurrenceCount    int
 	GroupCount         int
 	AffectedTestCount  int
 	MetaSummary        string
-	DeltaRate14d       string
+	TrendText          string
 	DeltaClass         string
+	TrendTitle         string
 	LastSeenISO        string
 	LastSeenRel        string
 	ReposSummary       string
@@ -145,7 +150,6 @@ type KPIOverviewPage struct {
 	FlakyHref         string
 	IsAllRepos        bool
 	ActiveRepoLabel   string
-	PulseSummary      string
 	HasScorecard      bool
 	RepoScorecard     []KPIRepoScorecardRow
 	HasLaneRows       bool
@@ -306,10 +310,6 @@ func BuildKPIOverviewPageWithShowMode(
 	case filterBar.State.Lane != "":
 		activeRepoLabel = filterBar.State.Lane
 	}
-	pulseScopeLabel := activeRepoLabel
-	if filterBar.State.Lane != "" && activeRepoLabel != "" && activeRepoLabel != filterBar.State.Lane {
-		pulseScopeLabel = activeRepoLabel + " · " + filterBar.State.Lane
-	}
 
 	scorecard := buildRepoScorecard(opts, summary, filterBar.State)
 	var laneRows []KPILaneBreakdownRow
@@ -349,14 +349,8 @@ func BuildKPIOverviewPageWithShowMode(
 	}
 	weeklyBars, chartW := buildWeeklyChartBars(summary.WeeklySeries, minWeeklyActive)
 
-	rowState := filterBar.State
-	if failures.Pagination.Page > 0 {
-		rowState.Page = failures.Pagination.Page
-	}
-	failureRows := buildFailureTableRows(failures.Failures, rowState, now)
+	failureRows := buildFailureTableRows(failures.Failures, filterBar.State, now, showAll)
 	pag := buildKPIPagination(filterBar.State, failures.Pagination.Page, failures.Pagination.Limit, failures.Pagination.Total, failures.Pagination.TotalPages)
-
-	pulse := buildOverviewPulse(isAllRepos, pulseScopeLabel, filterBar.State.Window, scorecard, mainCard, flakyCard, activeTotal)
 
 	return KPIOverviewPage{
 		Title:             "KPIs · Test System IO",
@@ -367,7 +361,6 @@ func BuildKPIOverviewPageWithShowMode(
 		FlakyHref:         flakyHref,
 		IsAllRepos:        isAllRepos,
 		ActiveRepoLabel:   activeRepoLabel,
-		PulseSummary:      pulse,
 		HasScorecard:      len(scorecard) > 0,
 		RepoScorecard:     scorecard,
 		HasLaneRows:       len(laneRows) > 0,
@@ -453,6 +446,13 @@ func buildMainPassCard(mp kpi.MainPassRate) KPIMainPassCard {
 }
 
 func buildFlakyCard(summary kpi.SummaryResponse, flakyHref string) KPIFlakyCard {
+	winDays := summary.FlakyTests.WindowDays
+	if winDays <= 0 {
+		winDays = summary.Filters.WindowDays
+	}
+	if winDays <= 0 {
+		winDays = 14
+	}
 	flakyHasData := summary.FlakyTests.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
 	var flakyHealthLabel, flakyHealthClass string
 	if flakyHasData {
@@ -461,7 +461,7 @@ func buildFlakyCard(summary kpi.SummaryResponse, flakyHref string) KPIFlakyCard 
 	}
 	flakyBaselineNote := ""
 	if flakyHasData && summary.FlakyTests.Delta == nil {
-		flakyBaselineNote = " · no prior 14d baseline"
+		flakyBaselineNote = fmt.Sprintf(" · no prior %dd baseline", winDays)
 	} else if flakyHasData && summary.FlakyTests.Delta != nil {
 		for _, a := range summary.FlakyTests.ByApp {
 			if a.Count > 0 && a.Delta == nil {
@@ -478,7 +478,7 @@ func buildFlakyCard(summary kpi.SummaryResponse, flakyHref string) KPIFlakyCard 
 		Delta:        formatSignedIntDelta(summary.FlakyTests.Delta),
 		DeltaClass:   deltaIntLowerGoodClass(summary.FlakyTests.Delta),
 		BaselineNote: flakyBaselineNote,
-		RuleNote:     "Last 14d · mixed pass/fail across ≥2 commits",
+		RuleNote:     fmt.Sprintf("Last %dd · mixed pass/fail across ≥2 commits", winDays),
 		FlakyHref:    flakyHref,
 	}
 }
@@ -502,45 +502,6 @@ func buildDurationCard(summary kpi.SummaryResponse) KPIDurationCard {
 		card.CompletionRate = formatPct(rc.CompletionRate)
 	}
 	return card
-}
-
-func buildOverviewPulse(
-	isAllRepos bool,
-	scopeLabel, window string,
-	scorecard []KPIRepoScorecardRow,
-	mainCard KPIMainPassCard,
-	flakyCard KPIFlakyCard,
-	activePatterns int,
-) string {
-	if isAllRepos {
-		if len(scorecard) == 0 {
-			return fmt.Sprintf("Last %s: No test runs in this window.", window)
-		}
-		parts := make([]string, 0, len(scorecard))
-		for _, r := range scorecard {
-			parts = append(parts, fmt.Sprintf("%s %s", r.DisplayName, r.MainRunPassText))
-		}
-		return fmt.Sprintf("Last %s main pass rate: %s · %s.",
-			window, strings.Join(parts, " · "), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
-	}
-	flakyText := pluralize(flakyCard.Count, "flaky test", "flaky tests")
-	if window != kpi.Window14d {
-		flakyText += " (14d)"
-	}
-	patternsText := pluralize(activePatterns, "active failure pattern", "active failure patterns")
-	if !mainCard.HasData {
-		return fmt.Sprintf("%s (%s): %s · %s.", scopeLabel, window, flakyText, patternsText)
-	}
-	mainRateText := mainCard.PrimaryRate
-	if mainCard.HealthLabel == kpiLabelLowSample {
-		mainRateText += " (low sample)"
-	}
-	rateLabel := "Main pass rate"
-	if mainCard.LaneTotal == 0 {
-		rateLabel = "First-try test pass rate"
-	}
-	return fmt.Sprintf("%s (%s): %s %s · %s · %s.",
-		scopeLabel, window, rateLabel, mainRateText, flakyText, patternsText)
 }
 
 type repoAccum struct {
@@ -905,7 +866,7 @@ func buildLaneBreakdown(summary kpi.SummaryResponse, state KPIFilterState) []KPI
 	return out
 }
 
-func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState, now time.Time) []KPIRecurringFailureRow {
+func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState, now time.Time, showAll bool) []KPIRecurringFailureRow {
 	out := make([]KPIRecurringFailureRow, 0, len(rows))
 	for _, r := range rows {
 		stateLabel, stateClass := mapFailureStateBadge(r.State, r.QuietDays)
@@ -924,31 +885,29 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 		} else if len(r.Repositories) > 1 {
 			reposSummary = fmt.Sprintf("%s (+%d)", friendlyRepoName(r.Repositories[0]), len(r.Repositories)-1)
 		}
-		title := shortSignatureLabel(r.ErrorClass, r.NormalizedMessage)
-		normMsg := r.NormalizedMessage
-		// Avoid showing "Error" title right above "Error: exact same sentence".
-		if r.ErrorClass != nil && strings.HasPrefix(strings.TrimSpace(normMsg), strings.TrimSpace(*r.ErrorClass)+":") {
-			title = normMsg
-			normMsg = ""
-		} else if strings.EqualFold(strings.TrimSpace(title), strings.TrimSpace(normMsg)) {
-			normMsg = ""
-		}
+		cat, catClass, summary := classifyAndSummarizeFailure(r.ErrorClass, r.NormalizedMessage)
+		rawTooltip := truncateRunes(collapseSpaces(r.NormalizedMessage), 400)
+		trendText, deltaClass, trendTitle := formatFailureTrendOverview(r.DeltaRatePer1k, r.Occurrences14d, r.AffectedRuns14d, r.PriorOccurrences14d, r.PriorAffectedRuns14d)
 
-		deltaText, deltaClass := formatFailureDelta14d(r.DeltaRatePer1k, r.Occurrences14d, r.AffectedRuns14d, r.PriorOccurrences14d, r.PriorAffectedRuns14d)
 		out = append(out, KPIRecurringFailureRow{
 			SignatureID:        r.SignatureID,
-			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, state.Page, state.Sort, true),
-			Title:              title,
-			NormalizedMessage:  normMsg,
+			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, 1, "", false),
+			Category:           cat,
+			CategoryClass:      catClass,
+			Summary:            summary,
+			RawTooltip:         rawTooltip,
 			TopFrame:           topFrame,
+			ShortFrame:         shortFrameLocation(topFrame),
 			StateLabel:         stateLabel,
 			StateClass:         stateClass,
+			ShowStateInline:    showAll || r.State != kpi.FailureStateActive,
 			OccurrenceCount:    r.OccurrenceCount,
 			GroupCount:         r.GroupCount,
 			AffectedTestCount:  r.AffectedTestCount,
-			MetaSummary:        pluralize(r.AffectedTestCount, "test", "tests") + " · " + pluralize(r.GroupCount, "CI run", "CI runs"),
-			DeltaRate14d:       deltaText,
+			MetaSummary:        pluralize(r.AffectedTestCount, "test", "tests") + " · " + pluralize(r.GroupCount, "run", "runs"),
+			TrendText:          trendText,
 			DeltaClass:         deltaClass,
+			TrendTitle:         trendTitle,
 			LastSeenISO:        lastISO,
 			LastSeenRel:        lastRel,
 			ReposSummary:       reposSummary,

@@ -413,14 +413,14 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 
 	// 4. SSR GET /kpi?app=mobile&window=14d
 	mobileHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&window=14d")
-	for _, want := range []string{`1 flaky test`, `Last 14d`} {
+	for _, want := range []string{`>1<`, `View flaky tests`, `Last 14d`} {
 		if !strings.Contains(mobileHTML, want) {
 			t.Fatalf("SSR /kpi?app=mobile&window=14d missing %q", want)
 		}
 	}
 	iosHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&platform=ios&window=14d")
-	if strings.Contains(iosHTML, `1 flaky test`) || !strings.Contains(iosHTML, `0 flaky tests`) {
-		t.Fatalf("SSR /kpi?app=mobile&platform=ios&window=14d must show 0 flaky tests")
+	if strings.Contains(iosHTML, `View flaky tests`) || !strings.Contains(iosHTML, `>0<`) {
+		t.Fatalf("SSR /kpi?app=mobile&platform=ios&window=14d must show 0 flaky tests without View flaky tests link")
 	}
 }
 
@@ -1603,9 +1603,14 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatalf("GET /kpi/prs/red mismatch: %+v", prsRed)
 	}
 
-	// KPI 3 assertions (on summary + /kpi/flaky).
-	if sum.FlakyTests.Count != 2 || sum.FlakyTests.PriorCount == nil || *sum.FlakyTests.PriorCount != 0 || sum.FlakyTests.Delta == nil || *sum.FlakyTests.Delta != 2 {
-		t.Fatalf("KPI 3 flaky summary = %+v, want count=2 prior=0 delta=2", sum.FlakyTests)
+	// KPI 3 assertions (on summary?window=30d, summary?window=14d, and /kpi/flaky).
+	// On window=30d: mattermost has a prior 30d baseline (priorMain at -35d), while mobile's prior run (-20d) is inside current 30d -> delta=1 across comparable apps.
+	if sum.FlakyTests.WindowDays != 30 || sum.FlakyTests.Count != 2 || sum.FlakyTests.PriorCount == nil || *sum.FlakyTests.PriorCount != 0 || sum.FlakyTests.Delta == nil || *sum.FlakyTests.Delta != 1 {
+		t.Fatalf("KPI 3 flaky summary (30d) = %+v, want window=30 count=2 prior=0 delta=1", sum.FlakyTests)
+	}
+	sum14 := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=14d")
+	if sum14.FlakyTests.WindowDays != 14 || sum14.FlakyTests.Count != 2 || sum14.FlakyTests.PriorCount == nil || *sum14.FlakyTests.PriorCount != 0 || sum14.FlakyTests.Delta == nil || *sum14.FlakyTests.Delta != 2 {
+		t.Fatalf("KPI 3 flaky summary (14d) = %+v, want window=14 count=2 prior=0 delta=2", sum14.FlakyTests)
 	}
 	flakyList := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
 	if flakyList.TotalFlakyTests != 2 || len(flakyList.Tests) != 2 {

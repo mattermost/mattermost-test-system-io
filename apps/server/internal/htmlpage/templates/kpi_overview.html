@@ -12,9 +12,6 @@
     </nav>
   </div>
   {{template "kpi-filter-bar" .Filters}}
-  <div class="kpi-status-strip" role="status">
-    <span>{{.PulseSummary}}</span>
-  </div>
 </header>
 
 {{if .IsAllRepos}}
@@ -38,7 +35,7 @@
           <th class="num">Main pass rate</th>
           <th class="num" title="Main runs with zero orchestration spec retests">No CI retests</th>
           <th class="num">PR false-red (&gt;24h)</th>
-          <th class="num">Flaky (14d)</th>
+          <th class="num">Flaky tests</th>
           <th class="num">PR run time</th>
           <th class="num">Timeouts</th>
         </tr>
@@ -276,10 +273,9 @@
     <table class="kpi-table kpi-failures-table">
       <thead>
         <tr>
-          <th>Failure pattern</th>
-          <th>State</th>
-          <th class="num">Failures</th>
-          <th class="num">14d trend</th>
+          <th>Failure</th>
+          <th class="num">Impact</th>
+          <th class="num" title="Change vs prior 14d baseline">Trend</th>
           <th>Triage</th>
           <th class="num">Last seen</th>
         </tr>
@@ -288,18 +284,22 @@
         {{range .Failures}}
         <tr>
           <td class="kpi-sig-cell">
-            <a href="{{.Href}}" class="kpi-sig-link">{{.Title}}</a>
-            {{if .NormalizedMessage}}<div class="kpi-sig-msg">{{.NormalizedMessage}}</div>{{end}}
+            <div class="kpi-sig-head">
+              <span class="kpi-cat {{.CategoryClass}}">{{.Category}}</span>
+              {{if .ShowStateInline}}<span class="{{.StateClass}}">{{.StateLabel}}</span>{{end}}
+              <a href="{{.Href}}" class="kpi-sig-link" title="{{.RawTooltip}}">{{.Summary}}</a>
+            </div>
             <div class="kpi-sig-meta">
-              {{if .TopFrame}}<span class="mono">{{.TopFrame}}</span>{{end}}
               {{if .ReposSummary}}<span>{{.ReposSummary}}</span>{{end}}
-              <span class="tabular">{{.MetaSummary}}</span>
+              {{if .ShortFrame}}<span class="mono" title="{{.TopFrame}}">{{.ShortFrame}}</span>{{end}}
             </div>
           </td>
-          <td><span class="{{.StateClass}}">{{.StateLabel}}</span></td>
-          <td class="num tabular">{{.OccurrenceCount}}</td>
-          <td class="num tabular"><span class="kpi-delta {{.DeltaClass}}">{{.DeltaRate14d}}</span></td>
-          <td>{{if .LatestVerdictLabel}}<span class="kpi-badge kpi-verdict-badge">{{.LatestVerdictLabel}}</span>{{else}}<span class="kpi-badge kpi-badge-muted">Untriaged</span>{{end}}</td>
+          <td class="num tabular">
+            <div class="kpi-impact-count">{{.OccurrenceCount}}</div>
+            <div class="kpi-sig-meta kpi-impact-sub">{{.MetaSummary}}</div>
+          </td>
+          <td class="num tabular">{{if eq .TrendText "—"}}<span class="kpi-muted-text" title="{{.TrendTitle}}">—</span>{{else}}<span class="kpi-delta {{.DeltaClass}}" title="{{.TrendTitle}}">{{.TrendText}}</span>{{end}}</td>
+          <td>{{if .LatestVerdictLabel}}<span class="kpi-badge kpi-verdict-badge">{{.LatestVerdictLabel}}</span>{{else}}<span class="kpi-muted-text">—</span>{{end}}</td>
           <td class="num tabular"><time datetime="{{.LastSeenISO}}" title="{{.LastSeenISO}}">{{.LastSeenRel}}</time></td>
         </tr>
         {{end}}

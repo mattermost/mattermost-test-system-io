@@ -194,8 +194,7 @@ func BuildKPIOverviewPageWithShow(
 	if filterParams.Window == "" {
 		filterParams = summary.Filters
 	}
-	filterBar := buildKPIFilterBar(filterParams, opts, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions)
-	filterBar.State.ShowAll = showAll
+	filterBar := buildKPIFilterBarWithShow(filterParams, opts, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, showAll)
 
 	overviewHref := kpiHref("/kpi", filterBar.State, 1, "", false)
 	prsHref := kpiHref("/kpi/prs", filterBar.State, 1, "", false)
@@ -255,11 +254,26 @@ func BuildKPIOverviewPageWithShow(
 
 	prCard := buildPRFalseRedCard(summary.PRFalseRed, prsHref)
 
-	flakyHasData := summary.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
+	flakyHasData := summary.FlakyTests.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
 	var flakyHealthLabel, flakyHealthClass string
 	if flakyHasData {
 		cnt := float64(summary.FlakyTests.Count)
 		flakyHealthLabel, flakyHealthClass = healthBadgeLowerGood(&cnt, 0, 5)
+	}
+	ruleNote := "Trailing 14d · passed & failed on same commit ≥2 times"
+	if flakyHasData && summary.FlakyTests.Delta == nil {
+		ruleNote += " · no prior 14d baseline"
+	} else if flakyHasData && summary.FlakyTests.Delta != nil {
+		hasUnbaselined := false
+		for _, a := range summary.FlakyTests.ByApp {
+			if a.Count > 0 && a.Delta == nil {
+				hasUnbaselined = true
+				break
+			}
+		}
+		if hasUnbaselined {
+			ruleNote += " · comparable apps only"
+		}
 	}
 	flakyCard := KPIFlakyCard{
 		HasData:     flakyHasData,
@@ -268,7 +282,7 @@ func BuildKPIOverviewPageWithShow(
 		Count:       summary.FlakyTests.Count,
 		Delta:       formatSignedIntDelta(summary.FlakyTests.Delta),
 		DeltaClass:  deltaIntLowerGoodClass(summary.FlakyTests.Delta),
-		RuleNote:    "Trailing 14d · passed & failed on same commit ≥2 times",
+		RuleNote:    ruleNote,
 	}
 
 	dur := summary.E2EDuration
@@ -290,7 +304,7 @@ func BuildKPIOverviewPageWithShow(
 	}
 
 	recSum := failures.Summary
-	if summary.RecurringFailures != nil {
+	if recSum.TotalSignatures == 0 && summary.RecurringFailures != nil {
 		recSum = *summary.RecurringFailures
 	}
 	activeTotal := recSum.ActiveCount + recSum.ResurfacedCount
@@ -298,7 +312,11 @@ func BuildKPIOverviewPageWithShow(
 
 	weeklyBars, chartW := buildWeeklyChartBars(summary.WeeklySeries)
 
-	failureRows := buildFailureTableRows(failures.Failures, filterBar.State, now)
+	rowState := filterBar.State
+	if failures.Pagination.Page > 0 {
+		rowState.Page = failures.Pagination.Page
+	}
+	failureRows := buildFailureTableRows(failures.Failures, rowState, now)
 	pag := buildKPIPagination(filterBar.State, failures.Pagination.Page, failures.Pagination.Limit, failures.Pagination.Total, failures.Pagination.TotalPages)
 
 	pulse := buildOverviewPulse(isAllRepos, activeRepoLabel, filterBar.State.Window, scorecard, mainCard, flakyCard, activeTotal)
@@ -368,8 +386,12 @@ func buildOverviewPulse(
 		return fmt.Sprintf("%s (%s): %s · %s.",
 			repoLabel, window, pluralize(flakyCard.Count, "flaky test", "flaky tests"), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
 	}
-	return fmt.Sprintf("%s (%s): Main run pass %s · %s · %s.",
-		repoLabel, window, mainCard.PrimaryRate, pluralize(flakyCard.Count, "flaky test", "flaky tests"), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
+	rateLabel := "Main run pass"
+	if mainCard.LaneTotal == 0 {
+		rateLabel = "First-try test pass"
+	}
+	return fmt.Sprintf("%s (%s): %s %s · %s · %s.",
+		repoLabel, window, rateLabel, mainCard.PrimaryRate, pluralize(flakyCard.Count, "flaky test", "flaky tests"), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
 }
 
 type repoAccum struct {
@@ -522,12 +544,14 @@ func formatRepoScorecardRow(
 
 	timeoutsText, timeoutsClass := kpiDash, "kpi-muted-text"
 	if isOrch && summary.Triage != nil && summary.Triage.RunCompletion.TotalRuns > 0 {
-		to := summary.Triage.RunCompletion.TimedOutRuns
-		timeoutsText = pluralize(to, "timeout", "timeouts")
-		if to > 0 {
-			timeoutsClass = "kpi-badge kpi-reason-elsewhere"
-		} else {
-			timeoutsClass = "kpi-badge kpi-state-quiet"
+		if summary.Triage.RunCompletion.TimedOutByRepo != nil {
+			to := summary.Triage.RunCompletion.TimedOutByRepo[a.repo]
+			timeoutsText = pluralize(to, "timeout", "timeouts")
+			if to > 0 {
+				timeoutsClass = "kpi-badge kpi-reason-elsewhere"
+			} else {
+				timeoutsClass = "kpi-badge kpi-state-quiet"
+			}
 		}
 	}
 
@@ -573,25 +597,22 @@ func formatRepoPRFalseRedCell(a *repoAccum) (text, sub string) {
 }
 
 func formatRepoDurationCell(a *repoAccum, durReposWithSamples int, globalDur kpi.E2EDurationSummary) (text, sub string) {
-	if a.durSamples == 0 {
-		return kpiDash, ""
+	if exact, ok := globalDur.ByRepo[a.repo]; ok && exact.SampleCount > 0 && exact.P50Ms != nil {
+		text = formatDurationMs(exact.P50Ms)
+		sub = fmt.Sprintf("p90: %s (%d)", formatDurationMs(exact.P90Ms), exact.SampleCount)
+		return text, sub
 	}
-	p50 := a.weightedP50 / float64(a.durSamples)
-	p90 := a.maxP90
 	if durReposWithSamples == 1 && globalDur.P50Ms != nil {
-		p50 = *globalDur.P50Ms
-		if globalDur.P90Ms != nil {
-			p90 = *globalDur.P90Ms
-		}
-	} else if a.durLaneCount == 1 && a.exactP50 != nil {
-		p50 = *a.exactP50
-		if a.exactP90 != nil {
-			p90 = *a.exactP90
-		}
+		text = formatDurationMs(globalDur.P50Ms)
+		sub = fmt.Sprintf("p90: %s (%d)", formatDurationMs(globalDur.P90Ms), a.durSamples)
+		return text, sub
 	}
-	text = formatDurationMs(&p50)
-	sub = fmt.Sprintf("p90: %s (%d)", formatDurationMs(&p90), a.durSamples)
-	return text, sub
+	if a.durLaneCount == 1 && a.exactP50 != nil {
+		text = formatDurationMs(a.exactP50)
+		sub = fmt.Sprintf("p90: %s (%d)", formatDurationMs(a.exactP90), a.durSamples)
+		return text, sub
+	}
+	return kpiDash, ""
 }
 
 func resolveRepoApp(repo, app string) string {
@@ -750,7 +771,7 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 		deltaText, deltaClass := formatFailureDelta14d(r.DeltaRatePer1k, r.Occurrences14d, r.AffectedRuns14d, r.PriorOccurrences14d, r.PriorAffectedRuns14d)
 		out = append(out, KPIRecurringFailureRow{
 			SignatureID:        r.SignatureID,
-			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, 1, "", false),
+			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, state.Page, state.Sort, true),
 			Title:              title,
 			NormalizedMessage:  normMsg,
 			TopFrame:           topFrame,

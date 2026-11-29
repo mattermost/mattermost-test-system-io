@@ -75,6 +75,7 @@ func parseParams(
 	if err := validateTextFilter("repo", repo, maxRepoLen); err != nil {
 		return FilterParams{}, err
 	}
+	repo = strings.ToLower(repo)
 
 	stage := strings.TrimSpace(q.Get("stage"))
 	if stage != "" && !isValidStage(stage) {

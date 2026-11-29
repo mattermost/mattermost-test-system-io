@@ -1137,11 +1137,12 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		`Last 30 days`,
 		`100% (3 of 3)`,
 		`Low sample`,
-		`New in 14d`,
+		`No prior baseline`,
 		`3 failures`,
 		`1 CI run`,
 		`1 active day`,
 		`2026-11-21: 3 failures (100% (3 of 3), 3 test runs)`,
+		`Daily breakdown table`,
 		`Repository:`,
 		`mobile-main-maestro-android-e2e`,
 	} {
@@ -1264,6 +1265,126 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		if strings.Contains(prs, forbid) {
 			t.Fatalf("PRs page must not contain %q", forbid)
 		}
+	}
+}
+
+func TestPR151CodeRabbitFixes(t *testing.T) {
+	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+
+	// 1. Small-sample 14d delta computes rate pp rather than raw count delta.
+	d := -50.0
+	if got, cls := formatFailureDelta14d(&d, 2, 40, 1, 10); got != "-5.0 pp" || cls != kpiDeltaGood {
+		t.Fatalf("formatFailureDelta14d = (%q, %q), want (-5.0 pp, %q)", got, cls, kpiDeltaGood)
+	}
+
+	// 2. Repository normalization lowercases mixed-case ?repo= parameter.
+	norm, err := kpi.ParseSummaryParams(url.Values{"repo": {"Mattermost/Mattermost-Mobile"}}, now)
+	if err != nil || norm.Repo != "mattermost/mattermost-mobile" {
+		t.Fatalf("ParseSummaryParams mixed-case repo = (%q, %v), want mattermost/mattermost-mobile", norm.Repo, err)
+	}
+
+	// 3. Overview filter bar preserves ?show=all across pills & ShowAllHref, and ShowLaneSelect >= 2 lanes.
+	bar := buildKPIFilterBarWithShow(norm, kpi.FilterOptions{
+		Repos:     []string{"mattermost/mattermost-mobile"},
+		Platforms: []string{"android", "ios"},
+		Lanes:     []string{"lane-1", "lane-2"},
+	}, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, true)
+	if !bar.ShowLaneSelect {
+		t.Fatal("ShowLaneSelect must be true when a repo has 2 lanes")
+	}
+	if !strings.Contains(bar.WindowPills[0].Href, "show=all") || !strings.Contains(bar.PlatformPills[0].Href, "show=all") {
+		t.Fatalf("expected show=all preserved on window (%q) and platform (%q) pills", bar.WindowPills[0].Href, bar.PlatformPills[0].Href)
+	}
+	defaultState := kpiFilterStateFromParams(norm, "/kpi", kpi.SortOccurrencesDesc)
+	if href := kpiOverviewHref(defaultState, true); !strings.Contains(href, "show=all") {
+		t.Fatalf("kpiOverviewHref(default, true) = %q, want show=all", href)
+	}
+
+	// 4. List position (page + sort) round-trips into failure detail and breadcrumb.
+	posState := defaultState
+	posState.Page = 2
+	posState.Sort = kpi.SortRateDesc
+	rows := buildFailureTableRows([]kpi.RecurringFailureRow{{SignatureID: "sig-pos", LastSeenAt: now}}, posState, now)
+	if !strings.Contains(rows[0].Href, "page=2") || !strings.Contains(rows[0].Href, "sort="+kpi.SortRateDesc) {
+		t.Fatalf("failure detail link dropped page/sort: %q", rows[0].Href)
+	}
+	detailParams, _ := kpi.ParseFailureDetailParams(url.Values{"repo": {"mattermost/mattermost-mobile"}, "page": {"2"}, "sort": {kpi.SortRateDesc}}, now)
+	detailPage := BuildKPIFailureDetailPageWithShow(SiteInfo{}, kpi.FailureDetailResponse{
+		Filters:     detailParams,
+		DailySeries: []kpi.FailureDailyPoint{{Date: "2026-11-28", OccurrenceCount: 0, AffectedTestRuns: 0}},
+	}, now, true)
+	if !strings.Contains(detailPage.OverviewHref, "page=2") || !strings.Contains(detailPage.OverviewHref, "sort="+kpi.SortRateDesc) || !strings.Contains(detailPage.OverviewHref, "show=all") {
+		t.Fatalf("detail OverviewHref must restore page/sort/show: %q", detailPage.OverviewHref)
+	}
+	if strings.Contains(detailPage.PRsHref, "show=all") || strings.Contains(detailPage.PRsHref, "sort=") {
+		t.Fatalf("detail PRsHref should not carry overview show/sort: %q", detailPage.PRsHref)
+	}
+	if detailPage.HasDaily {
+		t.Fatal("HasDaily must be false when no daily point has failures or test runs")
+	}
+
+	// 5. PR page distinguishes newer-commit recovery from E2E red & renames Red now.
+	prParams, _ := kpi.ParsePRsRedParams(url.Values{}, now)
+	prPage := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{}, kpi.PRRedResponse{
+		Filters: prParams,
+		Lanes: []kpi.RedPRLaneRow{{
+			Repository: "mattermost/mattermost",
+			Lane:       "playwright-full",
+			GHPRNumber: 99,
+			CommitSHA:  "abc1234",
+			StillRed:   false,
+		}},
+	}, now)
+	if prPage.Lanes[0].StatusLabel != "Newer commit green" {
+		t.Fatalf("recovered PR lane StatusLabel = %q, want Newer commit green", prPage.Lanes[0].StatusLabel)
+	}
+
+	// 6. Scorecard uses TimedOutByRepo, exact ByRepo duration, comparable flaky cohort, and test pulse label.
+	deltaNeg5 := -5
+	deltaZero := 0
+	_ = deltaZero
+	pulse := buildOverviewPulse(false, "Web & Server", "7d", nil, KPIMainPassCard{
+		HasData: true, PrimaryRate: "90.0%", LaneTotal: 0, TotalTests: 10,
+	}, KPIFlakyCard{Count: 1}, 0)
+	if !strings.Contains(pulse, "First-try test pass 90.0%") {
+		t.Fatalf("expected First-try test pass label when LaneTotal==0, got %q", pulse)
+	}
+	ov := BuildKPIOverviewPageWithShow(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost", "mattermost/desktop"}}, kpi.SummaryResponse{
+		Filters: norm,
+		FlakyTests: kpi.FlakySummary{
+			Count:        25,
+			Delta:        &deltaNeg5,
+			LaneCoverage: kpi.LaneCoverage{TotalRuns: 5},
+			ByApp: []kpi.AppFlakyCount{
+				{App: "web", Count: 5, Delta: &deltaNeg5},
+				{App: "mobile", Count: 20, Delta: nil},
+			},
+		},
+		E2EDuration: kpi.E2EDurationSummary{
+			ByLane: []kpi.DurationLaneRow{
+				{Repository: "mattermost/mattermost", Lane: "l1", P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 10, OrchestratedRuns: 10},
+				{Repository: "mattermost/mattermost", Lane: "l2", P50Ms: floatPtr(180000), P90Ms: floatPtr(240000), SampleCount: 10, OrchestratedRuns: 10},
+			},
+			ByRepo: map[string]kpi.DurationRepoRow{
+				"mattermost/mattermost": {P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 20},
+			},
+		},
+		Triage: &kpi.TriageSummary{
+			RunCompletion: kpi.RunCompletionSummary{
+				TotalRuns:      5,
+				TimedOutRuns:   3,
+				TimedOutByRepo: map[string]int{"mattermost/mattermost": 3, "mattermost/desktop": 0},
+			},
+		},
+	}, kpi.FailuresResponse{Filters: norm}, now, false)
+	if !strings.Contains(ov.Flaky.RuleNote, "comparable apps only") {
+		t.Fatalf("expected comparable apps note in Flaky.RuleNote, got %q", ov.Flaky.RuleNote)
+	}
+	if len(ov.RepoScorecard) > 0 && ov.RepoScorecard[0].PRDurationText != "1m" {
+		t.Fatalf("scorecard exact ByRepo duration = %q, want 1m", ov.RepoScorecard[0].PRDurationText)
+	}
+	if ov.RepoScorecard[0].TimeoutsText != "3 timeouts" {
+		t.Fatalf("scorecard web timeouts = %q, want 3 timeouts", ov.RepoScorecard[0].TimeoutsText)
 	}
 }
 

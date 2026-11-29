@@ -105,7 +105,10 @@ type KPIFilterBar struct {
 // KPIChartBar represents a single vertical bar in an inline SVG chart.
 type KPIChartBar struct {
 	Label      string
+	FullDate   string
 	ValueText  string
+	TestRuns   int
+	RateText   string
 	Tooltip    string
 	X          int
 	Y          int
@@ -200,7 +203,18 @@ func buildKPIFilterBar(
 	actionPath, defaultSort string,
 	sortOpts []KPIFilterOption,
 ) KPIFilterBar {
+	return buildKPIFilterBarWithShow(f, opts, actionPath, defaultSort, sortOpts, false)
+}
+
+func buildKPIFilterBarWithShow(
+	f kpi.FilterParams,
+	opts kpi.FilterOptions,
+	actionPath, defaultSort string,
+	sortOpts []KPIFilterOption,
+	showAll bool,
+) KPIFilterBar {
 	state := kpiFilterStateFromParams(f, actionPath, defaultSort)
+	state.ShowAll = showAll && (actionPath == "/kpi" || strings.HasPrefix(actionPath, "/kpi/failures/"))
 
 	windows := make([]KPIFilterOption, len(kpiWindowOptions))
 	windowPills := make([]KPIWindowPill, len(kpiWindowOptions))
@@ -262,30 +276,7 @@ func buildKPIFilterBar(
 		})
 	}
 
-	platformPills := make([]KPIPlatformPill, 0, len(opts.Platforms)+1)
-	if isSingleRepo && (len(opts.Platforms) > 0 || state.Platform != "") {
-		allPlatState := state
-		allPlatState.Platform = ""
-		platformPills = append(platformPills, KPIPlatformPill{
-			Value:  "",
-			Label:  "All",
-			Href:   kpiHref(actionPath, allPlatState, 1, state.Sort, true),
-			Active: state.Platform == "",
-		})
-		for _, p := range opts.Platforms {
-			if p == "" {
-				continue
-			}
-			pState := state
-			pState.Platform = p
-			platformPills = append(platformPills, KPIPlatformPill{
-				Value:  p,
-				Label:  formatPlatformLabel(p),
-				Href:   kpiHref(actionPath, pState, 1, state.Sort, true),
-				Active: state.Platform == p,
-			})
-		}
-	}
+	platformPills := buildKPIPlatformPills(state, opts.Platforms, isSingleRepo, actionPath)
 
 	hasActive := state.App != "" || state.Repo != "" || state.Stage != "" ||
 		state.Lane != "" || state.Platform != "" ||
@@ -299,7 +290,7 @@ func buildKPIFilterBar(
 		WindowPills:      windowPills,
 		PlatformPills:    platformPills,
 		ShowPlatforms:    len(platformPills) > 0,
-		ShowLaneSelect:   isSingleRepo && (len(opts.Lanes) > 2 || state.Lane != ""),
+		ShowLaneSelect:   isSingleRepo && (len(opts.Lanes) >= 2 || state.Lane != ""),
 		IsSingleRepo:     isSingleRepo,
 		Apps:             buildStringFilterOptions(opts.Apps, state.App),
 		Repos:            buildStringFilterOptions(opts.Repos, state.Repo),
@@ -311,6 +302,35 @@ func buildKPIFilterBar(
 		HasSorts:         len(sorts) > 0,
 		HasActiveFilters: hasActive,
 	}
+}
+
+func buildKPIPlatformPills(state KPIFilterState, platforms []string, isSingleRepo bool, actionPath string) []KPIPlatformPill {
+	out := make([]KPIPlatformPill, 0, len(platforms)+1)
+	if !isSingleRepo || (len(platforms) == 0 && state.Platform == "") {
+		return out
+	}
+	allPlatState := state
+	allPlatState.Platform = ""
+	out = append(out, KPIPlatformPill{
+		Value:  "",
+		Label:  "All",
+		Href:   kpiHref(actionPath, allPlatState, 1, state.Sort, true),
+		Active: state.Platform == "",
+	})
+	for _, p := range platforms {
+		if p == "" {
+			continue
+		}
+		pState := state
+		pState.Platform = p
+		out = append(out, KPIPlatformPill{
+			Value:  p,
+			Label:  formatPlatformLabel(p),
+			Href:   kpiHref(actionPath, pState, 1, state.Sort, true),
+			Active: state.Platform == p,
+		})
+	}
+	return out
 }
 
 func formatPlatformLabel(p string) string {
@@ -396,10 +416,12 @@ func kpiQueryStringWithShow(f KPIFilterState, page int, sort string, includeSort
 }
 
 func kpiHref(base string, f KPIFilterState, page int, sort string, includeSort bool) string {
-	return base + kpiQueryString(f, page, sort, includeSort)
+	includeShow := f.ShowAll && (base == "/kpi" || strings.HasPrefix(base, "/kpi/failures/"))
+	return base + kpiQueryStringWithShow(f, page, sort, includeSort, includeShow)
 }
 
 func kpiOverviewHref(f KPIFilterState, showAll bool) string {
+	f.ShowAll = showAll
 	return "/kpi" + kpiQueryStringWithShow(f, 1, f.Sort, true, showAll)
 }
 
@@ -439,23 +461,19 @@ func formatFailureRate(ratePer1k *float64, occurrences, affectedRuns int) (text 
 
 func formatFailureDelta14d(delta *float64, curOcc, curRuns, priorOcc, priorRuns int) (text, cssClass string) {
 	if priorRuns == 0 && curOcc > 0 {
-		return "New in 14d", kpiDeltaBad
+		return "No prior baseline", kpiDeltaNeutral
 	}
 	if (curRuns >= kpiMinRunsForPer1k && priorRuns >= kpiMinRunsForPer1k) || (curRuns == 0 && priorRuns == 0) {
 		return formatDeltaRatePer1k(delta), deltaClassLowerGood(delta)
 	}
-	if delta == nil {
+	if delta == nil || curRuns <= 0 || priorRuns <= 0 {
 		return kpiNotAvailable, kpiDeltaNeutral
 	}
-	diff := curOcc - priorOcc
-	if diff == 0 {
+	deltaPP := (float64(curOcc)/float64(curRuns) - float64(priorOcc)/float64(priorRuns)) * 100.0
+	if math.Abs(deltaPP) <= 0.05 {
 		return "No change", kpiDeltaNeutral
 	}
-	absDiff := diff
-	if absDiff < 0 {
-		absDiff = -absDiff
-	}
-	return fmt.Sprintf("%s %s", formatSignedIntDelta(&diff), pluralWord(absDiff, "failure", "failures")), deltaIntLowerGoodClass(&diff)
+	return formatDeltaPP(&deltaPP), deltaClassLowerGood(&deltaPP)
 }
 
 func healthBadgeHigherGood(v *float64, goodMin, warnMin float64) (label, cssClass string) {

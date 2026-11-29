@@ -100,8 +100,14 @@ type KPIFailureDetailPage struct {
 
 // BuildKPIFailureDetailPage maps kpi.FailureDetailResponse into KPIFailureDetailPage.
 func BuildKPIFailureDetailPage(site SiteInfo, d kpi.FailureDetailResponse, now time.Time) KPIFailureDetailPage {
+	return BuildKPIFailureDetailPageWithShow(site, d, now, false)
+}
+
+// BuildKPIFailureDetailPageWithShow maps kpi.FailureDetailResponse into KPIFailureDetailPage while preserving ?show=all.
+func BuildKPIFailureDetailPageWithShow(site SiteInfo, d kpi.FailureDetailResponse, now time.Time, showAll bool) KPIFailureDetailPage {
 	filterState := kpiFilterStateFromParams(d.Filters, "/kpi", kpi.SortOccurrencesDesc)
-	overviewHref := kpiHref("/kpi", filterState, 1, "", false)
+	filterState.ShowAll = showAll
+	overviewHref := kpiHref("/kpi", filterState, filterState.Page, filterState.Sort, true)
 	prsHref := kpiHref("/kpi/prs", filterState, 1, "", false)
 
 	stateLabel, stateClass := mapFailureStateBadge(d.State, d.QuietDays)
@@ -256,7 +262,7 @@ func BuildKPIFailureDetailPage(site SiteInfo, d kpi.FailureDetailResponse, now t
 		LastSeenRel:            lastRel,
 		FirstSeen:              firstSeen,
 		LatestVerdict:          verdictView,
-		HasDaily:               len(dailyBars) > 0,
+		HasDaily:               hasObservedDailyFailureData(d.DailySeries),
 		DailyBars:              dailyBars,
 		DailyChartW:            dailyW,
 		ActiveDaysText:         pluralize(activeDays, "active day", "active days"),
@@ -274,6 +280,15 @@ func derefString(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+func hasObservedDailyFailureData(series []kpi.FailureDailyPoint) bool {
+	for _, pt := range series {
+		if pt.OccurrenceCount > 0 || pt.AffectedTestRuns > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func buildFailureDailyBars(series []kpi.FailureDailyPoint) (bars []KPIChartBar, chartW int, activeDays int) {
@@ -318,7 +333,10 @@ func buildFailureDailyBars(series []kpi.FailureDailyPoint) (bars []KPIChartBar, 
 		}
 		bars = append(bars, KPIChartBar{
 			Label:      label,
+			FullDate:   pt.Date,
 			ValueText:  strconv.Itoa(pt.OccurrenceCount),
+			TestRuns:   pt.AffectedTestRuns,
+			RateText:   rateText,
 			Tooltip:    fmt.Sprintf("%s: %s (%s, %s)", pt.Date, pluralize(pt.OccurrenceCount, "failure", "failures"), rateText, pluralize(pt.AffectedTestRuns, "test run", "test runs")),
 			X:          x,
 			Y:          y,

@@ -1,5 +1,5 @@
 {{define "kpi-filter-bar"}}
-<section class="kpi-nav-bar" aria-label="KPI navigation and time window">
+<section class="kpi-nav-bar" data-kpi-anchor="nav" aria-label="KPI navigation and time window">
   <div class="kpi-nav-row">
     <nav class="kpi-repo-tabs" aria-label="Repository scope">
       {{range .RepoTabs}}
@@ -7,14 +7,14 @@
       {{end}}
     </nav>
     <div class="kpi-nav-right">
+      {{if .HasActiveFilters}}
+      <a href="{{.State.ResetHref}}" class="kpi-btn kpi-btn-ghost">Reset</a>
+      {{end}}
       <nav class="kpi-pill-group" aria-label="Time window">
         {{range .WindowPills}}
         <a href="{{.Href}}" class="kpi-pill{{if .Active}} is-active{{end}}">{{.Label}}</a>
         {{end}}
       </nav>
-      {{if .HasActiveFilters}}
-      <a href="{{.State.ResetHref}}" class="kpi-btn kpi-btn-ghost">Reset</a>
-      {{end}}
     </div>
   </div>
   {{if or .ShowPlatforms .ShowLaneSelect}}

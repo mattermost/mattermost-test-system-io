@@ -92,6 +92,9 @@ type KPITriageVerdictView struct {
 // KPITriagePRSection holds the AI-triage PR summary (unblocked vs blocked) and verdict rows.
 type KPITriagePRSection struct {
 	HasAny                bool
+	HeaderSubtitle        string
+	UnblockedRunsText     string
+	BlockedRunsText       string
 	UnblockedPRCount      int
 	UnblockedVerdictCount int
 	BlockedPRCount        int
@@ -127,7 +130,6 @@ type KPIPRsPage struct {
 	SettledFalseRedLanes int
 	SettledRedLanes      int
 	UnsettledRedLanes    int
-	QueueSummary         string
 	SettledNote          string
 	ReasonMixTotal       int
 	ReasonMixTotalText   string
@@ -202,21 +204,16 @@ func BuildKPIPRsPageWithTriage(
 	if data.FalseRedRate != nil {
 		headlineRate = fmt.Sprintf("%.1f%%", *data.FalseRedRate)
 		hasRateData = true
-		if reasonTotal > 0 && data.ReasonMix.Other == reasonTotal {
-			healthLabel = "No reruns green"
-			healthClass = kpiBadgeNeutral
-		} else {
-			healthLabel, healthClass = healthBadgeLowerGood(data.FalseRedRate, 5, 15)
-		}
+		healthLabel, healthClass = healthBadgeLowerGood(data.FalseRedRate, 5, 15)
 	}
 
 	deltaText, deltaClass := formatPRFalseRedDelta(data.DeltaPP, data.SettledRedLanes, data.PriorSettledRedLanes)
-	settledNote := fmt.Sprintf("Lower bound · runs >%dh old; excludes failures fixed on a new commit.", settledHours)
+	settledNote := fmt.Sprintf("Excludes runs <%dh old and failures resolved on a new commit.", settledHours)
 
 	reasonSegments := []KPIReasonMixSegment{
-		buildReasonSegment(kpi.ReasonWentGreenOnRerun, "Passed on rerun", "Same PR & commit later passed on CI rerun without new commits", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
-		buildReasonSegment(kpi.ReasonFailingElsewhere, "Failing on main or ≥3 PRs", "Every failing error signature on this run also failed on main or ≥3 other PRs within ±24h", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
-		buildReasonSegment(kpi.ReasonOther, "Only this PR (or <3 PRs)", "At least one failing error signature was not shared by main and all other failing PRs within ±24h", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
+		buildReasonSegment(kpi.ReasonWentGreenOnRerun, "Flaky rerun", "Same PR & commit later passed on CI rerun without new commits", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
+		buildReasonSegment(kpi.ReasonFailingElsewhere, "Shared / main issue", "Every failing error signature on this run also failed on main or ≥3 other PRs within ±24h", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
+		buildReasonSegment(kpi.ReasonOther, "PR-specific", "Failure only seen on this PR (not shared by main or ≥3 other PRs within ±24h)", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
 	}
 
 	rows := make([]KPIRedPRRow, 0, len(data.Lanes))
@@ -225,14 +222,14 @@ func BuildKPIPRsPageWithTriage(
 		statusClass := "kpi-badge kpi-status-e2e-red"
 		var causeLabel, causeClass string
 		if !lane.StillRed && lane.WentGreenOnRerun {
-			statusLabel = "Passed on rerun"
+			statusLabel = "Flaky rerun"
 			statusClass = "kpi-badge kpi-reason-rerun"
 		} else {
 			if !lane.StillRed {
 				statusLabel = "Newer commit green"
 				statusClass = kpiBadgeGood
 			}
-			causeLabel, causeClass = resolvePRCause(lane, settledHours)
+			causeLabel, causeClass = resolvePRCause(lane)
 		}
 
 		createdISO, _ := formatKPITimestamp(lane.CreatedAt, now)
@@ -265,11 +262,6 @@ func BuildKPIPRsPageWithTriage(
 	}
 
 	pag := buildKPIPagination(filterBar.State, data.Pagination.Page, data.Pagination.Limit, data.Pagination.Total, data.Pagination.TotalPages)
-	queueSummary := fmt.Sprintf(
-		"%d (>%dh) · %d (<%dh) · %s total",
-		data.SettledRedLanes, settledHours, data.UnsettledRedLanes, settledHours,
-		pluralize(data.Pagination.Total, "red PR run", "red PR runs"),
-	)
 	totalLanesText := pluralize(data.Pagination.Total, "red PR run", "red PR runs")
 	if data.Pagination.Total > 0 {
 		totalLanesText = fmt.Sprintf("%s total · %d still red", totalLanesText, data.StillRedLanes)
@@ -292,10 +284,9 @@ func BuildKPIPRsPageWithTriage(
 		SettledFalseRedLanes: data.SettledFalseRedLanes,
 		SettledRedLanes:      data.SettledRedLanes,
 		UnsettledRedLanes:    data.UnsettledRedLanes,
-		QueueSummary:         queueSummary,
 		SettledNote:          settledNote,
 		ReasonMixTotal:       reasonTotal,
-		ReasonMixTotalText:   pluralize(reasonTotal, "red run (>24h)", "red runs (>24h)"),
+		ReasonMixTotalText:   pluralize(reasonTotal, "red run", "red runs"),
 		ReasonMix:            reasonSegments,
 		Triage:               buildKPITriagePRSection(filterBar.State, prsHref, triageData, triageFilter, now),
 		HasLanes:             len(rows) > 0,
@@ -314,9 +305,9 @@ func BuildKPIPRsPageWithTriage(
 	}
 }
 
-func resolvePRCause(lane kpi.RedPRLaneRow, settledHours int) (label, cssClass string) {
+func resolvePRCause(lane kpi.RedPRLaneRow) (label, cssClass string) {
 	if lane.WentGreenOnRerun {
-		return "Passed on rerun", "kpi-badge kpi-reason-rerun"
+		return "Flaky rerun", "kpi-badge kpi-reason-rerun"
 	}
 	if lane.FailingOnMain && lane.Reason != kpi.ReasonFailingElsewhere {
 		if lane.OtherPRsCount > 0 {
@@ -331,18 +322,18 @@ func resolvePRCause(lane kpi.RedPRLaneRow, settledHours int) (label, cssClass st
 		return "Failing on main", kpiBadgeWarn
 	}
 	if lane.Reason == kpi.ReasonFailingElsewhere || lane.OtherPRsCount >= 3 {
-		return fmt.Sprintf("Failing on %d other PRs", lane.OtherPRsCount), kpiBadgeWarn
+		return "Failing on " + pluralize(lane.OtherPRsCount, "other PR", "other PRs"), kpiBadgeWarn
 	}
 	if !lane.Settled {
 		if lane.OtherPRsCount > 0 {
-			return fmt.Sprintf("Recent (<%dh) · seen on %s", settledHours, pluralize(lane.OtherPRsCount, "other PR", "other PRs")), kpiBadgeNeutral
+			return "Pending · seen on " + pluralize(lane.OtherPRsCount, "other PR", "other PRs"), kpiBadgeNeutral
 		}
-		return fmt.Sprintf("Recent (<%dh)", settledHours), kpiBadgeNeutral
+		return "Pending", kpiBadgeNeutral
 	}
 	if lane.OtherPRsCount > 0 {
-		return fmt.Sprintf("Seen on %s (<3 PR threshold)", pluralize(lane.OtherPRsCount, "other PR", "other PRs")), kpiBadgeReasonOther
+		return "Seen on " + pluralize(lane.OtherPRsCount, "other PR", "other PRs"), kpiBadgeReasonOther
 	}
-	return "Only this PR so far", kpiBadgeReasonOther
+	return "PR-specific", kpiBadgeReasonOther
 }
 
 func buildKPITriagePRSection(
@@ -364,9 +355,19 @@ func buildKPITriagePRSection(
 	}
 
 	views := buildKPITriageVerdictViews(state, data.Verdicts, now)
+	headerSub := "No AI-triage verdicts recorded for PR runs in this window"
+	if data.TotalVerdicts > 0 {
+		headerSub = pluralize(data.TotalTriagedPRCount, "PR", "PRs") + " triaged · " + pluralize(data.TotalVerdicts, "verdict", "verdicts")
+		if data.ReusedCount > 0 {
+			headerSub += fmt.Sprintf(" · %d reused", data.ReusedCount)
+		}
+	}
 
 	return KPITriagePRSection{
 		HasAny:                data.TotalVerdicts > 0,
+		HeaderSubtitle:        headerSub,
+		UnblockedRunsText:     pluralize(data.UnblockedVerdictCount, "run", "runs"),
+		BlockedRunsText:       pluralize(data.BlockedVerdictCount, "run", "runs"),
 		UnblockedPRCount:      data.UnblockedPRCount,
 		UnblockedVerdictCount: data.UnblockedVerdictCount,
 		BlockedPRCount:        data.BlockedPRCount,
@@ -378,10 +379,23 @@ func buildKPITriagePRSection(
 		UnblockReasons:        mapReasons(data.UnblockReasons),
 		BlockReasons:          mapReasons(data.BlockReasons),
 		FilterMode:            triageFilter,
-		AllHref:               prsBaseHref + "#ai-triage",
-		UnblockedHref:         appendQueryParam(prsBaseHref, "triage", kpiTriageUnblocked) + "#ai-triage",
-		BlockedHref:           appendQueryParam(prsBaseHref, "triage", kpiTriageBlocked) + "#ai-triage",
+		AllHref:               prsBaseHref,
+		UnblockedHref:         appendQueryParam(prsBaseHref, "triage", kpiTriageUnblocked),
+		BlockedHref:           appendQueryParam(prsBaseHref, "triage", kpiTriageBlocked),
 		Verdicts:              views,
+	}
+}
+
+func humanizeDecidedBy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ai":
+		return "AI"
+	case "rules+ai":
+		return "Rules + AI"
+	case "rules":
+		return "Rules"
+	default:
+		return raw
 	}
 }
 
@@ -406,11 +420,16 @@ func buildKPITriageVerdictViews(
 		if v.Confidence != nil {
 			confText = fmt.Sprintf("%.0f%%", *v.Confidence*100)
 		}
+		var errClassPtr *string
+		if v.ErrorClass != "" {
+			ec := v.ErrorClass
+			errClassPtr = &ec
+		}
 		errText := strings.TrimSpace(v.ErrorMessage)
-		if v.ErrorClass != "" && errText != "" {
-			errText = v.ErrorClass + ": " + errText
-		} else if v.ErrorClass != "" {
-			errText = v.ErrorClass
+		if errText != "" {
+			_, _, errText = classifyAndSummarizeFailure(errClassPtr, errText)
+		} else if errClassPtr != nil {
+			errText = *errClassPtr
 		}
 		sigHref := ""
 		if v.SignatureID != "" {
@@ -424,7 +443,7 @@ func buildKPITriageVerdictViews(
 			RawLabel:           v.Label,
 			ShowRawLabel:       v.Label != verdictLabelCleared && v.Label != verdictLabelKeptRed,
 			Reason:             reason,
-			DecidedBy:          v.DecidedBy,
+			DecidedBy:          humanizeDecidedBy(v.DecidedBy),
 			ConfidenceText:     confText,
 			Model:              v.Model,
 			Reused:             v.Reused,

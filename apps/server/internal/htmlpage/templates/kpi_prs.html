@@ -3,7 +3,7 @@
   <div class="kpi-page-title-row">
     <div>
       <h2 class="kpi-page-title">PR E2E Reliability</h2>
-      <p class="kpi-page-subtitle">{{.SettledNote}}</p>
+      <p class="kpi-page-subtitle">PR E2E failures, rerun flakes, and AI triage decisions</p>
     </div>
     <nav class="kpi-subnav" aria-label="KPI sections">
       <a href="{{.OverviewHref}}" class="kpi-subnav-link">Overview</a>
@@ -17,7 +17,7 @@
 <section class="kpi-prs-top-grid" aria-label="PR false-red summary and cause mix">
   <article class="kpi-card">
     <div class="kpi-card-head">
-      <h3 class="kpi-card-title">PR false-red rate</h3>
+      <h3 class="kpi-card-title" title="{{.SettledNote}}">PR false-red rate</h3>
       <div class="kpi-head-badges">
         {{if .HealthLabel}}<span class="{{.HealthClass}}">{{.HealthLabel}}</span>{{end}}
         {{if .Delta}}<span class="kpi-delta {{.DeltaClass}} tabular">{{.Delta}}</span>{{end}}
@@ -25,24 +25,23 @@
     </div>
     <div class="kpi-card-value tabular">{{.HeadlineRate}}</div>
     {{if .HasRateData}}
-    <p class="kpi-card-meta tabular">{{.SettledFalseRedLanes}} of {{.SettledRedLanes}} red PR runs passed on rerun</p>
+    <p class="kpi-card-meta tabular">{{.SettledFalseRedLanes}} {{if eq .SettledFalseRedLanes 1}}false red{{else}}false reds{{end}} across {{.SettledRedLanes}} red PR {{if eq .SettledRedLanes 1}}run{{else}}runs{{end}}{{if gt .UnsettledRedLanes 0}} · {{.UnsettledRedLanes}} pending{{end}}</p>
     {{else}}
-    <p class="kpi-card-empty">No red PR runs (&gt;24h) in this window</p>
+    <p class="kpi-card-empty">No red PR runs in this window{{if gt .UnsettledRedLanes 0}} · {{.UnsettledRedLanes}} pending{{end}}</p>
     {{end}}
-    <p class="kpi-card-note tabular">{{.QueueSummary}}</p>
   </article>
 
   <article class="kpi-card kpi-card-wide">
     <div class="kpi-card-head">
-      <h3 class="kpi-card-title">Likely cause (&gt;24h red PRs)</h3>
+      <h3 class="kpi-card-title">Why PR runs failed</h3>
       <span class="kpi-panel-subtitle tabular">{{.ReasonMixTotalText}}</span>
     </div>
     {{if eq .ReasonMixTotal 0}}
     <div class="empty-state empty-state-inline">
-      <p class="empty-hint">No red PR runs (&gt;24h) to classify in this window</p>
+      <p class="empty-hint">No red PR runs to classify in this window</p>
     </div>
     {{else}}
-    <div class="kpi-mix-bar" role="img" aria-label="Red PR (>24h) cause breakdown">
+    <div class="kpi-mix-bar" role="img" aria-label="Red PR failure breakdown">
       {{range .ReasonMix}}
       {{if gt .WidthPct 0}}
       <div class="kpi-mix-seg {{.ColorClass}}" style="width: {{.WidthPct}}%" title="{{.Label}}: {{.Count}} ({{.SharePct}})"></div>
@@ -61,13 +60,11 @@
   </article>
 </section>
 
-<section class="kpi-panel" id="ai-triage" aria-label="AI triage verdicts">
+<section class="kpi-panel" id="ai-triage" data-kpi-anchor="ai-triage" aria-label="AI triage verdicts">
   <header class="kpi-panel-head">
     <div>
       <h3 class="kpi-panel-title">AI triage verdicts</h3>
-      <span class="kpi-panel-subtitle tabular">
-        {{if .Triage.HasAny}}{{.Triage.TotalTriagedPRCount}} PRs triaged · {{.Triage.TotalVerdicts}} verdicts{{if gt .Triage.ReusedCount 0}} · {{.Triage.ReusedCount}} reused{{end}}{{else}}No AI-triage verdicts recorded for PR runs in this window{{end}}
-      </span>
+      <span class="kpi-panel-subtitle tabular">{{.Triage.HeaderSubtitle}}</span>
     </div>
     {{if .Triage.HasAny}}
     <div class="kpi-pill-group" role="group" aria-label="Filter verdicts by outcome">
@@ -81,9 +78,8 @@
   <div class="kpi-triage-summary-grid">
     <div class="kpi-triage-box">
       <div class="kpi-triage-box-head">
-        <span class="kpi-badge kpi-state-quiet">Unblocked (cleared)</span>
-        <strong class="tabular">{{.Triage.UnblockedPRCount}} PRs</strong>
-        <span class="kpi-muted-text tabular">({{.Triage.UnblockedVerdictCount}} verdicts)</span>
+        <span class="kpi-badge kpi-state-quiet">Unblocked</span>
+        <strong class="tabular">{{.Triage.UnblockedRunsText}}</strong>
       </div>
       {{if .Triage.UnblockReasons}}
       <div class="kpi-triage-reasons">
@@ -94,9 +90,8 @@
     </div>
     <div class="kpi-triage-box">
       <div class="kpi-triage-box-head">
-        <span class="kpi-badge kpi-state-active">Blocked (kept red)</span>
-        <strong class="tabular">{{.Triage.BlockedPRCount}} PRs</strong>
-        <span class="kpi-muted-text tabular">({{.Triage.BlockedVerdictCount}} verdicts)</span>
+        <span class="kpi-badge kpi-state-active">Blocked</span>
+        <strong class="tabular">{{.Triage.BlockedRunsText}}</strong>
       </div>
       {{if .Triage.BlockReasons}}
       <div class="kpi-triage-reasons">
@@ -126,10 +121,9 @@
               {{if .ShowRawLabel}}<span class="kpi-chip mono">{{.RawLabel}}</span>{{end}}
               {{if .Reason}}<span class="kpi-badge kpi-badge-neutral">{{.Reason}}</span>{{end}}
             </div>
-            <div class="kpi-sig-meta">
+            <div class="kpi-sig-meta"{{if .Model}} title="Model: {{.Model}}"{{end}}>
               {{if .DecidedBy}}<span>{{.DecidedBy}}</span>{{end}}
               {{if .ConfidenceText}}<span class="tabular">{{.ConfidenceText}}</span>{{end}}
-              {{if .Model}}<span class="mono">{{.Model}}</span>{{end}}
               {{if .Reused}}<span>reused</span>{{end}}
             </div>
           </td>
@@ -170,7 +164,7 @@
   {{end}}
 </section>
 
-<section class="kpi-panel" aria-label="Red PR E2E runs queue">
+<section class="kpi-panel" data-kpi-anchor="red-prs" aria-label="Red PR E2E runs queue">
   <header class="kpi-panel-head">
     <div>
       <h3 class="kpi-panel-title">Red PR runs</h3>

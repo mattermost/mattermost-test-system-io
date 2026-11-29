@@ -223,20 +223,6 @@ func shortFrameLocation(topFrame string) string {
 	return base
 }
 
-func formatFailureTrendOverview(delta *float64, curOcc, curRuns, priorOcc, priorRuns int) (text, cssClass, title string) {
-	if priorRuns == 0 {
-		return kpiDash, "", "No prior 14d baseline"
-	}
-	if priorOcc == 0 && curOcc > 0 {
-		return "New", kpiBadgeNeutral, "0 occurrences in prior 14d"
-	}
-	txt, cls := formatFailureDelta14d(delta, curOcc, curRuns, priorOcc, priorRuns)
-	if txt == kpiNoChange || txt == kpiNotAvailable || txt == "No prior baseline" {
-		return kpiDash, "", "No significant change vs prior 14d"
-	}
-	return txt, cls, "Change vs prior 14d baseline"
-}
-
 func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }

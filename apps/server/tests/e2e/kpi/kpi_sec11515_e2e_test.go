@@ -1095,8 +1095,8 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
 	for _, want := range []string{
 		`12.5%`,
-		`Passed on rerun`,
-		`Failing on main or ≥3 PRs`,
+		`Flaky rerun`,
+		`Shared / main issue`,
 		`E2E red`,
 		`Failing on main`,
 		`Failing on 3 other PRs`,
@@ -1756,8 +1756,8 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret}, true)
 	for _, want := range []string{
 		`33.3%`,
-		`Passed on rerun`,
-		`Failing on main or ≥3 PRs`,
+		`Flaky rerun`,
+		`Shared / main issue`,
 		`E2E red`,
 		`#104`,
 	} {
@@ -1774,9 +1774,8 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	for _, want := range []string{
 		`TimeoutError`,
 		`waiting for #login-btn`,
-		`30.0 / 1k`,
-		`5.0 / 1k`,
-		`&#43;25.0 / 1k`,
+		`13.3 / 1k`,
+		`kpi-heatmap-strip`,
 		`flaky-infra`,
 		`Unified fixture verdict summary`,
 		`Active`,
@@ -1996,7 +1995,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 
 	ovHTML := getRaw(t, env.ServerURL+"/kpi")
 	assertNoSecretOrContextLeak(t, "triage SSR /kpi", ovHTML, []string{triageSecret}, false)
-	for _, want := range []string{`AI triage verdicts (PRs)`, `1 PRs`, `1 cleared`, `1 kept red`, `R-04 (1)`, `ai (1)`} {
+	for _, want := range []string{`AI triage verdicts`, `1 PR triaged · 2 verdicts`, `1 run`, `R-04 (1)`, `ai (1)`} {
 		if !strings.Contains(ovHTML, want) {
 			t.Fatalf("SSR /kpi missing %q", want)
 		}
@@ -2005,16 +2004,17 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo))
 	assertNoSecretOrContextLeak(t, "triage SSR /kpi/prs", prsHTML, []string{triageSecret}, false)
 	for _, want := range []string{
-		`Unblocked (cleared)`,
-		`Blocked (kept red)`,
+		`Unblocked`,
+		`Blocked`,
+		`1 run`,
 		`Cleared by known upgrade infra rule R-04.`,
 		`Kept red due to matching PR API regression.`,
 		`View triage summary &rarr;`,
 		`/kpi/triage/` + gidClear.String(),
 		`R-04`,
 		`92%`,
-		`claude-sonnet`,
-		`claude-opus`,
+		`Model: claude-sonnet`,
+		`Model: claude-opus`,
 	} {
 		if !strings.Contains(prsHTML, want) {
 			t.Fatalf("SSR /kpi/prs missing %q", want)

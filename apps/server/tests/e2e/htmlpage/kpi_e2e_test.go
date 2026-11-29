@@ -69,7 +69,7 @@ func TestKPISSRPages_EmptyZeroDenominatorStates(t *testing.T) {
 	for _, want := range []string{
 		`PR E2E Reliability`,
 		`N/A`,
-		`No red PR runs (&gt;24h) to classify in this window`,
+		`No red PR runs to classify in this window`,
 		`No E2E red PR runs`,
 	} {
 		if !strings.Contains(prsHTML, want) {
@@ -323,15 +323,15 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 	for _, want := range []string{
 		`PR E2E Reliability`,
 		`50.0%`,
-		`Passed on rerun`,
-		`Failing on main or ≥3 PRs`,
-		`Only this PR (or &lt;3 PRs)`,
+		`Flaky rerun`,
+		`Shared / main issue`,
+		`PR-specific`,
 		`Red PR runs`,
 		`E2E red`,
 		`Failing on main`,
 		`#203`,
 		`https://github.com/mattermost/mattermost/pull/203`,
-		`Recent (&lt;24h)`,
+		`Pending`,
 		`/reports/mattermost/pr-203/`,
 	} {
 		if !strings.Contains(prsHTML, want) {
@@ -360,8 +360,8 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 		`TimeoutError`,
 		`waiting for #login-submit button`,
 		`e2e/login.spec.ts:42`,
-		`Daily Failures`,
-		`Impact (Last 30d) &amp; 14d trend`,
+		`Failure Activity`,
+		`Impact (Last 30d)`,
 		`View latest run &rarr;`,
 		`Affected Tests`,
 		`Auth &gt; active failure`,

@@ -54,22 +54,8 @@ export async function runUnit(
   const artifactsDir = path.join(iterDir, "artifacts");
   const junitOutputPath = path.join(iterDir, "maestro-batch.xml");
 
-  const args = ["test"];
-  if (cfg.maestroDevice) args.push("--device", cfg.maestroDevice);
-  if (cfg.maestroPlatform) args.push("--platform", cfg.maestroPlatform);
-  for (const [key, value] of Object.entries(cfg.maestroEnv)) {
-    args.push("--env", `${key}=${value}`);
-  }
-  args.push(
-    "--format",
-    "junit",
-    "--output",
-    junitOutputPath,
-    "--test-output-dir",
-    artifactsDir,
-    "--flatten-debug-output",
-    specPath,
-  );
+  const debugDir = path.join(iterDir, "debug");
+  const args = maestroTestArgs(cfg, { junitOutputPath, artifactsDir, debugDir, specPath });
 
   const startedAt = Date.now();
   const child = await spawnWithDeadline("maestro", args, {
@@ -94,15 +80,46 @@ export async function runUnit(
   );
 
   // batch_size is always 1, so every screenshot under this invocation's
-  // artifacts dir belongs to the single spec/test_case just run — unlike
-  // Detox, no folder-name/full_title matching heuristic is needed.
-  const screenshotsBySpec = collectMaestroScreenshots(artifactsDir, specPath);
+  // artifacts and debug dirs belongs to the single spec/test_case just run —
+  // unlike Detox, no folder-name/full_title matching heuristic is needed.
+  // Maestro writes its own failure screenshot to the debug dir.
+  const screenshotsBySpec = collectMaestroScreenshots([artifactsDir, debugDir], specPath);
 
   return {
     invocation: { specPath, iterDir, playwrightJsonPath: junitOutputPath },
     results: [result],
     screenshotsBySpec,
   };
+}
+
+/**
+ * The `maestro test` arguments for one flow. Maestro's debug output (commands JSON, maestro.log)
+ * goes to debugDir inside the iteration dir rather than ~/.maestro/tests, so it is archived with
+ * the flow's JUnit and screenshots.
+ */
+export function maestroTestArgs(
+  cfg: Pick<RunUnitConfig, "maestroDevice" | "maestroPlatform" | "maestroEnv">,
+  paths: { junitOutputPath: string; artifactsDir: string; debugDir: string; specPath: string },
+): string[] {
+  const args = ["test"];
+  if (cfg.maestroDevice) args.push("--device", cfg.maestroDevice);
+  if (cfg.maestroPlatform) args.push("--platform", cfg.maestroPlatform);
+  for (const [key, value] of Object.entries(cfg.maestroEnv)) {
+    args.push("--env", `${key}=${value}`);
+  }
+  args.push(
+    "--format",
+    "junit",
+    "--output",
+    paths.junitOutputPath,
+    "--test-output-dir",
+    paths.artifactsDir,
+    "--debug-output",
+    paths.debugDir,
+    "--flatten-debug-output",
+    paths.specPath,
+  );
+  return args;
 }
 
 /**
@@ -177,12 +194,13 @@ export function parseMaestroEnv(raw: string): Record<string, string> {
 }
 
 export function collectMaestroScreenshots(
-  artifactsDir: string,
+  dirs: string | string[],
   specPath: string,
 ): Record<string, string[]> {
-  if (!fs.existsSync(artifactsDir)) return {};
   const files: string[] = [];
-  walkImages(artifactsDir, files);
+  for (const dir of Array.isArray(dirs) ? dirs : [dirs]) {
+    if (fs.existsSync(dir)) walkImages(dir, files);
+  }
   return files.length > 0 ? { [specPath]: files } : {};
 }
 

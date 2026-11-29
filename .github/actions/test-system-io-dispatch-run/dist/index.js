@@ -29420,22 +29420,8 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
   fs6.mkdirSync(iterDir, { recursive: true });
   const artifactsDir = path5.join(iterDir, "artifacts");
   const junitOutputPath = path5.join(iterDir, "maestro-batch.xml");
-  const args = ["test"];
-  if (cfg.maestroDevice) args.push("--device", cfg.maestroDevice);
-  if (cfg.maestroPlatform) args.push("--platform", cfg.maestroPlatform);
-  for (const [key, value] of Object.entries(cfg.maestroEnv)) {
-    args.push("--env", `${key}=${value}`);
-  }
-  args.push(
-    "--format",
-    "junit",
-    "--output",
-    junitOutputPath,
-    "--test-output-dir",
-    artifactsDir,
-    "--flatten-debug-output",
-    specPath
-  );
+  const debugDir = path5.join(iterDir, "debug");
+  const args = maestroTestArgs(cfg, { junitOutputPath, artifactsDir, debugDir, specPath });
   const startedAt = Date.now();
   const child = await spawnWithDeadline("maestro", args, {
     cwd: cfg.maestroDir,
@@ -29453,12 +29439,33 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
     durationMs,
     cfg.maestroTimeoutMs
   );
-  const screenshotsBySpec = collectMaestroScreenshots(artifactsDir, specPath);
+  const screenshotsBySpec = collectMaestroScreenshots([artifactsDir, debugDir], specPath);
   return {
     invocation: { specPath, iterDir, playwrightJsonPath: junitOutputPath },
     results: [result],
     screenshotsBySpec
   };
+}
+function maestroTestArgs(cfg, paths) {
+  const args = ["test"];
+  if (cfg.maestroDevice) args.push("--device", cfg.maestroDevice);
+  if (cfg.maestroPlatform) args.push("--platform", cfg.maestroPlatform);
+  for (const [key, value] of Object.entries(cfg.maestroEnv)) {
+    args.push("--env", `${key}=${value}`);
+  }
+  args.push(
+    "--format",
+    "junit",
+    "--output",
+    paths.junitOutputPath,
+    "--test-output-dir",
+    paths.artifactsDir,
+    "--debug-output",
+    paths.debugDir,
+    "--flatten-debug-output",
+    paths.specPath
+  );
+  return args;
 }
 function maestroSpecResult(child, specPath, junitOutputPath, durationMs, timeoutMs) {
   if (child.error) {
@@ -29512,10 +29519,11 @@ function parseMaestroEnv(raw) {
   }
   return out;
 }
-function collectMaestroScreenshots(artifactsDir, specPath) {
-  if (!fs6.existsSync(artifactsDir)) return {};
+function collectMaestroScreenshots(dirs, specPath) {
   const files = [];
-  walkImages(artifactsDir, files);
+  for (const dir of Array.isArray(dirs) ? dirs : [dirs]) {
+    if (fs6.existsSync(dir)) walkImages(dir, files);
+  }
   return files.length > 0 ? { [specPath]: files } : {};
 }
 function walkImages(dir, out) {

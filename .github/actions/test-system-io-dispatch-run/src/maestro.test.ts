@@ -7,6 +7,7 @@ import {
   aggregateMaestroReport,
   collectMaestroScreenshots,
   maestroSpecResult,
+  maestroTestArgs,
   maestroStatus,
   parseMaestroEnv,
 } from "./maestro.ts";
@@ -210,5 +211,54 @@ test("maestroSpecResult: a JUnit report is the result, whatever the exit code", 
     );
     assert.equal(result.status, "failed");
     assert.equal(result.error_message, "boom");
+  });
+});
+
+test("maestroTestArgs: keeps Maestro's debug output in the iteration's debug dir", () => {
+  const args = maestroTestArgs(
+    { maestroDevice: "emulator-5554", maestroPlatform: "android", maestroEnv: { A: "1" } },
+    {
+      junitOutputPath: "/w/iter-0/maestro-batch.xml",
+      artifactsDir: "/w/iter-0/artifacts",
+      debugDir: "/w/iter-0/debug",
+      specPath: "flows/a.yml",
+    },
+  );
+  assert.deepEqual(args, [
+    "test",
+    "--device",
+    "emulator-5554",
+    "--platform",
+    "android",
+    "--env",
+    "A=1",
+    "--format",
+    "junit",
+    "--output",
+    "/w/iter-0/maestro-batch.xml",
+    "--test-output-dir",
+    "/w/iter-0/artifacts",
+    "--debug-output",
+    "/w/iter-0/debug",
+    "--flatten-debug-output",
+    "flows/a.yml",
+  ]);
+});
+
+test("collectMaestroScreenshots: takes images from the artifacts and debug dirs", () => {
+  withTmpDir((dir) => {
+    fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "debug"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "artifacts", "step.png"), "x");
+    fs.writeFileSync(path.join(dir, "debug", "screenshot-failed.png"), "x");
+    fs.writeFileSync(path.join(dir, "debug", "maestro.log"), "x");
+    const bySpec = collectMaestroScreenshots(
+      [path.join(dir, "artifacts"), path.join(dir, "debug")],
+      "flows/a.yml",
+    );
+    assert.deepEqual((bySpec["flows/a.yml"] ?? []).map((f) => path.relative(dir, f)).sort(), [
+      "artifacts/step.png",
+      "debug/screenshot-failed.png",
+    ]);
   });
 });

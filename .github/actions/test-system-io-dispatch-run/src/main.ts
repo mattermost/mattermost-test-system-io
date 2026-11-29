@@ -35,6 +35,7 @@ import {
   type HookFailure,
 } from "./hooks";
 import { ranNoWork, recordNoWork } from "./no_work";
+import { redactDir, redactionNeedles, redactResults, resolveRedactValues } from "./redact";
 import { uploadShard, type UploadConfig } from "./upload";
 import type {
   CheckoutResponseBody,
@@ -117,6 +118,12 @@ export async function run(): Promise<void> {
   if (maestroTimeoutMs <= 0) {
     throw new Error(`maestro-timeout-ms must be > 0, got ${maestroTimeoutMs}`);
   }
+  const redactValues = resolveRedactValues(
+    core.getInput("redact-values"),
+    core.getInput("redact-env-keys"),
+    maestroEnv,
+  );
+  for (const v of redactValues) core.setSecret(v);
   const preUnitCommand = core.getInput("pre-unit-command").trim();
   const postUnitCommand = core.getInput("post-unit-command").trim();
   const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 300_000);
@@ -189,6 +196,7 @@ export async function run(): Promise<void> {
       preUnitCommand,
       postUnitCommand,
       unitHookTimeoutMs,
+      redactNeedles: redactionNeedles(redactValues),
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -289,6 +297,8 @@ interface DrainConfig {
   preUnitCommand: string;
   postUnitCommand: string;
   unitHookTimeoutMs: number;
+  // Empty = nothing to redact. See redact.ts.
+  redactNeedles: string[];
   playwrightRetries: number;
   playwrightProject: string;
   // 0 disables the cap. See idlePolls in drain().
@@ -407,6 +417,9 @@ async function drain(cfg: DrainConfig): Promise<number> {
       });
       if (postFailure) applyPostHookFailure(results, postFailure);
     }
+    if (cfg.redactNeedles.length > 0) {
+      redactUnit(cfg, hookCtx.outputDir, results);
+    }
 
     const completeRes = await postJSON<CompleteResponseBody>(
       cfg,
@@ -447,6 +460,31 @@ async function drain(cfg: DrainConfig): Promise<number> {
     }
   }
   return leasesHeld;
+}
+
+/**
+ * Scrubs the redact values out of a unit's results and its iteration dir before they are reported
+ * or uploaded. If the dir can't be scrubbed, the unit's archived invocation is dropped from the
+ * shard upload and every spec is reported failed with its results withheld.
+ */
+function redactUnit(cfg: DrainConfig, outputDir: string, results: SpecResult[]): void {
+  redactResults(results, cfg.redactNeedles);
+  try {
+    const changed = redactDir(outputDir, cfg.redactNeedles);
+    if (changed > 0) core.info(`redacted ${changed} file(s) under ${outputDir}`);
+  } catch (err) {
+    const message = `results withheld: ${outputDir} could not be redacted (${(err as Error).message})`;
+    core.error(message);
+    for (let i = cfg.invocations.length - 1; i >= 0; i--) {
+      if (cfg.invocations[i]!.iterDir === outputDir) cfg.invocations.splice(i, 1);
+    }
+    for (const r of results) {
+      r.status = "failed";
+      r.test_cases = [];
+      r.error_message = message;
+      delete r.error_stack;
+    }
+  }
 }
 
 /**

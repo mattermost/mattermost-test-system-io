@@ -1,0 +1,104 @@
+import { test } from "node:test";
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  REDACTED,
+  redactDir,
+  redactionNeedles,
+  redactResults,
+  redactText,
+  resolveRedactValues,
+} from "./redact.ts";
+import type { SpecResult } from "./types";
+
+const SECRET = "s3cr3t&<pass>/x";
+
+test("resolveRedactValues: literal lines plus the values of the named env keys, de-duplicated", () => {
+  const values = resolveRedactValues("literal-value-1\n\nliteral-value-1\r\n", "ADMIN_TOKEN", {
+    ADMIN_TOKEN: "token-from-env-file",
+  });
+  assert.deepEqual(values, ["literal-value-1", "token-from-env-file"]);
+});
+
+test("resolveRedactValues: a named key without a value, or a too-short value, fails", () => {
+  assert.throws(
+    () => resolveRedactValues("", "NOPE_NOT_SET_ANYWHERE", {}),
+    /NOPE_NOT_SET_ANYWHERE has no value/,
+  );
+  assert.throws(
+    () => resolveRedactValues("", "PW", { PW: "short" }),
+    /redact-env-keys PW is shorter than 8 characters/,
+  );
+  assert.throws(() => resolveRedactValues("1234567", "", {}), /redact-values line 1 is shorter/);
+});
+
+test("redactText: scrubs the raw, JSON-, XML- and URL-encoded forms", () => {
+  const needles = redactionNeedles([SECRET]);
+  const text = [
+    `raw ${SECRET}`,
+    `json ${JSON.stringify({ p: SECRET })}`,
+    `xml <failure message="s3cr3t&amp;&lt;pass&gt;/x"/>`,
+    `url https://h/?p=${encodeURIComponent(SECRET)}`,
+  ].join("\n");
+  const out = redactText(text, needles);
+  assert.equal(out.includes("s3cr3t"), false);
+  assert.equal(out.split(REDACTED).length - 1, 4);
+});
+
+test("redactResults: scrubs spec and test-case error text and titles", () => {
+  const results: SpecResult[] = [
+    {
+      spec_path: "flows/a.yml",
+      status: "failed",
+      actual_duration_ms: 1,
+      error_message: `login with ${SECRET} failed`,
+      test_cases: [
+        {
+          title: `types ${SECRET}`,
+          full_title: `a > types ${SECRET}`,
+          status: "failed",
+          retry_count: 0,
+          duration_ms: 1,
+          ordinal: 0,
+          error_stack: `at ${SECRET}`,
+        },
+      ],
+    },
+  ];
+  redactResults(results, redactionNeedles([SECRET]));
+  assert.equal(JSON.stringify(results).includes("s3cr3t"), false);
+  assert.equal(results[0]!.error_message, `login with ${REDACTED} failed`);
+  assert.equal(results[0]!.error_stack, undefined);
+  assert.equal(results[0]!.test_cases[0]!.error_message, undefined);
+});
+
+test("redactDir: rewrites text files anywhere under the dir and leaves images and binaries alone", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "redact-"));
+  try {
+    fs.mkdirSync(path.join(dir, "debug", "nested"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "maestro-batch.xml"), `<failure message="${SECRET}"/>`);
+    fs.writeFileSync(path.join(dir, "debug", "nested", "maestro.log"), `token ${SECRET}\n`);
+    fs.writeFileSync(path.join(dir, "debug", "clean.json"), "{}");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(SECRET)]);
+    fs.writeFileSync(path.join(dir, "debug", "shot.png"), png);
+    const bin = Buffer.concat([Buffer.from([0]), Buffer.from(SECRET)]);
+    fs.writeFileSync(path.join(dir, "debug", "blob.bin"), bin);
+
+    assert.equal(redactDir(dir, redactionNeedles([SECRET])), 2);
+    assert.equal(
+      fs.readFileSync(path.join(dir, "maestro-batch.xml"), "utf8"),
+      `<failure message="${REDACTED}"/>`,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(dir, "debug", "nested", "maestro.log"), "utf8"),
+      `token ${REDACTED}\n`,
+    );
+    assert.deepEqual(fs.readFileSync(path.join(dir, "debug", "shot.png")), png);
+    assert.deepEqual(fs.readFileSync(path.join(dir, "debug", "blob.bin")), bin);
+    assert.equal(redactDir(path.join(dir, "missing"), redactionNeedles([SECRET])), 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

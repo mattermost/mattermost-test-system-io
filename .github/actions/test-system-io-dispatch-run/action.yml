@@ -117,6 +117,22 @@ inputs:
     required: false
     default: "300000"
 
+  redact-values:
+    description: |
+      Secret values to scrub, one per line, from everything this worker reports or uploads: each unit's reported error text and test titles, and every text file under its iteration dir (the runner's JSON or JUnit report, logs, Maestro's debug output). Each value is also masked in the job log, and its JSON-escaped, XML-escaped and URL-encoded forms are scrubbed too. Scrubbing happens after `post-unit-command` and before the unit's results are reported. Images and other binary files are left alone. A value shorter than 8 characters fails the worker before it leases (too short to redact safely). A text file that can't be rewritten is deleted; if a unit's dir can't be scrubbed at all, its report is withheld and the unit is reported `failed`. Empty (the default) scrubs nothing. Every framework.
+    required: false
+    default: ""
+  redact-env-keys:
+    description: >
+      Whitespace-separated variable names whose values are scrubbed as
+      `redact-values` lines are, for secrets a job writes at run time (e.g.
+      `ADMIN_TOKEN TEST_USER_PASSWORD` from `maestro-env-file`). Each is
+      looked up in the Maestro `--env` values (`maestro-env-file`, then
+      `maestro-env`), then this step's environment. A name with no value
+      fails the worker before it leases. Empty (the default) names none.
+    required: false
+    default: ""
+
   # ── Playwright-specific ──────────────────────────────────────────────
   playwright-dir:
     description: >

@@ -315,7 +315,7 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 		`Went green on rerun`,
 		`Also failing elsewhere`,
 		`PR-specific / Unclassified`,
-		`Red now`,
+		`Red PR runs`,
 		`E2E red`,
 		`Failing on main`,
 		`#203`,
@@ -365,7 +365,7 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 		`class="kpi-pill is-active">14d</a>`,
 		`<option value="rate_desc" selected>`,
 		`href="/kpi/prs?app=mattermost&amp;window=14d"`,
-		`/kpi/failures/` + sigActive.String() + `?app=mattermost&amp;window=14d`,
+		`/kpi/failures/` + sigActive.String() + `?app=mattermost&amp;sort=rate_desc&amp;window=14d`,
 	} {
 		if !strings.Contains(ovFiltered, want) {
 			t.Fatalf("filtered /kpi missing %q", want)

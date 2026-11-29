@@ -2102,4 +2102,41 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 			t.Fatalf("SSR /kpi/triage/{gidKeep} missing %q", want)
 		}
 	}
+
+	// 5. DB-backed AI triage verdict pagination + out-of-range SSR handling.
+	triageParams, err := kpi.ParsePRsRedParams(url.Values{"repo": {secMMRepo}, "window": {"30d"}}, now)
+	if err != nil {
+		t.Fatalf("ParsePRsRedParams triage: %v", err)
+	}
+	store := &kpi.Store{Pool: env.Pool}
+	triP1, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 1, 1)
+	if err != nil {
+		t.Fatalf("QueryPRTriageVerdictsPage p1: %v", err)
+	}
+	triP2, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 2, 1)
+	if err != nil {
+		t.Fatalf("QueryPRTriageVerdictsPage p2: %v", err)
+	}
+	triP99, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 99, 1)
+	if err != nil {
+		t.Fatalf("QueryPRTriageVerdictsPage p99: %v", err)
+	}
+	if len(triP1.Verdicts) != 1 || len(triP2.Verdicts) != 1 || triP1.Verdicts[0].ReportGroupID == triP2.Verdicts[0].ReportGroupID {
+		t.Fatalf("expected distinct single-row pages, got p1=%+v p2=%+v", triP1.Verdicts, triP2.Verdicts)
+	}
+	if triP1.Pagination.Total != 3 || triP1.Pagination.TotalPages != 3 || len(triP99.Verdicts) != 0 || triP99.Pagination.Total != 3 {
+		t.Fatalf("unexpected triage DB pagination metadata: p1=%+v p99=%+v len99=%d", triP1.Pagination, triP99.Pagination, len(triP99.Verdicts))
+	}
+
+	outOfRangeHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage_page=2")
+	for _, want := range []string{
+		`No verdicts on page 2 (1 page total).`,
+		`Page 2 of 1 (3 verdicts)`,
+		`data-kpi-anchor="#ai-triage"`,
+		`>Previous</a>`,
+	} {
+		if !strings.Contains(outOfRangeHTML, want) {
+			t.Fatalf("SSR /kpi/prs?triage_page=2 missing %q", want)
+		}
+	}
 }

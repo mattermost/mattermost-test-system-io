@@ -158,8 +158,27 @@
   </div>
   {{else}}
   <div class="empty-state empty-state-inline">
+    {{if gt .Triage.Total 0}}
+    <p class="empty-hint">No verdicts on page {{.Triage.Page}} ({{.Triage.TotalPages}} {{if eq .Triage.TotalPages 1}}page{{else}}pages{{end}} total).</p>
+    {{else}}
     <p class="empty-hint">No verdicts matched this outcome filter.</p>
+    {{end}}
   </div>
+  {{end}}
+  {{if .Triage.ShowPagination}}
+  <nav class="pagination kpi-pagination" aria-label="AI triage verdicts pagination">
+    <span class="pagination-summary">
+      {{if .Triage.Verdicts}}
+      <span class="pager-long">Showing {{.Triage.RowStart}} to {{.Triage.ShowEnd}} of {{.Triage.Total}} verdicts · Page {{.Triage.Page}} of {{.Triage.TotalPages}}</span><span class="pager-short">{{.Triage.RowStart}}-{{.Triage.ShowEnd}} of {{.Triage.Total}}</span>
+      {{else}}
+      Page {{.Triage.Page}} of {{.Triage.TotalPages}} ({{.Triage.Total}} verdicts)
+      {{end}}
+    </span>
+    <div class="pagination-actions">
+      {{if .Triage.HasPrev}}<a class="btn-page" href="{{.Triage.PrevHref}}" data-kpi-anchor="#ai-triage">Previous</a>{{end}}
+      {{if .Triage.HasNext}}<a class="btn-page" href="{{.Triage.NextHref}}" data-kpi-anchor="#ai-triage">Next</a>{{end}}
+    </div>
+  </nav>
   {{end}}
   {{end}}
 </section>

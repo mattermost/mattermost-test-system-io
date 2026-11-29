@@ -23,6 +23,9 @@
       params.set(name, val);
     }
     params.delete('page');
+    if (name !== 'sort') {
+      params.delete('triage_page');
+    }
     var q = params.toString();
     return location.pathname + (q ? '?' + q : '');
   }

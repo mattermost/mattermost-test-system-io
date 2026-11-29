@@ -236,7 +236,9 @@ func appendQueryParam(rawURL, key, val string) string {
 		return rawURL
 	}
 	sep := "?"
-	if strings.Contains(rawURL, "?") {
+	if strings.HasSuffix(rawURL, "?") {
+		sep = ""
+	} else if strings.Contains(rawURL, "?") {
 		sep = "&"
 	}
 	return rawURL + sep + url.QueryEscape(key) + "=" + url.QueryEscape(val)

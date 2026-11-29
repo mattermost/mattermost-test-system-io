@@ -32,18 +32,16 @@
 <section class="kpi-cards-grid" aria-label="Failure impact, origin, and triage verdict">
   <article class="kpi-card">
     <div class="kpi-card-head">
-      <h3 class="kpi-card-title">Impact (Last {{.WindowDays}}d) &amp; 14d trend</h3>
+      <h3 class="kpi-card-title">Impact (Last {{.WindowDays}}d)</h3>
       <div class="kpi-head-badges">
         <span class="kpi-badge kpi-badge-neutral tabular">{{.GroupCountText}}</span>
         {{if .IsLowSample}}<span class="kpi-badge kpi-badge-warn">Low sample</span>{{end}}
-        <span class="kpi-delta {{.Delta14dClass}} tabular">{{.Delta14d}}</span>
       </div>
     </div>
     <div class="kpi-card-value tabular">{{.WindowPrimaryValue}}</div>
     <p class="kpi-card-meta tabular">{{.WindowMeta}}</p>
     <dl class="kpi-card-substats">
-      <div><dt>Last 14d</dt><dd class="tabular">{{.Current14dText}}</dd></div>
-      <div><dt>Prior 14d</dt><dd class="tabular">{{.Prior14dText}}</dd></div>
+      <div><dt>Trailing 7d</dt><dd class="tabular">{{.Trailing7dText}}</dd></div>
     </dl>
   </article>
 
@@ -167,53 +165,64 @@
 </section>
 {{end}}
 
-<section class="kpi-panel" aria-label="Daily failure timeline">
+<section class="kpi-panel" aria-label="Failure activity">
   <header class="kpi-panel-head">
-    <h3 class="kpi-panel-title">Daily Failures (Last {{.WindowDays}} days)</h3>
-    <span class="kpi-panel-subtitle">{{.ActiveDaysText}} · Trailing 7d: {{.Trailing7dText}} · Hover bars for daily details</span>
+    <h3 class="kpi-panel-title">Failure Activity (Last {{.WindowDays}} days)</h3>
+    <span class="kpi-panel-subtitle">{{.ActiveDaysText}} · Trailing 7d: {{.Trailing7dText}}</span>
   </header>
   {{if not .HasDaily}}
   <div class="empty-state empty-state-inline">
-    <p class="empty-hint">No daily history in this window</p>
+    <p class="empty-hint">No failure activity in this window</p>
   </div>
   {{else}}
-  <div class="kpi-chart-wrap">
-    <svg class="kpi-bar-svg" viewBox="0 0 {{.DailyChartW}} 106" role="img" aria-label="Daily failure occurrences chart">
-      <line x1="8" y1="84" x2="{{sub .DailyChartW 8}}" y2="84" class="kpi-chart-axis"/>
-      {{range .DailyBars}}
-      <g>
-        <title>{{.Tooltip}}</title>
-        <rect x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" rx="2" class="kpi-chart-bar {{.ColorClass}}"/>
-        <text x="{{add .X (div .Width 2)}}" y="99" text-anchor="middle" class="kpi-chart-label">{{.Label}}</text>
-      </g>
+  <div class="kpi-heatmap-wrap">
+    <div class="kpi-heatmap-strip" role="img" aria-label="Daily failure activity heatmap">
+      {{range .HeatmapDays}}
+      <span class="kpi-hm-tile kpi-hm-{{.Level}}" title="{{.Tooltip}}"></span>
       {{end}}
-    </svg>
-  </div>
-  <details class="kpi-tech-details">
-    <summary>Daily breakdown table</summary>
-    <div class="kpi-table-scroll">
-      <table class="kpi-table kpi-failure-daily-table">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th class="num">Failures</th>
-            <th class="num">Affected test runs</th>
-            <th class="num">Rate</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .DailyBars}}
-          <tr>
-            <td class="mono">{{.FullDate}}</td>
-            <td class="num tabular">{{.ValueText}}</td>
-            <td class="num tabular">{{.TestRuns}}</td>
-            <td class="num tabular">{{.RateText}}</td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
     </div>
-  </details>
+    <div class="kpi-heatmap-footer">
+      <div class="kpi-heatmap-axis tabular">
+        <span>{{.HeatmapStartLabel}}</span>
+        {{if .HeatmapMidLabel}}<span>{{.HeatmapMidLabel}}</span>{{end}}
+        {{if .HeatmapEndLabel}}<span>{{.HeatmapEndLabel}}</span>{{end}}
+      </div>
+      <div class="kpi-heatmap-legend" aria-hidden="true">
+        <span>Less</span>
+        <span class="kpi-hm-tile kpi-hm-0"></span>
+        <span class="kpi-hm-tile kpi-hm-1"></span>
+        <span class="kpi-hm-tile kpi-hm-2"></span>
+        <span class="kpi-hm-tile kpi-hm-3"></span>
+        <span>More</span>
+      </div>
+    </div>
+  </div>
+  {{if .ActiveDays}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table kpi-failure-daily-table">
+      <thead>
+        <tr>
+          <th>Active Date</th>
+          <th>Volume</th>
+          <th class="num">Failures</th>
+          <th class="num">Test runs</th>
+          <th class="num">Rate</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .ActiveDays}}
+        <tr>
+          <td class="mono">{{.Date}}</td>
+          <td class="kpi-active-bar-cell"><div class="kpi-active-bar-track"><div class="kpi-active-bar-fill" style="width: {{.WidthPct}}%"></div></div></td>
+          <td class="num tabular">{{.Count}}</td>
+          <td class="num tabular">{{.TestRuns}}</td>
+          <td class="num tabular">{{.RateText}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
   {{end}}
 </section>
 {{end}}

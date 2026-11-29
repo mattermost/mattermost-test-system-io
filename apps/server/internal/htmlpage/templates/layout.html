@@ -5,6 +5,7 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>{{if .KPIOverview}}{{.KPIOverview.Title}}{{else if .KPIPRs}}{{.KPIPRs.Title}}{{else if .KPIFlaky}}{{.KPIFlaky.Title}}{{else if .KPIFailure}}{{.KPIFailure.Title}}{{else if .KPITriage}}{{.KPITriage.Title}}{{else if .Run}}{{.Run.Title}}{{else if .Repo}}{{.Repo.Title}}{{else}}{{.Home.Title}}{{end}}</title>
+  <script>(function(){try{var t=localStorage.getItem('theme');var d=t==='dark'||((!t||t==='system')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d)document.documentElement.classList.add('dark');}catch(_){}})();</script>
   <style>{{.CSS}}</style>
 </head>
 <body class="page{{if .Run}} page-run{{end}}{{if .IsKPI}} page-kpi{{end}}">

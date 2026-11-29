@@ -223,7 +223,7 @@ func TestRenderKPIOverview_PopulatedAndGuardrails(t *testing.T) {
 		`No CI retests`,
 		`18.5%`,
 		`Down 2.5 pts`,
-		`excludes failures fixed on a new commit`,
+		`Excludes runs &lt;24h old and failures resolved on a new commit.`,
 		`Last 14d`,
 		`Active (2)`,
 		`All (4)`,
@@ -388,10 +388,10 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 	for _, want := range []string{
 		`PR E2E Reliability`,
 		`22.5%`,
-		`excludes failures fixed on a new commit`,
-		`Passed on rerun`,
-		`Failing on main or ≥3 PRs`,
-		`Only this PR (or &lt;3 PRs)`,
+		`Excludes runs &lt;24h old and failures resolved on a new commit.`,
+		`Flaky rerun`,
+		`Shared / main issue`,
+		`PR-specific`,
 		`12.5%`,
 		`10.0%`,
 		`77.5%`,
@@ -402,7 +402,6 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 		`#12345`,
 		`Failing on main &#43; 4 other PRs`,
 		`3 tests · 2 errors`,
-		`40 (&gt;24h) · 3 (&lt;24h) · 2 red PR runs total`,
 		`2 red PR runs total · 4 still red`,
 	} {
 		if !strings.Contains(s, want) {
@@ -423,7 +422,7 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := string(emptyHTML)
-	if !strings.Contains(es, `N/A`) || !strings.Contains(es, `No red PR runs (&gt;24h) to classify`) || !strings.Contains(es, `No E2E red PR runs`) {
+	if !strings.Contains(es, `N/A`) || !strings.Contains(es, `No red PR runs to classify`) || !strings.Contains(es, `No E2E red PR runs`) {
 		t.Fatalf("empty PRs page missing expected empty states")
 	}
 }
@@ -454,9 +453,9 @@ func TestBuildKPIOverviewAndPRs_PRFalseRedZeroSettledAndUnsettledStates(t *testi
 	ovStr := string(ovHTML)
 	for _, want := range []string{
 		`N/A`,
-		`No data`,
-		`3 recent (&lt;24h)`,
-		`3 recent red runs (&lt;24h old); excludes failures fixed on a new commit.`,
+		`No red PR runs`,
+		`3 pending`,
+		`3 pending red runs (&lt;24h old); excludes failures resolved on a new commit.`,
 	} {
 		if !strings.Contains(ovStr, want) {
 			t.Fatalf("unsettled overview missing %q", want)
@@ -542,11 +541,11 @@ func TestBuildKPIOverviewAndPRs_PRFalseRedZeroSettledAndUnsettledStates(t *testi
 	prStr := string(prHTML)
 	for _, want := range []string{
 		`N/A`,
-		`No red PR runs (&gt;24h) in this window`,
+		`No red PR runs in this window`,
 		`E2E red`,
 		`Failing on 3 other PRs`,
-		`Recent (&lt;24h) · seen on 2 other PRs`,
-		`Only this PR (or &lt;3 PRs)`,
+		`Pending · seen on 2 other PRs`,
+		`PR-specific`,
 	} {
 		if !strings.Contains(prStr, want) {
 			t.Fatalf("PRs zero-settled missing %q", want)
@@ -641,9 +640,8 @@ func TestRenderKPIFailureDetail_XSSRedactionAndGuardrails(t *testing.T) {
 
 	for _, want := range []string{
 		`&lt;script&gt;alert(1)&lt;/script&gt;`,
-		`40.0 / 1k`,
-		`10.0 / 1k`,
-		`&#43;30.0 / 1k`,
+		`30.0 / 1k`,
+		`50.0 / 1k`,
 		`PR #999`,
 		`deadbee`,
 		`Run verdict: flaky-infra`,
@@ -1162,12 +1160,12 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		`Last 30 days`,
 		`100% (3 of 3)`,
 		`Low sample`,
-		`No prior baseline`,
 		`3 failures`,
 		`1 CI run`,
 		`1 active day`,
 		`2026-11-21: 3 failures (100% (3 of 3), 3 test runs)`,
-		`Daily breakdown table`,
+		`kpi-heatmap-strip`,
+		`Active Date`,
 		`Repository:`,
 		`mobile-main-maestro-android-e2e`,
 	} {
@@ -1183,15 +1181,17 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		`1 runs`,
 		`1 groups`,
 		`<td>2026-10-30</td>`,
+		`<svg class="kpi-bar-svg"`,
+		`14d trend`,
 	} {
 		if strings.Contains(ds, forbid) {
 			t.Fatalf("small-sample failure detail must not contain %q", forbid)
 		}
 	}
 	idxTests := strings.Index(ds, `Affected Tests`)
-	idxDaily := strings.Index(ds, `Daily Failures`)
+	idxDaily := strings.Index(ds, `Failure Activity`)
 	if idxTests == -1 || idxDaily == -1 || idxTests > idxDaily {
-		t.Fatalf("expected Affected Tests (%d) to render before Daily Failures (%d)", idxTests, idxDaily)
+		t.Fatalf("expected Affected Tests (%d) to render before Failure Activity (%d)", idxTests, idxDaily)
 	}
 
 	// 2. Per-repo Scorecard on All Repos avoids blended fake averages & leaks zero raw column names.
@@ -1283,10 +1283,10 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		t.Fatalf("RenderKPIPRs desktop noise suppression: %v", err)
 	}
 	prs := string(prHTMLBytes)
-	if !strings.Contains(prs, `No reruns green`) {
-		t.Fatal("expected 'No reruns green' badge when ReasonMix is 100% Other")
+	if !strings.Contains(prs, `Healthy`) {
+		t.Fatal("expected green 'Healthy' badge when FalseRedRate is 0.0%")
 	}
-	for _, forbid := range []string{`-100.0 pp`, `Healthy`, `Configured E2E lanes:`, `test_stats_json`, `total_duration_ms`} {
+	for _, forbid := range []string{`-100.0 pp`, `No reruns green`, `Configured E2E lanes:`, `test_stats_json`, `total_duration_ms`} {
 		if strings.Contains(prs, forbid) {
 			t.Fatalf("PRs page must not contain %q", forbid)
 		}
@@ -1756,15 +1756,12 @@ func TestKPIHardeningPass_P0AndP1(t *testing.T) {
 	if detailPage.PRLinks[0].Href != "" || !strings.Contains(detailPage.FirstSeen.PRURL, "/mattermost/mattermost/pull/888") {
 		t.Fatalf("multi-repo PR links must stay unlinked while FirstSeen keeps PRURL: links=%+v fs=%+v", detailPage.PRLinks, detailPage.FirstSeen)
 	}
-	if detailPage.Current14dText != "100% (33 of 33 affected test runs)" {
-		t.Fatalf("Current14dText = %q, want compact non-redundant format", detailPage.Current14dText)
-	}
 	detailHTML, err := RenderKPIFailureDetail(detailPage)
 	if err != nil {
 		t.Fatalf("RenderKPIFailureDetail: %v", err)
 	}
 	ds := string(detailHTML)
-	for _, want := range []string{`Impact (Last 30d) &amp; 14d trend`, `View latest run &rarr;`, `/reports/mattermost/main/2222222/e2e-pw`} {
+	for _, want := range []string{`Impact (Last 30d)`, `View latest run &rarr;`, `/reports/mattermost/main/2222222/e2e-pw`} {
 		if !strings.Contains(ds, want) {
 			t.Fatalf("RenderKPIFailureDetail missing %q", want)
 		}
@@ -1879,10 +1876,10 @@ func TestKPIOverviewAndPRs_TriageVerdicts(t *testing.T) {
 	}
 	os := string(ovHTML)
 	for _, want := range []string{
-		`AI triage verdicts (PRs)`,
-		`1 PRs`,
-		`2 cleared`,
-		`1 kept red`,
+		`AI triage verdicts`,
+		`1 PR triaged · 3 verdicts`,
+		`2 runs`,
+		`1 run`,
 		`R-04 (1)`,
 		`#ai-triage`,
 	} {
@@ -1901,13 +1898,14 @@ func TestKPIOverviewAndPRs_TriageVerdicts(t *testing.T) {
 	ps := string(prsHTML)
 	for _, want := range []string{
 		`AI triage verdicts`,
-		`Unblocked (cleared)`,
-		`Blocked (kept red)`,
+		`Unblocked`,
+		`Blocked`,
+		`1 run`,
 		`Known infra flake unrelated to PR diff.`,
 		`Regression matches modified plugin API handler.`,
 		`R-04`,
 		`92%`,
-		`claude-sonnet`,
+		`Model: claude-sonnet`,
 		`/kpi/failures/sig-123`,
 		`/kpi/triage/01a220ad-cc60-4f7c-823a-111111111111`,
 		`View triage summary &rarr;`,
@@ -2052,7 +2050,7 @@ func TestKPITriageDetail_RenderMarkdownAndSafety(t *testing.T) {
 		t.Fatal("RenderKPITriageDetail without markdown should show helpful empty state")
 	}
 
-	// Regression (CodeRabbit): do not display "passed rerun" when wentGreen == 0 && failingElsewhere > 0.
+	// Regression (CodeRabbit): do not display "flaky rerun" when wentGreen == 0 && failingElsewhere > 0.
 	subText, subClass := formatRepoPRFalseRedCell(&repoAccum{
 		settledRed:       4,
 		settledFalse:     2,
@@ -2060,20 +2058,13 @@ func TestKPITriageDetail_RenderMarkdownAndSafety(t *testing.T) {
 		failingElsewhere: 2,
 	})
 	_ = subText
-	if subClass != "failing elsewhere" {
-		t.Fatalf("formatRepoPRFalseRedCell sub = %q, want %q", subClass, "failing elsewhere")
+	if subClass != "shared issue" {
+		t.Fatalf("formatRepoPRFalseRedCell sub = %q, want %q", subClass, "shared issue")
 	}
 }
 
 func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) {
-	// 1. Small-sample 14d failure delta uses failure-rate pp (1/10 -> 2/40 = -5.0 pp, improving).
-	rateDelta := -50.0
-	txt, cls := formatFailureDelta14d(&rateDelta, 2, 40, 1, 10)
-	if txt != "-5.0 pp" || cls != kpiDeltaGood {
-		t.Fatalf("formatFailureDelta14d(2/40 vs 1/10) = (%q, %q), want (-5.0 pp, %q)", txt, cls, kpiDeltaGood)
-	}
-
-	// 2. ShowLaneSelect appears with >= 2 lanes on a single repo.
+	// 1. ShowLaneSelect appears with >= 2 lanes on a single repo.
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	singleParams, _ := kpi.ParseSummaryParams(url.Values{"repo": {"mattermost/mattermost"}}, now)
 	bar := buildKPIFilterBar(singleParams, kpi.FilterOptions{
@@ -2263,17 +2254,7 @@ func TestFailureFormatAndOverviewRedesign(t *testing.T) {
 		t.Fatalf("shortFrameLocation(spec) = %q", got)
 	}
 
-	if txt, _, _ := formatFailureTrendOverview(nil, 5, 10, 0, 0); txt != kpiDash {
-		t.Fatalf("no prior baseline trend = %q, want %q", txt, kpiDash)
-	}
-	if txt, cls, _ := formatFailureTrendOverview(floatPtr(100), 2, 10, 0, 10); txt != "New" || cls != kpiBadgeNeutral {
-		t.Fatalf("new-in-window trend = (%q, %q), want (New, %q)", txt, cls, kpiBadgeNeutral)
-	}
-	if txt, cls, _ := formatFailureTrendOverview(floatPtr(500), 3, 10, 1, 10); txt != "+20.0 pp" || cls != kpiDeltaBad {
-		t.Fatalf("spike trend = (%q, %q), want (+20.0 pp, %q)", txt, cls, kpiDeltaBad)
-	}
-
-	// Render Overview and verify clean 5-column table, no pulse strip, and no duplicate Detox message.
+	// Render Overview and verify clean 4-column table (no Trend), no pulse strip, and no duplicate Detox message.
 	params, err := kpi.ParseFailuresParams(url.Values{"window": {"30d"}}, now)
 	if err != nil {
 		t.Fatalf("ParseFailuresParams: %v", err)
@@ -2335,11 +2316,12 @@ func TestFailureFormatAndOverviewRedesign(t *testing.T) {
 		`>Flaky tests<`,
 		`<th>Failure</th>`,
 		`<th>Triage</th>`,
+		`data-kpi-anchor="nav"`,
+		`data-kpi-anchor="failures"`,
 		`Timed out waiting for interactive_dialog.screen`,
 		`interactive_dialog_plugin_helper.ts`,
 		`21 tests · 3 runs`,
 		`Resurfaced`,
-		`>New<`,
 	} {
 		if !strings.Contains(hs, want) {
 			t.Fatalf("redesigned overview HTML missing %q", want)
@@ -2348,6 +2330,7 @@ func TestFailureFormatAndOverviewRedesign(t *testing.T) {
 	for _, forbid := range []string{
 		`kpi-status-strip`,
 		`Flaky (14d)`,
+		`<th>Trend</th>`,
 		`14d trend`,
 		`No prior baseline`,
 		`>Untriaged<`,
@@ -2356,5 +2339,36 @@ func TestFailureFormatAndOverviewRedesign(t *testing.T) {
 		if strings.Contains(hs, forbid) {
 			t.Fatalf("redesigned overview HTML unexpectedly contained %q", forbid)
 		}
+	}
+
+	// Verify Error: Error: deduplication in AI triage verdict views and Reset placed before window pills.
+	vViews := buildKPITriageVerdictViews(KPIFilterState{}, []kpi.PRTriageVerdictRow{
+		{
+			Label:        "cleared",
+			Outcome:      "unblocked",
+			DecidedBy:    "ai",
+			ErrorClass:   "Error",
+			ErrorMessage: "Error: Global setup failed: fetch failed",
+			CreatedAt:    now,
+		},
+	}, now)
+	if len(vViews) != 1 || vViews[0].ErrorText != "Global setup failed: fetch failed" || vViews[0].DecidedBy != "AI" {
+		t.Fatalf("triage view error/decidedBy cleanup failed: %+v", vViews)
+	}
+
+	// Verify Reset appears before window pills in rendered nav bar.
+	repoParams, _ := kpi.ParseFailuresParams(url.Values{"repo": {"mattermost/mattermost"}}, now)
+	resetPage := BuildKPIOverviewPage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost", "mattermost/desktop"}}, kpi.SummaryResponse{
+		Filters: repoParams,
+	}, kpi.FailuresResponse{Filters: repoParams}, now)
+	resetBytes, err := RenderKPIOverview(resetPage)
+	if err != nil {
+		t.Fatalf("RenderKPIOverview reset order: %v", err)
+	}
+	rs := string(resetBytes)
+	idxReset := strings.Index(rs, `>Reset</a>`)
+	idx7d := strings.Index(rs, `>7d</a>`)
+	if idxReset == -1 || idx7d == -1 || idxReset > idx7d {
+		t.Fatalf("expected Reset (%d) before 7d pill (%d) so window pills stay pinned right", idxReset, idx7d)
 	}
 }

@@ -2063,3 +2063,81 @@ func TestKPITriageDetail_RenderMarkdownAndSafety(t *testing.T) {
 		t.Fatalf("formatRepoPRFalseRedCell sub = %q, want %q", subClass, "failing elsewhere")
 	}
 }
+
+func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) {
+	// 1. Small-sample 14d failure delta uses failure-rate pp (1/10 -> 2/40 = -5.0 pp, improving).
+	rateDelta := -50.0
+	txt, cls := formatFailureDelta14d(&rateDelta, 2, 40, 1, 10)
+	if txt != "-5.0 pp" || cls != kpiDeltaGood {
+		t.Fatalf("formatFailureDelta14d(2/40 vs 1/10) = (%q, %q), want (-5.0 pp, %q)", txt, cls, kpiDeltaGood)
+	}
+
+	// 2. ShowLaneSelect appears with >= 2 lanes on a single repo.
+	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	singleParams, _ := kpi.ParseSummaryParams(url.Values{"repo": {"mattermost/mattermost"}}, now)
+	bar := buildKPIFilterBar(singleParams, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost"},
+		Lanes: []string{"lane-a", "lane-b"},
+	}, "/kpi/prs", kpi.SortAgeDesc, nil)
+	if !bar.ShowLaneSelect {
+		t.Fatal("ShowLaneSelect must be true when a repository has >= 2 lanes")
+	}
+
+	// 3. Flaky card gates HasData on FlakyTests.LaneCoverage and marks mixed comparable cohorts.
+	flakyZeroCov := buildFlakyCard(kpi.SummaryResponse{
+		MainPassRate: kpi.MainPassRate{LaneCoverage: kpi.LaneCoverage{TotalRuns: 10}},
+		FlakyTests:   kpi.FlakySummary{Count: 0, LaneCoverage: kpi.LaneCoverage{TotalRuns: 0}},
+	}, "/kpi/flaky")
+	if flakyZeroCov.HasData {
+		t.Fatal("buildFlakyCard HasData must be false when FlakyTests.LaneCoverage.TotalRuns == 0")
+	}
+	flakyMixed := buildFlakyCard(kpi.SummaryResponse{
+		FlakyTests: kpi.FlakySummary{
+			Count:        25,
+			Delta:        intPtr(-5),
+			LaneCoverage: kpi.LaneCoverage{TotalRuns: 10},
+			ByApp: []kpi.AppFlakyCount{
+				{App: "web", Count: 5, Delta: intPtr(-5)},
+				{App: "mobile", Count: 20, Delta: nil},
+			},
+		},
+	}, "/kpi/flaky")
+	if !strings.Contains(flakyMixed.BaselineNote, "comparable apps only") {
+		t.Fatalf("expected comparable-apps note in flaky card, got %q", flakyMixed.BaselineNote)
+	}
+
+	// 4. Overview pulse labels first-try test rate when LaneTotal == 0.
+	pulse := buildOverviewPulse(false, "Web & Server", "7d", nil, KPIMainPassCard{
+		HasData: true, PrimaryRate: "95.0%", LaneTotal: 0, TotalTests: 20,
+	}, KPIFlakyCard{Count: 1}, 0)
+	if !strings.Contains(pulse, "First-try test pass rate 95.0%") {
+		t.Fatalf("expected test-rate pulse label when LaneTotal == 0, got %q", pulse)
+	}
+
+	// 5. Scorecard uses exact ByRepo duration and omits multi-repo multi-lane weighted guesses.
+	exactText, exactSub := formatRepoDurationCell(&repoAccum{repo: "mattermost/mattermost", durSamples: 10, durLaneCount: 2}, 2, kpi.E2EDurationSummary{
+		ByRepo: map[string]kpi.DurationRepoRow{
+			"mattermost/mattermost": {P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 105},
+		},
+	})
+	if exactText != "1m" || !strings.Contains(exactSub, "2m (105)") {
+		t.Fatalf("exact ByRepo duration = (%q, %q), want (1m, p90: 2m (105))", exactText, exactSub)
+	}
+	approxText, _ := formatRepoDurationCell(&repoAccum{repo: "mattermost/mattermost", durSamples: 10, durLaneCount: 2, weightedP50: 1000000}, 2, kpi.E2EDurationSummary{})
+	if approxText != kpiDash {
+		t.Fatalf("multi-lane without exact repo duration = %q, want %q", approxText, kpiDash)
+	}
+
+	// 6. Failure detail HasDaily is false when all daily buckets have 0 failures and 0 test runs.
+	failParams, _ := kpi.ParseFailureDetailParams(url.Values{"window": {"7d"}}, now)
+	emptyDaily := BuildKPIFailureDetailPage(SiteInfo{}, kpi.FailureDetailResponse{
+		Filters: failParams,
+		DailySeries: []kpi.FailureDailyPoint{
+			{Date: "2026-11-28", OccurrenceCount: 0, AffectedTestRuns: 0},
+			{Date: "2026-11-29", OccurrenceCount: 0, AffectedTestRuns: 0},
+		},
+	}, now)
+	if emptyDaily.HasDaily {
+		t.Fatal("HasDaily must be false when no day has failures or test runs")
+	}
+}

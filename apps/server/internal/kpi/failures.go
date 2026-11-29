@@ -181,7 +181,8 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	}
 	rates := computeWindowRates(acc, runsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
-	affectedTests, err := s.loadAffectedTestsMetadata(ctx, testList, testGroupCount, testWinRuns, testWinFails, testLastSeen)
+	windowTestList := mapKeysUUID(acc.windowTestIDs)
+	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, testLastSeen)
 	if err != nil {
 		return FailureDetailResponse{}, err
 	}

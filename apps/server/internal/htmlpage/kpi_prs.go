@@ -137,6 +137,9 @@ func BuildKPIPRsPage(
 		if !lane.StillRed && lane.WentGreenOnRerun {
 			statusLabel = "Went green on rerun"
 			statusClass = "kpi-badge kpi-reason-rerun"
+		} else if !lane.StillRed {
+			statusLabel = "Newer commit green"
+			statusClass = kpiBadgeGood
 		}
 
 		causeLabel, causeClass := resolvePRCause(lane, settledHours)

@@ -331,14 +331,6 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load kpi filters", http.StatusInternalServerError)
 		return
 	}
-	summary, err := h.KPI.QuerySummary(r.Context(), summaryParams)
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi summary failed", slog.String("error", err.Error()))
-		}
-		http.Error(w, "failed to load kpi summary", http.StatusInternalServerError)
-		return
-	}
 	showAll := strings.TrimSpace(r.URL.Query().Get("show")) == "all"
 	failures, err := h.KPI.QueryFailuresFiltered(r.Context(), failuresParams, !showAll)
 	if err != nil {
@@ -346,6 +338,14 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 			h.Logger.Warn("htmlpage kpi failures failed", slog.String("error", err.Error()))
 		}
 		http.Error(w, "failed to load recurring failures", http.StatusInternalServerError)
+		return
+	}
+	summary, err := h.KPI.QuerySummaryWithRecurring(r.Context(), summaryParams, &failures.Summary)
+	if err != nil {
+		if h.Logger != nil {
+			h.Logger.Warn("htmlpage kpi summary failed", slog.String("error", err.Error()))
+		}
+		http.Error(w, "failed to load kpi summary", http.StatusInternalServerError)
 		return
 	}
 
@@ -442,7 +442,8 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	page := BuildKPIFailureDetailPage(h.Site, detail, now)
+	showAll := strings.TrimSpace(r.URL.Query().Get("show")) == "all"
+	page := BuildKPIFailureDetailPageWithShow(h.Site, detail, now, showAll)
 	html, err := RenderKPIFailureDetail(page)
 	if err != nil {
 		if h.Logger != nil {

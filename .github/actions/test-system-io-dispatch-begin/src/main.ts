@@ -23,7 +23,7 @@ import {
   sortDetoxSpecsByTags,
 } from "./detox";
 import { durationOf, fetchDurationHistory, orderLongestFirst } from "./durations";
-import { discoverMaestroSpecs } from "./maestro";
+import { discoverMaestroSpecs, parseMaestroPathList } from "./maestro";
 import { discoverPlaywrightSpecs } from "./playwright";
 import { buildReportURL } from "./report_url";
 import { retryFetch, safeText } from "./retry-fetch";
@@ -88,8 +88,9 @@ export async function run(): Promise<void> {
   const detoxListTests = core.getInput("detox-list-tests").trim().toLowerCase() === "true";
   const detoxConfig = core.getInput("detox-config").trim();
   const maestroDirInput = core.getInput("maestro-dir") || "detox/maestro";
-  const maestroFlowPath = core.getInput("maestro-flow-path") || "flows";
+  const maestroFlowPaths = parseMaestroPathList(core.getInput("maestro-flow-path") || "flows");
   const maestroExcludeTags = parseTagList(core.getInput("maestro-exclude-tags"));
+  const maestroExcludePaths = parseMaestroPathList(core.getInput("maestro-exclude-paths"));
   const totalReportsExpected = intInput("total-reports-expected", 0);
   if (totalReportsExpected <= 0) {
     throw new Error("total-reports-expected is required and must be > 0");
@@ -178,15 +179,21 @@ export async function run(): Promise<void> {
   } else if (framework === "maestro") {
     const maestroDir = path.resolve(repoDir, maestroDirInput);
     specs = discoverMaestroSpecs(maestroDir, {
-      searchPath: maestroFlowPath,
+      searchPath: maestroFlowPaths,
       excludeTags: maestroExcludeTags,
+      excludePaths: maestroExcludePaths,
     });
+    const source = maestroFlowPaths.map((p) => path.join(maestroDir, p)).join(", ");
     if (specs.length === 0) {
       throw new Error(
-        `no Maestro flows found under ${path.join(maestroDir, maestroFlowPath)} ` +
-          `(exclude-tags=${maestroExcludeTags.join(",") || "none"})`,
+        `no Maestro flows found under ${source} ` +
+          `(exclude-tags=${maestroExcludeTags.join(",") || "none"}, ` +
+          `exclude-paths=${maestroExcludePaths.join(" ") || "none"})`,
       );
     }
+    core.startGroup(`${specs.length} Maestro flow(s) from ${source}, in dispatch order`);
+    specs.forEach((s) => core.info(s));
+    core.endGroup();
   } else {
     const playwrightDir = path.resolve(repoDir, playwrightDirInput);
     // Mattermost convention: test_setup.ts runs as a `setup` project

@@ -2138,20 +2138,6 @@ html.dark .site-nav-link.is-active {
   font-size: 0.75rem;
   line-height: 1.125rem;
 }
-.kpi-status-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 0.75rem;
-  padding: 0.625rem 0.875rem;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.625rem;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  font-size: 0.8125rem;
-  color: #374151;
-}
 .kpi-inline-strip {
   display: flex;
   flex-wrap: wrap;
@@ -2560,9 +2546,43 @@ html.dark .site-nav-link.is-active {
   white-space: nowrap;
 }
 .kpi-sig-cell {
-  min-width: 12rem;
-  max-width: 28rem;
+  min-width: 14rem;
+  max-width: 34rem;
   overflow-wrap: anywhere;
+}
+.kpi-sig-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.375rem;
+}
+.kpi-cat {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 0.375rem;
+  border: 1px solid transparent;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.125rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.kpi-cat-timeout { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+.kpi-cat-element { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+.kpi-cat-api { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.kpi-cat-infra { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.kpi-cat-assertion { background: #f3e8ff; border-color: #e9d5ff; color: #6b21a8; }
+.kpi-cat-other { background: #f3f4f6; border-color: #e5e7eb; color: #374151; }
+.kpi-impact-count {
+  font-weight: 700;
+  color: #111827;
+  line-height: 1.25rem;
+}
+.kpi-impact-sub {
+  justify-content: flex-end;
+  margin-top: 0.125rem;
+  white-space: nowrap;
 }
 .kpi-sig-link {
   color: #2563eb;
@@ -2716,7 +2736,6 @@ html.dark .kpi-table th,
 html.dark .kpi-muted-text { color: #9ca3af; }
 html.dark .kpi-filters,
 html.dark .kpi-nav-bar,
-html.dark .kpi-status-strip,
 html.dark .kpi-coverage-banner,
 html.dark .kpi-disclosure,
 html.dark .kpi-card,
@@ -2725,8 +2744,14 @@ html.dark .kpi-failure-hero {
   background: rgba(31, 41, 55, 0.5);
   border-color: #374151;
 }
-html.dark .kpi-status-strip,
 html.dark .kpi-inline-strip { color: #d1d5db; }
+html.dark .kpi-impact-count { color: #f3f4f6; }
+html.dark .kpi-cat-timeout { background: rgba(120, 53, 15, 0.5); border-color: rgba(251, 191, 36, 0.35); color: #fde68a; }
+html.dark .kpi-cat-element { background: rgba(154, 52, 18, 0.5); border-color: rgba(251, 146, 60, 0.35); color: #fdba74; }
+html.dark .kpi-cat-api { background: rgba(49, 46, 129, 0.5); border-color: rgba(129, 140, 248, 0.35); color: #c7d2fe; }
+html.dark .kpi-cat-infra { background: rgba(127, 29, 29, 0.5); border-color: rgba(248, 113, 113, 0.35); color: #fca5a5; }
+html.dark .kpi-cat-assertion { background: rgba(88, 28, 135, 0.5); border-color: rgba(192, 132, 252, 0.35); color: #e9d5ff; }
+html.dark .kpi-cat-other { background: #374151; border-color: #4b5563; color: #d1d5db; }
 html.dark .kpi-repo-tabs { background: #1f2937; }
 html.dark .kpi-repo-tab { color: #9ca3af; }
 html.dark .kpi-repo-tab:hover { color: #f3f4f6; }

@@ -387,20 +387,17 @@ func sortMainLaneRows(rows []MainLaneRow, sortBy string) {
 }
 
 func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySummary, error) {
-	const canonicalFlakyDays = 14
-	curTo := f.CurToDate
-	curFrom := curTo.AddDate(0, 0, -(canonicalFlakyDays - 1))
-	priorTo := curFrom.AddDate(0, 0, -1)
-	priorFrom := curFrom.AddDate(0, 0, -canonicalFlakyDays)
-
-	flakyFilter := f
-	flakyFilter.CurFromDate = curFrom
-	flakyFilter.CurToDate = curTo
-	var flakyNotes []string
-	if f.WindowDays != canonicalFlakyDays {
-		flakyNotes = append(flakyNotes, fmt.Sprintf("window=%q filter overridden for KPI 3: flaky_tests always evaluates trailing 14d", f.Window))
+	winDays := f.WindowDays
+	if winDays <= 0 {
+		winDays = 14
 	}
-	cov, err := s.queryLaneCoverage(ctx, flakyFilter, "", true, flakyNotes)
+	curFrom, curTo, priorFrom, priorTo := f.CurFromDate, f.CurToDate, f.PriorFromDate, f.PriorToDate
+	if curFrom.IsZero() {
+		curFrom, curTo, priorFrom, priorTo = WindowBounds(s.now(), winDays)
+		f.CurFromDate, f.CurToDate, f.PriorFromDate, f.PriorToDate = curFrom, curTo, priorFrom, priorTo
+	}
+
+	cov, err := s.queryLaneCoverage(ctx, f, "", true, nil)
 	if err != nil {
 		return FlakySummary{}, err
 	}
@@ -465,8 +462,8 @@ func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySum
 	})
 
 	return FlakySummary{
-		WindowDays:        canonicalFlakyDays,
-		BaselineWindowDay: canonicalFlakyDays,
+		WindowDays:        winDays,
+		BaselineWindowDay: winDays,
 		MinFlakyCommits:   2,
 		Count:             curTotal,
 		PriorCount:        priorTotalPtr,

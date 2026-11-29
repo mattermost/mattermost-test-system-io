@@ -234,6 +234,7 @@ func TestRenderKPIOverview_PopulatedAndGuardrails(t *testing.T) {
 		`1 timed out`,
 		`Quiet (9d)`,
 		`Resurfaced`,
+		`Flaky tests`,
 		`/kpi/failures/019a1234-5678-7abc-8def-0123456789ab?`,
 		`app=mattermost`,
 		`window=14d`,
@@ -1643,11 +1644,11 @@ func TestKPIHardeningPass_P0AndP1(t *testing.T) {
 		now,
 		true,
 	)
-	if !strings.Contains(ovPage.PulseSummary, "Mobile · mobile-main-detox-android (7d): Main pass rate 0.0% (low sample) · 3 flaky tests (14d)") {
-		t.Fatalf("unexpected PulseSummary: %q", ovPage.PulseSummary)
+	if !strings.Contains(ovPage.FlakyHref, "window=7d") {
+		t.Fatalf("FlakyHref must preserve active window=7d, got %q", ovPage.FlakyHref)
 	}
-	if strings.Contains(ovPage.FlakyHref, "window=7d") {
-		t.Fatalf("FlakyHref must pin to default 14d (no window=7d), got %q", ovPage.FlakyHref)
+	if !strings.Contains(ovPage.Flaky.RuleNote, "Last 7d") {
+		t.Fatalf("Flaky.RuleNote must reflect active 7d window, got %q", ovPage.Flaky.RuleNote)
 	}
 	if ovPage.E2EDuration.CompletedRuns != 9 || ovPage.E2EDuration.TimedOutRuns != 1 || ovPage.E2EDuration.CompletionRate != "90.0%" {
 		t.Fatalf("PR run time card must use PRRunCompletion (9/1/90%%), got %+v", ovPage.E2EDuration)
@@ -2106,15 +2107,7 @@ func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) 
 		t.Fatalf("expected comparable-apps note in flaky card, got %q", flakyMixed.BaselineNote)
 	}
 
-	// 4. Overview pulse labels first-try test rate when LaneTotal == 0.
-	pulse := buildOverviewPulse(false, "Web & Server", "7d", nil, KPIMainPassCard{
-		HasData: true, PrimaryRate: "95.0%", LaneTotal: 0, TotalTests: 20,
-	}, KPIFlakyCard{Count: 1}, 0)
-	if !strings.Contains(pulse, "First-try test pass rate 95.0%") {
-		t.Fatalf("expected test-rate pulse label when LaneTotal == 0, got %q", pulse)
-	}
-
-	// 5. Scorecard uses exact ByRepo duration and omits multi-repo multi-lane weighted guesses.
+	// 4. Scorecard uses exact ByRepo duration and omits multi-repo multi-lane weighted guesses.
 	exactText, exactSub := formatRepoDurationCell(&repoAccum{repo: "mattermost/mattermost", durSamples: 10, durLaneCount: 2}, 2, kpi.E2EDurationSummary{
 		ByRepo: map[string]kpi.DurationRepoRow{
 			"mattermost/mattermost": {P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 105},
@@ -2164,5 +2157,204 @@ func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) 
 	if mixedRows[0].PRDurationText != "1m" || mixedRows[1].Repository != "mattermost/mattermost-mobile" || mixedRows[1].PRDurationText != kpiDash {
 		t.Fatalf("scorecard duration isolation failed: web=%q mobile=%q (want 1m and %q)",
 			mixedRows[0].PRDurationText, mixedRows[1].PRDurationText, kpiDash)
+	}
+}
+
+func TestFailureFormatAndOverviewRedesign(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name      string
+		errClass  *string
+		msg       string
+		wantCat   string
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:    "detox timeout",
+			msg:     `Test Failed: Timed out while waiting for expectation: TOEXIST WITH MATCHER(id == “interactive_dialog.screen”) TIMEOUT(<dur>)`,
+			wantCat: "UI Timeout",
+			wantSub: "Timed out waiting for interactive_dialog.screen",
+		},
+		{
+			name:    "detox element missing",
+			msg:     `Test Failed: No elements found for “MATCHER(id == “interactive_dialog.screen”)”`,
+			wantCat: "Element Missing",
+			wantSub: "Element not found: interactive_dialog.screen",
+		},
+		{
+			name:     "cypress element timeout",
+			errClass: strPtr("AssertionError"),
+			msg:      "AssertionError: Timed out retrying after <dur>: Expected to find element: `.react-select__option`, but never found it. Queried from:",
+			wantCat:  "UI Timeout",
+			wantSub:  "Element .react-select__option not found",
+		},
+		{
+			name:    "playwright selector timeout",
+			msg:     `Error: Timed out waiting for selector ".sectionNoticeButton.btn-primary" to be visible`,
+			wantCat: "UI Timeout",
+			wantSub: "Timed out waiting for .sectionNoticeButton.btn-primary",
+		},
+		{
+			name:    "playwright locator timeout",
+			msg:     "TimeoutError: locator.scrollIntoViewIfNeeded: Timeout <dur> exceeded.",
+			wantCat: "UI Timeout",
+			wantSub: "locator.scrollIntoViewIfNeeded timed out",
+		},
+		{
+			name:    "browser closed",
+			msg:     "Error: page.waitForSelector: Target page, context or browser has been closed",
+			wantCat: "Browser Closed",
+			wantSub: "Browser or page closed during page.waitForSelector",
+		},
+		{
+			name:      "api json error",
+			errClass:  strPtr("Error"),
+			msg:       `Error: apiSetChannelAttributeFieldRequired: {"id":"api.property_field.required.channels_missing_values.app_error","message":"This attribute can't be marked as required yet.","detailed_error":"","request_id":"<hex>","status_code":<num>}`,
+			wantCat:   "API Error",
+			wantSub:   "apiSetChannelAttributeFieldRequired: This attribute can't be marked as required yet.",
+			forbidSub: "request_id",
+		},
+		{
+			name:      "android login unreachable",
+			errClass:  strPtr("Error"),
+			msg:       "Error: waitForAndroidLoginAvailable: usernameInput not reachable within <dur>",
+			wantCat:   "UI Timeout",
+			wantSub:   "waitForAndroidLoginAvailable: usernameInput not reachable (timed out)",
+			forbidSub: "<dur>",
+		},
+		{
+			name:    "envoy upstream connection refused",
+			msg:     `Error: apiCleanupClassification: admin login failed: "upstream connect error or disconnect/reset before headers. reset reason: remote connection failure, transport failure reason: delayed connect error: Connection refused"`,
+			wantCat: "Infra",
+			wantSub: "apiCleanupClassification: upstream connection refused",
+		},
+		{
+			name:    "hook timeout",
+			msg:     `Error: thrown: "Exceeded timeout of <dur> for a hook.`,
+			wantCat: "Hook Timeout",
+			wantSub: "Test hook exceeded timeout",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cat, _, sum := classifyAndSummarizeFailure(tc.errClass, tc.msg)
+			if cat != tc.wantCat {
+				t.Fatalf("category = %q, want %q", cat, tc.wantCat)
+			}
+			if sum != tc.wantSub {
+				t.Fatalf("summary = %q, want %q", sum, tc.wantSub)
+			}
+			if tc.forbidSub != "" && strings.Contains(sum, tc.forbidSub) {
+				t.Fatalf("summary unexpectedly contained %q: %q", tc.forbidSub, sum)
+			}
+			if strings.Contains(sum, "Fixed") {
+				t.Fatalf("summary violated copy guardrail: %q", sum)
+			}
+		})
+	}
+
+	if got := shortFrameLocation("postSlashCommandDirect (<repo>/detox/e2e/support/interactive_dialog_plugin_helper.ts:224:78)"); got != "interactive_dialog_plugin_helper.ts" {
+		t.Fatalf("shortFrameLocation(detox) = %q", got)
+	}
+	if got := shortFrameLocation("e2e/interactive_dialog_multiselect.spec.ts:25:7"); got != "interactive_dialog_multiselect.spec.ts" {
+		t.Fatalf("shortFrameLocation(spec) = %q", got)
+	}
+
+	if txt, _, _ := formatFailureTrendOverview(nil, 5, 10, 0, 0); txt != kpiDash {
+		t.Fatalf("no prior baseline trend = %q, want %q", txt, kpiDash)
+	}
+	if txt, cls, _ := formatFailureTrendOverview(floatPtr(100), 2, 10, 0, 10); txt != "New" || cls != kpiBadgeNeutral {
+		t.Fatalf("new-in-window trend = (%q, %q), want (New, %q)", txt, cls, kpiBadgeNeutral)
+	}
+	if txt, cls, _ := formatFailureTrendOverview(floatPtr(500), 3, 10, 1, 10); txt != "+20.0 pp" || cls != kpiDeltaBad {
+		t.Fatalf("spike trend = (%q, %q), want (+20.0 pp, %q)", txt, cls, kpiDeltaBad)
+	}
+
+	// Render Overview and verify clean 5-column table, no pulse strip, and no duplicate Detox message.
+	params, err := kpi.ParseFailuresParams(url.Values{"window": {"30d"}}, now)
+	if err != nil {
+		t.Fatalf("ParseFailuresParams: %v", err)
+	}
+	detoxMsg := `Test Failed: Timed out while waiting for expectation: TOEXIST WITH MATCHER(id == “interactive_dialog.screen”) TIMEOUT(<dur>)`
+	frame := "postSlashCommandDirect (<repo>/detox/e2e/support/interactive_dialog_plugin_helper.ts:224:78)"
+	ovPage := BuildKPIOverviewPage(
+		SiteInfo{},
+		kpi.FilterOptions{Repos: []string{"mattermost/mattermost-mobile", "mattermost/desktop"}},
+		kpi.SummaryResponse{
+			Filters: params,
+			MainPassRate: kpi.MainPassRate{
+				ByLane: []kpi.MainLaneRow{
+					{Repository: "mattermost/mattermost-mobile", App: "mobile", Lane: "mobile-main-detox", LanesPassed: 1, LanesTotal: 2},
+				},
+			},
+		},
+		kpi.FailuresResponse{
+			Filters: params,
+			Summary: kpi.RecurringFailuresSummary{ActiveCount: 1, ResurfacedCount: 1, TotalSignatures: 2},
+			Failures: []kpi.RecurringFailureRow{
+				{
+					SignatureID:       "sig-detox",
+					NormalizedMessage: detoxMsg,
+					TopFrame:          &frame,
+					State:             kpi.FailureStateActive,
+					OccurrenceCount:   31,
+					AffectedTestCount: 21,
+					GroupCount:        3,
+					Repositories:      []string{"mattermost/mattermost-mobile"},
+					LastSeenAt:        now.Add(-24 * time.Hour),
+				},
+				{
+					SignatureID:          "sig-resurf",
+					NormalizedMessage:    "Error: page.waitForSelector: Target page, context or browser has been closed",
+					State:                kpi.FailureStateResurfaced,
+					OccurrenceCount:      4,
+					AffectedTestCount:    1,
+					GroupCount:           4,
+					PriorAffectedRuns14d: 10,
+					PriorOccurrences14d:  0,
+					AffectedRuns14d:      10,
+					Occurrences14d:       4,
+					DeltaRatePer1k:       floatPtr(400),
+					Repositories:         []string{"mattermost/desktop"},
+					LastSeenAt:           now.Add(-48 * time.Hour),
+				},
+			},
+			Pagination: kpi.Pagination{Page: 1, Limit: 50, Total: 2, TotalPages: 1},
+		},
+		now,
+	)
+	rendered, err := RenderKPIOverview(ovPage)
+	if err != nil {
+		t.Fatalf("RenderKPIOverview: %v", err)
+	}
+	hs := string(rendered)
+	for _, want := range []string{
+		`>Flaky tests<`,
+		`<th>Failure</th>`,
+		`<th>Triage</th>`,
+		`Timed out waiting for interactive_dialog.screen`,
+		`interactive_dialog_plugin_helper.ts`,
+		`21 tests · 3 runs`,
+		`Resurfaced`,
+		`>New<`,
+	} {
+		if !strings.Contains(hs, want) {
+			t.Fatalf("redesigned overview HTML missing %q", want)
+		}
+	}
+	for _, forbid := range []string{
+		`kpi-status-strip`,
+		`Flaky (14d)`,
+		`14d trend`,
+		`No prior baseline`,
+		`>Untriaged<`,
+		`Test Failed: Timed out while waiting for expectation: TOEXIST...`,
+	} {
+		if strings.Contains(hs, forbid) {
+			t.Fatalf("redesigned overview HTML unexpectedly contained %q", forbid)
+		}
 	}
 }

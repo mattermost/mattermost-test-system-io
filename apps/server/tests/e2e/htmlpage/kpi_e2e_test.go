@@ -279,7 +279,7 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 		`Resurfaced`,
 		`/kpi/failures/` + sigActive.String(),
 		`href="/kpi/prs"`,
-		`href="/kpi/flaky"`,
+		`href="/kpi/flaky?window=30d"`,
 		`show=all`,
 	} {
 		if !strings.Contains(ovHTML, want) {

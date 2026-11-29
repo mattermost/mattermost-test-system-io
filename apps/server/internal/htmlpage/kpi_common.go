@@ -14,6 +14,7 @@ import (
 const (
 	kpiNotAvailable       = "N/A"
 	kpiDash               = "—"
+	kpiNoChange           = "No change"
 	kpiDeltaNeutral       = "kpi-delta-neutral"
 	kpiDeltaGood          = "kpi-delta-good"
 	kpiDeltaBad           = "kpi-delta-bad"
@@ -520,7 +521,7 @@ func kpiFlakyHref(f KPIFilterState) string {
 		Stage:    f.Stage,
 		Lane:     f.Lane,
 		Platform: f.Platform,
-		Window:   kpi.Window14d,
+		Window:   f.Window,
 		Limit:    f.Limit,
 	}
 	return kpiHref("/kpi/flaky", fl, 1, "", false)
@@ -634,7 +635,7 @@ func formatFailureDelta14d(delta *float64, curOcc, curRuns, priorOcc, priorRuns 
 	}
 	deltaPP := (float64(curOcc)/float64(curRuns) - float64(priorOcc)/float64(priorRuns)) * 100.0
 	if math.Abs(deltaPP) <= 0.05 {
-		return "No change", kpiDeltaNeutral
+		return kpiNoChange, kpiDeltaNeutral
 	}
 	return formatDeltaPP(&deltaPP), deltaClassLowerGood(&deltaPP)
 }
@@ -815,7 +816,7 @@ func formatPRFalseRedDelta(deltaPP *float64, curSettled, priorSettled int) (text
 	if *deltaPP < -0.05 {
 		return fmt.Sprintf("Down %.1f pts", -*deltaPP), kpiDeltaGood
 	}
-	return "No change", kpiDeltaNeutral
+	return kpiNoChange, kpiDeltaNeutral
 }
 
 const (

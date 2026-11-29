@@ -408,6 +408,16 @@ func (h *Handler) ServeKPIPRs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid query", http.StatusBadRequest)
 		return
 	}
+	triageFilter := parseKPITriageFilter(q.Get("triage"))
+	triagePage, err := kpi.ParseTriagePage(q.Get("triage_page"))
+	if err != nil {
+		if errors.Is(err, kpi.ErrValidation) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "invalid triage_page parameter", http.StatusBadRequest)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
 	defer cancel()
@@ -423,8 +433,7 @@ func (h *Handler) ServeKPIPRs(w http.ResponseWriter, r *http.Request) {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi prs failed", "failed to load pr e2e metrics", err)
 		return
 	}
-	triageFilter := parseKPITriageFilter(q.Get("triage"))
-	triagePR, triageErr := h.KPI.QueryPRTriageVerdicts(ctx, params, triageFilter, 50)
+	triagePR, triageErr := h.KPI.QueryPRTriageVerdictsPage(ctx, params, triageFilter, triagePage, kpiDefaultTriageLimit)
 	if triageErr != nil && h.Logger != nil {
 		h.Logger.Warn("htmlpage kpi pr triage failed", slog.String("error", triageErr.Error()))
 	}

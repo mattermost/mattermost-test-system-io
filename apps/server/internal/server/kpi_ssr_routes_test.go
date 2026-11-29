@@ -44,6 +44,8 @@ func TestKPISSRRoutesMountedWhenHTMLViewEnabled(t *testing.T) {
 		"/kpi?page=999999999999999999",
 		"/kpi/prs?sort=invalid_sort",
 		"/kpi/prs?page=999999999999999999",
+		"/kpi/prs?triage_page=0",
+		"/kpi/prs?triage_page=999999999999999999",
 		"/kpi/failures/not-a-uuid",
 		"/kpi/triage/not-a-uuid",
 	} {

@@ -92,6 +92,31 @@ inputs:
     required: false
     default: ""
 
+  pre-unit-command:
+    description: |
+      Bash script run before each leased unit (`bash -eo pipefail`, from `repo-dir`), for setup the unit needs that the runner doesn't do: resetting the app, patching server config a spec depends on. It gets:
+
+      - `TSIO_UNIT_SPEC_PATH`: the unit's first spec path (Maestro and the default `batch-size: 1` lease one); `TSIO_UNIT_SPEC_PATHS`: every spec path, one per line.
+      - `TSIO_UNIT_OUTPUT_DIR`: the unit's iteration dir (created first), where the runner writes its results and which the worker archives and uploads from.
+      - `TSIO_FRAMEWORK` and `TSIO_UNIT_IS_RETEST` (`true`/`false`).
+
+      A non-zero exit, a signal or `unit-hook-timeout-ms` skips the unit's run and reports every spec in it `failed` (retest-eligible) with the reason and the hook's last 4 KB of output. Empty (the default) runs no hook. Every framework.
+    required: false
+    default: ""
+  post-unit-command:
+    description: |
+      Bash script run after each leased unit, as `pre-unit-command`, also when the pre hook failed or the runner was killed at its timeout, so it can undo setup. It gets the same variables plus `TSIO_UNIT_STATUS` (the unit's worst spec status so far) and `TSIO_UNIT_PRE_FAILED` (`true`/`false`). It runs before the unit's results are reported. A failure marks every spec in the unit `failed` (a failed or timed-out spec keeps its status), adding the reason after any error it already had. Empty (the default) runs no hook. Every framework.
+    required: false
+    default: ""
+  unit-hook-timeout-ms:
+    description: >
+      Ceiling (ms) for one `pre-unit-command` or `post-unit-command` run. On
+      expiry the hook's process group is killed and the hook counts as
+      failed. Keep a unit's two hooks plus its run below the run's
+      `lease-timeout-ms`.
+    required: false
+    default: "300000"
+
   # ── Playwright-specific ──────────────────────────────────────────────
   playwright-dir:
     description: >

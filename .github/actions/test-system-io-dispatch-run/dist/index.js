@@ -19532,6 +19532,9 @@ function issueCommand(command, properties, message) {
   const cmd = new Command(command, properties, message);
   process.stdout.write(cmd.toString() + os.EOL);
 }
+function issue(name, message = "") {
+  issueCommand(name, {}, message);
+}
 var CMD_STRING = "::";
 var Command = class {
   constructor(command, properties, message) {
@@ -20782,6 +20785,12 @@ function warning(message, properties = {}) {
 }
 function info(message) {
   process.stdout.write(message + os3.EOL);
+}
+function startGroup(name) {
+  issue("group", name);
+}
+function endGroup() {
+  issue("endgroup");
 }
 function getIDToken(aud) {
   return __awaiter5(this, void 0, void 0, function* () {
@@ -29729,6 +29738,88 @@ function unitsLeftOf(counts) {
   return counts.pending + counts.retest_eligible;
 }
 
+// src/hooks.ts
+var HOOK_OUTPUT_TAIL_BYTES = 4096;
+async function runUnitHook(kind, command, ctx, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    TSIO_FRAMEWORK: ctx.framework,
+    TSIO_UNIT_SPEC_PATH: ctx.specPaths[0] ?? "",
+    TSIO_UNIT_SPEC_PATHS: ctx.specPaths.join("\n"),
+    TSIO_UNIT_OUTPUT_DIR: ctx.outputDir,
+    TSIO_UNIT_IS_RETEST: String(ctx.isRetest),
+    ...extraEnv
+  };
+  startGroup(`${kind}: ${ctx.specPaths.join(", ")}`);
+  let out;
+  try {
+    out = await spawnWithDeadline(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", command],
+      { cwd: ctx.cwd, env, timeoutMs: ctx.timeoutMs, captureTailBytes: HOOK_OUTPUT_TAIL_BYTES }
+    );
+  } finally {
+    endGroup();
+  }
+  const failure = hookFailure(kind, out, ctx.timeoutMs);
+  if (failure) warning(`${failure.message} (${ctx.specPaths.join(", ")})`);
+  return failure;
+}
+function hookFailure(kind, out, timeoutMs) {
+  let message;
+  if (out.error) {
+    message = `${kind} failed to start: ${out.error.message}`;
+  } else if (out.timedOut) {
+    message = `${kind} timed out after ${timeoutMs}ms (unit-hook-timeout-ms) and was killed`;
+  } else if (out.signal) {
+    message = `${kind} was killed by ${out.signal}`;
+  } else if (out.status !== 0) {
+    message = `${kind} exited with code ${out.status}`;
+  } else {
+    return null;
+  }
+  const outputTail = out.outputTail?.trim();
+  return outputTail ? { message, outputTail } : { message };
+}
+function preHookFailedResults(specPaths, failure) {
+  return specPaths.map((spec_path) => {
+    const r = {
+      spec_path,
+      status: "failed",
+      actual_duration_ms: 0,
+      test_cases: [],
+      error_message: `${failure.message}; the unit did not run`
+    };
+    if (failure.outputTail) r.error_stack = failure.outputTail;
+    return r;
+  });
+}
+function applyPostHookFailure(results, failure) {
+  for (const r of results) {
+    if (r.status !== "failed" && r.status !== "timedOut") r.status = "failed";
+    r.error_message = r.error_message ? `${r.error_message}
+${failure.message}` : failure.message;
+    if (failure.outputTail) {
+      r.error_stack = r.error_stack ? `${r.error_stack}
+--- ${failure.message} ---
+${failure.outputTail}` : failure.outputTail;
+    }
+  }
+}
+var STATUS_RANK = {
+  skipped: 0,
+  passed: 1,
+  flaky: 2,
+  interrupted: 3,
+  timedOut: 4,
+  failed: 5
+};
+function worstStatus(results) {
+  let worst = "skipped";
+  for (const r of results) if (STATUS_RANK[r.status] > STATUS_RANK[worst]) worst = r.status;
+  return worst;
+}
+
 // src/no_work.ts
 function ranNoWork(leasesHeld, drainErr) {
   return leasesHeld === 0 && drainErr === void 0;
@@ -29964,6 +30055,12 @@ async function run() {
   if (maestroTimeoutMs <= 0) {
     throw new Error(`maestro-timeout-ms must be > 0, got ${maestroTimeoutMs}`);
   }
+  const preUnitCommand = getInput("pre-unit-command").trim();
+  const postUnitCommand = getInput("post-unit-command").trim();
+  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 3e5);
+  if (unitHookTimeoutMs <= 0) {
+    throw new Error(`unit-hook-timeout-ms must be > 0, got ${unitHookTimeoutMs}`);
+  }
   const maxIdlePolls = intInput("max-idle-polls", 5);
   const postFailureDelayMs = intInput("post-failure-delay-ms", 1e4);
   const deadlineMinutes = parseDeadlineMinutes(getInput("deadline-minutes"));
@@ -30011,6 +30108,10 @@ async function run() {
       maestroEnv,
       maestroTimeoutMs,
       workerArtifacts,
+      repoDir: path8.resolve(repoDir),
+      preUnitCommand,
+      postUnitCommand,
+      unitHookTimeoutMs,
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -30127,79 +30228,28 @@ async function drain(cfg) {
     const specPaths = (body.units || []).map((u) => u.spec_path);
     const specLabels = (body.units || []).map((u) => `${u.dispatch_seq} ${u.spec_path}`);
     info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
-    let results;
-    try {
-      if (cfg.framework === "cypress") {
-        const out = await runUnit2(
-          {
-            cypressDir: cfg.cypressDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "detox") {
-        const out = runUnit3(
-          {
-            detoxDir: cfg.detoxDir,
-            detoxConfig: cfg.detoxConfig,
-            workerArtifacts: cfg.workerArtifacts,
-            maxWorkers: cfg.detoxMaxWorkers
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "maestro") {
-        const out = await runUnit4(
-          {
-            maestroDir: cfg.maestroDir,
-            maestroDevice: cfg.maestroDevice,
-            maestroPlatform: cfg.maestroPlatform,
-            maestroEnv: cfg.maestroEnv,
-            maestroTimeoutMs: cfg.maestroTimeoutMs,
-            workerArtifacts: cfg.workerArtifacts
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
-      } else {
-        const out = await runUnit(
-          {
-            playwrightDir: cfg.playwrightDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            playwrightRetries: cfg.playwrightRetries,
-            playwrightProject: cfg.playwrightProject,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachPlaywrightScreenshots(cfg, results, out.screenshots);
-      }
-    } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err));
-      error(`dispatch error: ${e.message}`);
-      results = specPaths.map((spec_path) => ({
-        spec_path,
-        status: "failed",
-        actual_duration_ms: 0,
-        test_cases: [],
-        error_message: `worker dispatch failure: ${e.message}`
-      }));
+    const iterationSeq = cfg.nextIterationSeq();
+    const hookCtx = {
+      framework: cfg.framework,
+      specPaths,
+      outputDir: path8.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
+      isRetest,
+      cwd: cfg.repoDir,
+      timeoutMs: cfg.unitHookTimeoutMs
+    };
+    let preFailure = null;
+    if (cfg.preUnitCommand) {
+      fs9.mkdirSync(hookCtx.outputDir, { recursive: true });
+      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
+    }
+    const results = preFailure ? preHookFailedResults(specPaths, preFailure) : await runLease(cfg, iterationSeq, specPaths);
+    if (cfg.postUnitCommand) {
+      fs9.mkdirSync(hookCtx.outputDir, { recursive: true });
+      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, hookCtx, {
+        TSIO_UNIT_STATUS: worstStatus(results),
+        TSIO_UNIT_PRE_FAILED: String(preFailure !== null)
+      });
+      if (postFailure) applyPostHookFailure(results, postFailure);
     }
     const completeRes = await postJSON2(
       cfg,
@@ -30228,6 +30278,83 @@ async function drain(cfg) {
     }
   }
   return leasesHeld;
+}
+async function runLease(cfg, iterationSeq, specPaths) {
+  let results;
+  try {
+    if (cfg.framework === "cypress") {
+      const out = await runUnit2(
+        {
+          cypressDir: cfg.cypressDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
+    } else if (cfg.framework === "detox") {
+      const out = runUnit3(
+        {
+          detoxDir: cfg.detoxDir,
+          detoxConfig: cfg.detoxConfig,
+          workerArtifacts: cfg.workerArtifacts,
+          maxWorkers: cfg.detoxMaxWorkers
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
+    } else if (cfg.framework === "maestro") {
+      const out = await runUnit4(
+        {
+          maestroDir: cfg.maestroDir,
+          maestroDevice: cfg.maestroDevice,
+          maestroPlatform: cfg.maestroPlatform,
+          maestroEnv: cfg.maestroEnv,
+          maestroTimeoutMs: cfg.maestroTimeoutMs,
+          workerArtifacts: cfg.workerArtifacts
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
+    } else {
+      const out = await runUnit(
+        {
+          playwrightDir: cfg.playwrightDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          playwrightRetries: cfg.playwrightRetries,
+          playwrightProject: cfg.playwrightProject,
+          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      await attachPlaywrightScreenshots(cfg, results, out.screenshots);
+    }
+  } catch (err) {
+    const e = err instanceof Error ? err : new Error(String(err));
+    error(`dispatch error: ${e.message}`);
+    results = specPaths.map((spec_path) => ({
+      spec_path,
+      status: "failed",
+      actual_duration_ms: 0,
+      test_cases: [],
+      error_message: `worker dispatch failure: ${e.message}`
+    }));
+  }
+  return results;
 }
 var RETEST_ELIGIBLE_STATUSES = /* @__PURE__ */ new Set([
   "failed",

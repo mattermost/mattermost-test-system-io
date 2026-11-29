@@ -27,6 +27,13 @@ import {
   specTimeoutMs,
   unitsLeftOf,
 } from "./deadline";
+import {
+  applyPostHookFailure,
+  preHookFailedResults,
+  runUnitHook,
+  worstStatus,
+  type HookFailure,
+} from "./hooks";
 import { ranNoWork, recordNoWork } from "./no_work";
 import { uploadShard, type UploadConfig } from "./upload";
 import type {
@@ -110,6 +117,12 @@ export async function run(): Promise<void> {
   if (maestroTimeoutMs <= 0) {
     throw new Error(`maestro-timeout-ms must be > 0, got ${maestroTimeoutMs}`);
   }
+  const preUnitCommand = core.getInput("pre-unit-command").trim();
+  const postUnitCommand = core.getInput("post-unit-command").trim();
+  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 300_000);
+  if (unitHookTimeoutMs <= 0) {
+    throw new Error(`unit-hook-timeout-ms must be > 0, got ${unitHookTimeoutMs}`);
+  }
   // 0 disables the cap; see drain()'s idlePolls.
   const maxIdlePolls = intInput("max-idle-polls", 5);
   // Longer than the server's retry_after_ms ceiling (~7s); see drain().
@@ -172,6 +185,10 @@ export async function run(): Promise<void> {
       maestroEnv,
       maestroTimeoutMs,
       workerArtifacts,
+      repoDir: path.resolve(repoDir),
+      preUnitCommand,
+      postUnitCommand,
+      unitHookTimeoutMs,
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -266,6 +283,12 @@ interface DrainConfig {
   maestroEnv: Record<string, string>;
   maestroTimeoutMs: number;
   workerArtifacts: string;
+  // cwd of the unit hooks.
+  repoDir: string;
+  // Empty = no hook.
+  preUnitCommand: string;
+  postUnitCommand: string;
+  unitHookTimeoutMs: number;
   playwrightRetries: number;
   playwrightProject: string;
   // 0 disables the cap. See idlePolls in drain().
@@ -358,90 +381,31 @@ async function drain(cfg: DrainConfig): Promise<number> {
     const specLabels = (body.units || []).map((u) => `${u.dispatch_seq} ${u.spec_path}`);
     core.info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
 
-    let results: SpecResult[];
-    try {
-      if (cfg.framework === "cypress") {
-        const out = await runCypressUnit(
-          {
-            cypressDir: cfg.cypressDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // Cypress only writes a bare (title-derived) filename to disk, with
-        // no link back to the test that produced it, so failure screenshots
-        // have to be matched by filename and uploaded out-of-band before
-        // /complete sees them.
-        await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "detox") {
-        const out = runDetoxUnit(
-          {
-            detoxDir: cfg.detoxDir,
-            detoxConfig: cfg.detoxConfig,
-            workerArtifacts: cfg.workerArtifacts,
-            maxWorkers: cfg.detoxMaxWorkers,
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // Detox screenshots live under a folder named after the test's
-        // fullName, so match on that instead of a filename substring.
-        await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "maestro") {
-        const out = await runMaestroUnit(
-          {
-            maestroDir: cfg.maestroDir,
-            maestroDevice: cfg.maestroDevice,
-            maestroPlatform: cfg.maestroPlatform,
-            maestroEnv: cfg.maestroEnv,
-            maestroTimeoutMs: cfg.maestroTimeoutMs,
-            workerArtifacts: cfg.workerArtifacts,
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // batch_size is always 1 for Maestro, so every screenshot belongs to
-        // the single spec/test_case this invocation ran — no matching needed.
-        await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
-      } else {
-        const out = await runPlaywrightUnit(
-          {
-            playwrightDir: cfg.playwrightDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            playwrightRetries: cfg.playwrightRetries,
-            playwrightProject: cfg.playwrightProject,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // Playwright's JSON reporter links each screenshot directly to the
-        // test result that produced it, so no filename matching is needed —
-        // just upload and attach to the (spec_path, ordinal) it names.
-        await attachPlaywrightScreenshots(cfg, results, out.screenshots);
-      }
-    } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err));
-      core.error(`dispatch error: ${e.message}`);
-      results = specPaths.map((spec_path) => ({
-        spec_path,
-        status: "failed",
-        actual_duration_ms: 0,
-        test_cases: [],
-        error_message: `worker dispatch failure: ${e.message}`,
-      }));
+    const iterationSeq = cfg.nextIterationSeq();
+    const hookCtx = {
+      framework: cfg.framework,
+      specPaths,
+      outputDir: path.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
+      isRetest,
+      cwd: cfg.repoDir,
+      timeoutMs: cfg.unitHookTimeoutMs,
+    };
+    let preFailure: HookFailure | null = null;
+    if (cfg.preUnitCommand) {
+      fs.mkdirSync(hookCtx.outputDir, { recursive: true });
+      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
+    }
+    const results = preFailure
+      ? preHookFailedResults(specPaths, preFailure)
+      : await runLease(cfg, iterationSeq, specPaths);
+    // Runs even when the pre hook failed, so it can undo whatever that got partway through.
+    if (cfg.postUnitCommand) {
+      fs.mkdirSync(hookCtx.outputDir, { recursive: true });
+      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, hookCtx, {
+        TSIO_UNIT_STATUS: worstStatus(results),
+        TSIO_UNIT_PRE_FAILED: String(preFailure !== null),
+      });
+      if (postFailure) applyPostHookFailure(results, postFailure);
     }
 
     const completeRes = await postJSON<CompleteResponseBody>(
@@ -483,6 +447,103 @@ async function drain(cfg: DrainConfig): Promise<number> {
     }
   }
   return leasesHeld;
+}
+
+/**
+ * Runs one lease's specs with the framework's runner, archives the invocation and attaches its
+ * screenshots. A runner that throws makes every spec of the lease failed with the error.
+ */
+async function runLease(
+  cfg: DrainConfig,
+  iterationSeq: number,
+  specPaths: string[],
+): Promise<SpecResult[]> {
+  let results: SpecResult[];
+  try {
+    if (cfg.framework === "cypress") {
+      const out = await runCypressUnit(
+        {
+          cypressDir: cfg.cypressDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // Cypress only writes a bare (title-derived) filename to disk, with
+      // no link back to the test that produced it, so failure screenshots
+      // have to be matched by filename and uploaded out-of-band before
+      // /complete sees them.
+      await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
+    } else if (cfg.framework === "detox") {
+      const out = runDetoxUnit(
+        {
+          detoxDir: cfg.detoxDir,
+          detoxConfig: cfg.detoxConfig,
+          workerArtifacts: cfg.workerArtifacts,
+          maxWorkers: cfg.detoxMaxWorkers,
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // Detox screenshots live under a folder named after the test's
+      // fullName, so match on that instead of a filename substring.
+      await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
+    } else if (cfg.framework === "maestro") {
+      const out = await runMaestroUnit(
+        {
+          maestroDir: cfg.maestroDir,
+          maestroDevice: cfg.maestroDevice,
+          maestroPlatform: cfg.maestroPlatform,
+          maestroEnv: cfg.maestroEnv,
+          maestroTimeoutMs: cfg.maestroTimeoutMs,
+          workerArtifacts: cfg.workerArtifacts,
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // batch_size is always 1 for Maestro, so every screenshot belongs to
+      // the single spec/test_case this invocation ran — no matching needed.
+      await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
+    } else {
+      const out = await runPlaywrightUnit(
+        {
+          playwrightDir: cfg.playwrightDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          playwrightRetries: cfg.playwrightRetries,
+          playwrightProject: cfg.playwrightProject,
+          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // Playwright's JSON reporter links each screenshot directly to the
+      // test result that produced it, so no filename matching is needed —
+      // just upload and attach to the (spec_path, ordinal) it names.
+      await attachPlaywrightScreenshots(cfg, results, out.screenshots);
+    }
+  } catch (err) {
+    const e = err instanceof Error ? err : new Error(String(err));
+    core.error(`dispatch error: ${e.message}`);
+    results = specPaths.map((spec_path) => ({
+      spec_path,
+      status: "failed",
+      actual_duration_ms: 0,
+      test_cases: [],
+      error_message: `worker dispatch failure: ${e.message}`,
+    }));
+  }
+  return results;
 }
 
 // Statuses the server's mapStatusesToUnitState (complete.go) treats as a

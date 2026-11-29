@@ -37,6 +37,9 @@ The calling workflow MUST grant `permissions: id-token: write`.
 | `artifacts-root` | yes | — | Writable directory for per-iteration archived results. |
 | `github-token` | yes | — | Token with `actions:read` — used to look up `gh_job_id` from the rendered job name. |
 | `gh-job-name` | yes | — | Rendered matrix job name (e.g. `orch-worker-3`). MUST match the calling job's `name:` field. |
+| `pre-unit-command` | no | `""` | Bash script run from `repo-dir` before each leased unit, with `TSIO_UNIT_SPEC_PATH`, `TSIO_UNIT_SPEC_PATHS`, `TSIO_UNIT_OUTPUT_DIR`, `TSIO_FRAMEWORK` and `TSIO_UNIT_IS_RETEST` set. A failure skips the unit and reports it `failed` with the reason and the hook's last output. |
+| `post-unit-command` | no | `""` | Bash script run after each leased unit, also when the pre hook failed or the runner timed out, with `TSIO_UNIT_STATUS` and `TSIO_UNIT_PRE_FAILED` too. A failure marks the unit `failed` with the reason. |
+| `unit-hook-timeout-ms` | no | `300000` | Ceiling for one hook run; on expiry its process group is killed and the hook fails. |
 | `playwright-retries` | no | `1` | Value passed to `npx playwright test --retries=N`. Set to `0` to disable Playwright-internal retries. Ignored when `framework: cypress` (Cypress retries are configured project-side via `cypress.config.ts`'s `retries` field). |
 
 ## Why `gh-job-name`

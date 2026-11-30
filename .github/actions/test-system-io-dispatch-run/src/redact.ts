@@ -158,7 +158,9 @@ export function redactDir(dir: string, needles: string[]): number {
       const buf = fs.readFileSync(file);
       if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) continue;
       const text = buf.toString("utf8");
-      const scrubbed = redactText(text, needles);
+      const scrubbed = /\.json$/i.test(ent.name)
+        ? (redactJSONText(text, needles) ?? redactText(text, needles))
+        : redactText(text, needles);
       if (scrubbed !== text) {
         fs.writeFileSync(file, scrubbed);
         changed++;
@@ -169,4 +171,37 @@ export function redactDir(dir: string, needles: string[]): number {
     }
   }
   return changed;
+}
+
+/**
+ * text, a JSON document, with needles scrubbed out of every decoded string and key and serialized
+ * again in its own indentation; text itself when nothing changed, or null when it isn't JSON. Decoding
+ * first catches a value escaped more than once (a hook's JSON output inside a JSON report), which no
+ * needle over the file's text matches.
+ */
+function redactJSONText(text: string, needles: string[]): string | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  let changed = false;
+  const scrub = (s: string) => {
+    const out = redactText(s, needles);
+    if (out !== s) changed = true;
+    return out;
+  };
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return scrub(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object") {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrub(k), walk(x)]));
+    }
+    return v;
+  };
+  const scrubbed = walk(doc);
+  if (!changed) return text;
+  const indent = /^[[{][ \t]*\r?\n([ \t]+)/.exec(text)?.[1] ?? "";
+  return JSON.stringify(scrubbed, null, indent) + (text.endsWith("\n") ? "\n" : "");
 }

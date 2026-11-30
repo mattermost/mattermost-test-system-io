@@ -13,6 +13,7 @@ import {
   type UnitHookContext,
 } from "./hooks.ts";
 import { maestroFlowName } from "./maestro.ts";
+import { redactionNeedles } from "./redact.ts";
 import { shardJsonParts } from "./shard.ts";
 import type { SpecResult } from "./types";
 
@@ -186,6 +187,7 @@ test("preHookFailedLease: the unit's specs are failed and its report is in the w
         outputTail: "config not writable",
       },
       at: 1_000,
+      needles: [],
     });
     assert.deepEqual(
       lease.results.map((r) => [r.spec_path, r.status, r.error_message]),
@@ -224,4 +226,26 @@ test("maestroFlowName: the config section's name, else the file name", () => {
   assert.equal(maestroFlowName("appId: x\n---\n- name: not the config\n", spec), "login");
   assert.equal(maestroFlowName("- launchApp\n", spec), "login");
   assert.equal(maestroFlowName(null, spec), "login");
+});
+
+test("preHookFailedLease: the hook output is redacted before it is put in the report, whatever its encoding", async () => {
+  const secret = 'pa"ss\\word-0123';
+  await withTmpDir(async (dir) => {
+    for (const framework of ["maestro", "playwright"]) {
+      const lease = preHookFailedLease({
+        framework,
+        iterDir: path.join(dir, framework),
+        specPaths: ["flows/a.yml"],
+        failure: {
+          message: "pre-unit-command exited with code 3",
+          outputTail: `server said ${JSON.stringify({ password: secret })}`,
+        },
+        at: 1_000,
+        needles: redactionNeedles([secret]),
+      });
+      const report = fs.readFileSync(lease.invocation.playwrightJsonPath, "utf8");
+      assert.equal(report.includes("word-0123"), false, `${framework}: ${report}`);
+      assert.match(report, /\[REDACTED\]/);
+    }
+  });
 });

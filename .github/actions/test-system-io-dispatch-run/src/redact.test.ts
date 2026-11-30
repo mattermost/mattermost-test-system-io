@@ -199,3 +199,30 @@ test("redactUnit: the withheld-results message is redacted, including the error 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("redactDir: scrubs a secret JSON-escaped twice in a JSON report, keeping the report valid JSON", () => {
+  const secret = 'pa"ss\\word-0123';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "redact-json-"));
+  try {
+    const hookOutput = JSON.stringify({ password: secret });
+    const report = JSON.stringify(
+      { errors: [{ message: `hook said ${hookOutput}` }], n: 1 },
+      null,
+      2,
+    );
+    fs.writeFileSync(path.join(dir, "report.json"), report);
+    fs.writeFileSync(path.join(dir, "broken.json"), `{"cut": "${secret}`);
+
+    assert.equal(redactDir(dir, redactionNeedles([secret])), 2);
+    const out = fs.readFileSync(path.join(dir, "report.json"), "utf8");
+    assert.equal(out.includes("word-0123"), false, out);
+    assert.deepEqual(JSON.parse(out), {
+      errors: [{ message: `hook said {"password":"${REDACTED}"}` }],
+      n: 1,
+    });
+    assert.equal(out, JSON.stringify(JSON.parse(out), null, 2));
+    assert.equal(fs.readFileSync(path.join(dir, "broken.json"), "utf8"), `{"cut": "${REDACTED}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

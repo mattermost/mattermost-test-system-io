@@ -29769,8 +29769,154 @@ function unitsLeftOf(counts) {
 }
 
 // src/hooks.ts
+var fs8 = __toESM(require("fs"));
+var path8 = __toESM(require("path"));
+
+// src/redact.ts
 var fs7 = __toESM(require("fs"));
 var path7 = __toESM(require("path"));
+var REDACTED = "[REDACTED]";
+var MIN_REDACT_LENGTH = 8;
+var IMAGE_RE = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
+var BINARY_SNIFF_BYTES = 8e3;
+function resolveRedactValues(valuesInput, keysInput, env) {
+  const values = [];
+  valuesInput.split("\n").forEach((line, i) => {
+    const value = line.replace(/\r$/, "");
+    if (value) values.push({ label: `redact-values line ${i + 1}`, value });
+  });
+  for (const key of keysInput.split(/\s+/).filter(Boolean)) {
+    const value = env[key] ?? process.env[key];
+    if (!value) throw new Error(`redact-env-keys: ${key} has no value to redact`);
+    values.push({ label: `redact-env-keys ${key}`, value });
+  }
+  for (const { label, value } of values) {
+    if (value.length < MIN_REDACT_LENGTH) {
+      throw new Error(
+        `${label} is shorter than ${MIN_REDACT_LENGTH} characters, too short to redact safely`
+      );
+    }
+  }
+  return [...new Set(values.map((v) => v.value))];
+}
+function redactionNeedles(values) {
+  const needles = /* @__PURE__ */ new Set();
+  for (const v of values) {
+    needles.add(v);
+    needles.add(JSON.stringify(v).slice(1, -1));
+    for (const x of xmlEscapings(v)) needles.add(x);
+    needles.add(encodeURIComponent(v));
+  }
+  return [...needles].sort((a, b) => b.length - a.length);
+}
+var XML_OPTIONAL_ESCAPES = [
+  [">", ["&gt;"]],
+  ['"', ["&quot;", "&#34;"]],
+  ["'", ["&apos;", "&#39;"]]
+];
+function xmlEscapings(v) {
+  let forms = [v.replace(/&/g, "&amp;").replace(/</g, "&lt;")];
+  for (const [ch, escapes] of XML_OPTIONAL_ESCAPES) {
+    if (!v.includes(ch)) continue;
+    forms = forms.flatMap((f) => [f, ...escapes.map((e) => f.split(ch).join(e))]);
+  }
+  return forms;
+}
+function redactText(text, needles) {
+  let out = text;
+  for (const n of needles) if (out.includes(n)) out = out.split(n).join(REDACTED);
+  return out;
+}
+function redactResults(results, needles) {
+  const scrub = (s) => s === void 0 ? s : redactText(s, needles);
+  for (const r of results) {
+    r.error_message = scrub(r.error_message);
+    r.error_stack = scrub(r.error_stack);
+    if (r.error_message === void 0) delete r.error_message;
+    if (r.error_stack === void 0) delete r.error_stack;
+    for (const tc of r.test_cases) {
+      tc.title = redactText(tc.title, needles);
+      tc.full_title = redactText(tc.full_title, needles);
+      if (tc.error_message !== void 0) tc.error_message = redactText(tc.error_message, needles);
+      if (tc.error_stack !== void 0) tc.error_stack = redactText(tc.error_stack, needles);
+      for (const shot of tc.attachments?.screenshots ?? []) {
+        if (shot.relative_path !== void 0) {
+          shot.relative_path = redactText(shot.relative_path, needles);
+        }
+      }
+    }
+  }
+}
+function redactUnit(opts) {
+  redactResults(opts.results, opts.needles);
+  try {
+    const changed = redactDir(opts.outputDir, opts.needles);
+    if (changed > 0) info(`redacted ${changed} file(s) under ${opts.outputDir}`);
+  } catch (err) {
+    const message = redactText(
+      `results withheld: ${opts.outputDir} could not be redacted (${err.message})`,
+      opts.needles
+    );
+    error(message);
+    opts.invocations.splice(opts.unitInvocationsFrom);
+    for (const r of opts.results) {
+      r.status = "failed";
+      r.test_cases = [];
+      r.error_message = message;
+      delete r.error_stack;
+    }
+  }
+}
+function redactDir(dir, needles) {
+  if (!fs7.existsSync(dir)) return 0;
+  let changed = 0;
+  for (const ent of fs7.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!ent.isFile() || IMAGE_RE.test(ent.name)) continue;
+    const file = path7.join(ent.parentPath, ent.name);
+    try {
+      const buf = fs7.readFileSync(file);
+      if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) continue;
+      const text = buf.toString("utf8");
+      const scrubbed = /\.json$/i.test(ent.name) ? redactJSONText(text, needles) ?? redactText(text, needles) : redactText(text, needles);
+      if (scrubbed !== text) {
+        fs7.writeFileSync(file, scrubbed);
+        changed++;
+      }
+    } catch (e) {
+      warning(`could not redact ${file}; deleting it: ${e.message}`);
+      fs7.rmSync(file, { force: true });
+    }
+  }
+  return changed;
+}
+function redactJSONText(text, needles) {
+  let doc;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  let changed = false;
+  const scrub = (s) => {
+    const out = redactText(s, needles);
+    if (out !== s) changed = true;
+    return out;
+  };
+  const walk = (v) => {
+    if (typeof v === "string") return scrub(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object") {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrub(k), walk(x)]));
+    }
+    return v;
+  };
+  const scrubbed = walk(doc);
+  if (!changed) return text;
+  const indent = /^[[{][ \t]*\r?\n([ \t]+)/.exec(text)?.[1] ?? "";
+  return JSON.stringify(scrubbed, null, indent) + (text.endsWith("\n") ? "\n" : "");
+}
+
+// src/hooks.ts
 var HOOK_OUTPUT_TAIL_BYTES = 4096;
 async function runUnitHook(kind, command, ctx, extraEnv = {}) {
   const env = {
@@ -29829,16 +29975,14 @@ function preHookFailedResults(specPaths, failure) {
 var PRE_HOOK_FAILED_TITLE = "pre-unit-command failed";
 function preHookFailedLease(opts) {
   const results = preHookFailedResults(opts.specPaths, opts.failure);
-  const message = results[0]?.error_message ?? opts.failure.message;
-  const reportPath = path7.join(
+  const message = redactText(results[0]?.error_message ?? opts.failure.message, opts.needles);
+  const stack = opts.failure.outputTail === void 0 ? void 0 : redactText(opts.failure.outputTail, opts.needles);
+  const reportPath = path8.join(
     opts.iterDir,
     opts.framework === "maestro" ? "pre-unit-command-failed.xml" : "pre-unit-command-failed.json"
   );
-  fs7.mkdirSync(opts.iterDir, { recursive: true });
-  fs7.writeFileSync(
-    reportPath,
-    preHookFailedReport({ ...opts, message, stack: opts.failure.outputTail })
-  );
+  fs8.mkdirSync(opts.iterDir, { recursive: true });
+  fs8.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
   return {
     invocation: {
       specPath: opts.specPaths[0],
@@ -29857,7 +30001,7 @@ function preHookFailedReport(opts) {
 ${stack}` : message;
   switch (opts.framework) {
     case "maestro": {
-      const flowName = opts.maestroFlowName ?? ((spec) => path7.parse(spec).name);
+      const flowName = opts.maestroFlowName ?? ((spec) => path8.parse(spec).name);
       const cases = specPaths.map((spec) => {
         const name = xmlEscape(flowName(spec));
         return `    <testcase id="${name}" name="${name}" classname="${name}" file="${xmlEscape(spec)}" time="0" status="ERROR"><failure message="${xmlEscape(message)}">${xmlEscape(stack ?? "")}</failure></testcase>
@@ -30016,124 +30160,6 @@ async function recordNoWork(post, body) {
     return;
   }
   warn(`${res.status} ${JSON.stringify(res.body)}`);
-}
-
-// src/redact.ts
-var fs8 = __toESM(require("fs"));
-var path8 = __toESM(require("path"));
-var REDACTED = "[REDACTED]";
-var MIN_REDACT_LENGTH = 8;
-var IMAGE_RE = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
-var BINARY_SNIFF_BYTES = 8e3;
-function resolveRedactValues(valuesInput, keysInput, env) {
-  const values = [];
-  valuesInput.split("\n").forEach((line, i) => {
-    const value = line.replace(/\r$/, "");
-    if (value) values.push({ label: `redact-values line ${i + 1}`, value });
-  });
-  for (const key of keysInput.split(/\s+/).filter(Boolean)) {
-    const value = env[key] ?? process.env[key];
-    if (!value) throw new Error(`redact-env-keys: ${key} has no value to redact`);
-    values.push({ label: `redact-env-keys ${key}`, value });
-  }
-  for (const { label, value } of values) {
-    if (value.length < MIN_REDACT_LENGTH) {
-      throw new Error(
-        `${label} is shorter than ${MIN_REDACT_LENGTH} characters, too short to redact safely`
-      );
-    }
-  }
-  return [...new Set(values.map((v) => v.value))];
-}
-function redactionNeedles(values) {
-  const needles = /* @__PURE__ */ new Set();
-  for (const v of values) {
-    needles.add(v);
-    needles.add(JSON.stringify(v).slice(1, -1));
-    for (const x of xmlEscapings(v)) needles.add(x);
-    needles.add(encodeURIComponent(v));
-  }
-  return [...needles].sort((a, b) => b.length - a.length);
-}
-var XML_OPTIONAL_ESCAPES = [
-  [">", ["&gt;"]],
-  ['"', ["&quot;", "&#34;"]],
-  ["'", ["&apos;", "&#39;"]]
-];
-function xmlEscapings(v) {
-  let forms = [v.replace(/&/g, "&amp;").replace(/</g, "&lt;")];
-  for (const [ch, escapes] of XML_OPTIONAL_ESCAPES) {
-    if (!v.includes(ch)) continue;
-    forms = forms.flatMap((f) => [f, ...escapes.map((e) => f.split(ch).join(e))]);
-  }
-  return forms;
-}
-function redactText(text, needles) {
-  let out = text;
-  for (const n of needles) if (out.includes(n)) out = out.split(n).join(REDACTED);
-  return out;
-}
-function redactResults(results, needles) {
-  const scrub = (s) => s === void 0 ? s : redactText(s, needles);
-  for (const r of results) {
-    r.error_message = scrub(r.error_message);
-    r.error_stack = scrub(r.error_stack);
-    if (r.error_message === void 0) delete r.error_message;
-    if (r.error_stack === void 0) delete r.error_stack;
-    for (const tc of r.test_cases) {
-      tc.title = redactText(tc.title, needles);
-      tc.full_title = redactText(tc.full_title, needles);
-      if (tc.error_message !== void 0) tc.error_message = redactText(tc.error_message, needles);
-      if (tc.error_stack !== void 0) tc.error_stack = redactText(tc.error_stack, needles);
-      for (const shot of tc.attachments?.screenshots ?? []) {
-        if (shot.relative_path !== void 0) {
-          shot.relative_path = redactText(shot.relative_path, needles);
-        }
-      }
-    }
-  }
-}
-function redactUnit(opts) {
-  redactResults(opts.results, opts.needles);
-  try {
-    const changed = redactDir(opts.outputDir, opts.needles);
-    if (changed > 0) info(`redacted ${changed} file(s) under ${opts.outputDir}`);
-  } catch (err) {
-    const message = redactText(
-      `results withheld: ${opts.outputDir} could not be redacted (${err.message})`,
-      opts.needles
-    );
-    error(message);
-    opts.invocations.splice(opts.unitInvocationsFrom);
-    for (const r of opts.results) {
-      r.status = "failed";
-      r.test_cases = [];
-      r.error_message = message;
-      delete r.error_stack;
-    }
-  }
-}
-function redactDir(dir, needles) {
-  if (!fs8.existsSync(dir)) return 0;
-  let changed = 0;
-  for (const ent of fs8.readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!ent.isFile() || IMAGE_RE.test(ent.name)) continue;
-    const file = path8.join(ent.parentPath, ent.name);
-    try {
-      const buf = fs8.readFileSync(file);
-      if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) continue;
-      const text = buf.toString("utf8");
-      const scrubbed = redactText(text, needles);
-      if (scrubbed !== text) {
-        fs8.writeFileSync(file, scrubbed);
-        changed++;
-      }
-    } catch (e) {
-      warning(`could not redact ${file}; deleting it: ${e.message}`);
-      fs8.rmSync(file, { force: true });
-    }
-  }
-  return changed;
 }
 
 // src/upload.ts
@@ -30553,6 +30579,7 @@ async function drain(cfg) {
         specPaths,
         failure: preFailure,
         at: Date.now(),
+        needles: cfg.redactNeedles,
         maestroFlowName: (spec) => maestroFlowName(readFileOrNull(path10.join(cfg.maestroDir, spec)), spec)
       });
       cfg.invocations.push(lease.invocation);

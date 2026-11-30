@@ -9,6 +9,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
+import { redactText } from "./redact.ts";
 import { spawnWithDeadline, type SpawnOutcome } from "./spawn.ts";
 import type { InvocationRecord, SpecResult, TestStatus } from "./types";
 
@@ -119,18 +120,24 @@ export function preHookFailedLease(opts: {
   at: number;
   /** A Maestro spec's flow name, the test case name Maestro itself would report. */
   maestroFlowName?: (specPath: string) => string;
+  /**
+   * Redact values, scrubbed out of the hook's reason and output before they go in the report: the
+   * report escapes them again (a hook's JSON output inside XML), past what the needles match.
+   */
+  needles: string[];
 }): { invocation: InvocationRecord; results: SpecResult[] } {
   const results = preHookFailedResults(opts.specPaths, opts.failure);
-  const message = results[0]?.error_message ?? opts.failure.message;
+  const message = redactText(results[0]?.error_message ?? opts.failure.message, opts.needles);
+  const stack =
+    opts.failure.outputTail === undefined
+      ? undefined
+      : redactText(opts.failure.outputTail, opts.needles);
   const reportPath = path.join(
     opts.iterDir,
     opts.framework === "maestro" ? "pre-unit-command-failed.xml" : "pre-unit-command-failed.json",
   );
   fs.mkdirSync(opts.iterDir, { recursive: true });
-  fs.writeFileSync(
-    reportPath,
-    preHookFailedReport({ ...opts, message, stack: opts.failure.outputTail }),
-  );
+  fs.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
   return {
     invocation: {
       specPath: opts.specPaths[0]!,

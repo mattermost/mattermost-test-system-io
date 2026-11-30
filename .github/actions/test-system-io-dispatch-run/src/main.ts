@@ -422,6 +422,7 @@ async function drain(cfg: DrainConfig): Promise<number> {
         specPaths,
         failure: preFailure,
         at: Date.now(),
+        needles: cfg.redactNeedles,
         maestroFlowName: (spec) =>
           maestroFlowName(readFileOrNull(path.join(cfg.maestroDir, spec)), spec),
       });

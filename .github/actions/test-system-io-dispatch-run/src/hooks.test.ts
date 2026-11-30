@@ -5,11 +5,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   applyPostHookFailure,
+  preHookFailedLease,
+  preHookFailedReport,
   preHookFailedResults,
   runUnitHook,
   worstStatus,
   type UnitHookContext,
 } from "./hooks.ts";
+import { maestroFlowName } from "./maestro.ts";
+import { shardJsonParts } from "./shard.ts";
 import type { SpecResult } from "./types";
 
 function withTmpDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -136,4 +140,88 @@ test("worstStatus: failed outranks interrupted outranks passed", () => {
   assert.equal(worstStatus([r("passed"), r("interrupted")]), "interrupted");
   assert.equal(worstStatus([r("failed"), r("interrupted")]), "failed");
   assert.equal(worstStatus([]), "skipped");
+});
+
+// The reports preHookFailedReport writes for these inputs, byte for byte. The server's ingest test
+// (apps/server/internal/ingest/pre_hook_report_test.go) parses the same files.
+const FIXTURES = path.resolve(
+  import.meta.dirname,
+  "../../../../apps/server/internal/ingest/testdata/pre_hook_failed",
+);
+const FIXTURE_INPUT = {
+  message: "pre-unit-command exited with code 3; the unit did not run",
+  stack: "patching config\n\u001b[31mconfig not writable\u001b[0m",
+  at: 1_000,
+};
+const FIXTURE_SPECS: Record<string, string[]> = {
+  maestro: ["flows/account/login.yml", "flows/account/logout.yml"],
+  playwright: ["specs/a.spec.ts", "specs/b.spec.ts"],
+  cypress: ["e2e/a.cy.ts", "e2e/b.cy.ts"],
+  detox: ["e2e/test/a.e2e.ts", "e2e/test/b.e2e.ts"],
+};
+const FLOW_NAMES: Record<string, string> = { "flows/account/login.yml": "Login as admin" };
+
+for (const [framework, specPaths] of Object.entries(FIXTURE_SPECS)) {
+  test(`preHookFailedReport: ${framework} report matches the fixture the server's ingest test parses`, () => {
+    const report = preHookFailedReport({
+      framework,
+      specPaths,
+      ...FIXTURE_INPUT,
+      maestroFlowName: (spec) => FLOW_NAMES[spec] ?? path.parse(spec).name,
+    });
+    const file = path.join(FIXTURES, framework === "maestro" ? "maestro.xml" : `${framework}.json`);
+    assert.equal(report, fs.readFileSync(file, "utf8"));
+  });
+}
+
+test("preHookFailedLease: the unit's specs are failed and its report is in the worker's shard", async () => {
+  await withTmpDir(async (dir) => {
+    const iterDir = path.join(dir, "iter-3");
+    const lease = preHookFailedLease({
+      framework: "maestro",
+      iterDir,
+      specPaths: ["flows/account/login.yml"],
+      failure: {
+        message: "pre-unit-command exited with code 3",
+        outputTail: "config not writable",
+      },
+      at: 1_000,
+    });
+    assert.deepEqual(
+      lease.results.map((r) => [r.spec_path, r.status, r.error_message]),
+      [
+        [
+          "flows/account/login.yml",
+          "failed",
+          "pre-unit-command exited with code 3; the unit did not run",
+        ],
+      ],
+    );
+    assert.equal(lease.invocation.iterDir, iterDir);
+    const parts = shardJsonParts([lease.invocation]);
+    assert.equal(parts.length, 1);
+    const xml = fs.readFileSync(parts[0]!.absPath, "utf8");
+    assert.match(
+      xml,
+      /<testcase id="login" name="login" classname="login" file="flows\/account\/login.yml"/,
+    );
+    assert.match(
+      xml,
+      /<failure message="pre-unit-command exited with code 3; the unit did not run">config not writable<\/failure>/,
+    );
+  });
+});
+
+test("maestroFlowName: the config section's name, else the file name", () => {
+  const spec = "flows/account/login.yml";
+  assert.equal(
+    maestroFlowName("appId: x\nname: Login as admin\n---\n- launchApp\n", spec),
+    "Login as admin",
+  );
+  assert.equal(maestroFlowName("name: 'it''s quoted'\r\n---\r\n", spec), "it's quoted");
+  assert.equal(maestroFlowName('name: "double" \n---\n', spec), "double");
+  assert.equal(maestroFlowName("name: plain # note\n---\n", spec), "plain");
+  assert.equal(maestroFlowName("appId: x\n---\n- name: not the config\n", spec), "login");
+  assert.equal(maestroFlowName("- launchApp\n", spec), "login");
+  assert.equal(maestroFlowName(null, spec), "login");
 });

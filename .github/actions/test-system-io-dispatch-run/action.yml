@@ -100,7 +100,7 @@ inputs:
       - `TSIO_UNIT_OUTPUT_DIR`: the unit's iteration dir (created first), where the runner writes its results and which the worker archives and uploads from.
       - `TSIO_FRAMEWORK` and `TSIO_UNIT_IS_RETEST` (`true`/`false`).
 
-      A non-zero exit, a signal or `unit-hook-timeout-ms` skips the unit's run and reports every spec in it `failed` (retest-eligible) with the reason and the hook's last 4 KB of output. Empty (the default) runs no hook. Every framework.
+      A non-zero exit, a signal or `unit-hook-timeout-ms` skips the unit's run and reports every spec in it `failed` (retest-eligible) with the reason and the hook's last 4 KB of output. The worker's shard report gets each of those specs as a failed test case, in the framework's own report format: a Maestro flow under the name Maestro reports it by, so a passing retest reads as flaky; for other frameworks a `pre-unit-command failed` case under the spec, which stays failed in that shard. Empty (the default) runs no hook. Every framework.
     required: false
     default: ""
   post-unit-command:

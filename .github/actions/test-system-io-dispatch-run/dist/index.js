@@ -1066,14 +1066,14 @@ var require_util = __commonJS({
         }
         const port = url.port != null ? url.port : url.protocol === "https:" ? 443 : 80;
         let origin = url.origin != null ? url.origin : `${url.protocol || ""}//${url.hostname || ""}:${port}`;
-        let path10 = url.path != null ? url.path : `${url.pathname || ""}${url.search || ""}`;
+        let path11 = url.path != null ? url.path : `${url.pathname || ""}${url.search || ""}`;
         if (origin[origin.length - 1] === "/") {
           origin = origin.slice(0, origin.length - 1);
         }
-        if (path10 && path10[0] !== "/") {
-          path10 = `/${path10}`;
+        if (path11 && path11[0] !== "/") {
+          path11 = `/${path11}`;
         }
-        return new URL(`${origin}${path10}`);
+        return new URL(`${origin}${path11}`);
       }
       if (!isHttpOrHttpsPrefixed(url.origin || url.protocol)) {
         throw new InvalidArgumentError("Invalid URL protocol: the URL must start with `http:` or `https:`.");
@@ -1524,39 +1524,39 @@ var require_diagnostics = __commonJS({
       });
       diagnosticsChannel.channel("undici:client:sendHeaders").subscribe((evt) => {
         const {
-          request: { method, path: path10, origin }
+          request: { method, path: path11, origin }
         } = evt;
-        debuglog("sending request to %s %s/%s", method, origin, path10);
+        debuglog("sending request to %s %s/%s", method, origin, path11);
       });
       diagnosticsChannel.channel("undici:request:headers").subscribe((evt) => {
         const {
-          request: { method, path: path10, origin },
+          request: { method, path: path11, origin },
           response: { statusCode }
         } = evt;
         debuglog(
           "received response to %s %s/%s - HTTP %d",
           method,
           origin,
-          path10,
+          path11,
           statusCode
         );
       });
       diagnosticsChannel.channel("undici:request:trailers").subscribe((evt) => {
         const {
-          request: { method, path: path10, origin }
+          request: { method, path: path11, origin }
         } = evt;
-        debuglog("trailers received from %s %s/%s", method, origin, path10);
+        debuglog("trailers received from %s %s/%s", method, origin, path11);
       });
       diagnosticsChannel.channel("undici:request:error").subscribe((evt) => {
         const {
-          request: { method, path: path10, origin },
+          request: { method, path: path11, origin },
           error: error2
         } = evt;
         debuglog(
           "request to %s %s/%s errored - %s",
           method,
           origin,
-          path10,
+          path11,
           error2.message
         );
       });
@@ -1605,9 +1605,9 @@ var require_diagnostics = __commonJS({
         });
         diagnosticsChannel.channel("undici:client:sendHeaders").subscribe((evt) => {
           const {
-            request: { method, path: path10, origin }
+            request: { method, path: path11, origin }
           } = evt;
-          debuglog("sending request to %s %s/%s", method, origin, path10);
+          debuglog("sending request to %s %s/%s", method, origin, path11);
         });
       }
       diagnosticsChannel.channel("undici:websocket:open").subscribe((evt) => {
@@ -1670,7 +1670,7 @@ var require_request = __commonJS({
     var kHandler = /* @__PURE__ */ Symbol("handler");
     var Request = class {
       constructor(origin, {
-        path: path10,
+        path: path11,
         method,
         body,
         headers,
@@ -1685,11 +1685,11 @@ var require_request = __commonJS({
         expectContinue,
         servername
       }, handler2) {
-        if (typeof path10 !== "string") {
+        if (typeof path11 !== "string") {
           throw new InvalidArgumentError("path must be a string");
-        } else if (path10[0] !== "/" && !(path10.startsWith("http://") || path10.startsWith("https://")) && method !== "CONNECT") {
+        } else if (path11[0] !== "/" && !(path11.startsWith("http://") || path11.startsWith("https://")) && method !== "CONNECT") {
           throw new InvalidArgumentError("path must be an absolute URL or start with a slash");
-        } else if (invalidPathRegex.test(path10)) {
+        } else if (invalidPathRegex.test(path11)) {
           throw new InvalidArgumentError("invalid request path");
         }
         if (typeof method !== "string") {
@@ -1755,7 +1755,7 @@ var require_request = __commonJS({
         this.completed = false;
         this.aborted = false;
         this.upgrade = upgrade || null;
-        this.path = query ? buildURL(path10, query) : path10;
+        this.path = query ? buildURL(path11, query) : path11;
         this.origin = origin;
         this.idempotent = idempotent == null ? method === "HEAD" || method === "GET" : idempotent;
         this.blocking = blocking == null ? false : blocking;
@@ -6281,7 +6281,7 @@ var require_client_h1 = __commonJS({
       return method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && method !== "TRACE" && method !== "CONNECT";
     }
     function writeH1(client, request2) {
-      const { method, path: path10, host, upgrade, blocking, reset } = request2;
+      const { method, path: path11, host, upgrade, blocking, reset } = request2;
       let { body, headers, contentLength } = request2;
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH" || method === "QUERY" || method === "PROPFIND" || method === "PROPPATCH";
       if (util.isFormDataLike(body)) {
@@ -6347,7 +6347,7 @@ var require_client_h1 = __commonJS({
       if (blocking) {
         socket[kBlocking] = true;
       }
-      let header = `${method} ${path10} HTTP/1.1\r
+      let header = `${method} ${path11} HTTP/1.1\r
 `;
       if (typeof host === "string") {
         header += `host: ${host}\r
@@ -6873,7 +6873,7 @@ var require_client_h2 = __commonJS({
     }
     function writeH2(client, request2) {
       const session = client[kHTTP2Session];
-      const { method, path: path10, host, upgrade, expectContinue, signal, headers: reqHeaders } = request2;
+      const { method, path: path11, host, upgrade, expectContinue, signal, headers: reqHeaders } = request2;
       let { body } = request2;
       if (upgrade) {
         util.errorRequest(client, request2, new Error("Upgrade not supported for H2"));
@@ -6940,7 +6940,7 @@ var require_client_h2 = __commonJS({
         });
         return true;
       }
-      headers[HTTP2_HEADER_PATH] = path10;
+      headers[HTTP2_HEADER_PATH] = path11;
       headers[HTTP2_HEADER_SCHEME] = "https";
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH";
       if (body && typeof body.read === "function") {
@@ -7293,9 +7293,9 @@ var require_redirect_handler = __commonJS({
           return this.handler.onHeaders(statusCode, headers, resume, statusText);
         }
         const { origin, pathname, search } = util.parseURL(new URL(this.location, this.opts.origin && new URL(this.opts.path, this.opts.origin)));
-        const path10 = search ? `${pathname}${search}` : pathname;
+        const path11 = search ? `${pathname}${search}` : pathname;
         this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, this.opts.origin !== origin);
-        this.opts.path = path10;
+        this.opts.path = path11;
         this.opts.origin = origin;
         this.opts.maxRedirections = 0;
         this.opts.query = null;
@@ -8531,10 +8531,10 @@ var require_proxy_agent = __commonJS({
         };
         const {
           origin,
-          path: path10 = "/",
+          path: path11 = "/",
           headers = {}
         } = opts;
-        opts.path = origin + path10;
+        opts.path = origin + path11;
         if (!("host" in headers) && !("Host" in headers)) {
           const { host } = new URL2(origin);
           headers.host = host;
@@ -10457,20 +10457,20 @@ var require_mock_utils = __commonJS({
       }
       return true;
     }
-    function safeUrl(path10) {
-      if (typeof path10 !== "string") {
-        return path10;
+    function safeUrl(path11) {
+      if (typeof path11 !== "string") {
+        return path11;
       }
-      const pathSegments = path10.split("?");
+      const pathSegments = path11.split("?");
       if (pathSegments.length !== 2) {
-        return path10;
+        return path11;
       }
       const qp = new URLSearchParams(pathSegments.pop());
       qp.sort();
       return [...pathSegments, qp.toString()].join("?");
     }
-    function matchKey(mockDispatch2, { path: path10, method, body, headers }) {
-      const pathMatch = matchValue(mockDispatch2.path, path10);
+    function matchKey(mockDispatch2, { path: path11, method, body, headers }) {
+      const pathMatch = matchValue(mockDispatch2.path, path11);
       const methodMatch = matchValue(mockDispatch2.method, method);
       const bodyMatch = typeof mockDispatch2.body !== "undefined" ? matchValue(mockDispatch2.body, body) : true;
       const headersMatch = matchHeaders(mockDispatch2, headers);
@@ -10492,7 +10492,7 @@ var require_mock_utils = __commonJS({
     function getMockDispatch(mockDispatches, key) {
       const basePath = key.query ? buildURL(key.path, key.query) : key.path;
       const resolvedPath = typeof basePath === "string" ? safeUrl(basePath) : basePath;
-      let matchedMockDispatches = mockDispatches.filter(({ consumed }) => !consumed).filter(({ path: path10 }) => matchValue(safeUrl(path10), resolvedPath));
+      let matchedMockDispatches = mockDispatches.filter(({ consumed }) => !consumed).filter(({ path: path11 }) => matchValue(safeUrl(path11), resolvedPath));
       if (matchedMockDispatches.length === 0) {
         throw new MockNotMatchedError(`Mock dispatch not matched for path '${resolvedPath}'`);
       }
@@ -10530,9 +10530,9 @@ var require_mock_utils = __commonJS({
       }
     }
     function buildKey(opts) {
-      const { path: path10, method, body, headers, query } = opts;
+      const { path: path11, method, body, headers, query } = opts;
       return {
-        path: path10,
+        path: path11,
         method,
         body,
         headers,
@@ -10995,10 +10995,10 @@ var require_pending_interceptors_formatter = __commonJS({
       }
       format(pendingInterceptors) {
         const withPrettyHeaders = pendingInterceptors.map(
-          ({ method, path: path10, data: { statusCode }, persist, times, timesInvoked, origin }) => ({
+          ({ method, path: path11, data: { statusCode }, persist, times, timesInvoked, origin }) => ({
             Method: method,
             Origin: origin,
-            Path: path10,
+            Path: path11,
             "Status code": statusCode,
             Persistent: persist ? PERSISTENT : NOT_PERSISTENT,
             Invocations: timesInvoked,
@@ -15879,9 +15879,9 @@ var require_util6 = __commonJS({
         }
       }
     }
-    function validateCookiePath(path10) {
-      for (let i = 0; i < path10.length; ++i) {
-        const code = path10.charCodeAt(i);
+    function validateCookiePath(path11) {
+      for (let i = 0; i < path11.length; ++i) {
+        const code = path11.charCodeAt(i);
         if (code < 32 || // exclude CTLs (0-31)
         code === 127 || // DEL
         code === 59) {
@@ -18558,11 +18558,11 @@ var require_undici = __commonJS({
           if (typeof opts.path !== "string") {
             throw new InvalidArgumentError("invalid opts.path");
           }
-          let path10 = opts.path;
+          let path11 = opts.path;
           if (!opts.path.startsWith("/")) {
-            path10 = `/${path10}`;
+            path11 = `/${path11}`;
           }
-          url = new URL(util.parseOrigin(url).origin + path10);
+          url = new URL(util.parseOrigin(url).origin + path11);
         } else {
           if (!opts) {
             opts = typeof url === "object" ? url : {};
@@ -19418,7 +19418,7 @@ var require_fast_content_type_parse = __commonJS({
     var defaultContentType = { type: "", parameters: new NullObject() };
     Object.freeze(defaultContentType.parameters);
     Object.freeze(defaultContentType);
-    function parse2(header) {
+    function parse4(header) {
       if (typeof header !== "string") {
         throw new TypeError("argument header is required and must be a string");
       }
@@ -19494,8 +19494,8 @@ var require_fast_content_type_parse = __commonJS({
       }
       return result;
     }
-    module2.exports.default = { parse: parse2, safeParse: safeParse2 };
-    module2.exports.parse = parse2;
+    module2.exports.default = { parse: parse4, safeParse: safeParse2 };
+    module2.exports.parse = parse4;
     module2.exports.safeParse = safeParse2;
     module2.exports.defaultContentType = defaultContentType;
   }
@@ -20799,8 +20799,8 @@ function getIDToken(aud) {
 }
 
 // src/main.ts
-var fs10 = __toESM(require("fs"));
-var path9 = __toESM(require("path"));
+var fs11 = __toESM(require("fs"));
+var path10 = __toESM(require("path"));
 
 // node_modules/@actions/github/lib/context.js
 var import_fs2 = require("fs");
@@ -20816,8 +20816,8 @@ var Context = class {
       if ((0, import_fs2.existsSync)(process.env.GITHUB_EVENT_PATH)) {
         this.payload = JSON.parse((0, import_fs2.readFileSync)(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
       } else {
-        const path10 = process.env.GITHUB_EVENT_PATH;
-        process.stdout.write(`GITHUB_EVENT_PATH ${path10} does not exist${import_os3.EOL}`);
+        const path11 = process.env.GITHUB_EVENT_PATH;
+        process.stdout.write(`GITHUB_EVENT_PATH ${path11} does not exist${import_os3.EOL}`);
       }
     }
     this.eventName = process.env.GITHUB_EVENT_NAME;
@@ -27452,16 +27452,16 @@ var MatcherView = class {
    * @returns {string|undefined}
    */
   getCurrentTag() {
-    const path10 = this._matcher.path;
-    return path10.length > 0 ? path10[path10.length - 1].tag : void 0;
+    const path11 = this._matcher.path;
+    return path11.length > 0 ? path11[path11.length - 1].tag : void 0;
   }
   /**
    * Get current namespace.
    * @returns {string|undefined}
    */
   getCurrentNamespace() {
-    const path10 = this._matcher.path;
-    return path10.length > 0 ? path10[path10.length - 1].namespace : void 0;
+    const path11 = this._matcher.path;
+    return path11.length > 0 ? path11[path11.length - 1].namespace : void 0;
   }
   /**
    * Get current node's attribute value.
@@ -27469,9 +27469,9 @@ var MatcherView = class {
    * @returns {*}
    */
   getAttrValue(attrName) {
-    const path10 = this._matcher.path;
-    if (path10.length === 0) return void 0;
-    return path10[path10.length - 1].values?.[attrName];
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return void 0;
+    return path11[path11.length - 1].values?.[attrName];
   }
   /**
    * Check if current node has an attribute.
@@ -27479,9 +27479,9 @@ var MatcherView = class {
    * @returns {boolean}
    */
   hasAttr(attrName) {
-    const path10 = this._matcher.path;
-    if (path10.length === 0) return false;
-    const current = path10[path10.length - 1];
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return false;
+    const current = path11[path11.length - 1];
     return current.values !== void 0 && attrName in current.values;
   }
   /**
@@ -27507,18 +27507,18 @@ var MatcherView = class {
    * @returns {number}
    */
   getPosition() {
-    const path10 = this._matcher.path;
-    if (path10.length === 0) return -1;
-    return path10[path10.length - 1].position ?? 0;
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return -1;
+    return path11[path11.length - 1].position ?? 0;
   }
   /**
    * Get current node's repeat counter (occurrence count of this tag name).
    * @returns {number}
    */
   getCounter() {
-    const path10 = this._matcher.path;
-    if (path10.length === 0) return -1;
-    return path10[path10.length - 1].counter ?? 0;
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return -1;
+    return path11[path11.length - 1].counter ?? 0;
   }
   /**
    * Get current node's sibling index (alias for getPosition).
@@ -29716,6 +29716,21 @@ function toArray(x) {
   if (x === void 0 || x === null) return [];
   return Array.isArray(x) ? x : [x];
 }
+function maestroFlowName(flowYaml, specPath) {
+  const fallback = path5.parse(specPath).name;
+  if (flowYaml === null) return fallback;
+  const lines = flowYaml.split(/\r?\n/);
+  const end = lines.findIndex((l) => /^---\s*$/.test(l));
+  for (const line of lines.slice(0, Math.max(0, end))) {
+    const m = /^name:[ \t]*(.*)$/.exec(line);
+    if (!m) continue;
+    const raw = m[1].trim();
+    const quoted = /^(['"])(.*)\1$/.exec(raw);
+    const name = quoted ? quoted[1] === "'" ? quoted[2].replace(/''/g, "'") : quoted[2] : raw.replace(/\s+#.*$/, "");
+    return name || fallback;
+  }
+  return fallback;
+}
 
 // src/mime.ts
 var path6 = __toESM(require("path"));
@@ -29754,6 +29769,8 @@ function unitsLeftOf(counts) {
 }
 
 // src/hooks.ts
+var fs7 = __toESM(require("fs"));
+var path7 = __toESM(require("path"));
 var HOOK_OUTPUT_TAIL_BYTES = 4096;
 async function runUnitHook(kind, command, ctx, extraEnv = {}) {
   const env = {
@@ -29809,6 +29826,147 @@ function preHookFailedResults(specPaths, failure) {
     return r;
   });
 }
+var PRE_HOOK_FAILED_TITLE = "pre-unit-command failed";
+function preHookFailedLease(opts) {
+  const results = preHookFailedResults(opts.specPaths, opts.failure);
+  const message = results[0]?.error_message ?? opts.failure.message;
+  const reportPath = path7.join(
+    opts.iterDir,
+    opts.framework === "maestro" ? "pre-unit-command-failed.xml" : "pre-unit-command-failed.json"
+  );
+  fs7.mkdirSync(opts.iterDir, { recursive: true });
+  fs7.writeFileSync(
+    reportPath,
+    preHookFailedReport({ ...opts, message, stack: opts.failure.outputTail })
+  );
+  return {
+    invocation: {
+      specPath: opts.specPaths[0],
+      iterDir: opts.iterDir,
+      playwrightJsonPath: reportPath
+    },
+    results
+  };
+}
+function preHookFailedReport(opts) {
+  const { specPaths, message, stack } = opts;
+  const at = new Date(opts.at).toISOString();
+  const n = specPaths.length;
+  const caseTitle = (spec) => `${spec} > ${PRE_HOOK_FAILED_TITLE}`;
+  const fullMessage = stack ? `${message}
+${stack}` : message;
+  switch (opts.framework) {
+    case "maestro": {
+      const flowName = opts.maestroFlowName ?? ((spec) => path7.parse(spec).name);
+      const cases = specPaths.map((spec) => {
+        const name = xmlEscape(flowName(spec));
+        return `    <testcase id="${name}" name="${name}" classname="${name}" file="${xmlEscape(spec)}" time="0" status="ERROR"><failure message="${xmlEscape(message)}">${xmlEscape(stack ?? "")}</failure></testcase>
+`;
+      });
+      return `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Test Suite" tests="${n}" failures="${n}" time="0" timestamp="${at}">
+${cases.join("")}  </testsuite>
+</testsuites>
+`;
+    }
+    case "cypress":
+      return JSON.stringify({
+        stats: {
+          suites: n,
+          tests: n,
+          passes: 0,
+          pending: 0,
+          failures: n,
+          start: at,
+          end: at,
+          duration: 0
+        },
+        results: specPaths.map((spec) => ({
+          title: "",
+          file: spec,
+          fullFile: spec,
+          suites: [],
+          tests: [
+            {
+              title: PRE_HOOK_FAILED_TITLE,
+              fullTitle: caseTitle(spec),
+              duration: 0,
+              state: "failed",
+              pass: false,
+              fail: true,
+              pending: false,
+              skipped: false,
+              context: null,
+              err: { message: fullMessage, estack: stack ?? "" }
+            }
+          ]
+        }))
+      });
+    case "detox":
+      return JSON.stringify({
+        testResults: specPaths.map((spec) => ({
+          testFilePath: spec,
+          perfStats: { start: opts.at },
+          testResults: [
+            {
+              ancestorTitles: [],
+              title: PRE_HOOK_FAILED_TITLE,
+              fullName: caseTitle(spec),
+              status: "failed",
+              duration: 0,
+              failureMessages: [fullMessage]
+            }
+          ]
+        }))
+      });
+    default:
+      return JSON.stringify({
+        config: {},
+        suites: specPaths.map((spec) => ({
+          title: spec,
+          file: spec,
+          suites: [],
+          specs: [
+            {
+              title: PRE_HOOK_FAILED_TITLE,
+              ok: false,
+              tests: [
+                {
+                  projectName: "",
+                  status: "unexpected",
+                  results: [
+                    {
+                      status: "failed",
+                      duration: 0,
+                      retry: 0,
+                      startTime: at,
+                      errors: [{ message: fullMessage, stack: stack ?? "" }],
+                      attachments: []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        })),
+        errors: [],
+        stats: { startTime: at, duration: 0, expected: 0, unexpected: n, flaky: 0, skipped: 0 }
+      });
+  }
+}
+function xmlChars(s) {
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (c === 9 || c === 10 || c === 13 || c >= 32 && c !== 65534 && c !== 65535)
+      out += ch;
+  }
+  return out;
+}
+function xmlEscape(s) {
+  return xmlChars(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
 function applyPostHookFailure(results, failure) {
   for (const r of results) {
     if (r.status !== "failed" && r.status !== "timedOut") r.status = "failed";
@@ -29861,8 +30019,8 @@ async function recordNoWork(post, body) {
 }
 
 // src/redact.ts
-var fs7 = __toESM(require("fs"));
-var path7 = __toESM(require("path"));
+var fs8 = __toESM(require("fs"));
+var path8 = __toESM(require("path"));
 var REDACTED = "[REDACTED]";
 var MIN_REDACT_LENGTH = 8;
 var IMAGE_RE = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
@@ -29953,53 +30111,53 @@ function redactUnit(opts) {
   }
 }
 function redactDir(dir, needles) {
-  if (!fs7.existsSync(dir)) return 0;
+  if (!fs8.existsSync(dir)) return 0;
   let changed = 0;
-  for (const ent of fs7.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+  for (const ent of fs8.readdirSync(dir, { recursive: true, withFileTypes: true })) {
     if (!ent.isFile() || IMAGE_RE.test(ent.name)) continue;
-    const file = path7.join(ent.parentPath, ent.name);
+    const file = path8.join(ent.parentPath, ent.name);
     try {
-      const buf = fs7.readFileSync(file);
+      const buf = fs8.readFileSync(file);
       if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) continue;
       const text = buf.toString("utf8");
       const scrubbed = redactText(text, needles);
       if (scrubbed !== text) {
-        fs7.writeFileSync(file, scrubbed);
+        fs8.writeFileSync(file, scrubbed);
         changed++;
       }
     } catch (e) {
       warning(`could not redact ${file}; deleting it: ${e.message}`);
-      fs7.rmSync(file, { force: true });
+      fs8.rmSync(file, { force: true });
     }
   }
   return changed;
 }
 
 // src/upload.ts
-var fs9 = __toESM(require("fs"));
+var fs10 = __toESM(require("fs"));
 
 // src/shard.ts
-var fs8 = __toESM(require("fs"));
-var path8 = __toESM(require("path"));
+var fs9 = __toESM(require("fs"));
+var path9 = __toESM(require("path"));
 function shardJsonParts(invocations) {
   const existing = [];
   for (const inv of invocations) {
     for (const jsonPath of [inv.playwrightJsonPath, ...inv.additionalJsonPaths ?? []]) {
-      if (fs8.existsSync(jsonPath)) existing.push(jsonPath);
+      if (fs9.existsSync(jsonPath)) existing.push(jsonPath);
     }
   }
   const multi = existing.length > 1;
   return existing.map((absPath, j) => ({
     absPath,
     relPath: multi ? `playwright-results-${j}.json` : "playwright-results.json",
-    size: fs8.statSync(absPath).size
+    size: fs9.statSync(absPath).size
   }));
 }
 function shardScreenshotParts(invocations, needles) {
   const parts = [];
   for (let i = 0; i < invocations.length; i++) {
-    const outputRoot = path8.join(invocations[i].iterDir, "output");
-    if (!fs8.existsSync(outputRoot)) continue;
+    const outputRoot = path9.join(invocations[i].iterDir, "output");
+    if (!fs9.existsSync(outputRoot)) continue;
     for (const img of listImages(outputRoot)) {
       const relPath = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
       parts.push({ ...img, relPath: redactText(relPath, needles) });
@@ -30011,25 +30169,25 @@ function listImages(root) {
   const out = [];
   let entries;
   try {
-    entries = fs8.readdirSync(root, { recursive: true, withFileTypes: true });
+    entries = fs9.readdirSync(root, { recursive: true, withFileTypes: true });
   } catch {
     return out;
   }
   for (const ent of entries) {
     if (!ent.isFile()) continue;
     const dir = ent.parentPath || ent.path || root;
-    const abs = path8.join(dir, ent.name);
+    const abs = path9.join(dir, ent.name);
     const ct = imageContentType(abs);
     if (!ct) continue;
     let stat2;
     try {
-      stat2 = fs8.statSync(abs);
+      stat2 = fs9.statSync(abs);
     } catch {
       continue;
     }
     out.push({
       absPath: abs,
-      relPath: path8.relative(root, abs).split(path8.sep).join("/"),
+      relPath: path9.relative(root, abs).split(path9.sep).join("/"),
       size: stat2.size,
       contentType: ct
     });
@@ -30087,7 +30245,7 @@ async function uploadMultipart(cfg, urlPath, parts, defaultType) {
   const res = await fetchWithAuthRetry(async () => {
     const form = new FormData();
     for (const p of parts) {
-      const buf = fs9.readFileSync(p.absPath);
+      const buf = fs10.readFileSync(p.absPath);
       const type = p.contentType || defaultType || "application/octet-stream";
       form.append("files", new Blob([new Uint8Array(buf)], { type }), p.relPath);
     }
@@ -30144,7 +30302,7 @@ async function run() {
   const audience = getInput("oidc-audience") || "mattermost-test-system-io";
   const compositeIdentityRaw = getInput("composite-identity", { required: true });
   const repoDir = getInput("repo-dir", { required: true });
-  const artifactsRoot = path9.resolve(getInput("artifacts-root", { required: true }));
+  const artifactsRoot = path10.resolve(getInput("artifacts-root", { required: true }));
   const githubToken = getInput("github-token", { required: true });
   setSecret(githubToken);
   const ghJobName = getInput("gh-job-name", { required: true });
@@ -30180,7 +30338,7 @@ async function run() {
   const maestroPlatform = getInput("maestro-platform");
   const maestroEnvFile = getInput("maestro-env-file").trim();
   const maestroEnv = framework === "maestro" ? {
-    ...maestroEnvFile ? readMaestroEnvFile(path9.resolve(repoDir, maestroEnvFile)) : {},
+    ...maestroEnvFile ? readMaestroEnvFile(path10.resolve(repoDir, maestroEnvFile)) : {},
     ...parseMaestroEnv(getInput("maestro-env"))
   } : {};
   const maestroTimeoutMs = intInput("maestro-timeout-ms", 54e4);
@@ -30215,13 +30373,13 @@ async function run() {
   const ghJobId = resolved.id;
   const resolvedJobName = resolved.name;
   info(`resolved gh_job_id=${ghJobId} gh_job_name=${resolvedJobName} (input=${ghJobName})`);
-  const playwrightDir = path9.resolve(repoDir, playwrightDirInput);
-  const resultsDir = path9.resolve(playwrightDir, resultsDirInput);
-  const cypressDir = path9.resolve(repoDir, cypressDirInput);
-  const detoxDir = path9.resolve(repoDir, detoxDirInput);
-  const maestroDir = path9.resolve(repoDir, maestroDirInput);
-  const workerArtifacts = path9.join(artifactsRoot, ghJobId);
-  fs10.mkdirSync(workerArtifacts, { recursive: true });
+  const playwrightDir = path10.resolve(repoDir, playwrightDirInput);
+  const resultsDir = path10.resolve(playwrightDir, resultsDirInput);
+  const cypressDir = path10.resolve(repoDir, cypressDirInput);
+  const detoxDir = path10.resolve(repoDir, detoxDirInput);
+  const maestroDir = path10.resolve(repoDir, maestroDirInput);
+  const workerArtifacts = path10.join(artifactsRoot, ghJobId);
+  fs11.mkdirSync(workerArtifacts, { recursive: true });
   const invocations = [];
   let iterationSeq = 0;
   let drainErr;
@@ -30247,7 +30405,7 @@ async function run() {
       maestroEnv,
       maestroTimeoutMs,
       workerArtifacts,
-      repoDir: path9.resolve(repoDir),
+      repoDir: path10.resolve(repoDir),
       preUnitCommand,
       postUnitCommand,
       unitHookTimeoutMs,
@@ -30373,20 +30531,34 @@ async function drain(cfg) {
     const hookCtx = {
       framework: cfg.framework,
       specPaths,
-      outputDir: path9.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
+      outputDir: path10.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
       isRetest,
       cwd: cfg.repoDir,
       timeoutMs: cfg.unitHookTimeoutMs
     };
     let preFailure = null;
     if (cfg.preUnitCommand) {
-      fs10.mkdirSync(hookCtx.outputDir, { recursive: true });
+      fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
       preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
     }
     const unitInvocationsFrom = cfg.invocations.length;
-    const results = preFailure ? preHookFailedResults(specPaths, preFailure) : await runLease(cfg, iterationSeq, specPaths);
+    let results;
+    if (preFailure) {
+      const lease = preHookFailedLease({
+        framework: cfg.framework,
+        iterDir: hookCtx.outputDir,
+        specPaths,
+        failure: preFailure,
+        at: Date.now(),
+        maestroFlowName: (spec) => maestroFlowName(readFileOrNull(path10.join(cfg.maestroDir, spec)), spec)
+      });
+      cfg.invocations.push(lease.invocation);
+      results = lease.results;
+    } else {
+      results = await runLease(cfg, iterationSeq, specPaths);
+    }
     if (cfg.postUnitCommand) {
-      fs10.mkdirSync(hookCtx.outputDir, { recursive: true });
+      fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
       const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, hookCtx, {
         TSIO_UNIT_STATUS: worstStatus(results),
         TSIO_UNIT_PRE_FAILED: String(preFailure !== null)
@@ -30595,7 +30767,7 @@ async function attachCypressScreenshots(cfg, results, screenshotsBySpec) {
     ).map((tc) => ({ tc, sanitizedTitle: stripCypressInvalidFilenameChars(tc.title) })).sort((a, b) => b.sanitizedTitle.length - a.sanitizedTitle.length);
     if (candidates.length === 0) continue;
     for (const absPath of files) {
-      const base = path9.basename(absPath);
+      const base = path10.basename(absPath);
       const match = candidates.find((c) => c.sanitizedTitle && base.includes(c.sanitizedTitle));
       const tc = match?.tc;
       if (!tc) {
@@ -30615,7 +30787,7 @@ async function attachPlaywrightScreenshots(cfg, results, screenshots) {
     const spec = bySpecPath.get(shot.specPath);
     const tc = spec?.test_cases.find((c) => c.ordinal === shot.ordinal);
     if (!tc) {
-      warning(`no test_case match for screenshot ${path9.basename(shot.absPath)}; skipping`);
+      warning(`no test_case match for screenshot ${path10.basename(shot.absPath)}; skipping`);
       continue;
     }
     const uploaded = await uploadOrchScreenshot(cfg, shot.specPath, shot.absPath);
@@ -30629,7 +30801,7 @@ async function attachDetoxScreenshots(cfg, results, screenshotsBySpec) {
     const files = screenshotsBySpec[spec.spec_path];
     if (!files || files.length === 0) continue;
     for (const absPath of files) {
-      const folderName = path9.basename(path9.dirname(absPath));
+      const folderName = path10.basename(path10.dirname(absPath));
       const tc = spec.test_cases.find((c) => c.full_title === folderName) ?? spec.test_cases.find((c) => c.status === "failed");
       if (!tc) {
         warning(`no test_case match for screenshot folder ${folderName}; skipping`);
@@ -30662,12 +30834,12 @@ async function attachMaestroScreenshots(cfg, results, screenshotsBySpec) {
 async function uploadOrchScreenshot(cfg, specPath, absPath) {
   let buf;
   try {
-    buf = fs10.readFileSync(absPath);
+    buf = fs11.readFileSync(absPath);
   } catch (err) {
     warning(`read screenshot ${absPath} failed: ${err.message}`);
     return null;
   }
-  const relPath = redactText(path9.basename(absPath), cfg.redactNeedles);
+  const relPath = redactText(path10.basename(absPath), cfg.redactNeedles);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== void 0 && v !== null) form.append(k, String(v));
@@ -30708,10 +30880,17 @@ async function uploadOrchScreenshot(cfg, specPath, absPath) {
   }
   return { key: body.key, relative_path: relPath };
 }
+function readFileOrNull(file) {
+  try {
+    return fs11.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
 function readMaestroEnvFile(file) {
   let text;
   try {
-    text = fs10.readFileSync(file, "utf8");
+    text = fs11.readFileSync(file, "utf8");
   } catch (e) {
     throw new Error(`maestro-env-file ${file} could not be read: ${e.message}`);
   }

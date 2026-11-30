@@ -413,3 +413,27 @@ function toArray<T>(x: T | T[] | undefined): T[] {
   if (x === undefined || x === null) return [];
   return Array.isArray(x) ? x : [x];
 }
+
+/**
+ * The name Maestro reports a flow under: the `name:` in the config section before the flow's `---`,
+ * else the file name without its extension. flowYaml is null when the flow can't be read.
+ */
+export function maestroFlowName(flowYaml: string | null, specPath: string): string {
+  const fallback = path.parse(specPath).name;
+  if (flowYaml === null) return fallback;
+  const lines = flowYaml.split(/\r?\n/);
+  const end = lines.findIndex((l) => /^---\s*$/.test(l));
+  for (const line of lines.slice(0, Math.max(0, end))) {
+    const m = /^name:[ \t]*(.*)$/.exec(line);
+    if (!m) continue;
+    const raw = m[1]!.trim();
+    const quoted = /^(['"])(.*)\1$/.exec(raw);
+    const name = quoted
+      ? quoted[1] === "'"
+        ? quoted[2]!.replace(/''/g, "'")
+        : quoted[2]!
+      : raw.replace(/\s+#.*$/, "");
+    return name || fallback;
+  }
+  return fallback;
+}

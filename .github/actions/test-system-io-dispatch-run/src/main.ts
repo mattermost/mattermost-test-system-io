@@ -18,7 +18,12 @@ import { fetchWithAuthRetry, getBearer } from "./auth";
 import { runUnit as runPlaywrightUnit } from "./playwright";
 import { runUnit as runCypressUnit } from "./cypress";
 import { runUnit as runDetoxUnit } from "./detox";
-import { runUnit as runMaestroUnit, parseMaestroEnv, parseMaestroEnvFile } from "./maestro";
+import {
+  runUnit as runMaestroUnit,
+  maestroFlowName,
+  parseMaestroEnv,
+  parseMaestroEnvFile,
+} from "./maestro";
 import { screenshotContentType } from "./mime";
 import {
   deadlineAtFrom,
@@ -29,7 +34,7 @@ import {
 } from "./deadline";
 import {
   applyPostHookFailure,
-  preHookFailedResults,
+  preHookFailedLease,
   runUnitHook,
   worstStatus,
   type HookFailure,
@@ -409,9 +414,22 @@ async function drain(cfg: DrainConfig): Promise<number> {
       preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
     }
     const unitInvocationsFrom = cfg.invocations.length;
-    const results = preFailure
-      ? preHookFailedResults(specPaths, preFailure)
-      : await runLease(cfg, iterationSeq, specPaths);
+    let results: SpecResult[];
+    if (preFailure) {
+      const lease = preHookFailedLease({
+        framework: cfg.framework,
+        iterDir: hookCtx.outputDir,
+        specPaths,
+        failure: preFailure,
+        at: Date.now(),
+        maestroFlowName: (spec) =>
+          maestroFlowName(readFileOrNull(path.join(cfg.maestroDir, spec)), spec),
+      });
+      cfg.invocations.push(lease.invocation);
+      results = lease.results;
+    } else {
+      results = await runLease(cfg, iterationSeq, specPaths);
+    }
     // Runs even when the pre hook failed, so it can undo whatever that got partway through.
     if (cfg.postUnitCommand) {
       fs.mkdirSync(hookCtx.outputDir, { recursive: true });
@@ -923,6 +941,14 @@ async function uploadOrchScreenshot(
     return null;
   }
   return { key: body.key, relative_path: relPath };
+}
+
+function readFileOrNull(file: string): string | null {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 /** Reads and parses maestro-env-file; a missing or malformed file fails the worker before it leases. */

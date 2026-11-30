@@ -38,19 +38,25 @@ test("spawnWithDeadline: a missing binary resolves with error, not a throw", asy
   assert.equal(out.timedOut, false);
 });
 
-test("spawnWithDeadline: captureTailBytes keeps the end of stdout and stderr", async () => {
+// stdout and stderr are separate pipes with no order between them, so each is asserted on its own.
+test("spawnWithDeadline: captureTailBytes keeps the end of stdout", async () => {
   const out = await spawnWithDeadline(
     process.execPath,
-    [
-      "-e",
-      "process.stdout.write('a'.repeat(100) + 'OUT'); process.stderr.write('ERR'); process.exit(2)",
-    ],
+    ["-e", "process.stdout.write('a'.repeat(100) + 'OUT'); process.exit(2)"],
     { cwd, timeoutMs: 30_000, captureTailBytes: 10 },
   );
   assert.equal(out.status, 2);
-  assert.equal(out.outputTail?.length, 10);
-  assert.match(out.outputTail ?? "", /OUT/);
-  assert.match(out.outputTail ?? "", /ERR$/);
+  assert.equal(out.outputTail, "aaaaaaaOUT");
+});
+
+test("spawnWithDeadline: captureTailBytes keeps the end of stderr", async () => {
+  const out = await spawnWithDeadline(
+    process.execPath,
+    ["-e", "process.stderr.write('b'.repeat(100) + 'ERR'); process.exit(2)"],
+    { cwd, timeoutMs: 30_000, captureTailBytes: 10 },
+  );
+  assert.equal(out.status, 2);
+  assert.equal(out.outputTail, "bbbbbbbERR");
 });
 
 test("spawnWithDeadline: without captureTailBytes there is no outputTail", async () => {

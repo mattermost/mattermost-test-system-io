@@ -53,7 +53,11 @@ test("runUnitHook: a failing step fails the hook (bash -e) with its exit code an
       ctx(dir),
     );
     assert.equal(failure?.message, "pre-unit-command exited with code 3");
-    assert.equal(failure?.outputTail, "patching config\nconfig not writable");
+    // stdout and stderr arrive on separate pipes, in either order.
+    assert.deepEqual(failure?.outputTail?.split("\n").sort(), [
+      "config not writable",
+      "patching config",
+    ]);
   });
 });
 

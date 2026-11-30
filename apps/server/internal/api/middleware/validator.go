@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -16,20 +17,11 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 )
 
-// bodyUnvalidated lists operations ("METHOD /spec/path") whose request body is
-// streamed by the handler: kin-openapi would buffer a multipart upload in memory,
-// and the retired legacy upload never reads its body. Parameters are still validated.
-var bodyUnvalidated = map[string]bool{
-	"POST /api/v1/reports":                                true,
-	"POST /api/v1/reports/upload/{rid}/{uid}/json":        true,
-	"POST /api/v1/reports/upload/{rid}/{uid}/screenshots": true,
-	"POST /api/v1/orchestration/screenshots":              true,
-}
-
 // OpenAPIValidator validates every request against the supplied OpenAPI 3.1 spec
 // and rejects violations as 400 with RFC 7807 problem+json.
 type OpenAPIValidator struct {
-	router routers.Router
+	router   routers.Router
+	streamed map[*openapi3.Operation]bool
 }
 
 // NewOpenAPIValidator loads and compiles the spec at specPath (absolute or
@@ -43,44 +35,82 @@ func NewOpenAPIValidator(specPath string) (*OpenAPIValidator, error) {
 	if err := doc.Validate(loader.Context); err != nil {
 		return nil, fmt.Errorf("invalid openapi: %w", err)
 	}
+	// The router binds each route to the spec's example servers (host and
+	// scheme). Real traffic carries the deployment's own Host, so drop them and
+	// match on path and method alone.
+	doc.Servers = nil
+	// Auth is enforced by internal/api/auth. kin-openapi's security phase would
+	// io.ReadAll the body (even with ExcludeRequestBody) before its auth hook,
+	// buffering whole uploads, so drop the requirements from this copy.
+	doc.Security = nil
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			op.Security = nil
+		}
+	}
 	r, err := gorillamux.NewRouter(doc)
 	if err != nil {
 		return nil, fmt.Errorf("build openapi router: %w", err)
 	}
-	return &OpenAPIValidator{router: r}, nil
+	return &OpenAPIValidator{router: r, streamed: streamedOperations(doc)}, nil
+}
+
+// streamedOperations returns the operations whose request body is multipart/*.
+// Their handlers stream the upload under their own size limits, so the
+// validator skips the body (kin-openapi would buffer it all) but still
+// validates parameters.
+func streamedOperations(doc *openapi3.T) map[*openapi3.Operation]bool {
+	out := map[*openapi3.Operation]bool{}
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			if op.RequestBody == nil || op.RequestBody.Value == nil {
+				continue
+			}
+			for ct := range op.RequestBody.Value.Content {
+				if strings.HasPrefix(ct, "multipart/") {
+					out[op] = true
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Middleware returns a chi-compatible middleware that validates incoming requests.
+// Non-streamed bodies are capped at maxBodyBytes (413 beyond it), because
+// kin-openapi reads the whole body into memory to validate it.
 // Requests not matched by any spec operation (e.g. /swagger-ui/*) pass through.
-func (v *OpenAPIValidator) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		route, pathParams, err := v.router.FindRoute(r)
-		if err != nil {
-			// Not in the spec → let the handler decide (chi may itself 404).
+func (v *OpenAPIValidator) Middleware(maxBodyBytes int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			route, pathParams, err := v.router.FindRoute(r)
+			if err != nil {
+				// Not in the spec → let the handler decide (chi may itself 404).
+				next.ServeHTTP(w, r)
+				return
+			}
+			streamed := v.streamed[route.Operation]
+			if !streamed {
+				r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+			}
+			input := &openapi3filter.RequestValidationInput{
+				Request:    r,
+				PathParams: pathParams,
+				Route:      route,
+				Options:    &openapi3filter.Options{ExcludeRequestBody: streamed},
+			}
+			if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					api.WriteError(w, r, api.ErrTooLarge)
+					return
+				}
+				api.WriteError(w, r, fmt.Errorf("%w: %s", api.ErrBadRequest, err.Error()))
+				return
+			}
 			next.ServeHTTP(w, r)
-			return
-		}
-		input := &openapi3filter.RequestValidationInput{
-			Request:    r,
-			PathParams: pathParams,
-			Route:      route,
-			Options: &openapi3filter.Options{
-				AuthenticationFunc: noopAuth,
-				ExcludeRequestBody: bodyUnvalidated[r.Method+" "+route.Path],
-			},
-		}
-		if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
-			api.WriteError(w, r, fmt.Errorf("%w: %s", api.ErrBadRequest, err.Error()))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// noopAuth lets request validation succeed regardless of security scheme — auth
-// is enforced by dedicated middleware in internal/api/auth.
-func noopAuth(_ context.Context, _ *openapi3filter.AuthenticationInput) error {
-	return nil
+		})
+	}
 }
 
 // ErrNoRoute is returned when a request path is not in the spec. Exposed so

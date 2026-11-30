@@ -228,6 +228,7 @@ paths:
                   role: { type: string }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports:
     get:
@@ -269,7 +270,8 @@ paths:
       summary: Retired single-shot bundle upload
       deprecated: true
       description: |
-        Always returns 410 `ENDPOINT_RETIRED`. Use the stateless flow:
+        Returns 410 `ENDPOINT_RETIRED` once the caller is authenticated
+        (401 otherwise). Use the stateless flow:
         `POST /reports/begin`, `POST /reports/register`, then
         `POST /reports/upload/{rid}/{uid}/json` and `.../screenshots`.
         The request body is intentionally not described or validated.
@@ -318,6 +320,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/register:
     post:
@@ -346,6 +349,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/upload/{rid}/{uid}/json:
     parameters:
@@ -747,6 +751,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/TestHistoryObservation' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/{id}/search:
     parameters:
@@ -849,6 +854,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/checkout:
@@ -912,6 +918,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/complete:
@@ -957,6 +964,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/no-work:
@@ -1019,6 +1027,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/screenshots:

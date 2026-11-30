@@ -74,6 +74,9 @@ type Config struct {
 
 	MaxUploadBytes   int64 `env:"TSIO_MAX_UPLOAD_BYTES" envDefault:"1073741824"`  // 1 GiB
 	MaxArtifactBytes int64 `env:"TSIO_MAX_ARTIFACT_BYTES" envDefault:"104857600"` // 100 MiB
+	// Cap on non-multipart request bodies for authenticated routes (the
+	// validator reads them whole). Public routes use a fixed 256 KiB cap.
+	MaxJSONBodyBytes int64 `env:"TSIO_MAX_JSON_BODY_BYTES" envDefault:"10485760"` // 10 MiB
 
 	LogLevel  string `env:"TSIO_LOG_LEVEL" envDefault:"info"`
 	LogFormat string `env:"TSIO_LOG_FORMAT" envDefault:"json"` // json | text
@@ -186,6 +189,9 @@ func (c Config) validate() error {
 	}
 	if c.MaxArtifactBytes <= 0 {
 		return errors.New("TSIO_MAX_ARTIFACT_BYTES must be > 0")
+	}
+	if c.MaxJSONBodyBytes <= 0 {
+		return errors.New("TSIO_MAX_JSON_BODY_BYTES must be > 0")
 	}
 	return nil
 }

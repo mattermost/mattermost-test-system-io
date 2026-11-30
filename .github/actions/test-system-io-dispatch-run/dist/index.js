@@ -24699,15 +24699,28 @@ function spawnWithDeadline(command, args, opts) {
     let timer;
     let graceTimer;
     const tail = new OutputTail(opts.captureTailBytes ?? 0);
+    const sinks = opts.outputSinks ?? { stdout: process.stdout, stderr: process.stderr };
+    const pendingDrains = [];
+    const forward = (src, sink) => {
+      if (!src) return;
+      let paused = false;
+      const resume = () => {
+        paused = false;
+        src.resume();
+      };
+      pendingDrains.push(() => sink.removeListener("drain", resume));
+      src.on("data", (chunk) => {
+        tail.push(chunk);
+        if (!sink.write(chunk) && !paused) {
+          paused = true;
+          src.pause();
+          sink.once("drain", resume);
+        }
+      });
+    };
     if (capture) {
-      child.stdout?.on("data", (chunk) => {
-        process.stdout.write(chunk);
-        tail.push(chunk);
-      });
-      child.stderr?.on("data", (chunk) => {
-        process.stderr.write(chunk);
-        tail.push(chunk);
-      });
+      forward(child.stdout, sinks.stdout);
+      forward(child.stderr, sinks.stderr);
     }
     const finish = (outcome) => {
       if (settled) return;
@@ -24715,6 +24728,7 @@ function spawnWithDeadline(command, args, opts) {
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       if (capture) {
+        for (const remove of pendingDrains) remove();
         child.stdout?.destroy();
         child.stderr?.destroy();
         outcome.outputTail = tail.toString();

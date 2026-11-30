@@ -35,6 +35,8 @@ export interface SpawnWithDeadlineOptions {
    * output still streams to this process's own stdout and stderr. Undefined = inherit stdio.
    */
   captureTailBytes?: number;
+  /** Where captured output streams to. Defaults to this process's stdout and stderr. */
+  outputSinks?: { stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream };
 }
 
 // A daemon the child started (e.g. an adb server) can hold the captured pipes open after the
@@ -65,15 +67,33 @@ export function spawnWithDeadline(
     let graceTimer: NodeJS.Timeout | undefined;
     const tail = new OutputTail(opts.captureTailBytes ?? 0);
 
+    const sinks = opts.outputSinks ?? { stdout: process.stdout, stderr: process.stderr };
+    const pendingDrains: (() => void)[] = [];
+    /**
+     * Streams src to sink and the tail. While sink is over its buffer (a slow pipe on Windows,
+     * where pipe writes are async), src is paused so the output waits in the child's pipe
+     * instead of queueing in this process's memory.
+     */
+    const forward = (src: NodeJS.ReadableStream | null, sink: NodeJS.WritableStream) => {
+      if (!src) return;
+      let paused = false;
+      const resume = () => {
+        paused = false;
+        src.resume();
+      };
+      pendingDrains.push(() => sink.removeListener("drain", resume));
+      src.on("data", (chunk: Buffer) => {
+        tail.push(chunk);
+        if (!sink.write(chunk) && !paused) {
+          paused = true;
+          src.pause();
+          sink.once("drain", resume);
+        }
+      });
+    };
     if (capture) {
-      child.stdout?.on("data", (chunk: Buffer) => {
-        process.stdout.write(chunk);
-        tail.push(chunk);
-      });
-      child.stderr?.on("data", (chunk: Buffer) => {
-        process.stderr.write(chunk);
-        tail.push(chunk);
-      });
+      forward(child.stdout, sinks.stdout);
+      forward(child.stderr, sinks.stderr);
     }
 
     /** Settles the promise once, clearing the timers and releasing the captured pipes. */
@@ -83,6 +103,7 @@ export function spawnWithDeadline(
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       if (capture) {
+        for (const remove of pendingDrains) remove();
         child.stdout?.destroy();
         child.stderr?.destroy();
         outcome.outputTail = tail.toString();

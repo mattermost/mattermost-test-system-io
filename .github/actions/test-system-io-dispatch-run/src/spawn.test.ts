@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
 import * as os from "node:os";
+import { Writable } from "node:stream";
 import { deadlineInterruptedResults, OutputTail, spawnWithDeadline } from "./spawn.ts";
 
 const cwd = os.tmpdir();
@@ -95,6 +96,53 @@ test("spawnWithDeadline: a child that exited before its deadline is not timedOut
   assert.equal(out.status, 0);
   assert.equal(out.signal, null);
   assert.equal(out.timedOut, false);
+});
+
+/** A sink that takes 2ms per write and records the most it ever held unwritten. */
+function slowSink(): { sink: Writable; received: () => number; maxBuffered: () => number } {
+  let received = 0;
+  let maxBuffered = 0;
+  const sink = new Writable({
+    highWaterMark: 1024,
+    write(chunk: Buffer, _enc, cb) {
+      received += chunk.length;
+      setTimeout(cb, 2);
+    },
+  });
+  const write = sink.write.bind(sink);
+  sink.write = ((chunk: Buffer) => {
+    const ok = write(chunk);
+    maxBuffered = Math.max(maxBuffered, sink.writableLength);
+    return ok;
+  }) as typeof sink.write;
+  return { sink, received: () => received, maxBuffered: () => maxBuffered };
+}
+
+test("spawnWithDeadline: captured output waits for a slow sink instead of queueing in memory", async () => {
+  const out = slowSink();
+  const err = slowSink();
+  const total = 4 * 1024 * 1024;
+  const result = await spawnWithDeadline(
+    process.execPath,
+    [
+      "-e",
+      `const b = Buffer.alloc(65536, 97); for (let i = 0; i < ${total / 65536}; i++) { process.stdout.write(b); process.stderr.write(b); }`,
+    ],
+    {
+      cwd,
+      timeoutMs: 60_000,
+      captureTailBytes: 16,
+      outputSinks: { stdout: out.sink, stderr: err.sink },
+    },
+  );
+  assert.equal(result.status, 0);
+  assert.equal(result.timedOut, false);
+  await Promise.all([out, err].map(({ sink }) => new Promise((r) => sink.end(r))));
+  assert.equal(out.received(), total);
+  assert.equal(err.received(), total);
+  // A few pipe chunks already read when the stream paused can queue, not the whole 4 MB.
+  assert.ok(out.maxBuffered() <= 512 * 1024, `stdout sink held ${out.maxBuffered()} bytes`);
+  assert.ok(err.maxBuffered() <= 512 * 1024, `stderr sink held ${err.maxBuffered()} bytes`);
 });
 
 test("OutputTail: keeps the last maxBytes and does not start mid-character", () => {

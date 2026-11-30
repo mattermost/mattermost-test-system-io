@@ -126,7 +126,7 @@ export function preHookFailedLease(opts: {
   maestroFlowName?: (specPath: string) => string;
   /**
    * Redact values, scrubbed out of the hook's reason and output before they go in the report: the
-   * report escapes them again (a hook's JSON output inside XML), past what the needles match.
+   * report escapes them again, and a value escaped more than once is past what the needles match.
    */
   needles: string[];
 }): { invocation?: InvocationRecord; results: SpecResult[] } {

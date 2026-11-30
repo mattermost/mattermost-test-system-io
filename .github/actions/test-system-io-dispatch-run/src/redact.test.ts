@@ -64,6 +64,60 @@ test("redactText: scrubs a value XML-escaped for text content or either attribut
   assert.equal(out.split(REDACTED).length - 1, xml.length);
 });
 
+test("redactText: scrubs a value written with character references, decimal or hex, per character", () => {
+  const secret = "abcd'12&34";
+  const forms = [
+    `<a v="abcd'12&#38;34"/>`,
+    `<a v="abcd'12&#x26;34"/>`,
+    `<a v="abcd'12&#X26;34"/>`,
+    `<a v="abcd'12&#000038;34"/>`,
+    `<a v="abcd'12&#x0026;34"/>`,
+    `<a v='abcd&#39;12&amp;34'/>`,
+    `<a v='&#x61;bcd&apos;1&#50;&#x26;3&#52;'/>`,
+    `<t>abcd'12&#38;34</t>`,
+    `<t>&#97;&#x62;c&#X64;&#x27;12&AMP;34</t>`,
+    // HTML reads a numeric or legacy reference without its semicolon, and names more characters.
+    `<p title="abcd&#39;12&amp34">abcd&#x27;12&amp34</p>`,
+  ];
+  const out = redactText(forms.join("\n"), redactionNeedles([secret]));
+  assert.equal(out.split(REDACTED).length - 1, forms.length + 1, out);
+  assert.equal(/bcd|12&|&#|&amp/.test(out), false, out);
+  const html = redactText(
+    `<p>pa&excl;ss&num;w&#x6F;rd&quest;</p>`,
+    redactionNeedles(["pa!ss#word?"]),
+  );
+  assert.equal(html, `<p>${REDACTED}</p>`);
+  // A JSON-escaped value inside XML (a hook's JSON output in a JUnit attribute).
+  const nested = redactText(
+    `<f m="{&quot;p&quot;:&quot;x\\&quot;y-secret&quot;}"/>`,
+    redactionNeedles(['x"y-secret']),
+  );
+  assert.equal(nested, `<f m="{&quot;p&quot;:&quot;${REDACTED}&quot;}"/>`);
+  // References that spell something else are left alone.
+  const other = `<a v="abcd'12&#38;35"/> &#38; &amp;`;
+  assert.equal(redactText(other, redactionNeedles([secret])), other);
+});
+
+test("redactDir: scrubs XML and HTML files whose writer escaped the value with references", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "redact-"));
+  try {
+    const secret = "abcd'12&34";
+    fs.writeFileSync(
+      path.join(dir, "junit.xml"),
+      `<testcase><failure message="abcd'12&#x26;34">abcd&#39;12&#38;34</failure></testcase>`,
+    );
+    fs.writeFileSync(path.join(dir, "report.html"), `<pre>abcd&#x27;12&amp34</pre>`);
+    assert.equal(redactDir(dir, redactionNeedles([secret])), 2);
+    assert.equal(
+      fs.readFileSync(path.join(dir, "junit.xml"), "utf8"),
+      `<testcase><failure message="${REDACTED}">${REDACTED}</failure></testcase>`,
+    );
+    assert.equal(fs.readFileSync(path.join(dir, "report.html"), "utf8"), `<pre>${REDACTED}</pre>`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("redactResults: scrubs spec and test-case error text, titles and screenshot names", () => {
   const results: SpecResult[] = [
     {

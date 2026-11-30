@@ -29878,28 +29878,70 @@ function redactionNeedles(values) {
   for (const v of values) {
     needles.add(v);
     needles.add(JSON.stringify(v).slice(1, -1));
-    for (const x of xmlEscapings(v)) needles.add(x);
     needles.add(encodeURIComponent(v));
   }
   return [...needles].sort((a, b) => b.length - a.length);
 }
-var XML_OPTIONAL_ESCAPES = [
-  [">", ["&gt;"]],
-  ['"', ["&quot;", "&#34;"]],
-  ["'", ["&apos;", "&#39;"]]
-];
-function xmlEscapings(v) {
-  let forms = [v.replace(/&/g, "&amp;").replace(/</g, "&lt;")];
-  for (const [ch, escapes] of XML_OPTIONAL_ESCAPES) {
-    if (!v.includes(ch)) continue;
-    forms = forms.flatMap((f) => [f, ...escapes.map((e) => f.split(ch).join(e))]);
+var NAMED_REFS = {
+  "	": ["Tab"],
+  "\n": ["NewLine"],
+  "!": ["excl"],
+  '"': ["quot", "QUOT"],
+  "#": ["num"],
+  $: ["dollar"],
+  "%": ["percnt"],
+  "&": ["amp", "AMP"],
+  "'": ["apos"],
+  "(": ["lpar"],
+  ")": ["rpar"],
+  "*": ["ast", "midast"],
+  "+": ["plus"],
+  ",": ["comma"],
+  ".": ["period"],
+  "/": ["sol"],
+  ":": ["colon"],
+  ";": ["semi"],
+  "<": ["lt", "LT"],
+  "=": ["equals"],
+  ">": ["gt", "GT"],
+  "?": ["quest"],
+  "@": ["commat"],
+  "[": ["lsqb", "lbrack"],
+  "\\": ["bsol"],
+  "]": ["rsqb", "rbrack"],
+  "^": ["Hat"],
+  _: ["lowbar", "UnderBar"],
+  "`": ["grave", "DiacriticalGrave"],
+  "{": ["lcub", "lbrace"],
+  "|": ["verbar", "vert", "VerticalLine"],
+  "}": ["rcub", "rbrace"]
+};
+var LEGACY_REFS = /* @__PURE__ */ new Set(["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"]);
+var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+function charPattern(ch) {
+  const cp = ch.codePointAt(0);
+  const hex = [...cp.toString(16)].map((d) => /[a-f]/.test(d) ? `[${d}${d.toUpperCase()}]` : d);
+  const forms = [escapeRegExp(ch), `&#0*${cp};?`, `&#[xX]0*${hex.join("")};?`];
+  for (const name of NAMED_REFS[ch] ?? [])
+    forms.push(`&${name}${LEGACY_REFS.has(name) ? ";?" : ";"}`);
+  return `(?:${forms.join("|")})`;
+}
+var refPatterns = /* @__PURE__ */ new WeakMap();
+function refPattern(needles) {
+  let re = refPatterns.get(needles);
+  if (re === void 0) {
+    const alts = needles.filter(Boolean).map((n) => [...n].map(charPattern).join(""));
+    re = alts.length > 0 ? new RegExp(alts.join("|"), "g") : null;
+    refPatterns.set(needles, re);
   }
-  return forms;
+  return re;
 }
 function redactText(text, needles) {
   let out = text;
   for (const n of needles) if (out.includes(n)) out = out.split(n).join(REDACTED);
-  return out;
+  if (!out.includes("&")) return out;
+  const re = refPattern(needles);
+  return re ? out.replace(re, REDACTED) : out;
 }
 function redactResults(results, needles) {
   const scrub = (s) => s === void 0 ? s : redactText(s, needles);

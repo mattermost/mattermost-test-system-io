@@ -52,41 +52,99 @@ export function resolveRedactValues(
   return [...new Set(values.map((v) => v.value))];
 }
 
-/** Each value as it appears raw, JSON-escaped, XML-escaped and URL-encoded, longest first. */
+/**
+ * Each value as it appears raw, JSON-escaped and URL-encoded, longest first. redactText also matches
+ * each of these written with XML or HTML character references.
+ */
 export function redactionNeedles(values: string[]): string[] {
   const needles = new Set<string>();
   for (const v of values) {
     needles.add(v);
     needles.add(JSON.stringify(v).slice(1, -1));
-    for (const x of xmlEscapings(v)) needles.add(x);
     needles.add(encodeURIComponent(v));
   }
   return [...needles].sort((a, b) => b.length - a.length);
 }
 
-// What an XML writer may leave raw or escape (named or numeric), depending on whether the value is
-// text content or sits in a double- or single-quoted attribute.
-const XML_OPTIONAL_ESCAPES: [string, string[]][] = [
-  [">", ["&gt;"]],
-  ['"', ["&quot;", "&#34;"]],
-  ["'", ["&apos;", "&#39;"]],
-];
+// Names XML (amp lt gt quot apos) and HTML give the ASCII characters. HTML also reads the four
+// legacy ones without the semicolon; nothing else does.
+const NAMED_REFS: Record<string, string[]> = {
+  "\t": ["Tab"],
+  "\n": ["NewLine"],
+  "!": ["excl"],
+  '"': ["quot", "QUOT"],
+  "#": ["num"],
+  $: ["dollar"],
+  "%": ["percnt"],
+  "&": ["amp", "AMP"],
+  "'": ["apos"],
+  "(": ["lpar"],
+  ")": ["rpar"],
+  "*": ["ast", "midast"],
+  "+": ["plus"],
+  ",": ["comma"],
+  ".": ["period"],
+  "/": ["sol"],
+  ":": ["colon"],
+  ";": ["semi"],
+  "<": ["lt", "LT"],
+  "=": ["equals"],
+  ">": ["gt", "GT"],
+  "?": ["quest"],
+  "@": ["commat"],
+  "[": ["lsqb", "lbrack"],
+  "\\": ["bsol"],
+  "]": ["rsqb", "rbrack"],
+  "^": ["Hat"],
+  _: ["lowbar", "UnderBar"],
+  "`": ["grave", "DiacriticalGrave"],
+  "{": ["lcub", "lbrace"],
+  "|": ["verbar", "vert", "VerticalLine"],
+  "}": ["rcub", "rbrace"],
+};
+const LEGACY_REFS = new Set(["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"]);
 
-/** v as an XML writer may write it: & and < always escaped, each of > " ' raw or escaped. */
-function xmlEscapings(v: string): string[] {
-  let forms = [v.replace(/&/g, "&amp;").replace(/</g, "&lt;")];
-  for (const [ch, escapes] of XML_OPTIONAL_ESCAPES) {
-    if (!v.includes(ch)) continue;
-    forms = forms.flatMap((f) => [f, ...escapes.map((e) => f.split(ch).join(e))]);
-  }
-  return forms;
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+/**
+ * A pattern for one character as a document may write it: raw, a named reference, or a decimal or
+ * hex character reference with any leading zeros and either hex case. The semicolon is optional
+ * after a numeric or legacy reference, as HTML reads them.
+ */
+function charPattern(ch: string): string {
+  const cp = ch.codePointAt(0)!;
+  const hex = [...cp.toString(16)].map((d) => (/[a-f]/.test(d) ? `[${d}${d.toUpperCase()}]` : d));
+  const forms = [escapeRegExp(ch), `&#0*${cp};?`, `&#[xX]0*${hex.join("")};?`];
+  for (const name of NAMED_REFS[ch] ?? [])
+    forms.push(`&${name}${LEGACY_REFS.has(name) ? ";?" : ";"}`);
+  return `(?:${forms.join("|")})`;
 }
 
-/** text with every needle replaced by REDACTED. */
+// One pattern per needles list, built on first use: redactText runs over every file of every unit.
+const refPatterns = new WeakMap<readonly string[], RegExp | null>();
+
+/**
+ * Every needle with any of its characters written as a character reference, however a writer
+ * escaped it (named, decimal or hex, per character), so no list of escaped forms has to be complete.
+ */
+function refPattern(needles: readonly string[]): RegExp | null {
+  let re = refPatterns.get(needles);
+  if (re === undefined) {
+    const alts = needles.filter(Boolean).map((n) => [...n].map(charPattern).join(""));
+    re = alts.length > 0 ? new RegExp(alts.join("|"), "g") : null;
+    refPatterns.set(needles, re);
+  }
+  return re;
+}
+
+/** text with every needle, raw or written with character references, replaced by REDACTED. */
 export function redactText(text: string, needles: string[]): string {
   let out = text;
   for (const n of needles) if (out.includes(n)) out = out.split(n).join(REDACTED);
-  return out;
+  // Without an & there is no reference, and the raw needles above matched everything.
+  if (!out.includes("&")) return out;
+  const re = refPattern(needles);
+  return re ? out.replace(re, REDACTED) : out;
 }
 
 /** Scrubs the reported error text, titles and screenshot names of a unit's results in place. */

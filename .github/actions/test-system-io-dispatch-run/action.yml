@@ -112,8 +112,9 @@ inputs:
     description: >
       Ceiling (ms) for one `pre-unit-command` or `post-unit-command` run. On
       expiry the hook's process group is killed and the hook counts as
-      failed. Keep a unit's two hooks plus its run below the run's
-      `lease-timeout-ms`.
+      failed. A background process the hook leaves running after it
+      exits is not killed. Keep a unit's two hooks plus its run below the
+      run's `lease-timeout-ms`.
     required: false
     default: "300000"
 

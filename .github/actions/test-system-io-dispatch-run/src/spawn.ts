@@ -7,7 +7,8 @@
  * worker's own process group, so a runner cancel still reaches it. With a
  * timeout the child gets its own group, and when the timer fires the whole
  * group gets SIGKILL and `timedOut` is set. The caller can then report the unit
- * as interrupted and still reach its upload step.
+ * as interrupted and still reach its upload step. The timer stops when the child
+ * exits, so descendants still running after that are left alone.
  */
 
 import { spawn } from "node:child_process";
@@ -122,11 +123,14 @@ export function spawnWithDeadline(
 
     child.on("error", (error) => finish({ status: null, signal: null, error, timedOut }));
     child.on("close", (status, signal) => finish({ status, signal, timedOut }));
-    if (capture) {
-      child.on("exit", (status, signal) => {
+    // The deadline bounds the child only: once it has exited, a process it left running (a daemon
+    // holding the captured pipes) is not killed at the deadline and can't mark the run timedOut.
+    child.on("exit", (status, signal) => {
+      if (timer) clearTimeout(timer);
+      if (capture) {
         graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
-      });
-    }
+      }
+    });
   });
 }
 

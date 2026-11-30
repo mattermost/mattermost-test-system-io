@@ -24747,11 +24747,12 @@ function spawnWithDeadline(command, args, opts) {
     }
     child.on("error", (error2) => finish({ status: null, signal: null, error: error2, timedOut }));
     child.on("close", (status, signal) => finish({ status, signal, timedOut }));
-    if (capture) {
-      child.on("exit", (status, signal) => {
+    child.on("exit", (status, signal) => {
+      if (timer) clearTimeout(timer);
+      if (capture) {
         graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
-      });
-    }
+      }
+    });
   });
 }
 var OutputTail = class {

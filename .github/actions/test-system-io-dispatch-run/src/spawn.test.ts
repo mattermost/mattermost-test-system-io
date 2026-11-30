@@ -81,6 +81,22 @@ test("spawnWithDeadline: settles soon after the child exits when a daemon it sta
   assert.ok(Date.now() - started < 10_000, "did not wait for the daemon");
 });
 
+test("spawnWithDeadline: a child that exited before its deadline is not timedOut when a daemon holds the pipes past it", async () => {
+  const out = await spawnWithDeadline(
+    process.execPath,
+    [
+      "-e",
+      "const d = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'inherit' }); d.unref(); console.log('daemon ' + d.pid);",
+    ],
+    { cwd, timeoutMs: 500, captureTailBytes: 1024 },
+  );
+  const pid = Number(/daemon (\d+)/.exec(out.outputTail ?? "")?.[1]);
+  if (pid) process.kill(pid, "SIGKILL");
+  assert.equal(out.status, 0);
+  assert.equal(out.signal, null);
+  assert.equal(out.timedOut, false);
+});
+
 test("OutputTail: keeps the last maxBytes and does not start mid-character", () => {
   const tail = new OutputTail(4);
   tail.push(Buffer.from("abc"));

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { LEASE_TIMEOUT_LABEL } from "./lease.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -173,6 +174,24 @@ test("maestroSpecResult: a timed-out flow is interrupted and names maestro-timeo
     assert.equal(result.actual_duration_ms, 9000);
     assert.match(result.error_message ?? "", /timed out after 9000ms \(maestro-timeout-ms\)/);
     assert.equal(result.error_stack, undefined);
+  });
+});
+
+test("maestroSpecResult: a flow cut short by its lease is interrupted and names the lease", () => {
+  withTmpDir((dir) => {
+    const result = maestroSpecResult(
+      { status: null, signal: "SIGKILL", timedOut: true, outputTail: "" },
+      "flows/a.yml",
+      path.join(dir, "maestro-batch.xml"),
+      4000,
+      4000,
+      LEASE_TIMEOUT_LABEL,
+    );
+    assert.equal(result.status, "interrupted");
+    assert.match(
+      result.error_message ?? "",
+      /timed out after 4000ms \(the unit's lease, lease-timeout-ms\)/,
+    );
   });
 });
 

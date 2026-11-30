@@ -42,6 +42,8 @@ import {
 import { ranNoWork, recordNoWork } from "./no_work";
 import { redactionNeedles, redactText, redactUnit, resolveRedactValues } from "./redact";
 import { uniqueName } from "./shard";
+import { LEASE_DEADLINE_MESSAGE } from "./spawn";
+import { LEASE_TIMEOUT_LABEL, leaseEndsAt, withinLease, type LeaseBudget } from "./lease";
 import { uploadShard, type UploadConfig } from "./upload";
 import type {
   CheckoutResponseBody,
@@ -134,7 +136,7 @@ export async function run(): Promise<void> {
   const redactNeedles = redactionNeedles(redactValues);
   const preUnitCommand = core.getInput("pre-unit-command").trim();
   const postUnitCommand = core.getInput("post-unit-command").trim();
-  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 300_000);
+  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 120_000);
   if (unitHookTimeoutMs <= 0) {
     throw new Error(`unit-hook-timeout-ms must be > 0, got ${unitHookTimeoutMs}`);
   }
@@ -401,18 +403,33 @@ async function drain(cfg: DrainConfig): Promise<number> {
     core.info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
 
     const iterationSeq = cfg.nextIterationSeq();
+    // Only a unit with hooks is held to its lease, so a run without them is timed as before.
+    const leaseEnd =
+      cfg.preUnitCommand || cfg.postUnitCommand
+        ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.receivedAt ?? Date.now())
+        : null;
+    const postReserveMs = cfg.postUnitCommand ? cfg.unitHookTimeoutMs : 0;
     const hookCtx = {
       framework: cfg.framework,
       specPaths,
       outputDir: path.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
       isRetest,
       cwd: cfg.repoDir,
-      timeoutMs: cfg.unitHookTimeoutMs,
     };
+    if (leaseEnd !== null && leaseEnd - Date.now() <= postReserveMs) {
+      core.warning(
+        `the unit's lease (lease-timeout-ms) ends within unit-hook-timeout-ms of checkout; ` +
+          `the post hook gets what is left and the unit does not run (${specPaths.join(", ")})`,
+      );
+    }
     let preFailure: HookFailure | null = null;
     if (cfg.preUnitCommand) {
       fs.mkdirSync(hookCtx.outputDir, { recursive: true });
-      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now(), postReserveMs);
+      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, {
+        ...hookCtx,
+        ...hookTimeout(budget),
+      });
     }
     const unitInvocationsFrom = cfg.invocations.length;
     let results: SpecResult[];
@@ -430,12 +447,17 @@ async function drain(cfg: DrainConfig): Promise<number> {
       if (lease.invocation) cfg.invocations.push(lease.invocation);
       results = lease.results;
     } else {
-      results = await runLease(cfg, iterationSeq, specPaths);
+      results = await runLease(cfg, iterationSeq, specPaths, {
+        leaseEnd,
+        reserveMs: postReserveMs,
+      });
     }
     // Runs even when the pre hook failed, so it can undo whatever that got partway through.
     if (cfg.postUnitCommand) {
       fs.mkdirSync(hookCtx.outputDir, { recursive: true });
-      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, hookCtx, {
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now());
+      const postCtx = { ...hookCtx, ...hookTimeout(budget) };
+      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, postCtx, {
         TSIO_UNIT_STATUS: worstStatus(results),
         TSIO_UNIT_PRE_FAILED: String(preFailure !== null),
       });
@@ -500,8 +522,22 @@ async function runLease(
   cfg: DrainConfig,
   iterationSeq: number,
   specPaths: string[],
+  lease: { leaseEnd: number | null; reserveMs: number },
 ): Promise<SpecResult[]> {
   let results: SpecResult[];
+  const now = Date.now();
+  // Playwright and Cypress already stop at the worker deadline; the lease can only bring that forward.
+  const killTimer = withinLease(
+    specTimeoutMs(cfg.deadlineAt, now) ?? Infinity,
+    lease.leaseEnd,
+    now,
+    lease.reserveMs,
+  );
+  const specKill = {
+    timeoutMs: Number.isFinite(killTimer.timeoutMs) ? killTimer.timeoutMs : undefined,
+    timeoutMessage: killTimer.byLease ? LEASE_DEADLINE_MESSAGE : undefined,
+  };
+  const maestroKill = withinLease(cfg.maestroTimeoutMs, lease.leaseEnd, now, lease.reserveMs);
   // The lease's upload names per spec: Test System IO keys its screenshots by lease, spec and name.
   const shotCfg = { ...cfg, screenshotNames: new Map<string, Set<string>>() };
   try {
@@ -511,7 +547,7 @@ async function runLease(
           cypressDir: cfg.cypressDir,
           resultsDir: cfg.resultsDir,
           workerArtifacts: cfg.workerArtifacts,
-          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
+          ...specKill,
         },
         iterationSeq,
         specPaths,
@@ -546,7 +582,8 @@ async function runLease(
           maestroDevice: cfg.maestroDevice,
           maestroPlatform: cfg.maestroPlatform,
           maestroEnv: cfg.maestroEnv,
-          maestroTimeoutMs: cfg.maestroTimeoutMs,
+          maestroTimeoutMs: maestroKill.timeoutMs,
+          timeoutLabel: maestroKill.byLease ? LEASE_TIMEOUT_LABEL : undefined,
           workerArtifacts: cfg.workerArtifacts,
         },
         iterationSeq,
@@ -565,7 +602,7 @@ async function runLease(
           workerArtifacts: cfg.workerArtifacts,
           playwrightRetries: cfg.playwrightRetries,
           playwrightProject: cfg.playwrightProject,
-          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
+          ...specKill,
         },
         iterationSeq,
         specPaths,
@@ -589,6 +626,13 @@ async function runLease(
     }));
   }
   return results;
+}
+
+/** A hook's kill timer from its lease budget. */
+function hookTimeout(budget: LeaseBudget): { timeoutMs: number; timeoutLabel?: string } {
+  return budget.byLease
+    ? { timeoutMs: budget.timeoutMs, timeoutLabel: LEASE_TIMEOUT_LABEL }
+    : { timeoutMs: budget.timeoutMs };
 }
 
 // Statuses the server's mapStatusesToUnitState (complete.go) treats as a
@@ -671,6 +715,10 @@ async function resolveJobId(
 interface PostResponse<T> {
   status: number;
   body: T | null;
+  /** The response's Date header: the server's clock when it answered. */
+  serverDate?: string | null;
+  /** The local time the response arrived. */
+  receivedAt?: number;
 }
 
 /**
@@ -717,7 +765,12 @@ async function postJSON<T>(
         // tolerate non-JSON body
       }
     }
-    return { status: res.status, body: parsed };
+    return {
+      status: res.status,
+      body: parsed,
+      serverDate: res.headers.get("date"),
+      receivedAt: Date.now(),
+    };
   }
   // Unreachable: the loop above either returns or continues with `attempt < delays.length`.
   return { status: 0, body: null };

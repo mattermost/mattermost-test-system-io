@@ -2,7 +2,12 @@ import { test } from "node:test";
 import * as assert from "node:assert/strict";
 import * as os from "node:os";
 import { Writable } from "node:stream";
-import { deadlineInterruptedResults, OutputTail, spawnWithDeadline } from "./spawn.ts";
+import {
+  deadlineInterruptedResults,
+  LEASE_DEADLINE_MESSAGE,
+  OutputTail,
+  spawnWithDeadline,
+} from "./spawn.ts";
 
 const cwd = os.tmpdir();
 
@@ -165,4 +170,9 @@ test("deadlineInterruptedResults: every spec in the lease is interrupted, so /co
     ],
   );
   assert.match(results[0]!.error_message ?? "", /killed at worker deadline/);
+  const cut = deadlineInterruptedResults(["a.spec.ts"], 1234, LEASE_DEADLINE_MESSAGE);
+  assert.match(
+    cut[0]!.error_message ?? "",
+    /killed at the unit's lease deadline \(lease-timeout-ms\)/,
+  );
 });

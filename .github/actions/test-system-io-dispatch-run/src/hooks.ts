@@ -25,6 +25,8 @@ export interface UnitHookContext {
   isRetest: boolean;
   cwd: string;
   timeoutMs: number;
+  /** What set timeoutMs, in the failure of a hook it killed. Defaults to unit-hook-timeout-ms. */
+  timeoutLabel?: string;
 }
 
 export interface HookFailure {
@@ -62,7 +64,7 @@ export async function runUnitHook(
   } finally {
     core.endGroup();
   }
-  const failure = hookFailure(kind, out, ctx.timeoutMs);
+  const failure = hookFailure(kind, out, ctx.timeoutMs, ctx.timeoutLabel);
   if (failure) core.warning(`${failure.message} (${ctx.specPaths.join(", ")})`);
   return failure;
 }
@@ -72,12 +74,13 @@ export function hookFailure(
   kind: HookKind,
   out: SpawnOutcome,
   timeoutMs: number,
+  timeoutLabel = "unit-hook-timeout-ms",
 ): HookFailure | null {
   let message: string;
   if (out.error) {
     message = `${kind} failed to start: ${out.error.message}`;
   } else if (out.timedOut) {
-    message = `${kind} timed out after ${timeoutMs}ms (unit-hook-timeout-ms) and was killed`;
+    message = `${kind} timed out after ${timeoutMs}ms (${timeoutLabel}) and was killed`;
   } else if (out.signal) {
     message = `${kind} was killed by ${out.signal}`;
   } else if (out.status !== 0) {

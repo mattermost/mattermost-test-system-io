@@ -188,19 +188,27 @@ export class OutputTail {
 export const DEADLINE_MESSAGE =
   "killed at worker deadline (deadline-minutes); spec did not finish in this worker";
 
+/** DEADLINE_MESSAGE for a run cut short of its unit's lease (see lease.ts). */
+export const LEASE_DEADLINE_MESSAGE =
+  "killed at the unit's lease deadline (lease-timeout-ms); spec did not finish in this worker";
+
 /**
  * The result for every spec of a lease whose run was killed at the worker
  * deadline. Each spec is interrupted: the server accepts a /complete only when
  * it covers every spec in the lease, and interrupted is a retest-eligible
  * failure, so another worker re-runs the spec.
  */
-export function deadlineInterruptedResults(specPaths: string[], durationMs: number): SpecResult[] {
+export function deadlineInterruptedResults(
+  specPaths: string[],
+  durationMs: number,
+  message = DEADLINE_MESSAGE,
+): SpecResult[] {
   return specPaths.map((spec_path) => ({
     spec_path,
     status: "interrupted",
     actual_duration_ms: durationMs,
     test_cases: [],
-    error_message: DEADLINE_MESSAGE,
+    error_message: message,
   }));
 }
 
@@ -220,12 +228,13 @@ export function writeDeadlineReport(opts: {
   specPaths: string[];
   startedAt: number;
   endedAt: number;
+  message?: string;
 }): void {
   const start = new Date(opts.startedAt).toISOString();
   const end = new Date(opts.endedAt).toISOString();
   const duration = Math.max(0, opts.endedAt - opts.startedAt);
   // Not read by the server: says why the report is empty to a person who opens it.
-  const killedAtDeadline = { reason: DEADLINE_MESSAGE, specs: opts.specPaths };
+  const killedAtDeadline = { reason: opts.message ?? DEADLINE_MESSAGE, specs: opts.specPaths };
   const report =
     opts.framework === "playwright"
       ? {
@@ -255,6 +264,7 @@ export function deadlineLease(opts: {
   specPaths: string[];
   startedAt: number;
   endedAt: number;
+  message?: string;
 }): { invocation: InvocationRecord; results: SpecResult[] } {
   const jsonPath =
     opts.framework === "playwright"
@@ -267,6 +277,10 @@ export function deadlineLease(opts: {
       iterDir: opts.iterDir,
       playwrightJsonPath: jsonPath,
     },
-    results: deadlineInterruptedResults(opts.specPaths, Math.max(0, opts.endedAt - opts.startedAt)),
+    results: deadlineInterruptedResults(
+      opts.specPaths,
+      Math.max(0, opts.endedAt - opts.startedAt),
+      opts.message,
+    ),
   };
 }

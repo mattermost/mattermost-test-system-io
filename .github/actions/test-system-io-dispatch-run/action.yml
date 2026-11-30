@@ -113,10 +113,15 @@ inputs:
       Ceiling (ms) for one `pre-unit-command` or `post-unit-command` run. On
       expiry the hook's process group is killed and the hook counts as
       failed. A background process the hook leaves running after it
-      exits is not killed. Keep a unit's two hooks plus its run below the
-      run's `lease-timeout-ms`.
+      exits is not killed. A unit with a hook is also held to its lease,
+      which the server reclaims at checkout plus `lease-timeout-ms` and
+      gives to another worker: the pre hook and the run (Maestro,
+      Playwright, Cypress; not Detox) are killed early enough to leave
+      this much for the post hook and 30s for reporting, and the post
+      hook gets what is left of that. A spec cut that way is reported
+      `interrupted` and retested.
     required: false
-    default: "300000"
+    default: "120000"
 
   redact-values:
     description: |

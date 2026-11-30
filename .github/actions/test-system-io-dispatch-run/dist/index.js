@@ -24793,20 +24793,21 @@ var OutputTail = class {
   }
 };
 var DEADLINE_MESSAGE = "killed at worker deadline (deadline-minutes); spec did not finish in this worker";
-function deadlineInterruptedResults(specPaths, durationMs) {
+var LEASE_DEADLINE_MESSAGE = "killed at the unit's lease deadline (lease-timeout-ms); spec did not finish in this worker";
+function deadlineInterruptedResults(specPaths, durationMs, message = DEADLINE_MESSAGE) {
   return specPaths.map((spec_path) => ({
     spec_path,
     status: "interrupted",
     actual_duration_ms: durationMs,
     test_cases: [],
-    error_message: DEADLINE_MESSAGE
+    error_message: message
   }));
 }
 function writeDeadlineReport(opts) {
   const start = new Date(opts.startedAt).toISOString();
   const end = new Date(opts.endedAt).toISOString();
   const duration = Math.max(0, opts.endedAt - opts.startedAt);
-  const killedAtDeadline = { reason: DEADLINE_MESSAGE, specs: opts.specPaths };
+  const killedAtDeadline = { reason: opts.message ?? DEADLINE_MESSAGE, specs: opts.specPaths };
   const report = opts.framework === "playwright" ? {
     config: {},
     suites: [],
@@ -24830,7 +24831,11 @@ function deadlineLease(opts) {
       iterDir: opts.iterDir,
       playwrightJsonPath: jsonPath
     },
-    results: deadlineInterruptedResults(opts.specPaths, Math.max(0, opts.endedAt - opts.startedAt))
+    results: deadlineInterruptedResults(
+      opts.specPaths,
+      Math.max(0, opts.endedAt - opts.startedAt),
+      opts.message
+    )
   };
 }
 
@@ -24848,20 +24853,20 @@ async function runUnit(cfg, iterationSeq, specPaths) {
     timeoutMs: cfg.timeoutMs
   });
   const durationMs = Date.now() - startedAt;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE;
   info(
-    `playwright exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " (killed at worker deadline)" : "") + (child.error ? ` error=${child.error.message}` : "")
+    `playwright exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? ` (${killMessage})` : "") + (child.error ? ` error=${child.error.message}` : "")
   );
   if (child.timedOut) {
-    warning(
-      `playwright killed at worker deadline; reporting interrupted for ${specPaths.join(", ")}`
-    );
+    warning(`playwright ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
       ...deadlineLease({
         framework: "playwright",
         iterDir,
         specPaths,
         startedAt,
-        endedAt: startedAt + durationMs
+        endedAt: startedAt + durationMs,
+        message: killMessage
       }),
       screenshots: []
     };
@@ -25032,20 +25037,20 @@ async function runUnit2(cfg, iterationSeq, specPaths) {
     timeoutMs: cfg.timeoutMs
   });
   const durationMs = Date.now() - startedAt;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE;
   info(
-    `cypress exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " (killed at worker deadline)" : "") + (child.error ? ` error=${child.error.message}` : "")
+    `cypress exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? ` (${killMessage})` : "") + (child.error ? ` error=${child.error.message}` : "")
   );
   if (child.timedOut) {
-    warning(
-      `cypress killed at worker deadline; reporting interrupted for ${specPaths.join(", ")}`
-    );
+    warning(`cypress ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
       ...deadlineLease({
         framework: "cypress",
         iterDir,
         specPaths,
         startedAt,
-        endedAt: startedAt + durationMs
+        endedAt: startedAt + durationMs,
+        message: killMessage
       }),
       screenshotsBySpec: {}
     };
@@ -29461,7 +29466,8 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
     specPath,
     junitOutputPath,
     durationMs,
-    cfg.maestroTimeoutMs
+    cfg.maestroTimeoutMs,
+    cfg.timeoutLabel
   );
   const screenshotsBySpec = collectMaestroScreenshots([artifactsDir, debugDir], specPath);
   return {
@@ -29491,7 +29497,7 @@ function maestroTestArgs(cfg, paths) {
   );
   return args;
 }
-function maestroSpecResult(child, specPath, junitOutputPath, durationMs, timeoutMs) {
+function maestroSpecResult(child, specPath, junitOutputPath, durationMs, timeoutMs, timeoutLabel = "maestro-timeout-ms") {
   if (child.error) {
     return {
       spec_path: specPath,
@@ -29504,7 +29510,7 @@ function maestroSpecResult(child, specPath, junitOutputPath, durationMs, timeout
   }
   let reason;
   if (child.timedOut) {
-    reason = `maestro timed out after ${timeoutMs}ms (maestro-timeout-ms) and was killed`;
+    reason = `maestro timed out after ${timeoutMs}ms (${timeoutLabel}) and was killed`;
     warning(`${reason}; returning interrupted for ${specPath}`);
   } else if (!fs6.existsSync(junitOutputPath)) {
     reason = `maestro ${exitDescription(child)} without writing its JUnit report`;
@@ -30007,16 +30013,16 @@ async function runUnitHook(kind, command, ctx, extraEnv = {}) {
   } finally {
     endGroup();
   }
-  const failure = hookFailure(kind, out, ctx.timeoutMs);
+  const failure = hookFailure(kind, out, ctx.timeoutMs, ctx.timeoutLabel);
   if (failure) warning(`${failure.message} (${ctx.specPaths.join(", ")})`);
   return failure;
 }
-function hookFailure(kind, out, timeoutMs) {
+function hookFailure(kind, out, timeoutMs, timeoutLabel = "unit-hook-timeout-ms") {
   let message;
   if (out.error) {
     message = `${kind} failed to start: ${out.error.message}`;
   } else if (out.timedOut) {
-    message = `${kind} timed out after ${timeoutMs}ms (unit-hook-timeout-ms) and was killed`;
+    message = `${kind} timed out after ${timeoutMs}ms (${timeoutLabel}) and was killed`;
   } else if (out.signal) {
     message = `${kind} was killed by ${out.signal}`;
   } else if (out.status !== 0) {
@@ -30307,6 +30313,22 @@ function uniqueName(name, used) {
   return out;
 }
 
+// src/lease.ts
+var LEASE_MARGIN_MS = 3e4;
+function leaseEndsAt(deadline, serverDate, receivedAt) {
+  const end = deadline ? Date.parse(deadline) : NaN;
+  if (Number.isNaN(end)) return null;
+  const date = serverDate ? Date.parse(serverDate) : NaN;
+  const serverNow = Number.isNaN(date) ? receivedAt : date;
+  return receivedAt + (end - serverNow) - LEASE_MARGIN_MS;
+}
+function withinLease(ceilingMs, leaseEnd, now, reserveMs = 0) {
+  if (leaseEnd === null) return { timeoutMs: ceilingMs, byLease: false };
+  const left = Math.max(0, leaseEnd - now - reserveMs);
+  return left < ceilingMs ? { timeoutMs: left, byLease: true } : { timeoutMs: ceilingMs, byLease: false };
+}
+var LEASE_TIMEOUT_LABEL = "the unit's lease, lease-timeout-ms";
+
 // src/upload.ts
 var fs10 = __toESM(require("fs"));
 async function uploadShard(cfg, invocations) {
@@ -30467,7 +30489,7 @@ async function run() {
   const redactNeedles = redactionNeedles(redactValues);
   const preUnitCommand = getInput("pre-unit-command").trim();
   const postUnitCommand = getInput("post-unit-command").trim();
-  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 3e5);
+  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 12e4);
   if (unitHookTimeoutMs <= 0) {
     throw new Error(`unit-hook-timeout-ms must be > 0, got ${unitHookTimeoutMs}`);
   }
@@ -30641,18 +30663,28 @@ async function drain(cfg) {
     const specLabels = (body.units || []).map((u) => `${u.dispatch_seq} ${u.spec_path}`);
     info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
     const iterationSeq = cfg.nextIterationSeq();
+    const leaseEnd = cfg.preUnitCommand || cfg.postUnitCommand ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.receivedAt ?? Date.now()) : null;
+    const postReserveMs = cfg.postUnitCommand ? cfg.unitHookTimeoutMs : 0;
     const hookCtx = {
       framework: cfg.framework,
       specPaths,
       outputDir: path10.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
       isRetest,
-      cwd: cfg.repoDir,
-      timeoutMs: cfg.unitHookTimeoutMs
+      cwd: cfg.repoDir
     };
+    if (leaseEnd !== null && leaseEnd - Date.now() <= postReserveMs) {
+      warning(
+        `the unit's lease (lease-timeout-ms) ends within unit-hook-timeout-ms of checkout; the post hook gets what is left and the unit does not run (${specPaths.join(", ")})`
+      );
+    }
     let preFailure = null;
     if (cfg.preUnitCommand) {
       fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
-      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now(), postReserveMs);
+      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, {
+        ...hookCtx,
+        ...hookTimeout(budget)
+      });
     }
     const unitInvocationsFrom = cfg.invocations.length;
     let results;
@@ -30669,11 +30701,16 @@ async function drain(cfg) {
       if (lease.invocation) cfg.invocations.push(lease.invocation);
       results = lease.results;
     } else {
-      results = await runLease(cfg, iterationSeq, specPaths);
+      results = await runLease(cfg, iterationSeq, specPaths, {
+        leaseEnd,
+        reserveMs: postReserveMs
+      });
     }
     if (cfg.postUnitCommand) {
       fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
-      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, hookCtx, {
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now());
+      const postCtx = { ...hookCtx, ...hookTimeout(budget) };
+      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, postCtx, {
         TSIO_UNIT_STATUS: worstStatus(results),
         TSIO_UNIT_PRE_FAILED: String(preFailure !== null)
       });
@@ -30716,8 +30753,20 @@ async function drain(cfg) {
   }
   return leasesHeld;
 }
-async function runLease(cfg, iterationSeq, specPaths) {
+async function runLease(cfg, iterationSeq, specPaths, lease) {
   let results;
+  const now = Date.now();
+  const killTimer = withinLease(
+    specTimeoutMs(cfg.deadlineAt, now) ?? Infinity,
+    lease.leaseEnd,
+    now,
+    lease.reserveMs
+  );
+  const specKill = {
+    timeoutMs: Number.isFinite(killTimer.timeoutMs) ? killTimer.timeoutMs : void 0,
+    timeoutMessage: killTimer.byLease ? LEASE_DEADLINE_MESSAGE : void 0
+  };
+  const maestroKill = withinLease(cfg.maestroTimeoutMs, lease.leaseEnd, now, lease.reserveMs);
   const shotCfg = { ...cfg, screenshotNames: /* @__PURE__ */ new Map() };
   try {
     if (cfg.framework === "cypress") {
@@ -30726,7 +30775,7 @@ async function runLease(cfg, iterationSeq, specPaths) {
           cypressDir: cfg.cypressDir,
           resultsDir: cfg.resultsDir,
           workerArtifacts: cfg.workerArtifacts,
-          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
+          ...specKill
         },
         iterationSeq,
         specPaths
@@ -30755,7 +30804,8 @@ async function runLease(cfg, iterationSeq, specPaths) {
           maestroDevice: cfg.maestroDevice,
           maestroPlatform: cfg.maestroPlatform,
           maestroEnv: cfg.maestroEnv,
-          maestroTimeoutMs: cfg.maestroTimeoutMs,
+          maestroTimeoutMs: maestroKill.timeoutMs,
+          timeoutLabel: maestroKill.byLease ? LEASE_TIMEOUT_LABEL : void 0,
           workerArtifacts: cfg.workerArtifacts
         },
         iterationSeq,
@@ -30772,7 +30822,7 @@ async function runLease(cfg, iterationSeq, specPaths) {
           workerArtifacts: cfg.workerArtifacts,
           playwrightRetries: cfg.playwrightRetries,
           playwrightProject: cfg.playwrightProject,
-          timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
+          ...specKill
         },
         iterationSeq,
         specPaths
@@ -30793,6 +30843,9 @@ async function runLease(cfg, iterationSeq, specPaths) {
     }));
   }
   return results;
+}
+function hookTimeout(budget) {
+  return budget.byLease ? { timeoutMs: budget.timeoutMs, timeoutLabel: LEASE_TIMEOUT_LABEL } : { timeoutMs: budget.timeoutMs };
 }
 var RETEST_ELIGIBLE_STATUSES = /* @__PURE__ */ new Set([
   "failed",
@@ -30862,7 +30915,12 @@ async function postJSON2(cfg, urlPath, body) {
       } catch {
       }
     }
-    return { status: res.status, body: parsed };
+    return {
+      status: res.status,
+      body: parsed,
+      serverDate: res.headers.get("date"),
+      receivedAt: Date.now()
+    };
   }
   return { status: 0, body: null };
 }

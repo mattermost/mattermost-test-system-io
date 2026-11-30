@@ -23,6 +23,8 @@ export interface RunUnitConfig {
   // Cap on a single `maestro test` invocation. Keep below the run's
   // lease-timeout-ms so the worker can /complete before the server reclaims.
   maestroTimeoutMs: number;
+  /** What set maestroTimeoutMs, in the result of a flow it killed. Defaults to maestro-timeout-ms. */
+  timeoutLabel?: string;
   workerArtifacts: string;
 }
 
@@ -77,6 +79,7 @@ export async function runUnit(
     junitOutputPath,
     durationMs,
     cfg.maestroTimeoutMs,
+    cfg.timeoutLabel,
   );
 
   // batch_size is always 1, so every screenshot under this invocation's
@@ -133,6 +136,7 @@ export function maestroSpecResult(
   junitOutputPath: string,
   durationMs: number,
   timeoutMs: number,
+  timeoutLabel = "maestro-timeout-ms",
 ): SpecResult {
   if (child.error) {
     return {
@@ -146,7 +150,7 @@ export function maestroSpecResult(
   }
   let reason: string;
   if (child.timedOut) {
-    reason = `maestro timed out after ${timeoutMs}ms (maestro-timeout-ms) and was killed`;
+    reason = `maestro timed out after ${timeoutMs}ms (${timeoutLabel}) and was killed`;
     core.warning(`${reason}; returning interrupted for ${specPath}`);
   } else if (!fs.existsSync(junitOutputPath)) {
     reason = `maestro ${exitDescription(child)} without writing its JUnit report`;

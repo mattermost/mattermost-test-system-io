@@ -12,6 +12,7 @@ import {
   worstStatus,
   type UnitHookContext,
 } from "./hooks.ts";
+import { LEASE_TIMEOUT_LABEL } from "./lease.ts";
 import { maestroFlowName } from "./maestro.ts";
 import { redactionNeedles } from "./redact.ts";
 import { shardJsonParts } from "./shard.ts";
@@ -84,6 +85,20 @@ test("runUnitHook: a hook still running at unit-hook-timeout-ms is killed and na
     assert.equal(
       failure?.message,
       "post-unit-command timed out after 200ms (unit-hook-timeout-ms) and was killed",
+    );
+  });
+});
+
+test("runUnitHook: a hook cut short by its lease names the lease", async () => {
+  await withTmpDir(async (dir) => {
+    const failure = await runUnitHook(
+      "pre-unit-command",
+      "sleep 30",
+      ctx(dir, { timeoutMs: 200, timeoutLabel: LEASE_TIMEOUT_LABEL }),
+    );
+    assert.equal(
+      failure?.message,
+      "pre-unit-command timed out after 200ms (the unit's lease, lease-timeout-ms) and was killed",
     );
   });
 });

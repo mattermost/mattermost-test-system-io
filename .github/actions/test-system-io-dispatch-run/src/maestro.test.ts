@@ -286,6 +286,20 @@ test("parseMaestroEnvFile: reads the export KEY='value' lines a seed script writ
   });
 });
 
+test("parseMaestroEnvFile: keeps an escaped or quoted trailing space and drops bare trailing whitespace", () => {
+  const env = parseMaestroEnvFile(
+    ["  ESCAPED=pass\\ ", "QUOTED='pass  '", "BARE=pass \t", "COMMENTED=pass\t# note  "].join(
+      "\r\n",
+    ),
+  );
+  assert.deepEqual(env, {
+    ESCAPED: "pass ",
+    QUOTED: "pass  ",
+    BARE: "pass",
+    COMMENTED: "pass",
+  });
+});
+
 test("parseMaestroEnvFile: refuses what only a shell would resolve, naming the line", () => {
   assert.throws(() => parseMaestroEnvFile("A=1\nB=$HOME\n"), /line 2 \(B\): expansions/);
   assert.throws(() => parseMaestroEnvFile('A="x$(id)"'), /line 1 \(A\): expansions/);

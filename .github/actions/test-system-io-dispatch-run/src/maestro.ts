@@ -208,7 +208,8 @@ export function parseMaestroEnvFile(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   const lines = text.split("\n");
   for (let n = 0; n < lines.length; n++) {
-    const line = lines[n]!.replace(/\r$/, "").trim();
+    // Trailing whitespace is left for parseShellWord: an escaped trailing space is part of the value.
+    const line = lines[n]!.replace(/\r$/, "").trimStart();
     if (!line || line.startsWith("#")) continue;
     const assignment = line.startsWith("export ") ? line.slice("export ".length).trimStart() : line;
     const eq = assignment.indexOf("=");

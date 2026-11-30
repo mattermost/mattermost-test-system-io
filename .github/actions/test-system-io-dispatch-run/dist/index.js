@@ -29548,7 +29548,7 @@ function parseMaestroEnvFile(text) {
   const out = {};
   const lines = text.split("\n");
   for (let n = 0; n < lines.length; n++) {
-    const line = lines[n].replace(/\r$/, "").trim();
+    const line = lines[n].replace(/\r$/, "").trimStart();
     if (!line || line.startsWith("#")) continue;
     const assignment = line.startsWith("export ") ? line.slice("export ".length).trimStart() : line;
     const eq = assignment.indexOf("=");

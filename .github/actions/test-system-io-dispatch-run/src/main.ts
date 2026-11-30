@@ -60,7 +60,8 @@ export async function run(): Promise<void> {
   const audience = core.getInput("oidc-audience") || "mattermost-test-system-io";
   const compositeIdentityRaw = core.getInput("composite-identity", { required: true });
   const repoDir = core.getInput("repo-dir", { required: true });
-  const artifactsRoot = core.getInput("artifacts-root", { required: true });
+  // Absolute, so TSIO_UNIT_OUTPUT_DIR names the same dir to a hook running from repo-dir.
+  const artifactsRoot = path.resolve(core.getInput("artifacts-root", { required: true }));
   const githubToken = core.getInput("github-token", { required: true });
   // Mark the input value for the runner's output filter so it prints as
   // `***` even if a caller passed a non-GITHUB_TOKEN PAT (which the runner

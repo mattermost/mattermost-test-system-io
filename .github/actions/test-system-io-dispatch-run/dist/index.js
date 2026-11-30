@@ -30109,7 +30109,7 @@ async function run() {
   const audience = getInput("oidc-audience") || "mattermost-test-system-io";
   const compositeIdentityRaw = getInput("composite-identity", { required: true });
   const repoDir = getInput("repo-dir", { required: true });
-  const artifactsRoot = getInput("artifacts-root", { required: true });
+  const artifactsRoot = path9.resolve(getInput("artifacts-root", { required: true }));
   const githubToken = getInput("github-token", { required: true });
   setSecret(githubToken);
   const ghJobName = getInput("gh-job-name", { required: true });

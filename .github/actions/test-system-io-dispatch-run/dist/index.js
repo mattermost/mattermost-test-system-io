@@ -29919,6 +29919,23 @@ function redactResults(results, needles) {
     }
   }
 }
+function redactUnit(opts) {
+  redactResults(opts.results, opts.needles);
+  try {
+    const changed = redactDir(opts.outputDir, opts.needles);
+    if (changed > 0) info(`redacted ${changed} file(s) under ${opts.outputDir}`);
+  } catch (err) {
+    const message = `results withheld: ${opts.outputDir} could not be redacted (${err.message})`;
+    error(message);
+    opts.invocations.splice(opts.unitInvocationsFrom);
+    for (const r of opts.results) {
+      r.status = "failed";
+      r.test_cases = [];
+      r.error_message = message;
+      delete r.error_stack;
+    }
+  }
+}
 function redactDir(dir, needles) {
   if (!fs7.existsSync(dir)) return 0;
   let changed = 0;
@@ -30346,6 +30363,7 @@ async function drain(cfg) {
       fs10.mkdirSync(hookCtx.outputDir, { recursive: true });
       preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, hookCtx);
     }
+    const unitInvocationsFrom = cfg.invocations.length;
     const results = preFailure ? preHookFailedResults(specPaths, preFailure) : await runLease(cfg, iterationSeq, specPaths);
     if (cfg.postUnitCommand) {
       fs10.mkdirSync(hookCtx.outputDir, { recursive: true });
@@ -30356,7 +30374,13 @@ async function drain(cfg) {
       if (postFailure) applyPostHookFailure(results, postFailure);
     }
     if (cfg.redactNeedles.length > 0) {
-      redactUnit(cfg, hookCtx.outputDir, results);
+      redactUnit({
+        outputDir: hookCtx.outputDir,
+        results,
+        needles: cfg.redactNeedles,
+        invocations: cfg.invocations,
+        unitInvocationsFrom
+      });
     }
     const completeRes = await postJSON2(
       cfg,
@@ -30385,25 +30409,6 @@ async function drain(cfg) {
     }
   }
   return leasesHeld;
-}
-function redactUnit(cfg, outputDir, results) {
-  redactResults(results, cfg.redactNeedles);
-  try {
-    const changed = redactDir(outputDir, cfg.redactNeedles);
-    if (changed > 0) info(`redacted ${changed} file(s) under ${outputDir}`);
-  } catch (err) {
-    const message = `results withheld: ${outputDir} could not be redacted (${err.message})`;
-    error(message);
-    for (let i = cfg.invocations.length - 1; i >= 0; i--) {
-      if (cfg.invocations[i].iterDir === outputDir) cfg.invocations.splice(i, 1);
-    }
-    for (const r of results) {
-      r.status = "failed";
-      r.test_cases = [];
-      r.error_message = message;
-      delete r.error_stack;
-    }
-  }
 }
 async function runLease(cfg, iterationSeq, specPaths) {
   let results;

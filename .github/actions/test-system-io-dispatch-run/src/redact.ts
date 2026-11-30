@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
-import type { SpecResult } from "./types";
+import type { InvocationRecord, SpecResult } from "./types";
 
 export const REDACTED = "[REDACTED]";
 
@@ -91,6 +91,36 @@ export function redactResults(results: SpecResult[], needles: string[]): void {
       tc.full_title = redactText(tc.full_title, needles);
       if (tc.error_message !== undefined) tc.error_message = redactText(tc.error_message, needles);
       if (tc.error_stack !== undefined) tc.error_stack = redactText(tc.error_stack, needles);
+    }
+  }
+}
+
+/**
+ * Scrubs the redact values out of a unit's results and its iteration dir before they are reported
+ * or uploaded. If the dir can't be scrubbed, every invocation the unit archived
+ * (invocations[unitInvocationsFrom..]) is dropped from the shard upload, wherever under the
+ * iteration dir its report sits, and every spec is reported failed with its results withheld.
+ */
+export function redactUnit(opts: {
+  outputDir: string;
+  results: SpecResult[];
+  needles: string[];
+  invocations: InvocationRecord[];
+  unitInvocationsFrom: number;
+}): void {
+  redactResults(opts.results, opts.needles);
+  try {
+    const changed = redactDir(opts.outputDir, opts.needles);
+    if (changed > 0) core.info(`redacted ${changed} file(s) under ${opts.outputDir}`);
+  } catch (err) {
+    const message = `results withheld: ${opts.outputDir} could not be redacted (${(err as Error).message})`;
+    core.error(message);
+    opts.invocations.splice(opts.unitInvocationsFrom);
+    for (const r of opts.results) {
+      r.status = "failed";
+      r.test_cases = [];
+      r.error_message = message;
+      delete r.error_stack;
     }
   }
 }

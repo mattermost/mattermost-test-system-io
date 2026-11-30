@@ -9,9 +9,10 @@ import {
   redactionNeedles,
   redactResults,
   redactText,
+  redactUnit,
   resolveRedactValues,
 } from "./redact.ts";
-import type { SpecResult } from "./types";
+import type { InvocationRecord, SpecResult } from "./types";
 
 const SECRET = "s3cr3t&<pass>/x";
 
@@ -100,5 +101,51 @@ test("redactDir: rewrites text files anywhere under the dir and leaves images an
     assert.equal(redactDir(path.join(dir, "missing"), redactionNeedles([SECRET])), 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("redactUnit: a dir that can't be redacted drops every invocation the unit archived and withholds its results", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "redact-unit-"));
+  const iterDir = path.join(root, "iter-1");
+  const locked = path.join(iterDir, "results", "locked");
+  try {
+    fs.mkdirSync(path.join(iterDir, "results", "reporter"), { recursive: true });
+    fs.mkdirSync(locked);
+    const reporter = path.join(iterDir, "results", "reporter", "results.json");
+    fs.writeFileSync(reporter, JSON.stringify({ error: SECRET }));
+    fs.chmodSync(locked, 0);
+    const earlier: InvocationRecord = {
+      specPath: "earlier.spec.ts",
+      iterDir: path.join(root, "iter-0", "results"),
+      playwrightJsonPath: path.join(root, "iter-0", "results", "reporter", "results.json"),
+    };
+    // Playwright archives each iteration under <iteration dir>/results, not the iteration dir.
+    const invocations: InvocationRecord[] = [
+      earlier,
+      {
+        specPath: "a.spec.ts",
+        iterDir: path.join(iterDir, "results"),
+        playwrightJsonPath: reporter,
+      },
+    ];
+    const results: SpecResult[] = [
+      { spec_path: "a.spec.ts", status: "passed", actual_duration_ms: 5, test_cases: [] },
+    ];
+
+    redactUnit({
+      outputDir: iterDir,
+      results,
+      needles: redactionNeedles([SECRET]),
+      invocations,
+      unitInvocationsFrom: 1,
+    });
+
+    assert.deepEqual(invocations, [earlier]);
+    assert.equal(results.length, 1);
+    assert.equal(results[0]!.status, "failed");
+    assert.match(results[0]!.error_message ?? "", /^results withheld: .* could not be redacted/);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

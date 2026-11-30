@@ -249,3 +249,29 @@ test("preHookFailedLease: the hook output is redacted before it is put in the re
     }
   });
 });
+
+test("preHookFailedLease: a report it can't write leaves the failed results and no invocation, without throwing", async () => {
+  await withTmpDir(async (dir) => {
+    const iterDir = path.join(dir, "iter-1");
+    fs.mkdirSync(iterDir);
+    // A pre hook that broke its own output dir before failing.
+    fs.chmodSync(iterDir, 0o500);
+    try {
+      const lease = preHookFailedLease({
+        framework: "maestro",
+        iterDir,
+        specPaths: ["flows/a.yml"],
+        failure: { message: "pre-unit-command exited with code 1" },
+        at: 1_000,
+        needles: [],
+      });
+      assert.equal(lease.invocation, undefined);
+      assert.deepEqual(
+        lease.results.map((r) => [r.spec_path, r.status]),
+        [["flows/a.yml", "failed"]],
+      );
+    } finally {
+      fs.chmodSync(iterDir, 0o700);
+    }
+  });
+});

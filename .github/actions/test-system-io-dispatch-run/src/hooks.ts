@@ -111,6 +111,7 @@ export const PRE_HOOK_FAILED_TITLE = "pre-unit-command failed";
  * What a unit whose pre-unit-command failed hands back: every spec failed (preHookFailedResults), and
  * an invocation whose report, in the unit's iteration dir, holds one failed test case per spec with the
  * hook's reason, so the specs are in the worker's shard and it uploads even when this was its only unit.
+ * It never throws: a report it can't write leaves no invocation.
  */
 export function preHookFailedLease(opts: {
   framework: string;
@@ -125,7 +126,7 @@ export function preHookFailedLease(opts: {
    * report escapes them again (a hook's JSON output inside XML), past what the needles match.
    */
   needles: string[];
-}): { invocation: InvocationRecord; results: SpecResult[] } {
+}): { invocation?: InvocationRecord; results: SpecResult[] } {
   const results = preHookFailedResults(opts.specPaths, opts.failure);
   const message = redactText(results[0]?.error_message ?? opts.failure.message, opts.needles);
   const stack =
@@ -136,8 +137,16 @@ export function preHookFailedLease(opts: {
     opts.iterDir,
     opts.framework === "maestro" ? "pre-unit-command-failed.xml" : "pre-unit-command-failed.json",
   );
-  fs.mkdirSync(opts.iterDir, { recursive: true });
-  fs.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
+  try {
+    fs.mkdirSync(opts.iterDir, { recursive: true });
+    fs.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
+  } catch (err) {
+    // The unit still reports its specs failed and its post hook still runs; only the shard misses them.
+    core.error(
+      redactText(`could not write ${reportPath}: ${(err as Error).message}`, opts.needles),
+    );
+    return { results };
+  }
   return {
     invocation: {
       specPath: opts.specPaths[0]!,

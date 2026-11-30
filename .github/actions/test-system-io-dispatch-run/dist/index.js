@@ -29981,8 +29981,15 @@ function preHookFailedLease(opts) {
     opts.iterDir,
     opts.framework === "maestro" ? "pre-unit-command-failed.xml" : "pre-unit-command-failed.json"
   );
-  fs8.mkdirSync(opts.iterDir, { recursive: true });
-  fs8.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
+  try {
+    fs8.mkdirSync(opts.iterDir, { recursive: true });
+    fs8.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
+  } catch (err) {
+    error(
+      redactText(`could not write ${reportPath}: ${err.message}`, opts.needles)
+    );
+    return { results };
+  }
   return {
     invocation: {
       specPath: opts.specPaths[0],
@@ -30582,7 +30589,7 @@ async function drain(cfg) {
         needles: cfg.redactNeedles,
         maestroFlowName: (spec) => maestroFlowName(readFileOrNull(path10.join(cfg.maestroDir, spec)), spec)
       });
-      cfg.invocations.push(lease.invocation);
+      if (lease.invocation) cfg.invocations.push(lease.invocation);
       results = lease.results;
     } else {
       results = await runLease(cfg, iterationSeq, specPaths);

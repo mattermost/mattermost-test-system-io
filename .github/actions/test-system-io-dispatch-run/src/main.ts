@@ -426,7 +426,7 @@ async function drain(cfg: DrainConfig): Promise<number> {
         maestroFlowName: (spec) =>
           maestroFlowName(readFileOrNull(path.join(cfg.maestroDir, spec)), spec),
       });
-      cfg.invocations.push(lease.invocation);
+      if (lease.invocation) cfg.invocations.push(lease.invocation);
       results = lease.results;
     } else {
       results = await runLease(cfg, iterationSeq, specPaths);

@@ -1,9 +1,13 @@
 /**
- * Which of a worker's archived JSON reports its shard uploads. Kept free of runtime imports from sibling
- * modules so `node --test` loads it directly; upload.ts registers and uploads what this returns.
+ * Which of a worker's archived JSON reports and screenshots its shard uploads, and under what names.
+ * Sibling imports carry the `.ts` extension so `node --test` loads it directly; upload.ts registers and
+ * uploads what this returns.
  */
 
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { imageContentType } from "./mime.ts";
+import { redactText } from "./redact.ts";
 import type { InvocationRecord, UploadPart } from "./types";
 
 /**
@@ -24,4 +28,55 @@ export function shardJsonParts(invocations: InvocationRecord[]): UploadPart[] {
     relPath: multi ? `playwright-results-${j}.json` : "playwright-results.json",
     size: fs.statSync(absPath).size,
   }));
+}
+
+/**
+ * The images under each invocation's `<iterDir>/output`, named by their path below it (prefixed
+ * `iter-<i>/` when there are several invocations, so names can't collide), with needles redacted out of
+ * the name: Playwright names a test's output folder after its title. The image itself is unchanged.
+ */
+export function shardScreenshotParts(
+  invocations: InvocationRecord[],
+  needles: string[],
+): UploadPart[] {
+  const parts: UploadPart[] = [];
+  for (let i = 0; i < invocations.length; i++) {
+    const outputRoot = path.join(invocations[i]!.iterDir, "output");
+    if (!fs.existsSync(outputRoot)) continue;
+    for (const img of listImages(outputRoot)) {
+      const relPath = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
+      parts.push({ ...img, relPath: redactText(relPath, needles) });
+    }
+  }
+  return parts;
+}
+
+function listImages(root: string): UploadPart[] {
+  const out: UploadPart[] = [];
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { recursive: true, withFileTypes: true }) as fs.Dirent[];
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const dir = ent.parentPath || (ent as unknown as { path?: string }).path || root;
+    const abs = path.join(dir, ent.name);
+    const ct = imageContentType(abs);
+    if (!ct) continue;
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      continue;
+    }
+    out.push({
+      absPath: abs,
+      relPath: path.relative(root, abs).split(path.sep).join("/"),
+      size: stat.size,
+      contentType: ct,
+    });
+  }
+  return out;
 }

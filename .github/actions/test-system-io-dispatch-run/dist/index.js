@@ -29927,6 +29927,11 @@ function redactResults(results, needles) {
       tc.full_title = redactText(tc.full_title, needles);
       if (tc.error_message !== void 0) tc.error_message = redactText(tc.error_message, needles);
       if (tc.error_stack !== void 0) tc.error_stack = redactText(tc.error_stack, needles);
+      for (const shot of tc.attachments?.screenshots ?? []) {
+        if (shot.relative_path !== void 0) {
+          shot.relative_path = redactText(shot.relative_path, needles);
+        }
+      }
     }
   }
 }
@@ -29972,10 +29977,10 @@ function redactDir(dir, needles) {
 
 // src/upload.ts
 var fs9 = __toESM(require("fs"));
-var path8 = __toESM(require("path"));
 
 // src/shard.ts
 var fs8 = __toESM(require("fs"));
+var path8 = __toESM(require("path"));
 function shardJsonParts(invocations) {
   const existing = [];
   for (const inv of invocations) {
@@ -29990,6 +29995,47 @@ function shardJsonParts(invocations) {
     size: fs8.statSync(absPath).size
   }));
 }
+function shardScreenshotParts(invocations, needles) {
+  const parts = [];
+  for (let i = 0; i < invocations.length; i++) {
+    const outputRoot = path8.join(invocations[i].iterDir, "output");
+    if (!fs8.existsSync(outputRoot)) continue;
+    for (const img of listImages(outputRoot)) {
+      const relPath = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
+      parts.push({ ...img, relPath: redactText(relPath, needles) });
+    }
+  }
+  return parts;
+}
+function listImages(root) {
+  const out = [];
+  let entries;
+  try {
+    entries = fs8.readdirSync(root, { recursive: true, withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const dir = ent.parentPath || ent.path || root;
+    const abs = path8.join(dir, ent.name);
+    const ct = imageContentType(abs);
+    if (!ct) continue;
+    let stat2;
+    try {
+      stat2 = fs8.statSync(abs);
+    } catch {
+      continue;
+    }
+    out.push({
+      absPath: abs,
+      relPath: path8.relative(root, abs).split(path8.sep).join("/"),
+      size: stat2.size,
+      contentType: ct
+    });
+  }
+  return out;
+}
 
 // src/upload.ts
 async function uploadShard(cfg, invocations) {
@@ -29998,17 +30044,7 @@ async function uploadShard(cfg, invocations) {
     return;
   }
   const jsonParts = shardJsonParts(invocations);
-  const screenshotParts = [];
-  for (let i = 0; i < invocations.length; i++) {
-    const inv = invocations[i];
-    const outputRoot = path8.join(inv.iterDir, "output");
-    if (fs9.existsSync(outputRoot)) {
-      for (const img of listImages(outputRoot)) {
-        const prefixed = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
-        screenshotParts.push({ ...img, relPath: prefixed });
-      }
-    }
-  }
+  const screenshotParts = shardScreenshotParts(invocations, cfg.redactNeedles);
   if (jsonParts.length === 0) {
     info("no playwright json to upload");
     return;
@@ -30066,35 +30102,6 @@ async function uploadMultipart(cfg, urlPath, parts, defaultType) {
     const t = await res.text().catch(() => "");
     throw new Error(`POST ${urlPath} failed: ${res.status} ${t}`);
   }
-}
-function listImages(root) {
-  const out = [];
-  let entries;
-  try {
-    entries = fs9.readdirSync(root, { recursive: true, withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    const dir = ent.parentPath || ent.path || root;
-    const abs = path8.join(dir, ent.name);
-    const ct = imageContentType(abs);
-    if (!ct) continue;
-    let stat2;
-    try {
-      stat2 = fs9.statSync(abs);
-    } catch {
-      continue;
-    }
-    out.push({
-      absPath: abs,
-      relPath: path8.relative(root, abs).split(path8.sep).join("/"),
-      size: stat2.size,
-      contentType: ct
-    });
-  }
-  return out;
 }
 function identityFields(c, framework) {
   const body = {
@@ -30186,6 +30193,7 @@ async function run() {
     maestroEnv
   );
   for (const v of redactValues) setSecret(v);
+  const redactNeedles = redactionNeedles(redactValues);
   const preUnitCommand = getInput("pre-unit-command").trim();
   const postUnitCommand = getInput("post-unit-command").trim();
   const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 3e5);
@@ -30243,7 +30251,7 @@ async function run() {
       preUnitCommand,
       postUnitCommand,
       unitHookTimeoutMs,
-      redactNeedles: redactionNeedles(redactValues),
+      redactNeedles,
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -30264,7 +30272,8 @@ async function run() {
       ghJobId,
       ghJobName: resolvedJobName,
       framework,
-      compositeIdentity
+      compositeIdentity,
+      redactNeedles
     };
     try {
       await uploadShard(uploadCfg, invocations);
@@ -30658,7 +30667,7 @@ async function uploadOrchScreenshot(cfg, specPath, absPath) {
     warning(`read screenshot ${absPath} failed: ${err.message}`);
     return null;
   }
-  const relPath = path9.basename(absPath);
+  const relPath = redactText(path9.basename(absPath), cfg.redactNeedles);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== void 0 && v !== null) form.append(k, String(v));

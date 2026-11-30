@@ -64,7 +64,7 @@ test("redactText: scrubs a value XML-escaped for text content or either attribut
   assert.equal(out.split(REDACTED).length - 1, xml.length);
 });
 
-test("redactResults: scrubs spec and test-case error text and titles", () => {
+test("redactResults: scrubs spec and test-case error text, titles and screenshot names", () => {
   const results: SpecResult[] = [
     {
       spec_path: "flows/a.yml",
@@ -80,6 +80,9 @@ test("redactResults: scrubs spec and test-case error text and titles", () => {
           duration_ms: 1,
           ordinal: 0,
           error_stack: `at ${SECRET}`,
+          attachments: {
+            screenshots: [{ key: "k1", relative_path: `types ${SECRET} (failed).png` }],
+          },
         },
       ],
     },
@@ -89,6 +92,9 @@ test("redactResults: scrubs spec and test-case error text and titles", () => {
   assert.equal(results[0]!.error_message, `login with ${REDACTED} failed`);
   assert.equal(results[0]!.error_stack, undefined);
   assert.equal(results[0]!.test_cases[0]!.error_message, undefined);
+  assert.deepEqual(results[0]!.test_cases[0]!.attachments, {
+    screenshots: [{ key: "k1", relative_path: `types ${REDACTED} (failed).png` }],
+  });
 });
 
 test("redactDir: rewrites text files anywhere under the dir and leaves images and binaries alone", () => {

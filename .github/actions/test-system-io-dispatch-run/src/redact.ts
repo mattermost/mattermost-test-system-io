@@ -89,7 +89,7 @@ export function redactText(text: string, needles: string[]): string {
   return out;
 }
 
-/** Scrubs the reported error text and titles of a unit's results in place. */
+/** Scrubs the reported error text, titles and screenshot names of a unit's results in place. */
 export function redactResults(results: SpecResult[], needles: string[]): void {
   const scrub = (s: string | undefined) => (s === undefined ? s : redactText(s, needles));
   for (const r of results) {
@@ -102,6 +102,11 @@ export function redactResults(results: SpecResult[], needles: string[]): void {
       tc.full_title = redactText(tc.full_title, needles);
       if (tc.error_message !== undefined) tc.error_message = redactText(tc.error_message, needles);
       if (tc.error_stack !== undefined) tc.error_stack = redactText(tc.error_stack, needles);
+      for (const shot of tc.attachments?.screenshots ?? []) {
+        if (shot.relative_path !== undefined) {
+          shot.relative_path = redactText(shot.relative_path, needles);
+        }
+      }
     }
   }
 }

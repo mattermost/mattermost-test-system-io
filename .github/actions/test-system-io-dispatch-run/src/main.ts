@@ -35,7 +35,7 @@ import {
   type HookFailure,
 } from "./hooks";
 import { ranNoWork, recordNoWork } from "./no_work";
-import { redactionNeedles, redactUnit, resolveRedactValues } from "./redact";
+import { redactionNeedles, redactText, redactUnit, resolveRedactValues } from "./redact";
 import { uploadShard, type UploadConfig } from "./upload";
 import type {
   CheckoutResponseBody,
@@ -125,6 +125,7 @@ export async function run(): Promise<void> {
     maestroEnv,
   );
   for (const v of redactValues) core.setSecret(v);
+  const redactNeedles = redactionNeedles(redactValues);
   const preUnitCommand = core.getInput("pre-unit-command").trim();
   const postUnitCommand = core.getInput("post-unit-command").trim();
   const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 300_000);
@@ -197,7 +198,7 @@ export async function run(): Promise<void> {
       preUnitCommand,
       postUnitCommand,
       unitHookTimeoutMs,
-      redactNeedles: redactionNeedles(redactValues),
+      redactNeedles,
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -220,6 +221,7 @@ export async function run(): Promise<void> {
       ghJobName: resolvedJobName,
       framework,
       compositeIdentity,
+      redactNeedles,
     };
     try {
       await uploadShard(uploadCfg, invocations);
@@ -733,14 +735,7 @@ function stripCypressInvalidFilenameChars(title: string): string {
  * test cases.
  */
 async function attachCypressScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshotsBySpec: Record<string, string[]>,
 ): Promise<void> {
@@ -781,14 +776,7 @@ async function attachCypressScreenshots(
  * filename-matching heuristic is needed here (unlike Cypress).
  */
 async function attachPlaywrightScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshots: { specPath: string; ordinal: number; absPath: string }[],
 ): Promise<void> {
@@ -809,14 +797,7 @@ async function attachPlaywrightScreenshots(
 
 /** Matches each screenshot's parent folder name against a test_case's full_title (Detox's fullName). */
 async function attachDetoxScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshotsBySpec: Record<string, string[]>,
 ): Promise<void> {
@@ -852,14 +833,7 @@ async function attachDetoxScreenshots(
  * ambiguity to resolve — the single test_case is the unambiguous owner.
  */
 async function attachMaestroScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshotsBySpec: Record<string, string[]>,
 ): Promise<void> {
@@ -880,18 +854,22 @@ async function attachMaestroScreenshots(
   }
 }
 
+interface ScreenshotUploadConfig {
+  baseURL: string;
+  audience: string;
+  compositeIdentity: CompositeIdentity;
+  ghJobId: string;
+  ghJobName: string;
+  framework: string;
+  redactNeedles: string[];
+}
+
 /**
  * Uploads one screenshot to the orchestration screenshot endpoint and returns its storage key and file name.
+ * The name is redacted (a Cypress screenshot is named after its test title); the image is uploaded as is.
  */
 async function uploadOrchScreenshot(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   specPath: string,
   absPath: string,
 ): Promise<{ key: string; relative_path: string } | null> {
@@ -902,7 +880,7 @@ async function uploadOrchScreenshot(
     core.warning(`read screenshot ${absPath} failed: ${(err as Error).message}`);
     return null;
   }
-  const relPath = path.basename(absPath);
+  const relPath = redactText(path.basename(absPath), cfg.redactNeedles);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== undefined && v !== null) form.append(k, String(v));

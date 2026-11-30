@@ -3,7 +3,8 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { shardJsonParts } from "./shard.ts";
+import { redactionNeedles } from "./redact.ts";
+import { shardJsonParts, shardScreenshotParts } from "./shard.ts";
 import { deadlineLease } from "./spawn.ts";
 
 /** A fresh worker-artifacts dir, removed when the test ends. */
@@ -102,4 +103,33 @@ test("shard: a listed report missing on disk is left out, and the names reflect 
     parts.map((p) => p.relPath),
     ["playwright-results.json"],
   );
+});
+
+test("shard: screenshot names have the redact values scrubbed out, and the images upload unchanged", (t) => {
+  const root = artifacts(t);
+  const secret = "seeded-password-0123";
+  const shot = (iter: string, rel: string) => {
+    const abs = path.join(root, iter, "results", "output", ...rel.split("/"));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, `png ${secret}`);
+    return abs;
+  };
+  const a = shot("iter-1", `login-as-${secret}-chromium/test-failed-1.png`);
+  const b = shot("iter-2", `other-chromium/${secret}.jpg`);
+  shot("iter-2", "other-chromium/trace.zip");
+  const inv = (iter: string) => ({
+    specPath: `${iter}.spec.ts`,
+    iterDir: path.join(root, iter, "results"),
+    playwrightJsonPath: path.join(root, iter, "results", "reporter", "results.json"),
+  });
+
+  const parts = shardScreenshotParts([inv("iter-1"), inv("iter-2")], redactionNeedles([secret]));
+  assert.deepEqual(
+    parts.map((p) => [p.absPath, p.relPath, p.contentType]),
+    [
+      [a, "iter-0/login-as-[REDACTED]-chromium/test-failed-1.png", "image/png"],
+      [b, "iter-1/other-chromium/[REDACTED].jpg", "image/jpeg"],
+    ],
+  );
+  assert.equal(fs.readFileSync(a, "utf8"), `png ${secret}`);
 });

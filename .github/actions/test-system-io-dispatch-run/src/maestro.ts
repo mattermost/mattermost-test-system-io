@@ -416,7 +416,8 @@ function toArray<T>(x: T | T[] | undefined): T[] {
 
 /**
  * The name Maestro reports a flow under: the `name:` in the config section before the flow's `---`,
- * else the file name without its extension. flowYaml is null when the flow can't be read.
+ * else the file name without its extension. flowYaml is null when the flow can't be read. The value is
+ * read as a one-line YAML scalar (yamlLineScalar); one that isn't a usable name falls back too.
  */
 export function maestroFlowName(flowYaml: string | null, specPath: string): string {
   const fallback = path.parse(specPath).name;
@@ -424,16 +425,89 @@ export function maestroFlowName(flowYaml: string | null, specPath: string): stri
   const lines = flowYaml.split(/\r?\n/);
   const end = lines.findIndex((l) => /^---\s*$/.test(l));
   for (const line of lines.slice(0, Math.max(0, end))) {
-    const m = /^name:[ \t]*(.*)$/.exec(line);
-    if (!m) continue;
-    const raw = m[1]!.trim();
-    const quoted = /^(['"])(.*)\1$/.exec(raw);
-    const name = quoted
-      ? quoted[1] === "'"
-        ? quoted[2]!.replace(/''/g, "'")
-        : quoted[2]!
-      : raw.replace(/\s+#.*$/, "");
-    return name || fallback;
+    const m = /^name:(?:[ \t]+(.*))?$/.exec(line);
+    if (m) return yamlLineScalar(m[1] ?? "") || fallback;
   }
   return fallback;
+}
+
+const YAML_ESCAPES: Record<string, string> = {
+  "0": "\0",
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\x85",
+  _: "\xa0",
+  L: "\u2028",
+  P: "\u2029",
+};
+const YAML_HEX_ESCAPE_DIGITS: Record<string, number> = { x: 2, u: 4, U: 8 };
+
+/**
+ * A YAML 1.2 flow scalar written on one line (a mapping value with nothing after it but an optional
+ * comment), as a string: double-quoted with its escapes decoded, single-quoted with `''` as `'`, or plain
+ * up to a ` #` comment. Null for what isn't a one-line string scalar: empty, null (`~`, `null`), a
+ * collection, an anchor, alias or tag, a block scalar, an unterminated quote, a bad escape, or text after
+ * the closing quote.
+ */
+export function yamlLineScalar(raw: string): string | null {
+  const v = raw.trim();
+  const restIsComment = (rest: string) => /^(?:[ \t]+#.*)?[ \t]*$/.test(rest);
+  if (v.startsWith('"')) {
+    let out = "";
+    for (let i = 1; i < v.length; i++) {
+      const c = v[i]!;
+      if (c === '"') return restIsComment(v.slice(i + 1)) ? out : null;
+      if (c !== "\\") {
+        out += c;
+        continue;
+      }
+      const e = v[++i];
+      if (e === undefined) return null;
+      const digits = YAML_HEX_ESCAPE_DIGITS[e];
+      if (digits !== undefined) {
+        const hex = v.slice(i + 1, i + 1 + digits);
+        if (!new RegExp(`^[0-9a-fA-F]{${digits}}$`).test(hex)) return null;
+        const cp = parseInt(hex, 16);
+        if (cp > 0x10ffff) return null;
+        out += String.fromCodePoint(cp);
+        i += digits;
+      } else if (e in YAML_ESCAPES) {
+        out += YAML_ESCAPES[e];
+      } else {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (v.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < v.length; i++) {
+      if (v[i] !== "'") {
+        out += v[i];
+      } else if (v[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else {
+        return restIsComment(v.slice(i + 1)) ? out : null;
+      }
+    }
+    return null;
+  }
+  const plain = v.replace(/[ \t]+#.*$/, "");
+  if (!plain || plain.startsWith("#") || /^(?:[[\]{}&*!|>%@`,]|[-?:](?:[ \t]|$))/.test(plain)) {
+    return null;
+  }
+  if (/^(?:~|null|Null|NULL)$/.test(plain)) return null;
+  return plain;
 }

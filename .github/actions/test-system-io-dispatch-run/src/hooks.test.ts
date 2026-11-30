@@ -228,6 +228,34 @@ test("maestroFlowName: the config section's name, else the file name", () => {
   assert.equal(maestroFlowName(null, spec), "login");
 });
 
+test("maestroFlowName: reads the name as a YAML scalar, quotes, escapes and comments included", () => {
+  const spec = "flows/account/login.yml";
+  const name = (value: string) =>
+    maestroFlowName(`appId: x\nname: ${value}\n---\n- launchApp\n`, spec);
+  assert.equal(name('"Login" # note'), "Login");
+  assert.equal(name("'it''s' # note"), "it's");
+  assert.equal(name('"Tab\\there \\"q\\" \\u00e9\\x41\\\\"'), 'Tab\there "q" \u00e9A\\');
+  assert.equal(name('"a # not a comment"'), "a # not a comment");
+  assert.equal(name("a#b"), "a#b");
+  assert.equal(name("plain words\t# note"), "plain words");
+  for (const unusable of [
+    "~",
+    "null",
+    "",
+    "[a, b]",
+    "{a: b}",
+    "- x",
+    "|",
+    "&anchor x",
+    "!!str x",
+    '"unterminated',
+    '"x" trailing',
+    '"bad \\q escape"',
+  ]) {
+    assert.equal(name(unusable), "login", unusable);
+  }
+});
+
 test("preHookFailedLease: the hook output is redacted before it is put in the report, whatever its encoding", async () => {
   const secret = 'pa"ss\\word-0123';
   await withTmpDir(async (dir) => {

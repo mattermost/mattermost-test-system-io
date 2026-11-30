@@ -29722,14 +29722,82 @@ function maestroFlowName(flowYaml, specPath) {
   const lines = flowYaml.split(/\r?\n/);
   const end = lines.findIndex((l) => /^---\s*$/.test(l));
   for (const line of lines.slice(0, Math.max(0, end))) {
-    const m = /^name:[ \t]*(.*)$/.exec(line);
-    if (!m) continue;
-    const raw = m[1].trim();
-    const quoted = /^(['"])(.*)\1$/.exec(raw);
-    const name = quoted ? quoted[1] === "'" ? quoted[2].replace(/''/g, "'") : quoted[2] : raw.replace(/\s+#.*$/, "");
-    return name || fallback;
+    const m = /^name:(?:[ \t]+(.*))?$/.exec(line);
+    if (m) return yamlLineScalar(m[1] ?? "") || fallback;
   }
   return fallback;
+}
+var YAML_ESCAPES = {
+  "0": "\0",
+  a: "\x07",
+  b: "\b",
+  t: "	",
+  "	": "	",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1B",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\x85",
+  _: "\xA0",
+  L: "\u2028",
+  P: "\u2029"
+};
+var YAML_HEX_ESCAPE_DIGITS = { x: 2, u: 4, U: 8 };
+function yamlLineScalar(raw) {
+  const v = raw.trim();
+  const restIsComment = (rest) => /^(?:[ \t]+#.*)?[ \t]*$/.test(rest);
+  if (v.startsWith('"')) {
+    let out = "";
+    for (let i = 1; i < v.length; i++) {
+      const c = v[i];
+      if (c === '"') return restIsComment(v.slice(i + 1)) ? out : null;
+      if (c !== "\\") {
+        out += c;
+        continue;
+      }
+      const e = v[++i];
+      if (e === void 0) return null;
+      const digits = YAML_HEX_ESCAPE_DIGITS[e];
+      if (digits !== void 0) {
+        const hex = v.slice(i + 1, i + 1 + digits);
+        if (!new RegExp(`^[0-9a-fA-F]{${digits}}$`).test(hex)) return null;
+        const cp = parseInt(hex, 16);
+        if (cp > 1114111) return null;
+        out += String.fromCodePoint(cp);
+        i += digits;
+      } else if (e in YAML_ESCAPES) {
+        out += YAML_ESCAPES[e];
+      } else {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (v.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < v.length; i++) {
+      if (v[i] !== "'") {
+        out += v[i];
+      } else if (v[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else {
+        return restIsComment(v.slice(i + 1)) ? out : null;
+      }
+    }
+    return null;
+  }
+  const plain = v.replace(/[ \t]+#.*$/, "");
+  if (!plain || plain.startsWith("#") || /^(?:[[\]{}&*!|>%@`,]|[-?:](?:[ \t]|$))/.test(plain)) {
+    return null;
+  }
+  if (/^(?:~|null|Null|NULL)$/.test(plain)) return null;
+  return plain;
 }
 
 // src/mime.ts

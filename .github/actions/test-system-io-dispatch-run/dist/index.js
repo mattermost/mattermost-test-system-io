@@ -29892,12 +29892,23 @@ function redactionNeedles(values) {
   for (const v of values) {
     needles.add(v);
     needles.add(JSON.stringify(v).slice(1, -1));
-    needles.add(
-      v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;")
-    );
+    for (const x of xmlEscapings(v)) needles.add(x);
     needles.add(encodeURIComponent(v));
   }
   return [...needles].sort((a, b) => b.length - a.length);
+}
+var XML_OPTIONAL_ESCAPES = [
+  [">", ["&gt;"]],
+  ['"', ["&quot;", "&#34;"]],
+  ["'", ["&apos;", "&#39;"]]
+];
+function xmlEscapings(v) {
+  let forms = [v.replace(/&/g, "&amp;").replace(/</g, "&lt;")];
+  for (const [ch, escapes] of XML_OPTIONAL_ESCAPES) {
+    if (!v.includes(ch)) continue;
+    forms = forms.flatMap((f) => [f, ...escapes.map((e) => f.split(ch).join(e))]);
+  }
+  return forms;
 }
 function redactText(text, needles) {
   let out = text;

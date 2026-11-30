@@ -48,6 +48,22 @@ test("redactText: scrubs the raw, JSON-, XML- and URL-encoded forms", () => {
   assert.equal(out.split(REDACTED).length - 1, 4);
 });
 
+test("redactText: scrubs a value XML-escaped for text content or either attribute quote", () => {
+  const secret = `abcd'12&34"x>y`;
+  const xml = [
+    `<a v="abcd'12&amp;34&quot;x>y"/>`,
+    `<a v='abcd&apos;12&amp;34"x&gt;y'/>`,
+    `<a v='abcd&#39;12&amp;34"x>y'/>`,
+    `<a v="abcd'12&amp;34&#34;x&gt;y"/>`,
+    `<t>abcd'12&amp;34"x&gt;y</t>`,
+    `<t>abcd'12&amp;34"x>y</t>`,
+    `<t>abcd&apos;12&amp;34&quot;x&gt;y</t>`,
+  ];
+  const out = redactText(xml.join("\n"), redactionNeedles([secret]));
+  assert.equal(out.includes("abcd"), false, out);
+  assert.equal(out.split(REDACTED).length - 1, xml.length);
+});
+
 test("redactResults: scrubs spec and test-case error text and titles", () => {
   const results: SpecResult[] = [
     {

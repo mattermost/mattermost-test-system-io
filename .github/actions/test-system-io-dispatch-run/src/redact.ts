@@ -58,17 +58,28 @@ export function redactionNeedles(values: string[]): string[] {
   for (const v of values) {
     needles.add(v);
     needles.add(JSON.stringify(v).slice(1, -1));
-    needles.add(
-      v
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&apos;"),
-    );
+    for (const x of xmlEscapings(v)) needles.add(x);
     needles.add(encodeURIComponent(v));
   }
   return [...needles].sort((a, b) => b.length - a.length);
+}
+
+// What an XML writer may leave raw or escape (named or numeric), depending on whether the value is
+// text content or sits in a double- or single-quoted attribute.
+const XML_OPTIONAL_ESCAPES: [string, string[]][] = [
+  [">", ["&gt;"]],
+  ['"', ["&quot;", "&#34;"]],
+  ["'", ["&apos;", "&#39;"]],
+];
+
+/** v as an XML writer may write it: & and < always escaped, each of > " ' raw or escaped. */
+function xmlEscapings(v: string): string[] {
+  let forms = [v.replace(/&/g, "&amp;").replace(/</g, "&lt;")];
+  for (const [ch, escapes] of XML_OPTIONAL_ESCAPES) {
+    if (!v.includes(ch)) continue;
+    forms = forms.flatMap((f) => [f, ...escapes.map((e) => f.split(ch).join(e))]);
+  }
+  return forms;
 }
 
 /** text with every needle replaced by REDACTED. */

@@ -171,3 +171,31 @@ test("redactUnit: a dir that can't be redacted drops every invocation the unit a
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("redactUnit: the withheld-results message is redacted, including the error naming the path", () => {
+  const secret = "path-secret-0123456";
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `redact-${secret}-`));
+  const locked = path.join(root, `locked-${secret}`);
+  try {
+    fs.mkdirSync(locked);
+    fs.chmodSync(locked, 0);
+    const results: SpecResult[] = [
+      { spec_path: "a.spec.ts", status: "passed", actual_duration_ms: 1, test_cases: [] },
+    ];
+    redactUnit({
+      outputDir: root,
+      results,
+      needles: redactionNeedles([secret]),
+      invocations: [],
+      unitInvocationsFrom: 0,
+    });
+    assert.match(
+      results[0]!.error_message ?? "",
+      /^results withheld: .*could not be redacted \(EACCES/,
+    );
+    assert.equal(results[0]!.error_message?.includes(secret), false, results[0]!.error_message);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

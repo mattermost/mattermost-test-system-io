@@ -129,7 +129,10 @@ export function redactUnit(opts: {
     const changed = redactDir(opts.outputDir, opts.needles);
     if (changed > 0) core.info(`redacted ${changed} file(s) under ${opts.outputDir}`);
   } catch (err) {
-    const message = `results withheld: ${opts.outputDir} could not be redacted (${(err as Error).message})`;
+    const message = redactText(
+      `results withheld: ${opts.outputDir} could not be redacted (${(err as Error).message})`,
+      opts.needles,
+    );
     core.error(message);
     opts.invocations.splice(opts.unitInvocationsFrom);
     for (const r of opts.results) {

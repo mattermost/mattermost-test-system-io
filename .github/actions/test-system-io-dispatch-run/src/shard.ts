@@ -33,19 +33,21 @@ export function shardJsonParts(invocations: InvocationRecord[]): UploadPart[] {
 /**
  * The images under each invocation's `<iterDir>/output`, named by their path below it (prefixed
  * `iter-<i>/` when there are several invocations, so names can't collide), with needles redacted out of
- * the name: Playwright names a test's output folder after its title. The image itself is unchanged.
+ * the name: Playwright names a test's output folder after its title. Names stay unique after redaction
+ * (uniqueName). The image itself is unchanged.
  */
 export function shardScreenshotParts(
   invocations: InvocationRecord[],
   needles: string[],
 ): UploadPart[] {
   const parts: UploadPart[] = [];
+  const used = new Set<string>();
   for (let i = 0; i < invocations.length; i++) {
     const outputRoot = path.join(invocations[i]!.iterDir, "output");
     if (!fs.existsSync(outputRoot)) continue;
     for (const img of listImages(outputRoot)) {
       const relPath = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
-      parts.push({ ...img, relPath: redactText(relPath, needles) });
+      parts.push({ ...img, relPath: uniqueName(redactText(relPath, needles), used) });
     }
   }
   return parts;
@@ -78,5 +80,21 @@ function listImages(root: string): UploadPart[] {
       contentType: ct,
     });
   }
+  return out;
+}
+
+/**
+ * name, or when used already holds it the first free `<stem>-<n><ext>` (n from 2), added to used.
+ * Redaction can map two names to one, and Test System IO stores an upload under its name, so the
+ * second would overwrite the first.
+ */
+export function uniqueName(name: string, used: Set<string>): string {
+  let out = name;
+  if (used.has(out)) {
+    const ext = path.posix.extname(path.posix.basename(name));
+    const stem = name.slice(0, name.length - ext.length);
+    for (let n = 2; used.has(out); n++) out = `${stem}-${n}${ext}`;
+  }
+  used.add(out);
   return out;
 }

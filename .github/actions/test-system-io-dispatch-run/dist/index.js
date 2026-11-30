@@ -30169,9 +30169,6 @@ async function recordNoWork(post, body) {
   warn(`${res.status} ${JSON.stringify(res.body)}`);
 }
 
-// src/upload.ts
-var fs10 = __toESM(require("fs"));
-
 // src/shard.ts
 var fs9 = __toESM(require("fs"));
 var path9 = __toESM(require("path"));
@@ -30191,12 +30188,13 @@ function shardJsonParts(invocations) {
 }
 function shardScreenshotParts(invocations, needles) {
   const parts = [];
+  const used = /* @__PURE__ */ new Set();
   for (let i = 0; i < invocations.length; i++) {
     const outputRoot = path9.join(invocations[i].iterDir, "output");
     if (!fs9.existsSync(outputRoot)) continue;
     for (const img of listImages(outputRoot)) {
       const relPath = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
-      parts.push({ ...img, relPath: redactText(relPath, needles) });
+      parts.push({ ...img, relPath: uniqueName(redactText(relPath, needles), used) });
     }
   }
   return parts;
@@ -30230,8 +30228,19 @@ function listImages(root) {
   }
   return out;
 }
+function uniqueName(name, used) {
+  let out = name;
+  if (used.has(out)) {
+    const ext = path9.posix.extname(path9.posix.basename(name));
+    const stem = name.slice(0, name.length - ext.length);
+    for (let n = 2; used.has(out); n++) out = `${stem}-${n}${ext}`;
+  }
+  used.add(out);
+  return out;
+}
 
 // src/upload.ts
+var fs10 = __toESM(require("fs"));
 async function uploadShard(cfg, invocations) {
   if (invocations.length === 0) {
     info("no invocations; nothing to upload");
@@ -30641,6 +30650,7 @@ async function drain(cfg) {
 }
 async function runLease(cfg, iterationSeq, specPaths) {
   let results;
+  const shotCfg = { ...cfg, screenshotNames: /* @__PURE__ */ new Map() };
   try {
     if (cfg.framework === "cypress") {
       const out = await runUnit2(
@@ -30655,7 +30665,7 @@ async function runLease(cfg, iterationSeq, specPaths) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
+      await attachCypressScreenshots(shotCfg, results, out.screenshotsBySpec);
     } else if (cfg.framework === "detox") {
       const out = runUnit3(
         {
@@ -30669,7 +30679,7 @@ async function runLease(cfg, iterationSeq, specPaths) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
+      await attachDetoxScreenshots(shotCfg, results, out.screenshotsBySpec);
     } else if (cfg.framework === "maestro") {
       const out = await runUnit4(
         {
@@ -30685,7 +30695,7 @@ async function runLease(cfg, iterationSeq, specPaths) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
+      await attachMaestroScreenshots(shotCfg, results, out.screenshotsBySpec);
     } else {
       const out = await runUnit(
         {
@@ -30701,7 +30711,7 @@ async function runLease(cfg, iterationSeq, specPaths) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachPlaywrightScreenshots(cfg, results, out.screenshots);
+      await attachPlaywrightScreenshots(shotCfg, results, out.screenshots);
     }
   } catch (err) {
     const e = err instanceof Error ? err : new Error(String(err));
@@ -30876,7 +30886,9 @@ async function uploadOrchScreenshot(cfg, specPath, absPath) {
     warning(`read screenshot ${absPath} failed: ${err.message}`);
     return null;
   }
-  const relPath = redactText(path10.basename(absPath), cfg.redactNeedles);
+  let used = cfg.screenshotNames.get(specPath);
+  if (!used) cfg.screenshotNames.set(specPath, used = /* @__PURE__ */ new Set());
+  const relPath = uniqueName(redactText(path10.basename(absPath), cfg.redactNeedles), used);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== void 0 && v !== null) form.append(k, String(v));

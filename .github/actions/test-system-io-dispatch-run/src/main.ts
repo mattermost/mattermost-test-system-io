@@ -41,6 +41,7 @@ import {
 } from "./hooks";
 import { ranNoWork, recordNoWork } from "./no_work";
 import { redactionNeedles, redactText, redactUnit, resolveRedactValues } from "./redact";
+import { uniqueName } from "./shard";
 import { uploadShard, type UploadConfig } from "./upload";
 import type {
   CheckoutResponseBody,
@@ -501,6 +502,8 @@ async function runLease(
   specPaths: string[],
 ): Promise<SpecResult[]> {
   let results: SpecResult[];
+  // The lease's upload names per spec: Test System IO keys its screenshots by lease, spec and name.
+  const shotCfg = { ...cfg, screenshotNames: new Map<string, Set<string>>() };
   try {
     if (cfg.framework === "cypress") {
       const out = await runCypressUnit(
@@ -519,7 +522,7 @@ async function runLease(
       // no link back to the test that produced it, so failure screenshots
       // have to be matched by filename and uploaded out-of-band before
       // /complete sees them.
-      await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
+      await attachCypressScreenshots(shotCfg, results, out.screenshotsBySpec);
     } else if (cfg.framework === "detox") {
       const out = runDetoxUnit(
         {
@@ -535,7 +538,7 @@ async function runLease(
       results = out.results;
       // Detox screenshots live under a folder named after the test's
       // fullName, so match on that instead of a filename substring.
-      await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
+      await attachDetoxScreenshots(shotCfg, results, out.screenshotsBySpec);
     } else if (cfg.framework === "maestro") {
       const out = await runMaestroUnit(
         {
@@ -553,7 +556,7 @@ async function runLease(
       results = out.results;
       // batch_size is always 1 for Maestro, so every screenshot belongs to
       // the single spec/test_case this invocation ran — no matching needed.
-      await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
+      await attachMaestroScreenshots(shotCfg, results, out.screenshotsBySpec);
     } else {
       const out = await runPlaywrightUnit(
         {
@@ -572,7 +575,7 @@ async function runLease(
       // Playwright's JSON reporter links each screenshot directly to the
       // test result that produced it, so no filename matching is needed —
       // just upload and attach to the (spec_path, ordinal) it names.
-      await attachPlaywrightScreenshots(cfg, results, out.screenshots);
+      await attachPlaywrightScreenshots(shotCfg, results, out.screenshots);
     }
   } catch (err) {
     const e = err instanceof Error ? err : new Error(String(err));
@@ -881,6 +884,8 @@ interface ScreenshotUploadConfig {
   ghJobName: string;
   framework: string;
   redactNeedles: string[];
+  /** The names already uploaded in this lease, per spec. */
+  screenshotNames: Map<string, Set<string>>;
 }
 
 /**
@@ -899,7 +904,9 @@ async function uploadOrchScreenshot(
     core.warning(`read screenshot ${absPath} failed: ${(err as Error).message}`);
     return null;
   }
-  const relPath = redactText(path.basename(absPath), cfg.redactNeedles);
+  let used = cfg.screenshotNames.get(specPath);
+  if (!used) cfg.screenshotNames.set(specPath, (used = new Set()));
+  const relPath = uniqueName(redactText(path.basename(absPath), cfg.redactNeedles), used);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== undefined && v !== null) form.append(k, String(v));

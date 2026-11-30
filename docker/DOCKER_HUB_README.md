@@ -51,7 +51,7 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE` | No | — | Expected `aud` claim. Empty disables aud validation; production sets `mattermost-test-system-io`. Workflows MUST request the same audience when minting tokens. |
 | `TSIO_MAX_UPLOAD_BYTES` | No | `1073741824` (1 GiB) | Max total upload size. |
 | `TSIO_MAX_ARTIFACT_BYTES` | No | `104857600` (100 MiB) | Max individual artifact size. |
-| `TSIO_MAX_JSON_BODY_BYTES` | No | `10485760` (10 MiB) | Max non-multipart request body on authenticated routes; larger bodies get 413. Public routes are capped at 256 KiB. |
+| `TSIO_MAX_JSON_BODY_BYTES` | No | `67108864` (64 MiB) | Max non-multipart request body on authenticated routes; larger bodies get 413. Public routes are capped at 256 KiB. |
 | `TSIO_ORCH_REAPER_INTERVAL_MS` | No | `5000` | Tick interval for the orchestration lease/run-timeout reaper. Lower values reclaim expired leases faster at the cost of more DB scans. |
 | `TSIO_ORCH_MAX_SPECS_PER_RUN` | No | `5000` | Total spec-count cap (summed across every dispatch unit) for a single orchestration `begin run` request. Requests over the cap are rejected with `TOO_MANY_SPECS`. |
 | `TSIO_REPORTS_STALENESS_TIMEOUT_MS` | No | `3600000` (1h) | Idle window past which an `in_progress` report group is flipped to `incomplete` by the reports reaper. Bursty shard uploads can have minutes-long gaps, so the default sits well past the worst legitimate case. |

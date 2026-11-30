@@ -79,13 +79,18 @@ func streamedOperations(doc *openapi3.T) map[*openapi3.Operation]bool {
 // Middleware returns a chi-compatible middleware that validates incoming requests.
 // Non-streamed bodies are capped at maxBodyBytes (413 beyond it), because
 // kin-openapi reads the whole body into memory to validate it.
-// Requests not matched by any spec operation (e.g. /swagger-ui/*) pass through.
+// Requests not matched by any spec operation (e.g. /swagger-ui/*) pass through
+// unvalidated, still capped unless multipart, so a spec that omits a JSON
+// route does not leave it uncapped.
 func (v *OpenAPIValidator) Middleware(maxBodyBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			route, pathParams, err := v.router.FindRoute(r)
 			if err != nil {
 				// Not in the spec → let the handler decide (chi may itself 404).
+				if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
+					r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+				}
 				next.ServeHTTP(w, r)
 				return
 			}

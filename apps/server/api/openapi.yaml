@@ -197,7 +197,8 @@ paths:
       parameters:
         - in: header
           name: X-Admin-Key
-          required: true
+          required: false
+          description: Admin bootstrap key. Missing or wrong returns 401.
           schema: { type: string }
       requestBody:
         required: true
@@ -291,8 +292,12 @@ paths:
       description: |
         Upserts the report group for the composite key. Returns 200 whether the
         group already existed or was just created. `total_reports_expected`
-        (the shard count) is first-write-wins; a different value later returns
-        409 `EXPECTED_REPORTS_MISMATCH`. A different `run_group` returns 409
+        (the shard count) keeps the first non-null value: a group that
+        `/reports/register` created without one takes it from the first Begin
+        (if it already completed on its first shard, it goes back to
+        `in_progress` until that many shards finish), and a different value
+        after that returns 409
+        `EXPECTED_REPORTS_MISMATCH`. A different `run_group` returns 409
         `RUN_GROUP_MISMATCH`.
       requestBody:
         required: true
@@ -360,7 +365,10 @@ paths:
       summary: Stream Playwright/Cypress/Detox result JSON files
       description: |
         Streaming multipart upload; every part named `files` is stored under its
-        filename. The body is streamed by the handler and is intentionally not
+        filename. A part without a filename, or whose filename is an absolute
+        or `..` path, is skipped without an error: `files_total` counts every
+        part and `files_uploaded` only the stored ones, so check they match.
+        The body is streamed by the handler and is intentionally not
         validated by the OpenAPI request validator.
       requestBody:
         required: true
@@ -387,8 +395,10 @@ paths:
       summary: Stream screenshots and other attachments
       description: |
         Streaming multipart upload; every part named `files` is stored under its
-        filename. The body is intentionally not validated by the OpenAPI request
-        validator.
+        filename. A part without a filename, or whose filename is an absolute
+        or `..` path, is skipped without an error: `files_total` counts every
+        part and `files_uploaded` only the stored ones, so check they match. The body is
+        intentionally not validated by the OpenAPI request validator.
       requestBody:
         required: true
         content:
@@ -1906,11 +1916,13 @@ components:
             dispatch_units:
               type: array
               minItems: 1
-              maxItems: 5000
               description: |
                 Ordered list. Each entry addresses exactly one spec file.
                 The orchestrator dispatches in this exact order (FIFO);
-                index 0 is dispatched first.
+                index 0 is dispatched first. The count is capped by the
+                server's `TSIO_ORCH_MAX_SPECS_PER_RUN` (default 5000), which
+                the handler enforces: a longer list returns 400
+                `TOO_MANY_SPECS`.
               items:
                 type: object
                 required: [spec_path]
@@ -1929,8 +1941,10 @@ components:
             batch_size:
               type: integer
               minimum: 1
-              maximum: 64
               default: 1
+              description: |
+                Units to lease in one checkout. The server clamps it to 64;
+                a larger value is accepted and leases at most 64 units.
 
     CheckoutResponse:
       type: object
@@ -2055,14 +2069,12 @@ components:
       properties:
         title:
           type: string
-          minLength: 1
-          maxLength: 1024
-          description: The test case's leaf title.
+          description: |
+            The test case's leaf title. May be empty: workers send "" for an
+            untitled test, and the server stores `test_cases` as-is.
         full_title:
           type: string
-          minLength: 1
-          maxLength: 4096
-          description: Ancestor-prefixed path (e.g. "Login > logs in with email").
+          description: Ancestor-prefixed path (e.g. "Login > logs in with email"). May be empty.
         status:
           $ref: '#/components/schemas/TestCaseStatus'
         retry_count:

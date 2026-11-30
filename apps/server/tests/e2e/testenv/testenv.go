@@ -49,6 +49,7 @@ type Env struct {
 	Mock         *oidcmock.Provider
 	Store        *FakeStore
 	Orchestrator *orchestration.Store
+	Hub          *events.Hub
 }
 
 // Option configures Start. Most tests don't need any.
@@ -229,6 +230,7 @@ func Start(t *testing.T, opts ...Option) *Env {
 		Mock:         mockProv,
 		Store:        fakeStore,
 		Orchestrator: orchStore,
+		Hub:          hub,
 	}
 }
 

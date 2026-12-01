@@ -1,0 +1,102 @@
+import * as assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { test } from "node:test";
+import { postCompletion } from "./completion.ts";
+import type { SpecResult } from "./types.ts";
+
+const identity = { repository: "example/project", gh_job_id: "42", gh_job_name: "worker" };
+const failedSpec: SpecResult = {
+  spec_path: "failed.spec.ts",
+  status: "failed",
+  actual_duration_ms: 25,
+  test_cases: [],
+};
+
+test("resends an oversized completion with every spec and test attempt", async () => {
+  const limit = 10 * 1024 * 1024;
+  const stack = "雪".repeat(2 * 1024 * 1024);
+  const attempt = {
+    title: "saves a draft",
+    full_title: "editor > saves a draft",
+    status: "failed" as const,
+    retry_count: 1,
+    duration_ms: 12,
+    ordinal: 0,
+    attachments: { screenshots: [{ key: "local/screenshot.png" }] },
+  };
+  const passedSpec: SpecResult = { ...failedSpec, spec_path: "passed.spec.ts", status: "passed" };
+  const body = {
+    ...identity,
+    results: [
+      {
+        ...failedSpec,
+        error_message: "failed spec",
+        error_stack: stack,
+        test_cases: [{ ...attempt, error_message: "expected a draft", error_stack: stack }],
+      },
+      passedSpec,
+    ],
+  };
+  const calls: string[] = [];
+  const warnings: string[] = [];
+  const result = await postCompletion(
+    async (payload) => {
+      calls.push(payload);
+      return { status: Buffer.byteLength(payload) > limit ? 413 : 200 };
+    },
+    body,
+    (message) => warnings.push(message),
+  );
+
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]!.length < limit);
+  assert.ok(Buffer.byteLength(calls[0]!) > limit);
+  assert.deepEqual(JSON.parse(calls[1]!), {
+    ...identity,
+    results: [{ ...failedSpec, test_cases: [attempt] }, passedSpec],
+  });
+  assert.equal(body.results[0]!.error_stack, stack);
+  assert.match(warnings[0]!, /HTTP 413/);
+});
+
+test("keeps diagnostics when the first completion is accepted", async () => {
+  const body = { ...identity, results: [{ ...failedSpec, error_message: "example failure" }] };
+  const calls: string[] = [];
+  const result = await postCompletion(
+    async (payload) => {
+      calls.push(payload);
+      return { status: 200 };
+    },
+    body,
+    () => assert.fail("unexpected reduction warning"),
+  );
+  assert.equal(result.status, 200);
+  assert.deepEqual(
+    calls.map((payload) => JSON.parse(payload)),
+    [body],
+  );
+});
+
+test("stops if the smallest completion still receives HTTP 413", async () => {
+  const body = { ...identity, results: [failedSpec] };
+  const withDiagnostics = { ...body, results: [{ ...failedSpec, error_stack: "example stack" }] };
+  for (const [payload, attempts] of [
+    [body, 1],
+    [withDiagnostics, 2],
+  ] as const) {
+    let posted = 0;
+    await assert.rejects(
+      postCompletion(
+        async () => {
+          posted++;
+          return { status: 413 };
+        },
+        payload,
+        () => {},
+      ),
+      /HTTP 413 for a \d+-byte payload without error messages or stacks/,
+    );
+    assert.equal(posted, attempts);
+  }
+});

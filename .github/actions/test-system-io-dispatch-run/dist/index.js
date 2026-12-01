@@ -24667,6 +24667,36 @@ async function fetchWithAuthRetry(makeRequest) {
   return res;
 }
 
+// src/completion.ts
+async function postCompletion(post, body, warn) {
+  const full = JSON.stringify(body);
+  const response = await post(full);
+  if (response.status !== 413) return response;
+  const compact = JSON.stringify({
+    ...body,
+    results: body.results.map((result) => ({
+      ...withoutDiagnosticText(result),
+      test_cases: result.test_cases.map(withoutDiagnosticText)
+    }))
+  });
+  const fullBytes = Buffer.byteLength(full);
+  const compactBytes = Buffer.byteLength(compact);
+  if (compactBytes < fullBytes) {
+    warn(
+      `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
+    );
+    const retry = await post(compact);
+    if (retry.status !== 413) return retry;
+  }
+  throw new Error(
+    `complete failed: HTTP 413 for a ${compactBytes}-byte payload without error messages or stacks`
+  );
+}
+function withoutDiagnosticText(result) {
+  const { error_message: _message, error_stack: _stack, ...remaining } = result;
+  return remaining;
+}
+
 // src/playwright.ts
 var fs3 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
@@ -29823,6 +29853,7 @@ async function postJSON(cfg, urlPath, body) {
 // src/main.ts
 var PRODUCTION_URL = "https://test-io.test.mattermost.com";
 var STAGING_URL = "https://staging-test-io.test.mattermost.com";
+var MAX_CHECKOUT_BATCH_SIZE = 64;
 async function run() {
   const baseURL = resolveBaseURL();
   const audience = getInput("oidc-audience") || "mattermost-test-system-io";
@@ -29983,7 +30014,7 @@ async function drain(cfg) {
       );
       break;
     }
-    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
+    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
     const checkout = await postJSON2(cfg, "/api/v1/orchestration/checkout", {
       ...cfg.compositeIdentity,
       gh_job_name: cfg.ghJobName,
@@ -30104,15 +30135,15 @@ async function drain(cfg) {
         error_message: `worker dispatch failure: ${e.message}`
       }));
     }
-    const completeRes = await postJSON2(
-      cfg,
-      "/api/v1/orchestration/complete",
+    const completeRes = await postCompletion(
+      (body2) => postJSON2(cfg, "/api/v1/orchestration/complete", body2),
       {
         ...cfg.compositeIdentity,
         gh_job_name: cfg.ghJobName,
         gh_job_id: cfg.ghJobId,
         results
-      }
+      },
+      warning
     );
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
@@ -30174,6 +30205,7 @@ async function resolveJobId(token, ghJobName) {
   return { id: String(m.id), name: m.name };
 }
 async function postJSON2(cfg, urlPath, body) {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   const delays = [500, 1500, 4e3];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     const res = await fetchWithAuthRetry(async () => {
@@ -30181,7 +30213,7 @@ async function postJSON2(cfg, urlPath, body) {
       return fetch(`${cfg.baseURL}${urlPath}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
-        body: JSON.stringify(body)
+        body: payload
       });
     });
     const text = await res.text();

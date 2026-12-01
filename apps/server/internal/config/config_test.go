@@ -7,9 +7,11 @@ import (
 
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
-		LogFormat:        "json",
-		MaxUploadBytes:   1024,
-		MaxArtifactBytes: 512,
+		LogFormat:                         "json",
+		MaxUploadBytes:                    1024,
+		MaxArtifactBytes:                  512,
+		MaxJSONBodyBytes:                  256,
+		MaxOrchestrationCompleteBodyBytes: 512,
 	}
 	if err := c.validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -34,6 +36,20 @@ func TestValidate_rejectsNegativeMaxArtifact(t *testing.T) {
 	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: -1}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for negative MaxArtifactBytes")
+	}
+}
+
+func TestValidate_rejectsZeroMaxJSONBody(t *testing.T) {
+	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: 1}
+	if err := c.validate(); err == nil {
+		t.Fatal("expected error for zero MaxJSONBodyBytes")
+	}
+}
+
+func TestValidate_rejectsZeroMaxOrchestrationCompleteBody(t *testing.T) {
+	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256}
+	if err := c.validate(); err == nil {
+		t.Fatal("expected error for zero MaxOrchestrationCompleteBodyBytes")
 	}
 }
 

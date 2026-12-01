@@ -3,9 +3,11 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -16,8 +18,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 )
 
-// OpenAPIValidator validates every request against the supplied OpenAPI 3.1 spec
-// and rejects violations as 400 with RFC 7807 problem+json.
+// OpenAPIValidator validates requests against the supplied OpenAPI 3.1 spec.
 type OpenAPIValidator struct {
 	router routers.Router
 }
@@ -33,6 +34,19 @@ func NewOpenAPIValidator(specPath string) (*OpenAPIValidator, error) {
 	if err := doc.Validate(loader.Context); err != nil {
 		return nil, fmt.Errorf("invalid openapi: %w", err)
 	}
+	// The router binds each route to the spec's example servers (host and
+	// scheme). Real traffic carries the deployment's own Host, so drop them and
+	// match on path and method alone.
+	doc.Servers = nil
+	// Auth is enforced by internal/api/auth. kin-openapi's security phase would
+	// io.ReadAll the body (even with ExcludeRequestBody) before its auth hook,
+	// buffering whole uploads, so drop the requirements from this copy.
+	doc.Security = nil
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			op.Security = nil
+		}
+	}
 	r, err := gorillamux.NewRouter(doc)
 	if err != nil {
 		return nil, fmt.Errorf("build openapi router: %w", err)
@@ -40,13 +54,33 @@ func NewOpenAPIValidator(specPath string) (*OpenAPIValidator, error) {
 	return &OpenAPIValidator{router: r}, nil
 }
 
-// Middleware returns a chi-compatible middleware that validates incoming requests.
-// Requests not matched by any spec operation (e.g. /swagger-ui/*) pass through.
-func (v *OpenAPIValidator) Middleware(next http.Handler) http.Handler {
+// Middleware validates requests and limits their bodies to maxBodyBytes.
+// Mounted routes omitted by the spec still receive the body limit.
+func (v *OpenAPIValidator) Middleware(maxBodyBytes int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return v.middleware(next, maxBodyBytes, false)
+	}
+}
+
+// StreamingMiddleware validates parameters and leaves the body to the
+// mounted upload handler, which enforces its own size limits.
+func (v *OpenAPIValidator) StreamingMiddleware(next http.Handler) http.Handler {
+	return v.middleware(next, 0, true)
+}
+
+func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, streamed bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limited := !streamed && r.Body != nil && r.Body != http.NoBody
+		if limited {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		}
 		route, pathParams, err := v.router.FindRoute(r)
 		if err != nil {
-			// Not in the spec → let the handler decide (chi may itself 404).
+			// An omitted operation can still have a JSON handler. Read through
+			// the limit here so oversized bodies receive 413 before decoding.
+			if limited && !readUnmatchedBody(w, r) {
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -54,22 +88,34 @@ func (v *OpenAPIValidator) Middleware(next http.Handler) http.Handler {
 			Request:    r,
 			PathParams: pathParams,
 			Route:      route,
-			Options: &openapi3filter.Options{
-				AuthenticationFunc: noopAuth,
-			},
+			Options:    &openapi3filter.Options{ExcludeRequestBody: streamed},
 		}
 		if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
-			api.WriteError(w, r, fmt.Errorf("%w: %s", api.ErrBadRequest, err.Error()))
+			writeValidationError(w, r, err)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// noopAuth lets request validation succeed regardless of security scheme — auth
-// is enforced by dedicated middleware in internal/api/auth.
-func noopAuth(_ context.Context, _ *openapi3filter.AuthenticationInput) error {
-	return nil
+func readUnmatchedBody(w http.ResponseWriter, r *http.Request) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeValidationError(w, r, err)
+		return false
+	}
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return true
+}
+
+func writeValidationError(w http.ResponseWriter, r *http.Request, err error) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		api.WriteError(w, r, api.ErrTooLarge)
+		return
+	}
+	api.WriteError(w, r, fmt.Errorf("%w: %s", api.ErrBadRequest, err.Error()))
 }
 
 // ErrNoRoute is returned when a request path is not in the spec. Exposed so

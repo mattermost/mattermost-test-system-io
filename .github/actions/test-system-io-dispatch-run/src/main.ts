@@ -15,6 +15,7 @@ import * as path from "node:path";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { fetchWithAuthRetry, getBearer } from "./auth";
+import { postCompletion } from "./completion";
 import { runUnit as runPlaywrightUnit } from "./playwright";
 import { runUnit as runCypressUnit } from "./cypress";
 import { runUnit as runDetoxUnit } from "./detox";
@@ -42,6 +43,7 @@ import type {
 
 const PRODUCTION_URL = "https://test-io.test.mattermost.com";
 const STAGING_URL = "https://staging-test-io.test.mattermost.com";
+const MAX_CHECKOUT_BATCH_SIZE = 64;
 
 /**
  * Entry point: leases spec units from the lane's orchestration run until the queue is empty or the
@@ -292,7 +294,8 @@ async function drain(cfg: DrainConfig): Promise<number> {
     }
     // Maestro runs one flow per invocation (runMaestroUnit only executes
     // specPaths[0]); never lease more than one unit for that framework.
-    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
+    const checkoutBatchSize =
+      cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
     const checkout = await postJSON<CheckoutResponseBody>(cfg, "/api/v1/orchestration/checkout", {
       ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
       gh_job_name: cfg.ghJobName,
@@ -436,15 +439,15 @@ async function drain(cfg: DrainConfig): Promise<number> {
       }));
     }
 
-    const completeRes = await postJSON<CompleteResponseBody>(
-      cfg,
-      "/api/v1/orchestration/complete",
+    const completeRes = await postCompletion(
+      (body) => postJSON<CompleteResponseBody>(cfg, "/api/v1/orchestration/complete", body),
       {
-        ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
+        ...cfg.compositeIdentity,
         gh_job_name: cfg.ghJobName,
         gh_job_id: cfg.ghJobId,
         results,
       },
+      core.warning,
     );
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
@@ -573,8 +576,9 @@ interface PostResponse<T> {
 async function postJSON<T>(
   cfg: { baseURL: string; audience: string },
   urlPath: string,
-  body: Record<string, unknown>,
+  body: Record<string, unknown> | string,
 ): Promise<PostResponse<T>> {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   const delays = [500, 1500, 4000];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     const res = await fetchWithAuthRetry(async () => {
@@ -582,7 +586,7 @@ async function postJSON<T>(
       return fetch(`${cfg.baseURL}${urlPath}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
-        body: JSON.stringify(body),
+        body: payload,
       });
     });
     const text = await res.text();

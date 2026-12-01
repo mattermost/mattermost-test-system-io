@@ -20,13 +20,12 @@ func RegisterPublic(r chi.Router, h *Handlers) {
 }
 
 // Register mounts the write-side orchestration endpoints. The caller MUST
-// have already applied auth middleware (e.g. via r.Group with
-// authapi.RequireAuth) so every endpoint here inherits it — workers carry an
-// API key or OIDC token to drive the begin/checkout/complete loop.
-func Register(r chi.Router, h *Handlers) {
+// have applied auth middleware to all three route groups. Completion can use
+// a larger JSON limit and the upload handler enforces its own multipart limit.
+func Register(r, complete, uploads chi.Router, h *Handlers) {
 	r.With(timingMiddleware(h.Logger, "begin")).Post("/orchestration/begin", h.BeginRun)
 	r.With(timingMiddleware(h.Logger, "checkout")).Post("/orchestration/checkout", h.Checkout)
-	r.With(timingMiddleware(h.Logger, "complete")).Post("/orchestration/complete", h.Complete)
+	complete.With(timingMiddleware(h.Logger, "complete")).Post("/orchestration/complete", h.Complete)
 	r.With(timingMiddleware(h.Logger, "no_work")).Post("/orchestration/no-work", h.NoWork)
-	r.With(timingMiddleware(h.Logger, "screenshots")).Post("/orchestration/screenshots", h.Screenshots)
+	uploads.With(timingMiddleware(h.Logger, "screenshots")).Post("/orchestration/screenshots", h.Screenshots)
 }

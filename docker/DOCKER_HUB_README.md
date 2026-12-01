@@ -43,7 +43,7 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_APIKEY_ROTATION_GRACE` | No | `24h` | Grace window during API-key rotation. |
 | `TSIO_ADMIN_KEY` | No | `dev-admin-key-do-not-use-in-production` | Gates privileged setup endpoints (e.g. `POST /api/v1/auth/oidc-policies`). MUST be overridden in production; staging/prod CDK auto-generate via Secrets Manager. |
 | `TSIO_BOOTSTRAP_OIDC_POLICIES` | No | — | Comma-separated `pattern=role` list seeded into `github_oidc_policies` at startup (`ON CONFLICT (name) DO NOTHING`). Used by ephemeral staging deploys to re-seed the org-wide CI grant after the DB is recreated. Example: `mattermost/*=uploader`. |
-| `TSIO_OPENAPI_SPEC_PATH` | No | `api/openapi.yaml` | Path to the OpenAPI spec used for request validation. Pinned to `/api/openapi.yaml` in this image. |
+| `TSIO_OPENAPI_SPEC_PATH` | No | `api/openapi.yaml` | Path to the OpenAPI spec used for request validation. Pinned to `/api/openapi.yaml` in this image. The server refuses to start if the spec fails to load (an empty value falls back to the default). |
 | `TSIO_GITHUB_OAUTH_CLIENT_ID` | No | — | GitHub OAuth app client ID. Leave unset to disable human sign-in. |
 | `TSIO_GITHUB_OAUTH_CLIENT_SECRET` | No | — | GitHub OAuth app client secret. |
 | `TSIO_GITHUB_OAUTH_REDIRECT_URL` | No | — | OAuth redirect URL (e.g. `https://<host>/api/v1/auth/github/callback`). |
@@ -51,6 +51,8 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE` | No | — | Expected `aud` claim. Empty disables aud validation; production sets `mattermost-test-system-io`. Workflows MUST request the same audience when minting tokens. |
 | `TSIO_MAX_UPLOAD_BYTES` | No | `1073741824` (1 GiB) | Max total upload size. |
 | `TSIO_MAX_ARTIFACT_BYTES` | No | `104857600` (100 MiB) | Max individual artifact size. |
+| `TSIO_MAX_JSON_BODY_BYTES` | No | `10485760` (10 MiB) | Limits authenticated JSON bodies. Orchestration completion uses its own setting. Public JSON and admin bootstrap requests use 256 KiB. Larger bodies receive `413`. |
+| `TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES` | No | `67108864` (64 MiB) | Limits the JSON body on `POST /api/v1/orchestration/complete`. |
 | `TSIO_ORCH_REAPER_INTERVAL_MS` | No | `5000` | Tick interval for the orchestration lease/run-timeout reaper. Lower values reclaim expired leases faster at the cost of more DB scans. |
 | `TSIO_ORCH_MAX_SPECS_PER_RUN` | No | `5000` | Total spec-count cap (summed across every dispatch unit) for a single orchestration `begin run` request. Requests over the cap are rejected with `TOO_MANY_SPECS`. |
 | `TSIO_REPORTS_STALENESS_TIMEOUT_MS` | No | `3600000` (1h) | Idle window past which an `in_progress` report group is flipped to `incomplete` by the reports reaper. Bursty shard uploads can have minutes-long gaps, so the default sits well past the worst legitimate case. |

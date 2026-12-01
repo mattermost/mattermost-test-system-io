@@ -312,7 +312,7 @@ func renderSafeInlineMarkdown(s string) string {
 }
 
 func allowTriageMarkdownHref(raw string) (href string, external bool, ok bool) {
-	if isSafeLocalReportHref(raw) || strings.HasPrefix(raw, "/kpi/") || raw == "/kpi" {
+	if isSafeLocalReportHref(raw) || strings.HasPrefix(raw, "/kpi/") || raw == kpiPathOverview {
 		return raw, false, true
 	}
 	if ext := safeExternalURL(&raw); ext != "" {

@@ -12,29 +12,31 @@ import (
 )
 
 const (
-	kpiNotAvailable       = "N/A"
-	kpiDash               = "—"
-	kpiNoChange           = "No change"
-	kpiDeltaNeutral       = "kpi-delta-neutral"
-	kpiDeltaGood          = "kpi-delta-good"
-	kpiDeltaBad           = "kpi-delta-bad"
-	kpiBadgeGood          = "kpi-badge kpi-state-quiet"
-	kpiBadgeWarn          = "kpi-badge kpi-reason-elsewhere"
-	kpiBadgeBad           = "kpi-badge kpi-state-active"
-	kpiBadgeNeutral       = "kpi-badge kpi-badge-neutral"
-	kpiBadgeReasonOther   = "kpi-badge kpi-reason-other"
-	kpiLabelLowSample     = "Low sample"
-	kpiDefaultLimit       = 50
-	kpiMinRunsForPer1k    = 50
-	kpiMinSettledForDelta = 10
-	repoMattermostWeb     = "mattermost/mattermost"
-	repoMattermostMobile  = "mattermost/mattermost-mobile"
-	repoMattermostDesktop = "mattermost/desktop"
-	appMattermost         = "mattermost"
-	appMobile             = "mobile"
-	appDesktop            = "desktop"
-	kpiShowAll            = "all"
-	kpiShowActive         = "active"
+	kpiNotAvailable           = "N/A"
+	kpiDash                   = "—"
+	kpiNoChange               = "No change"
+	kpiDeltaNeutral           = "kpi-delta-neutral"
+	kpiDeltaGood              = "kpi-delta-good"
+	kpiDeltaBad               = "kpi-delta-bad"
+	kpiBadgeGood              = "kpi-badge kpi-state-quiet"
+	kpiBadgeWarn              = "kpi-badge kpi-reason-elsewhere"
+	kpiBadgeBad               = "kpi-badge kpi-state-active"
+	kpiBadgeNeutral           = "kpi-badge kpi-badge-neutral"
+	kpiBadgeReasonOther       = "kpi-badge kpi-reason-other"
+	kpiLabelLowSample         = "Low sample"
+	kpiDefaultLimit           = 50
+	kpiMinRunsForPer1k        = 50
+	kpiMinSettledForDelta     = 10
+	repoMattermostWeb         = "mattermost/mattermost"
+	repoMattermostMobile      = "mattermost/mattermost-mobile"
+	repoMattermostDesktop     = "mattermost/desktop"
+	appMattermost             = "mattermost"
+	appMobile                 = "mobile"
+	appDesktop                = "desktop"
+	kpiShowAll                = "all"
+	kpiShowActive             = "active"
+	kpiPathOverview           = "/kpi"
+	kpiStatusNewerCommitGreen = "Newer commit green"
 )
 
 // KPIFilterOption represents one <option> in a KPI filter or sort dropdown.
@@ -272,7 +274,7 @@ func buildKPIFilterBarWithShowMode(
 	showMode string,
 ) KPIFilterBar {
 	state := kpiFilterStateFromParams(f, actionPath, defaultSort)
-	state.ShowAll = showMode == kpiShowAll && (actionPath == "/kpi" || strings.HasPrefix(actionPath, "/kpi/failures/"))
+	state.ShowAll = showMode == kpiShowAll && (actionPath == kpiPathOverview || strings.HasPrefix(actionPath, "/kpi/failures/"))
 	state.ShowActive = showMode == kpiShowActive
 
 	windows := make([]KPIFilterOption, len(kpiWindowOptions))
@@ -482,12 +484,12 @@ func kpiQueryStringWithShow(f KPIFilterState, page int, sort string, includeSort
 
 func kpiHref(base string, f KPIFilterState, page int, sort string, includeSort bool) string {
 	f.DefaultWindow = defaultWindowFor(base)
-	includeShow := (f.ShowAll || f.ShowActive) && (base == "/kpi" || strings.HasPrefix(base, "/kpi/failures/"))
+	includeShow := (f.ShowAll || f.ShowActive) && (base == kpiPathOverview || strings.HasPrefix(base, "/kpi/failures/"))
 	return base + kpiQueryStringWithShow(f, page, sort, includeSort, includeShow)
 }
 
 func kpiScopeHref(base KPIFilterState, repo, lane string) string {
-	return kpiHref("/kpi", KPIFilterState{
+	return kpiHref(kpiPathOverview, KPIFilterState{
 		Repo:       repo,
 		Lane:       lane,
 		Window:     base.Window,
@@ -503,7 +505,6 @@ func safeRunHref(raw string) string {
 		return ""
 	}
 	return u
->>>>>>> 48f3091 (feat(kpi): harden KPI pages, copy accuracy, drilldowns, and SPA navigation)
 }
 
 func kpiOverviewHref(f KPIFilterState, showAll bool) string {
@@ -511,7 +512,7 @@ func kpiOverviewHref(f KPIFilterState, showAll bool) string {
 	if showAll {
 		f.ShowActive = false
 	}
-	return "/kpi" + kpiQueryStringWithShow(f, 1, f.Sort, true, f.ShowAll || f.ShowActive)
+	return kpiPathOverview + kpiQueryStringWithShow(f, 1, f.Sort, true, f.ShowAll || f.ShowActive)
 }
 
 func kpiFlakyHref(f KPIFilterState) string {

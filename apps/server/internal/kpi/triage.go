@@ -31,7 +31,6 @@ type timedOutSplit struct {
 	completed  int
 	incomplete int
 	inProgress int
-	byRepo     map[string]int
 }
 
 func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*TriageSummary, error) {

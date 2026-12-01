@@ -72,10 +72,10 @@ type Deps struct {
 	CORSAllowedOrigins []string
 	OpenAPISpecPath    string // path to openapi.yaml (absolute or relative to cwd); mounts the spec + swagger UI
 	// OpenAPIValidator validates /api/v1 requests when set (nil disables validation).
-	OpenAPIValidator *apimw.OpenAPIValidator
-	// MaxJSONBodyBytes caps non-multipart bodies on authenticated routes.
-	MaxJSONBodyBytes  int64
-	PostLoginRedirect string
+	OpenAPIValidator                  *apimw.OpenAPIValidator
+	MaxJSONBodyBytes                  int64
+	MaxOrchestrationCompleteBodyBytes int64
+	PostLoginRedirect                 string
 
 	// Upload
 	MaxUploadBytes   int64
@@ -85,8 +85,7 @@ type Deps struct {
 	FinalizeTimeout time.Duration
 }
 
-// publicMaxBodyBytes caps bodies the validator reads before auth (the public
-// JSON bodies are small; history already limits itself to the same size).
+// publicMaxBodyBytes caps public JSON bodies and the admin bootstrap request.
 const publicMaxBodyBytes = 256 << 10
 
 // Build constructs the chi router with the full feature set and returns it as
@@ -154,11 +153,21 @@ func Build(d Deps) chi.Router {
 		}
 		return d.OpenAPIValidator.Middleware(maxBodyBytes)
 	}
+	validateUpload := func(next http.Handler) http.Handler {
+		if d.OpenAPIValidator == nil {
+			return next
+		}
+		return d.OpenAPIValidator.StreamingMiddleware(next)
+	}
+	completeMaxBodyBytes := d.MaxOrchestrationCompleteBodyBytes
+	if completeMaxBodyBytes == 0 {
+		completeMaxBodyBytes = d.MaxJSONBodyBytes
+	}
 
-	// Every /api/v1 route (bar the raw spec mounted above) belongs to one of the two groups below, so the spec
-	// validator runs on it: public routes are validated before any auth,
-	// protected routes only after RequireAuth.
 	r.Route("/api/v1", func(r chi.Router) {
+		// Bootstrap uses its own credentials before schema validation.
+		r.With(authH.RequireAdminKey, validate(publicMaxBodyBytes)).Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
+
 		r.Group(func(r chi.Router) {
 			r.Use(validate(publicMaxBodyBytes))
 
@@ -173,9 +182,6 @@ func Build(d Deps) chi.Router {
 			r.Get("/auth/me", authH.Me)
 			r.Post("/auth/refresh", authH.Refresh)
 			r.Post("/auth/logout", authH.Logout)
-
-			// Admin-key-gated bootstrap endpoint (X-Admin-Key header).
-			r.Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
 
 			// --- Public: report reads ---
 			r.Get("/reports", reportsH.List)
@@ -215,20 +221,21 @@ func Build(d Deps) chi.Router {
 		// --- Protected: writes + admin-ish reads ---
 		r.Group(func(r chi.Router) {
 			r.Use(authapi.RequireAuth(d.APIKeys, d.Sessions, d.OIDC, d.Policy))
-			r.Use(validate(d.MaxJSONBodyBytes))
+			jsonRoutes := r.With(validate(d.MaxJSONBodyBytes))
+			uploadRoutes := r.With(validateUpload)
 
 			// Stateless upload lifecycle: each shard authenticates and registers
 			// itself independently; no controller-side coordination is required.
-			r.Post("/reports/begin", reportsH.Begin)
-			r.Post("/reports/register", reportsH.Register)
-			r.Post("/reports/upload/{rid}/{uid}/json", reportsH.UploadJSON)
-			r.Post("/reports/upload/{rid}/{uid}/screenshots", reportsH.UploadScreenshots)
+			jsonRoutes.Post("/reports/begin", reportsH.Begin)
+			jsonRoutes.Post("/reports/register", reportsH.Register)
+			uploadRoutes.Post("/reports/upload/{rid}/{uid}/json", reportsH.UploadJSON)
+			uploadRoutes.Post("/reports/upload/{rid}/{uid}/screenshots", reportsH.UploadScreenshots)
 
 			// Legacy single-shot bundle upload (returns 410).
-			r.Post("/reports", reportsH.Upload)
-			r.Delete("/reports/{id}", reportsH.Delete)
+			jsonRoutes.Post("/reports", reportsH.Upload)
+			jsonRoutes.Delete("/reports/{id}", reportsH.Delete)
 
-			r.Get("/artifacts/{id}", artifactsH.Get)
+			jsonRoutes.Get("/artifacts/{id}", artifactsH.Get)
 
 			// Test shard orchestration.
 			orchH := &orchapi.Handlers{
@@ -241,7 +248,7 @@ func Build(d Deps) chi.Router {
 				LeaseRetentionMs:   60_000,
 				MaxScreenshotBytes: 10 * 1024 * 1024,
 			}
-			orchapi.Register(r, orchH)
+			orchapi.Register(jsonRoutes, r.With(validate(completeMaxBodyBytes)), uploadRoutes, orchH)
 		})
 	})
 

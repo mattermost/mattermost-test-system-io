@@ -3,11 +3,12 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -17,11 +18,9 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 )
 
-// OpenAPIValidator validates every request against the supplied OpenAPI 3.1 spec
-// and rejects violations as 400 with RFC 7807 problem+json.
+// OpenAPIValidator validates requests against the supplied OpenAPI 3.1 spec.
 type OpenAPIValidator struct {
-	router   routers.Router
-	streamed map[*openapi3.Operation]bool
+	router routers.Router
 }
 
 // NewOpenAPIValidator loads and compiles the spec at specPath (absolute or
@@ -52,70 +51,71 @@ func NewOpenAPIValidator(specPath string) (*OpenAPIValidator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build openapi router: %w", err)
 	}
-	return &OpenAPIValidator{router: r, streamed: streamedOperations(doc)}, nil
+	return &OpenAPIValidator{router: r}, nil
 }
 
-// streamedOperations returns the operations whose request body is multipart/*.
-// Their handlers stream the upload under their own size limits, so the
-// validator skips the body (kin-openapi would buffer it all) but still
-// validates parameters.
-func streamedOperations(doc *openapi3.T) map[*openapi3.Operation]bool {
-	out := map[*openapi3.Operation]bool{}
-	for _, item := range doc.Paths.Map() {
-		for _, op := range item.Operations() {
-			if op.RequestBody == nil || op.RequestBody.Value == nil {
-				continue
-			}
-			for ct := range op.RequestBody.Value.Content {
-				if strings.HasPrefix(ct, "multipart/") {
-					out[op] = true
-				}
-			}
-		}
-	}
-	return out
-}
-
-// Middleware returns a chi-compatible middleware that validates incoming requests.
-// Non-streamed bodies are capped at maxBodyBytes (413 beyond it), because
-// kin-openapi reads the whole body into memory to validate it.
-// Requests not matched by any spec operation (e.g. /swagger-ui/*) pass through
-// unvalidated, still capped unless multipart, so a spec that omits a JSON
-// route does not leave it uncapped.
+// Middleware validates requests and limits their bodies to maxBodyBytes.
+// Mounted routes omitted by the spec still receive the body limit.
 func (v *OpenAPIValidator) Middleware(maxBodyBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			route, pathParams, err := v.router.FindRoute(r)
-			if err != nil {
-				// Not in the spec → let the handler decide (chi may itself 404).
-				if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
-					r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-				}
-				next.ServeHTTP(w, r)
-				return
-			}
-			streamed := v.streamed[route.Operation]
-			if !streamed {
-				r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-			}
-			input := &openapi3filter.RequestValidationInput{
-				Request:    r,
-				PathParams: pathParams,
-				Route:      route,
-				Options:    &openapi3filter.Options{ExcludeRequestBody: streamed},
-			}
-			if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
-				var maxErr *http.MaxBytesError
-				if errors.As(err, &maxErr) {
-					api.WriteError(w, r, api.ErrTooLarge)
-					return
-				}
-				api.WriteError(w, r, fmt.Errorf("%w: %s", api.ErrBadRequest, err.Error()))
+		return v.middleware(next, maxBodyBytes, false)
+	}
+}
+
+// StreamingMiddleware validates parameters and leaves the body to the
+// mounted upload handler, which enforces its own size limits.
+func (v *OpenAPIValidator) StreamingMiddleware(next http.Handler) http.Handler {
+	return v.middleware(next, 0, true)
+}
+
+func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, streamed bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limited := !streamed && r.Body != nil && r.Body != http.NoBody
+		if limited {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		}
+		route, pathParams, err := v.router.FindRoute(r)
+		if err != nil {
+			// An omitted operation can still have a JSON handler. Read through
+			// the limit here so oversized bodies receive 413 before decoding.
+			if limited && !readUnmatchedBody(w, r) {
 				return
 			}
 			next.ServeHTTP(w, r)
-		})
+			return
+		}
+		input := &openapi3filter.RequestValidationInput{
+			Request:    r,
+			PathParams: pathParams,
+			Route:      route,
+			Options:    &openapi3filter.Options{ExcludeRequestBody: streamed},
+		}
+		if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
+			writeValidationError(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func readUnmatchedBody(w http.ResponseWriter, r *http.Request) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeValidationError(w, r, err)
+		return false
 	}
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return true
+}
+
+func writeValidationError(w http.ResponseWriter, r *http.Request, err error) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		api.WriteError(w, r, api.ErrTooLarge)
+		return
+	}
+	api.WriteError(w, r, fmt.Errorf("%w: %s", api.ErrBadRequest, err.Error()))
 }
 
 // ErrNoRoute is returned when a request path is not in the spec. Exposed so

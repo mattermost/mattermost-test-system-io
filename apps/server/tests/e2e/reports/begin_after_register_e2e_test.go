@@ -95,6 +95,21 @@ func TestBeginStoresTotalOnGroupRegisterCreated(t *testing.T) {
 	}
 }
 
+// A request rejected because of its count cannot claim an unset run_group.
+func TestBeginCountConflictLeavesRunGroupUnset(t *testing.T) {
+	s := registerShard(t)
+	auth := "Bearer " + s.token
+	if status, code := begin(t, s.env, auth, "", 2); status != http.StatusOK {
+		t.Fatalf("begin(2) = %d %s, want 200", status, code)
+	}
+	if status, code := begin(t, s.env, auth, "different", 3); status != http.StatusConflict || code != "EXPECTED_REPORTS_MISMATCH" {
+		t.Fatalf("begin(different, 3) = %d %s, want 409 EXPECTED_REPORTS_MISMATCH", status, code)
+	}
+	if status, code := begin(t, s.env, auth, "accepted", 2); status != http.StatusOK {
+		t.Fatalf("begin(accepted, 2) = %d %s, want 200", status, code)
+	}
+}
+
 // A group Register created without a count completes after its first shard.
 // A later Begin that declares more shards reopens it, so it waits for the rest.
 func TestBeginReopensGroupCompletedWithoutCount(t *testing.T) {
@@ -104,6 +119,10 @@ func TestBeginReopensGroupCompletedWithoutCount(t *testing.T) {
 		t.Fatalf("json upload status = %d, want 200", code)
 	}
 	first.waitComplete(t)
+	if _, err := first.env.Pool.Exec(context.Background(),
+		`UPDATE report_groups SET last_upload_at = now() - interval '1 day' WHERE id = $1`, first.groupID); err != nil {
+		t.Fatalf("age completed group: %v", err)
+	}
 
 	feed, unsubscribe := first.env.Hub.Subscribe(nil, "")
 	defer unsubscribe()
@@ -116,6 +135,12 @@ func TestBeginReopensGroupCompletedWithoutCount(t *testing.T) {
 	}
 	if !groupEventSent(feed, first.groupID, "in_progress") {
 		t.Fatalf("no report_updated %q event for group %s", "in_progress", first.groupID)
+	}
+	var recentlyActive bool
+	if err := first.env.Pool.QueryRow(context.Background(),
+		`SELECT last_upload_at > now() - interval '1 minute' FROM report_groups WHERE id = $1`,
+		first.groupID).Scan(&recentlyActive); err != nil || !recentlyActive {
+		t.Fatalf("reopened group should have a new staleness window: recent activity = %t, error = %v", recentlyActive, err)
 	}
 
 	second := registerIn(t, first.env, first.token)
@@ -167,7 +192,8 @@ func TestBeginKeepsGroupCompletedWhenShardsMeetCount(t *testing.T) {
 	}
 }
 
-// Register filling the count reopens a group that completed without one, as Begin does.
+// Register first adopts the count and marks the existing shard as processing.
+// The shard that is now processing cannot satisfy the adopted count.
 func TestRegisterReopensGroupCompletedWithoutCount(t *testing.T) {
 	s := registerShard(t)
 	if code := s.post(t, "json", "results.json", minimalPlaywrightJSON); code != http.StatusOK {
@@ -175,13 +201,24 @@ func TestRegisterReopensGroupCompletedWithoutCount(t *testing.T) {
 	}
 	s.waitComplete(t)
 
+	var jobID string
+	if err := s.env.Pool.QueryRow(context.Background(),
+		`SELECT gh_job_id FROM reports WHERE id = $1`, s.uploadID).Scan(&jobID); err != nil {
+		t.Fatalf("read shard job ID: %v", err)
+	}
 	reg := s.env.RegisterStatelessUpload(t, "Bearer "+s.token, map[string]any{
-		"repository": defaultRepository, "total_reports_expected": 2,
+		"repository": defaultRepository, "total_reports_expected": 1, "gh_job_id": jobID,
 	})
 	if reg.StatusCode != http.StatusOK {
 		t.Fatalf("register status = %d, want 200 (body=%s)", reg.StatusCode, reg.Body)
 	}
-	if status, total := groupState(t, s.env, s.groupID); status != "in_progress" || total != 2 {
-		t.Fatalf("after register(2): group %q, total %d; want in_progress, 2", status, total)
+	var body struct {
+		UploadID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(reg.Body, &body); err != nil || body.UploadID != s.uploadID {
+		t.Fatalf("register upload ID = %q, want %s (error=%v)", body.UploadID, s.uploadID, err)
+	}
+	if status, total := groupState(t, s.env, s.groupID); status != "in_progress" || total != 1 {
+		t.Fatalf("after register(1): group %q, total %d; want in_progress, 1", status, total)
 	}
 }

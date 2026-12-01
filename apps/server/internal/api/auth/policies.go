@@ -20,6 +20,21 @@ import (
 // so callers can map it to a 409 without pulling pgconn into every package.
 const pgErrUniqueViolation = "23505"
 
+// RequireAdminKey authenticates the bootstrap request before its body is read.
+func (h *Handlers) RequireAdminKey(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !h.hasAdminKey(r) {
+			apiroot.WriteError(w, r, apiroot.ErrUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *Handlers) hasAdminKey(r *http.Request) bool {
+	return h.AdminKey != "" && r.Header.Get("X-Admin-Key") == h.AdminKey
+}
+
 // CreateOIDCPolicy serves POST /api/v1/auth/oidc-policies. Admin-key gated
 // (X-Admin-Key header). Installs a github_oidc_policies row from a
 // repository_pattern shorthand.
@@ -35,7 +50,7 @@ const pgErrUniqueViolation = "23505"
 // Role aliases: contributor→uploader; viewer/editor/admin pass through; anything
 // else returns 400.
 func (h *Handlers) CreateOIDCPolicy(w http.ResponseWriter, r *http.Request) {
-	if h.AdminKey == "" || r.Header.Get("X-Admin-Key") != h.AdminKey {
+	if !h.hasAdminKey(r) {
 		apiroot.WriteError(w, r, apiroot.ErrUnauthorized)
 		return
 	}

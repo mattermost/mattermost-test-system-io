@@ -1,28 +1,22 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/config"
 )
 
 const testSpecPath = "../../../api/openapi.yaml"
 
-// testHost is the spec's local server: the router only matches declared hosts.
 const testHost = "http://localhost:8080"
+const localDeployment = "http://localhost:18080"
 
 const testRID = "11111111-1111-1111-1111-111111111111"
 
@@ -39,17 +33,11 @@ func TestValidatorBodyValidation(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	upload := "/api/v1/reports/upload/" + testRID + "/" + testRID
 	tests := []struct {
 		name, path, contentType, body string
 		want                          int
 	}{
-		// Upload routes: the body is not validated, so a wrong content type passes.
-		{"upload json skips body", upload + "/json", "text/plain", "not multipart", http.StatusNoContent},
-		{"upload screenshots skips body", upload + "/screenshots", "text/plain", "not multipart", http.StatusNoContent},
-		{"orchestration screenshots skips body", "/api/v1/orchestration/screenshots", "text/plain", "not multipart", http.StatusNoContent},
-		{"legacy upload skips body", "/api/v1/reports", "text/plain", "not multipart", http.StatusNoContent},
-		// Non-upload routes still validate the body.
+		{"legacy upload ignores body", "/api/v1/reports", "text/plain", "not multipart", http.StatusNoContent},
 		{"begin rejects missing fields", "/api/v1/reports/begin", "application/json", "{}", http.StatusBadRequest},
 		{"begin rejects wrong content type", "/api/v1/reports/begin", "text/plain", "{}", http.StatusBadRequest},
 		{"begin accepts valid body", "/api/v1/reports/begin", "application/json",
@@ -91,34 +79,6 @@ func TestValidatorParamValidation(t *testing.T) {
 	}
 }
 
-// The multipart set is derived from the spec, so a new upload route skips body
-// validation without anyone editing a list.
-func TestStreamedOperations(t *testing.T) {
-	loader := &openapi3.Loader{Context: context.Background()}
-	doc, err := loader.LoadFromFile(testSpecPath)
-	if err != nil {
-		t.Fatalf("load spec: %v", err)
-	}
-	streamed := streamedOperations(doc)
-	var got []string
-	for path, item := range doc.Paths.Map() {
-		for method, op := range item.Operations() {
-			if streamed[op] {
-				got = append(got, method+" "+path)
-			}
-		}
-	}
-	sort.Strings(got)
-	want := []string{
-		"POST /api/v1/orchestration/screenshots",
-		"POST /api/v1/reports/upload/{rid}/{uid}/json",
-		"POST /api/v1/reports/upload/{rid}/{uid}/screenshots",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("streamed operations = %v, want %v", got, want)
-	}
-}
-
 // JSON bodies over the limit are rejected with 413 before the handler runs;
 // streamed multipart bodies are left to the handler's own upload limits.
 func TestValidatorBodyLimit(t *testing.T) {
@@ -129,21 +89,24 @@ func TestValidatorBodyLimit(t *testing.T) {
 	const limit = 64
 	var called bool
 	var got []byte
-	h := v.Middleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		got, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusNoContent)
-	}))
+	})
+	jsonHandler := v.Middleware(limit)(next)
+	uploadHandler := v.StreamingMiddleware(next)
 
 	big := `{"repository":"o/r","commit":"abc","gh_run_id":"1","framework":"playwright","name":"` + strings.Repeat("n", limit) + `","total_reports_expected":2}`
 	upload := "/api/v1/reports/upload/" + testRID + "/" + testRID + "/json"
 	tests := []struct {
 		name, path, contentType string
+		handler                 http.Handler
 		want                    int
 		wantCalled              bool
 	}{
-		{"json over limit", "/api/v1/reports/begin", "application/json", http.StatusRequestEntityTooLarge, false},
-		{"multipart over limit reaches handler", upload, "multipart/form-data; boundary=x", http.StatusNoContent, true},
+		{"json over limit", "/api/v1/reports/begin", "application/json", jsonHandler, http.StatusRequestEntityTooLarge, false},
+		{"multipart over limit reaches handler", upload, "multipart/form-data; boundary=x", uploadHandler, http.StatusNoContent, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,7 +114,7 @@ func TestValidatorBodyLimit(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, testHost+tc.path, strings.NewReader(big))
 			req.Header.Set("Content-Type", tc.contentType)
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
+			tc.handler.ServeHTTP(rec, req)
 			if rec.Code != tc.want || called != tc.wantCalled {
 				t.Fatalf("POST %s: got %d (handler called %v), want %d (%v); body=%s",
 					tc.path, rec.Code, called, tc.want, tc.wantCalled, rec.Body.String())
@@ -175,12 +138,12 @@ func TestValidatorIgnoresServerHost(t *testing.T) {
 		t.Fatalf("NewOpenAPIValidator: %v", err)
 	}
 	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	req := httptest.NewRequest(http.MethodPost, "http://tsio.internal.test/api/v1/reports/begin", strings.NewReader("{}"))
+	req := httptest.NewRequest(http.MethodPost, localDeployment+"/api/v1/reports/begin", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("got %d, want 400: an unlisted host bypassed validation", rec.Code)
+		t.Fatalf("got %d, want 400: the validator missed the route on an unlisted host", rec.Code)
 	}
 }
 
@@ -205,7 +168,7 @@ func TestValidatorDoesNotBufferStreamedBody(t *testing.T) {
 	}
 	body := &countingReader{r: strings.NewReader(strings.Repeat("x", 1<<20))}
 	var readBefore int
-	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := v.StreamingMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		readBefore = body.n
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -243,8 +206,8 @@ func mustJSON(t *testing.T, fields map[string]any) string {
 
 // The validator runs on production traffic, so the spec must not reject what
 // the handler accepts: these limits belong to the handler (batch_size is
-// clamped to 64, the spec count is TSIO_ORCH_MAX_SPECS_PER_RUN, a missing
-// admin key is a 401, test_cases are stored as sent).
+// clamped to 64, the spec count is TSIO_ORCH_MAX_SPECS_PER_RUN, and
+// test_cases are stored as sent).
 func TestValidatorLeavesLimitsToHandler(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {
@@ -276,16 +239,16 @@ func TestValidatorLeavesLimitsToHandler(t *testing.T) {
 	}}
 
 	tests := []struct{ name, path, body string }{
+		{"checkout batch_size 0", "/api/v1/orchestration/checkout", checkout(0)},
 		{"checkout batch_size 64", "/api/v1/orchestration/checkout", checkout(64)},
 		{"checkout batch_size 65", "/api/v1/orchestration/checkout", checkout(65)},
 		{"begin 5001 dispatch units", "/api/v1/orchestration/begin", mustJSON(t, begin)},
-		{"oidc-policies without X-Admin-Key", "/api/v1/auth/oidc-policies", `{"repository_pattern":"o/*","role":"uploader"}`},
 		{"complete with an untitled test case", "/api/v1/orchestration/complete", mustJSON(t, untitled)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
-			req := httptest.NewRequest(http.MethodPost, testHost+tc.path, strings.NewReader(tc.body))
+			req := httptest.NewRequest(http.MethodPost, localDeployment+tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -296,80 +259,89 @@ func TestValidatorLeavesLimitsToHandler(t *testing.T) {
 	}
 }
 
-// A failing lease's completion carries every attempt's error_message and
-// error_stack. A 413 there is not retried, so the default cap must fit one
-// well past the old 10 MiB.
-func TestValidatorDefaultLimitFitsLargeComplete(t *testing.T) {
-	// Read the shipped default from the struct tag: config.Load would pick up
-	// a developer's .env.
-	field, _ := reflect.TypeFor[config.Config]().FieldByName("MaxJSONBodyBytes")
-	limit, err := strconv.ParseInt(field.Tag.Get("envDefault"), 10, 64)
-	if err != nil {
-		t.Fatalf("parse MaxJSONBodyBytes envDefault: %v", err)
-	}
+func TestValidatorCompletionBodyLimits(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {
 		t.Fatalf("NewOpenAPIValidator: %v", err)
 	}
-	var got int
-	h := v.Middleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		got = len(b)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-
+	result := map[string]any{"spec_path": "spec.ts", "status": "failed"}
 	body := orchIdentity()
-	body["results"] = []map[string]any{{
-		"spec_path": "spec.ts", "status": "failed",
-		"error_message": "boom", "error_stack": strings.Repeat("x", 11<<20),
-	}}
-	payload := mustJSON(t, body)
-	req := httptest.NewRequest(http.MethodPost, testHost+"/api/v1/orchestration/complete", strings.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	// kin-openapi re-encodes the body with spec defaults filled in, so it can
-	// grow; the handler must still get all of it.
-	if rec.Code != http.StatusNoContent || got < len(payload) {
-		t.Fatalf("got %d, handler saw %d of %d bytes; want 204 and the whole body (limit %d)",
-			rec.Code, got, len(payload), limit)
+	body["results"] = []map[string]any{result}
+	compact := mustJSON(t, body)
+	result["error_stack"] = strings.Repeat("x", 11<<20)
+	large := mustJSON(t, body)
+
+	for _, tc := range []struct {
+		name, configField, payload string
+		want                       int
+	}{
+		{"standard limit rejects a large completion", "MaxJSONBodyBytes", large, http.StatusRequestEntityTooLarge},
+		{"compact completion fits the standard limit", "MaxJSONBodyBytes", compact, http.StatusNoContent},
+		{"completion limit fits the original request", "MaxOrchestrationCompleteBodyBytes", large, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Read the shipped default without loading a developer's local config.
+			field, _ := reflect.TypeFor[config.Config]().FieldByName(tc.configField)
+			limit, err := strconv.ParseInt(field.Tag.Get("envDefault"), 10, 64)
+			if err != nil {
+				t.Fatalf("parse %s envDefault: %v", tc.configField, err)
+			}
+			h := v.Middleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got, err := io.ReadAll(r.Body)
+				// The validator can add schema defaults when it re-encodes the body.
+				if err != nil || len(got) < len(tc.payload) {
+					t.Errorf("handler read %d of %d bytes, err=%v", len(got), len(tc.payload), err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			req := httptest.NewRequest(http.MethodPost, localDeployment+"/api/v1/orchestration/complete", strings.NewReader(tc.payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("got %d, want %d; response=%s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
 	}
 }
 
-// A route the spec does not describe skips validation but keeps the body cap,
-// unless the body is multipart (handlers stream those under their own limits).
 func TestValidatorCapsUnmatchedRoutes(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {
 		t.Fatalf("NewOpenAPIValidator: %v", err)
 	}
 	const limit = 64
-	var readErr error
-	var got int
-	h := v.Middleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, err := io.ReadAll(r.Body)
-		got, readErr = len(b), err
-		w.WriteHeader(http.StatusNoContent)
-	}))
 	big := strings.Repeat("x", 2*limit)
 	for _, tc := range []struct {
-		contentType string
-		wantCapped  bool
+		name, contentType, body string
+		streamed                bool
+		want                    int
 	}{
-		{"application/json", true},
-		{"multipart/form-data; boundary=x", false},
+		{"oversized JSON", "application/json", big, false, http.StatusRequestEntityTooLarge},
+		{"oversized body labeled multipart", "multipart/form-data; boundary=x", big, false, http.StatusRequestEntityTooLarge},
+		{"valid JSON", "application/json", `{}`, false, http.StatusNoContent},
+		{"mounted upload", "multipart/form-data; boundary=x", big, true, http.StatusNoContent},
 	} {
-		t.Run(tc.contentType, func(t *testing.T) {
-			readErr, got = nil, 0
-			req := httptest.NewRequest(http.MethodPost, testHost+"/api/v1/not-in-spec", strings.NewReader(big))
-			req.Header.Set("Content-Type", tc.contentType)
-			h.ServeHTTP(httptest.NewRecorder(), req)
-			var maxErr *http.MaxBytesError
-			if capped := errors.As(readErr, &maxErr); capped != tc.wantCapped {
-				t.Fatalf("handler read %d bytes, err %v; want capped=%v", got, readErr, tc.wantCapped)
+		t.Run(tc.name, func(t *testing.T) {
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got, err := io.ReadAll(r.Body)
+				if err != nil || string(got) != tc.body {
+					t.Errorf("handler read %q, err=%v, want %q", got, err, tc.body)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			h := v.Middleware(limit)(next)
+			if tc.streamed {
+				h = v.StreamingMiddleware(next)
 			}
-			if !tc.wantCapped && got != len(big) {
-				t.Fatalf("handler read %d bytes, want %d", got, len(big))
+			// A non-seekable source models an unknown-length request body.
+			body := &countingReader{r: strings.NewReader(tc.body)}
+			req := httptest.NewRequest(http.MethodPost, localDeployment+"/api/v1/not-in-spec", body)
+			req.Header.Set("Content-Type", tc.contentType)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("got %d, want %d; response=%s", rec.Code, tc.want, rec.Body.String())
 			}
 		})
 	}
@@ -386,7 +358,7 @@ func TestValidatorMultipartParams(t *testing.T) {
 	body := &countingReader{}
 	var called bool
 	var readBefore int
-	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := v.StreamingMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called, readBefore = true, body.n
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -401,7 +373,7 @@ func TestValidatorMultipartParams(t *testing.T) {
 		t.Run("query="+tc.query, func(t *testing.T) {
 			called, readBefore = false, -1
 			body.r, body.n = strings.NewReader(strings.Repeat("x", 1<<20)), 0
-			req := httptest.NewRequest(http.MethodPost, "http://any.host/upload"+tc.query, body)
+			req := httptest.NewRequest(http.MethodPost, localDeployment+"/upload"+tc.query, body)
 			req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -412,5 +384,23 @@ func TestValidatorMultipartParams(t *testing.T) {
 				t.Fatalf("validator read %d bytes before the handler, want 0", readBefore)
 			}
 		})
+	}
+}
+
+func TestValidatorKeepsLimitWhenSchemaDeclaresMultipart(t *testing.T) {
+	v, err := NewOpenAPIValidator("testdata/multipart_param.yaml")
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	const limit = 64
+	h := v.Middleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodPost, localDeployment+"/upload?kind=json", strings.NewReader(strings.Repeat("x", 2*limit)))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("got %d, want 413; response=%s", rec.Code, rec.Body.String())
 	}
 }

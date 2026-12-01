@@ -112,9 +112,18 @@ func (h *Handlers) Begin(w http.ResponseWriter, r *http.Request) {
 	runAttempt := firstNonEmptyStr(body.GHRunAttempt, "1")
 	total := body.TotalReportsExpected
 
-	groupID, created, reopened, err := upsertReportGroup(r.Context(), h.Pool,
-		body.Repository, body.Commit, body.GHRunID, runAttempt, body.Framework,
-		body.Name, body.RunGroup, body.Branch, body.GHPRNumber, &total, nil)
+	ctx := r.Context()
+	var group reportGroupUpsert
+	err := pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {
+		var err error
+		group, err = upsertReportGroup(ctx, tx,
+			body.Repository, body.Commit, body.GHRunID, runAttempt, body.Framework,
+			body.Name, body.RunGroup, body.Branch, body.GHPRNumber, &total, nil)
+		if err != nil {
+			return err
+		}
+		return group.recheckCompletion(ctx, tx)
+	})
 	if err != nil {
 		if errors.Is(err, errExpectedReportsMismatch) {
 			api.WriteErrorCode(w, http.StatusConflict, "EXPECTED_REPORTS_MISMATCH",
@@ -129,17 +138,17 @@ func (h *Handlers) Begin(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, err)
 		return
 	}
-	if created {
+	if group.created {
 		ref := refFromBranch(body.Branch)
-		actor := actorFromContext(r.Context())
-		h.Publisher.ReportCreated(groupID, body.Framework, body.Repository, ref,
+		actor := actorFromContext(ctx)
+		h.Publisher.ReportCreated(group.id, body.Framework, body.Repository, ref,
 			body.Commit, actor, body.GHRunID, body.GHPRNumber, time.Now().UTC())
 	}
-	if reopened {
-		h.recheckReopenedGroup(r.Context(), groupID)
+	if group.reopened {
+		h.Publisher.ReportUpdated(group.id, group.status, group.completedReports, nil, group.updatedAt)
 	}
-	h.refreshGroupSummaryBestEffort(r.Context(), groupID)
-	writeJSON(w, http.StatusOK, map[string]any{"report_id": groupID.String()})
+	h.refreshGroupSummaryBestEffort(ctx, group.id)
+	writeJSON(w, http.StatusOK, map[string]any{"report_id": group.id.String()})
 }
 
 // Register serves POST /api/v1/reports/register. Looks up (or upserts) the
@@ -172,32 +181,6 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 	if len(body.EnvironmentMetadata) > 0 {
 		env = body.EnvironmentMetadata
 	}
-	groupID, created, reopened, err := upsertReportGroup(r.Context(), h.Pool,
-		body.Repository, body.Commit, body.GHRunID, runAttempt, body.Framework,
-		body.Name, body.RunGroup, body.Branch, body.GHPRNumber, body.TotalReportsExpected, env)
-	if err != nil {
-		if errors.Is(err, errExpectedReportsMismatch) {
-			api.WriteErrorCode(w, http.StatusConflict, "EXPECTED_REPORTS_MISMATCH",
-				err.Error())
-			return
-		}
-		if errors.Is(err, errRunGroupMismatch) {
-			api.WriteErrorCode(w, http.StatusConflict, "RUN_GROUP_MISMATCH",
-				err.Error())
-			return
-		}
-		api.WriteError(w, r, err)
-		return
-	}
-	if created {
-		ref := refFromBranch(body.Branch)
-		actor := actorFromContext(r.Context())
-		h.Publisher.ReportCreated(groupID, body.Framework, body.Repository, ref,
-			body.Commit, actor, body.GHRunID, body.GHPRNumber, time.Now().UTC())
-	}
-	if reopened {
-		h.recheckReopenedGroup(r.Context(), groupID)
-	}
 
 	// Validate declared files; reject anything that'd traverse or exceeds caps.
 	acceptedJSON, rejectedJSON := validateDeclaredFiles(body.JSONFiles, h.MaxUploadBytes)
@@ -223,25 +206,61 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 	}
 	name := firstNonEmptyStr(body.GHJobName, body.Name)
 
+	ctx := r.Context()
 	var (
+		group         reportGroupUpsert
 		reportID      uuid.UUID
 		reportCreated bool
 	)
-	err = h.Pool.QueryRow(r.Context(), `
-		INSERT INTO reports (report_group_id, name, status, gh_job_id, gh_job_name,
-		                     json_upload_status, screenshots_upload_status,
-		                     uploaded_by_api_key_id, uploaded_by_oidc_subject)
-		VALUES ($1,$2,'processing',$3,$4,'started',$5,$6,$7)
-		ON CONFLICT (report_group_id, gh_job_id) WHERE gh_job_id IS NOT NULL
-		  DO UPDATE SET status='processing',
-		                gh_job_name=EXCLUDED.gh_job_name,
-		                updated_at=now()
-		RETURNING id, (xmax = 0) AS created
-	`, groupID, name, jobID, jobName,
-		ssStartedIf(len(acceptedSS)), apiKeyID, oidcSub).Scan(&reportID, &reportCreated)
+	err = pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {
+		var err error
+		group, err = upsertReportGroup(ctx, tx,
+			body.Repository, body.Commit, body.GHRunID, runAttempt, body.Framework,
+			body.Name, body.RunGroup, body.Branch, body.GHPRNumber, body.TotalReportsExpected, env)
+		if err != nil {
+			return err
+		}
+
+		err = tx.QueryRow(ctx, `
+			INSERT INTO reports (report_group_id, name, status, gh_job_id, gh_job_name,
+			                     json_upload_status, screenshots_upload_status,
+			                     uploaded_by_api_key_id, uploaded_by_oidc_subject)
+			VALUES ($1,$2,'processing',$3,$4,'started',$5,$6,$7)
+			ON CONFLICT (report_group_id, gh_job_id) WHERE gh_job_id IS NOT NULL
+			  DO UPDATE SET status='processing',
+			                gh_job_name=EXCLUDED.gh_job_name,
+			                updated_at=now()
+			RETURNING id, (xmax = 0) AS created
+		`, group.id, name, jobID, jobName,
+			ssStartedIf(len(acceptedSS)), apiKeyID, oidcSub).Scan(&reportID, &reportCreated)
+		if err != nil {
+			return err
+		}
+		return group.recheckCompletion(ctx, tx)
+	})
 	if err != nil {
+		if errors.Is(err, errExpectedReportsMismatch) {
+			api.WriteErrorCode(w, http.StatusConflict, "EXPECTED_REPORTS_MISMATCH",
+				err.Error())
+			return
+		}
+		if errors.Is(err, errRunGroupMismatch) {
+			api.WriteErrorCode(w, http.StatusConflict, "RUN_GROUP_MISMATCH",
+				err.Error())
+			return
+		}
 		api.WriteError(w, r, err)
 		return
+	}
+	groupID := group.id
+	if group.created {
+		ref := refFromBranch(body.Branch)
+		actor := actorFromContext(ctx)
+		h.Publisher.ReportCreated(groupID, body.Framework, body.Repository, ref,
+			body.Commit, actor, body.GHRunID, body.GHPRNumber, time.Now().UTC())
+	}
+	if group.reopened {
+		h.Publisher.ReportUpdated(groupID, group.status, group.completedReports, nil, group.updatedAt)
 	}
 
 	// Count existing reports in group (diagnostic; web surfaces it).
@@ -571,33 +590,29 @@ func bumpGroupLastUpload(ctx context.Context, pool *pgxpool.Pool, groupID uuid.U
 		`UPDATE report_groups SET last_upload_at = now() WHERE id = $1`, groupID)
 }
 
-// upsertReportGroup upserts by the composite grouping key and returns
-// (id, createdNow). branch only updates when the existing row has an empty
-// branch — /begin passes branch="" but /register knows the real value.
-//
-// totalReportsExpected is nullable: nil means "the caller didn't declare a
-// shard count." On insert with nil, the column stays NULL (group
-// auto-completes on any per-shard upload finalization). The first non-null
-// value wins: a stored NULL (a /reports/register that ran first) takes the
-// supplied value, so the group waits for every shard. A group that already
-// auto-completed on that NULL count goes back to `in_progress` and reopened is
-// true; the caller re-checks it (recheckReopenedGroup). When both stored and
-// requested are non-nil and disagree, returns errExpectedReportsMismatch so
-// a mismatched workflow surfaces as 409 instead of silently first-winning.
-//
-// runGroup is optional. First non-empty value wins; a later conflicting
-// run_group returns errRunGroupMismatch.
+type reportGroupUpsert struct {
+	id               uuid.UUID
+	created          bool
+	reopened         bool
+	status           string
+	completedReports int
+	updatedAt        time.Time
+}
+
+// upsertReportGroup upserts by the composite grouping key. The first
+// non-null shard count and first non-empty run_group win. Conflicts leave
+// the group unchanged. A group that completed with a NULL count reopens
+// when it first receives a count. The caller rechecks it before committing.
 func upsertReportGroup(
-	ctx context.Context, pool *pgxpool.Pool,
+	ctx context.Context, tx pgx.Tx,
 	repository, commit, runID, runAttempt, framework, name, runGroup, branch string,
 	prNumber *int, totalReportsExpected *int, env json.RawMessage,
-) (uuid.UUID, bool, bool, error) {
-	var id uuid.UUID
-	var created, reopened bool
+) (reportGroupUpsert, error) {
+	var group reportGroupUpsert
 	var storedTotal *int
 	var storedRunGroup *string
 	runGroupArg := strings.TrimSpace(runGroup)
-	err := pool.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		INSERT INTO report_groups (framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt, gh_pr_number, total_reports_expected, environment_metadata)
 		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9,$10, NULLIF($11::text,'')::jsonb)
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
@@ -606,62 +621,54 @@ func upsertReportGroup(
 		                gh_pr_number = COALESCE(report_groups.gh_pr_number, EXCLUDED.gh_pr_number),
 		                environment_metadata = COALESCE(report_groups.environment_metadata, EXCLUDED.environment_metadata),
 		                run_group = COALESCE(report_groups.run_group, EXCLUDED.run_group),
-		                -- A run_group mismatch is rejected below; don't let it fill the count first.
-		                total_reports_expected = CASE WHEN report_groups.run_group <> EXCLUDED.run_group
-		                                              THEN report_groups.total_reports_expected
-		                                              ELSE COALESCE(report_groups.total_reports_expected, EXCLUDED.total_reports_expected) END,
-		                -- Filling the count reopens a group that completed without one (any shard completes it).
+		                total_reports_expected = COALESCE(report_groups.total_reports_expected, EXCLUDED.total_reports_expected),
 		                status = CASE WHEN report_groups.status = 'completed'
 		                               AND report_groups.total_reports_expected IS NULL
 		                               AND EXCLUDED.total_reports_expected IS NOT NULL
-		                               AND (report_groups.run_group <> EXCLUDED.run_group) IS NOT TRUE
-		                              THEN 'in_progress' ELSE report_groups.status END
+		                              THEN 'in_progress' ELSE report_groups.status END,
+		                last_upload_at = CASE WHEN report_groups.status = 'completed'
+		                                       AND report_groups.total_reports_expected IS NULL
+		                                       AND EXCLUDED.total_reports_expected IS NOT NULL
+		                                      THEN now() ELSE report_groups.last_upload_at END
 		RETURNING id, (xmax = 0) AS created, total_reports_expected, run_group,
 		          (old.status = 'completed' AND new.status = 'in_progress') IS TRUE AS reopened
-	`, framework, name, runGroupArg, repository, branch, commit, runID, runAttempt, prNumber, totalReportsExpected, string(env)).Scan(&id, &created, &storedTotal, &storedRunGroup, &reopened)
+	`, framework, name, runGroupArg, repository, branch, commit, runID, runAttempt, prNumber, totalReportsExpected, string(env)).
+		Scan(&group.id, &group.created, &storedTotal, &storedRunGroup, &group.reopened)
 	if err != nil {
-		return uuid.Nil, false, false, fmt.Errorf("upsert report_group: %w", err)
+		return reportGroupUpsert{}, fmt.Errorf("upsert report_group: %w", err)
 	}
-	if !created && totalReportsExpected != nil && storedTotal != nil && *storedTotal != *totalReportsExpected {
-		return uuid.Nil, false, false, fmt.Errorf("%w: requested=%d stored=%d",
+	// Return conflicts from inside the transaction so no fields from a
+	// rejected request take effect, even if one of them was unset.
+	if totalReportsExpected != nil && storedTotal != nil && *storedTotal != *totalReportsExpected {
+		return reportGroupUpsert{}, fmt.Errorf("%w: requested=%d stored=%d",
 			errExpectedReportsMismatch, *totalReportsExpected, *storedTotal)
 	}
-	if !created && runGroupArg != "" && storedRunGroup != nil && *storedRunGroup != "" && *storedRunGroup != runGroupArg {
-		return uuid.Nil, false, false, fmt.Errorf("%w: requested=%s stored=%s",
+	if runGroupArg != "" && storedRunGroup != nil && *storedRunGroup != "" && runGroupArg != *storedRunGroup {
+		return reportGroupUpsert{}, fmt.Errorf("%w: requested=%s stored=%s",
 			errRunGroupMismatch, runGroupArg, *storedRunGroup)
 	}
-	return id, created, reopened, nil
+	return group, nil
 }
 
-// recheckReopenedGroup re-completes a group upsertReportGroup reopened when its
-// finished shards already meet the new count, as tryAutoFinalize does after a
-// shard completes, then publishes the group's stored status. Publishing what is
-// stored, not "in_progress", keeps this event from landing after a concurrent
-// shard's "completed" and leaving subscribers stale. The reopen is committed and
-// a retried call no longer reopens, so a client disconnect must not cancel the check.
-func (h *Handlers) recheckReopenedGroup(parent context.Context, groupID uuid.UUID) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), h.finalizeTimeout())
-	defer cancel()
-	completed, completedReports, updatedAt, err := TryAutoCompleteGroup(ctx, h.Pool, groupID)
-	if err != nil && h.Logger != nil {
-		h.Logger.Warn("auto-complete group failed",
-			slog.String("group_id", groupID.String()),
-			slog.String("error", err.Error()))
+// recheckCompletion looks at the finished shards in the same transaction
+// that filled the count. A retry can safely repeat the whole update.
+func (g *reportGroupUpsert) recheckCompletion(ctx context.Context, tx pgx.Tx) error {
+	if !g.reopened {
+		return nil
+	}
+	completed, count, updatedAt, err := TryAutoCompleteGroup(ctx, tx, g.id)
+	if err != nil {
+		return fmt.Errorf("recheck reopened report_group: %w", err)
 	}
 	if completed {
-		h.Publisher.ReportUpdated(groupID, "completed", completedReports, nil, updatedAt)
-		return
+		g.status, g.completedReports, g.updatedAt = "completed", count, updatedAt
+		return nil
 	}
-	var status string
-	if err := h.Pool.QueryRow(ctx, `SELECT status, updated_at FROM report_groups WHERE id = $1`, groupID).Scan(&status, &updatedAt); err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("read reopened group failed",
-				slog.String("group_id", groupID.String()),
-				slog.String("error", err.Error()))
-		}
-		return
-	}
-	h.Publisher.ReportUpdated(groupID, status, 0, nil, updatedAt)
+	return tx.QueryRow(ctx, `
+		SELECT g.status, g.updated_at,
+		       (SELECT count(*) FROM reports WHERE report_group_id = g.id AND status = 'complete')
+		  FROM report_groups g WHERE g.id = $1
+	`, g.id).Scan(&g.status, &g.updatedAt, &g.completedReports)
 }
 
 // refFromBranch turns "main" → "refs/heads/main" so the event payload looks
@@ -1119,16 +1126,17 @@ func stillProcessing(ctx context.Context, pool *pgxpool.Pool, reportID uuid.UUID
 //     Without a declared count, "we have data" is the strongest terminal signal
 //     we can offer.
 //
-// Idempotent — a repeat call after the flip is a no-op. Called after a
-// successful per-report auto-complete and after a no-work worker is recorded,
-// the two events that can make the predicate true. Each runs after its own
-// write commits, so whichever of two concurrent callers runs last sees both.
+// Idempotent — a repeat call after the flip is a no-op. Report and no-work
+// completion paths call after their own write commits. The upsert path
+// calls within its transaction when a newly declared count reopens a group.
 // Returns whether this call performed the flip, with the group's
 // complete-report count and new updated_at for the ReportUpdated event.
-func TryAutoCompleteGroup(ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) (bool, int, time.Time, error) {
+func TryAutoCompleteGroup(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, groupID uuid.UUID) (bool, int, time.Time, error) {
 	var completedReports int
 	var updatedAt time.Time
-	err := pool.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		UPDATE report_groups g
 		   SET status = 'completed', updated_at = now()
 		 WHERE g.id = $1

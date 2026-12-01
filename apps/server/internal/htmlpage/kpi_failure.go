@@ -424,15 +424,6 @@ func buildFailurePRLinks(prNums []int, affectedRepos []kpi.FailureAffectedRepo) 
 	return prLinks
 }
 
-func hasObservedDailyFailureData(series []kpi.FailureDailyPoint) bool {
-	for _, pt := range series {
-		if pt.OccurrenceCount > 0 || pt.AffectedTestRuns > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func buildFailureActivityHeatmap(series []kpi.FailureDailyPoint) (days, active []KPIFailureHeatmapDay, startLabel, midLabel, endLabel string) {
 	if len(series) == 0 {
 		return nil, nil, "", "", ""

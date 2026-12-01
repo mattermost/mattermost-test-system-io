@@ -224,17 +224,25 @@ type DurationLaneRow struct {
 	UploadOnlyRuns   int      `json:"upload_only_runs"`
 }
 
+// DurationRepoRow holds exact repository-level E2E duration percentiles for SSR scorecards.
+type DurationRepoRow struct {
+	P50Ms       *float64
+	P90Ms       *float64
+	SampleCount int
+}
+
 // E2EDurationSummary holds KPI 5 p50/p90 PR orchestrated duration metrics.
 type E2EDurationSummary struct {
-	P50Ms        *float64          `json:"p50_ms"`
-	PriorP50Ms   *float64          `json:"prior_p50_ms"`
-	DeltaP50Ms   *float64          `json:"delta_p50_ms"`
-	P90Ms        *float64          `json:"p90_ms"`
-	PriorP90Ms   *float64          `json:"prior_p90_ms"`
-	DeltaP90Ms   *float64          `json:"delta_p90_ms"`
-	SampleCount  int               `json:"sample_count"`
-	ByLane       []DurationLaneRow `json:"by_lane"`
-	LaneCoverage LaneCoverage      `json:"lane_coverage"`
+	P50Ms        *float64                   `json:"p50_ms"`
+	PriorP50Ms   *float64                   `json:"prior_p50_ms"`
+	DeltaP50Ms   *float64                   `json:"delta_p50_ms"`
+	P90Ms        *float64                   `json:"p90_ms"`
+	PriorP90Ms   *float64                   `json:"prior_p90_ms"`
+	DeltaP90Ms   *float64                   `json:"delta_p90_ms"`
+	SampleCount  int                        `json:"sample_count"`
+	ByLane       []DurationLaneRow          `json:"by_lane"`
+	ByRepo       map[string]DurationRepoRow `json:"-"`
+	LaneCoverage LaneCoverage               `json:"lane_coverage"`
 }
 
 // WeeklyPoint holds one ISO-week bucket in /kpi/summary's weekly_series.
@@ -280,12 +288,13 @@ type TriageLabelMix struct {
 // bucket so timed-out runs are neither double-counted nor dropped).
 // CompletionRate = CompletedRuns / (TotalRuns - InProgressRuns) * 100 (nil when denominator is 0).
 type RunCompletionSummary struct {
-	TotalRuns      int      `json:"total_runs"`
-	CompletedRuns  int      `json:"completed_runs"`
-	IncompleteRuns int      `json:"incomplete_runs"`
-	InProgressRuns int      `json:"in_progress_runs"`
-	TimedOutRuns   int      `json:"timed_out_runs"`
-	CompletionRate *float64 `json:"completion_rate"`
+	TotalRuns      int            `json:"total_runs"`
+	CompletedRuns  int            `json:"completed_runs"`
+	IncompleteRuns int            `json:"incomplete_runs"`
+	InProgressRuns int            `json:"in_progress_runs"`
+	TimedOutRuns   int            `json:"timed_out_runs"`
+	TimedOutByRepo map[string]int `json:"-"`
+	CompletionRate *float64       `json:"completion_rate"`
 }
 
 // TriageSummary holds SEC-11520 triage coverage, verdict reuse, label mix, and run completion metrics.
@@ -391,18 +400,20 @@ type PRFalseRedLaneRow struct {
 
 // PRFalseRedSummary holds KPI 2 headline lower-bound ("at least") metrics for GET /api/v1/kpi/summary.
 type PRFalseRedSummary struct {
-	IsLowerBound         bool                `json:"is_lower_bound"`
-	RateQualifier        string              `json:"rate_qualifier"`
-	SettledAfterHours    int                 `json:"settled_after_hours"`
-	FalseRedRate         *float64            `json:"false_red_rate"`
-	PriorFalseRedRate    *float64            `json:"prior_false_red_rate"`
-	DeltaPP              *float64            `json:"delta_pp"`
-	SettledRedLanes      int                 `json:"settled_red_lanes"`
-	SettledFalseRedLanes int                 `json:"settled_false_red_lanes"`
-	UnsettledRedLanes    int                 `json:"unsettled_red_lanes"`
-	ReasonMix            PRFalseRedReasonMix `json:"reason_mix"`
-	ByLane               []PRFalseRedLaneRow `json:"by_lane"`
-	LaneCoverage         LaneCoverage        `json:"lane_coverage"`
+	IsLowerBound              bool                `json:"is_lower_bound"`
+	RateQualifier             string              `json:"rate_qualifier"`
+	SettledAfterHours         int                 `json:"settled_after_hours"`
+	FalseRedRate              *float64            `json:"false_red_rate"`
+	PriorFalseRedRate         *float64            `json:"prior_false_red_rate"`
+	DeltaPP                   *float64            `json:"delta_pp"`
+	SettledRedLanes           int                 `json:"settled_red_lanes"`
+	SettledFalseRedLanes      int                 `json:"settled_false_red_lanes"`
+	PriorSettledRedLanes      int                 `json:"prior_settled_red_lanes"`
+	PriorSettledFalseRedLanes int                 `json:"prior_settled_false_red_lanes"`
+	UnsettledRedLanes         int                 `json:"unsettled_red_lanes"`
+	ReasonMix                 PRFalseRedReasonMix `json:"reason_mix"`
+	ByLane                    []PRFalseRedLaneRow `json:"by_lane"`
+	LaneCoverage              LaneCoverage        `json:"lane_coverage"`
 }
 
 // ConfiguredE2ELane identifies one configured PR E2E lane.
@@ -443,23 +454,25 @@ type RedPRLaneRow struct {
 
 // PRRedResponse is the wire shape for GET /api/v1/kpi/prs/red.
 type PRRedResponse struct {
-	Filters              FilterParams        `json:"filters"`
-	WindowDays           int                 `json:"window_days"`
-	SettledAfterHours    int                 `json:"settled_after_hours"`
-	IsLowerBound         bool                `json:"is_lower_bound"`
-	RateQualifier        string              `json:"rate_qualifier"`
-	FalseRedRate         *float64            `json:"false_red_rate"`
-	PriorFalseRedRate    *float64            `json:"prior_false_red_rate"`
-	DeltaPP              *float64            `json:"delta_pp"`
-	SettledRedLanes      int                 `json:"settled_red_lanes"`
-	SettledFalseRedLanes int                 `json:"settled_false_red_lanes"`
-	UnsettledRedLanes    int                 `json:"unsettled_red_lanes"`
-	StillRedLanes        int                 `json:"still_red_lanes"`
-	ReasonMix            PRFalseRedReasonMix `json:"reason_mix"`
-	ConfiguredE2ELanes   []ConfiguredE2ELane `json:"configured_e2e_lanes"`
-	LaneCoverage         LaneCoverage        `json:"lane_coverage"`
-	Pagination           Pagination          `json:"pagination"`
-	Lanes                []RedPRLaneRow      `json:"lanes"`
+	Filters                   FilterParams        `json:"filters"`
+	WindowDays                int                 `json:"window_days"`
+	SettledAfterHours         int                 `json:"settled_after_hours"`
+	IsLowerBound              bool                `json:"is_lower_bound"`
+	RateQualifier             string              `json:"rate_qualifier"`
+	FalseRedRate              *float64            `json:"false_red_rate"`
+	PriorFalseRedRate         *float64            `json:"prior_false_red_rate"`
+	DeltaPP                   *float64            `json:"delta_pp"`
+	SettledRedLanes           int                 `json:"settled_red_lanes"`
+	SettledFalseRedLanes      int                 `json:"settled_false_red_lanes"`
+	PriorSettledRedLanes      int                 `json:"prior_settled_red_lanes"`
+	PriorSettledFalseRedLanes int                 `json:"prior_settled_false_red_lanes"`
+	UnsettledRedLanes         int                 `json:"unsettled_red_lanes"`
+	StillRedLanes             int                 `json:"still_red_lanes"`
+	ReasonMix                 PRFalseRedReasonMix `json:"reason_mix"`
+	ConfiguredE2ELanes        []ConfiguredE2ELane `json:"configured_e2e_lanes"`
+	LaneCoverage              LaneCoverage        `json:"lane_coverage"`
+	Pagination                Pagination          `json:"pagination"`
+	Lanes                     []RedPRLaneRow      `json:"lanes"`
 }
 
 // RecurringFailuresSummary summarizes recurring failure counts by state.

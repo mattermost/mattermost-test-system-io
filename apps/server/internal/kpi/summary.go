@@ -11,6 +11,23 @@ import (
 
 // QuerySummary computes GET /api/v1/kpi/summary strictly from pre-aggregated rollup tables.
 func (s *Store) QuerySummary(ctx context.Context, f FilterParams) (SummaryResponse, error) {
+	return s.querySummaryWithPrecomputedRecurring(ctx, f, nil)
+}
+
+// QuerySummaryWithRecurring computes summary while reusing precomputed recurring-failure counts when non-nil.
+func (s *Store) QuerySummaryWithRecurring(
+	ctx context.Context,
+	f FilterParams,
+	precomputed *RecurringFailuresSummary,
+) (SummaryResponse, error) {
+	return s.querySummaryWithPrecomputedRecurring(ctx, f, precomputed)
+}
+
+func (s *Store) querySummaryWithPrecomputedRecurring(
+	ctx context.Context,
+	f FilterParams,
+	precomputed *RecurringFailuresSummary,
+) (SummaryResponse, error) {
 	if s == nil || s.Pool == nil {
 		return SummaryResponse{}, errors.New("kpi store pool is nil")
 	}
@@ -62,9 +79,16 @@ func (s *Store) QuerySummary(ctx context.Context, f FilterParams) (SummaryRespon
 		return SummaryResponse{}, err
 	}
 
-	recurring, err := s.queryRecurringFailuresSummary(ctx, f)
-	if err != nil {
-		return SummaryResponse{}, err
+	var recurring *RecurringFailuresSummary
+	if precomputed != nil {
+		cp := *precomputed
+		recurring = &cp
+	} else {
+		rec, recErr := s.queryRecurringFailuresSummary(ctx, f)
+		if recErr != nil {
+			return SummaryResponse{}, recErr
+		}
+		recurring = rec
 	}
 
 	triage, err := s.queryTriageSummary(ctx, f)
@@ -377,16 +401,25 @@ func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySum
 	if err != nil {
 		return FlakySummary{}, err
 	}
-	priorHasData, priorTotal, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByApp(ctx, f, priorFrom, priorTo)
+	priorHasData, _, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByApp(ctx, f, priorFrom, priorTo)
 	if err != nil {
 		return FlakySummary{}, err
 	}
 
 	var priorTotalPtr, deltaPtr *int
 	if priorHasData {
-		priorTotalPtr = &priorTotal
-		d := curTotal - priorTotal
-		deltaPtr = &d
+		var compCur, compPrior int
+		hasComparable := false
+		for app := range priorHasDataByApp {
+			hasComparable = true
+			compCur += curByApp[app]
+			compPrior += priorByApp[app]
+		}
+		if hasComparable {
+			priorTotalPtr = &compPrior
+			d := compCur - compPrior
+			deltaPtr = &d
+		}
 	}
 
 	appSet := map[string]struct{}{}
@@ -474,6 +507,10 @@ func (s *Store) queryE2EDuration(ctx context.Context, f FilterParams, cov LaneCo
 	if err != nil {
 		return E2EDurationSummary{}, err
 	}
+	byRepo, err := s.queryE2EDurationByRepo(ctx, f)
+	if err != nil {
+		return E2EDurationSummary{}, err
+	}
 
 	return E2EDurationSummary{
 		P50Ms:        p50,
@@ -484,8 +521,50 @@ func (s *Store) queryE2EDuration(ctx context.Context, f FilterParams, cov LaneCo
 		DeltaP90Ms:   diffFloatPtr(p90, priorP90),
 		SampleCount:  count,
 		ByLane:       byLane,
+		ByRepo:       byRepo,
 		LaneCoverage: cov,
 	}, nil
+}
+
+func (s *Store) queryE2EDurationByRepo(ctx context.Context, f FilterParams) (map[string]DurationRepoRow, error) {
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	var where strings.Builder
+	fmt.Fprintf(&where, "m.stage = 'pr' AND m.metric_date >= %s AND m.metric_date <= %s", fromPH, toPH)
+	where.WriteString(b.appendCommonFilters("m", f, false))
+	where.WriteString(appendPlatformScope(b, "m", f.Platform))
+
+	rows, err := s.Pool.Query(ctx, `
+		SELECT m.repository,
+		       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d.val) AS p50_ms,
+		       PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val) AS p90_ms,
+		       COUNT(d.val)::integer AS sample_count
+		  FROM kpi_daily_lane_metrics m
+		 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+		 WHERE `+where.String()+`
+		 GROUP BY m.repository
+	`, b.args...)
+	if err != nil {
+		return nil, fmt.Errorf("query e2e duration by_repo: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[string]DurationRepoRow{}
+	for rows.Next() {
+		var repo string
+		var r DurationRepoRow
+		if err := rows.Scan(&repo, &r.P50Ms, &r.P90Ms, &r.SampleCount); err != nil {
+			return nil, fmt.Errorf("scan e2e duration by_repo: %w", err)
+		}
+		if repo != "" && r.SampleCount > 0 {
+			out[repo] = r
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) queryE2EDurationByLane(ctx context.Context, f FilterParams) ([]DurationLaneRow, error) {

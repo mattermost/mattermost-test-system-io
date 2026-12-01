@@ -1297,10 +1297,10 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 func TestPR151CodeRabbitFixes(t *testing.T) {
 	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 
-	// 1. Small-sample 14d delta computes rate pp rather than raw count delta.
-	d := -50.0
-	if got, cls := formatFailureDelta14d(&d, 2, 40, 1, 10); got != "-5.0 pp" || cls != kpiDeltaGood {
-		t.Fatalf("formatFailureDelta14d = (%q, %q), want (-5.0 pp, %q)", got, cls, kpiDeltaGood)
+	// 1. Small-sample failure rate avoids extrapolating <50 affected runs per 1k.
+	d := 50.0
+	if got, isLow := formatFailureRate(&d, 2, 40); !isLow || got != "5% (2 of 40)" {
+		t.Fatalf("formatFailureRate(&50, 2, 40) = (%q, %v), want (5%% (2 of 40), true)", got, isLow)
 	}
 
 	// 2. Repository normalization trims .git and preserves mixed case to match SQL storage.
@@ -1314,11 +1314,11 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 	}
 
 	// 3. Overview filter bar preserves ?show=all across pills & ShowAllHref, and ShowLaneSelect >= 2 lanes.
-	bar := buildKPIFilterBarWithShow(norm, kpi.FilterOptions{
+	bar := buildKPIFilterBarWithShowMode(norm, kpi.FilterOptions{
 		Repos:     []string{"mattermost/mattermost-mobile"},
 		Platforms: []string{"android", "ios"},
 		Lanes:     []string{"lane-1", "lane-2"},
-	}, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, true)
+	}, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, kpiShowAll)
 	if !bar.ShowLaneSelect {
 		t.Fatal("ShowLaneSelect must be true when a repo has 2 lanes")
 	}
@@ -1330,21 +1330,21 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 		t.Fatalf("kpiOverviewHref(default, true) = %q, want show=all", href)
 	}
 
-	// 4. List position (page + sort) round-trips into failure detail and breadcrumb.
+	// 4. Failure detail preserves show=all on OverviewHref without leaking overview sort/page onto PRsHref, and marks empty daily series.
 	posState := defaultState
 	posState.Page = 2
 	posState.Sort = kpi.SortRateDesc
-	rows := buildFailureTableRows([]kpi.RecurringFailureRow{{SignatureID: "sig-pos", LastSeenAt: now}}, posState, now)
-	if !strings.Contains(rows[0].Href, "page=2") || !strings.Contains(rows[0].Href, "sort="+kpi.SortRateDesc) {
-		t.Fatalf("failure detail link dropped page/sort: %q", rows[0].Href)
+	rows := buildFailureTableRows([]kpi.RecurringFailureRow{{SignatureID: "sig-pos", LastSeenAt: now}}, posState, now, false)
+	if strings.Contains(rows[0].Href, "page=2") || strings.Contains(rows[0].Href, "sort=") {
+		t.Fatalf("overview failure detail link should reset list page/sort: %q", rows[0].Href)
 	}
 	detailParams, _ := kpi.ParseFailureDetailParams(url.Values{"repo": {"mattermost/mattermost-mobile"}, "page": {"2"}, "sort": {kpi.SortRateDesc}}, now)
 	detailPage := BuildKPIFailureDetailPageWithShow(SiteInfo{}, kpi.FailureDetailResponse{
 		Filters:     detailParams,
 		DailySeries: []kpi.FailureDailyPoint{{Date: "2026-11-28", OccurrenceCount: 0, AffectedTestRuns: 0}},
 	}, now, true)
-	if !strings.Contains(detailPage.OverviewHref, "page=2") || !strings.Contains(detailPage.OverviewHref, "sort="+kpi.SortRateDesc) || !strings.Contains(detailPage.OverviewHref, "show=all") {
-		t.Fatalf("detail OverviewHref must restore page/sort/show: %q", detailPage.OverviewHref)
+	if !strings.Contains(detailPage.OverviewHref, "show=all") || strings.Contains(detailPage.OverviewHref, "page=2") {
+		t.Fatalf("detail OverviewHref must carry show=all without overview page: %q", detailPage.OverviewHref)
 	}
 	if strings.Contains(detailPage.PRsHref, "show=all") || strings.Contains(detailPage.PRsHref, "sort=") {
 		t.Fatalf("detail PRsHref should not carry overview show/sort: %q", detailPage.PRsHref)
@@ -1365,20 +1365,12 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 			StillRed:   false,
 		}},
 	}, now)
-	if prPage.Lanes[0].StatusLabel != "Newer commit green" {
+	if prPage.Lanes[0].StatusLabel != kpiStatusNewerCommitGreen {
 		t.Fatalf("recovered PR lane StatusLabel = %q, want Newer commit green", prPage.Lanes[0].StatusLabel)
 	}
 
-	// 6. Scorecard uses TimedOutByRepo, exact ByRepo duration, comparable flaky cohort, and test pulse label.
+	// 6. Scorecard uses TimedOutByRepo, exact ByRepo duration, and comparable flaky cohort baseline note.
 	deltaNeg5 := -5
-	deltaZero := 0
-	_ = deltaZero
-	pulse := buildOverviewPulse(false, "Web & Server", "7d", nil, KPIMainPassCard{
-		HasData: true, PrimaryRate: "90.0%", LaneTotal: 0, TotalTests: 10,
-	}, KPIFlakyCard{Count: 1}, 0)
-	if !strings.Contains(pulse, "First-try test pass 90.0%") {
-		t.Fatalf("expected First-try test pass label when LaneTotal==0, got %q", pulse)
-	}
 	ov := BuildKPIOverviewPageWithShow(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost", "mattermost/desktop"}}, kpi.SummaryResponse{
 		Filters: norm,
 		FlakyTests: kpi.FlakySummary{
@@ -1407,8 +1399,8 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 			},
 		},
 	}, kpi.FailuresResponse{Filters: norm}, now, false)
-	if !strings.Contains(ov.Flaky.RuleNote, "comparable apps only") {
-		t.Fatalf("expected comparable apps note in Flaky.RuleNote, got %q", ov.Flaky.RuleNote)
+	if !strings.Contains(ov.Flaky.BaselineNote, "comparable apps only") {
+		t.Fatalf("expected comparable apps note in Flaky.BaselineNote, got %q", ov.Flaky.BaselineNote)
 	}
 	if len(ov.RepoScorecard) > 0 && ov.RepoScorecard[0].PRDurationText != "1m" {
 		t.Fatalf("scorecard exact ByRepo duration = %q, want 1m", ov.RepoScorecard[0].PRDurationText)
@@ -1593,8 +1585,8 @@ func TestKPIURLAndPaginationHardening(t *testing.T) {
 			TotalRuns: 10, TimedOutRuns: 9, TimedOutByRepo: map[string]int{"mattermost/mattermost": 2},
 		}},
 	}, kpi.FailuresResponse{Filters: ovAllParams}, now)
-	if len(ovTimeoutPage.RepoScorecard) != 1 || ovTimeoutPage.RepoScorecard[0].TimeoutsText != "2" {
-		t.Fatalf("expected per-repo timeouts '2' (not global 9), got %+v", ovTimeoutPage.RepoScorecard)
+	if len(ovTimeoutPage.RepoScorecard) != 1 || ovTimeoutPage.RepoScorecard[0].TimeoutsText != "2 timeouts" {
+		t.Fatalf("expected per-repo timeouts '2 timeouts' (not global 9), got %+v", ovTimeoutPage.RepoScorecard)
 	}
 }
 
@@ -1684,7 +1676,7 @@ func TestKPIHardeningPass_P0AndP1(t *testing.T) {
 			},
 		},
 	}, now)
-	if prsPage.Lanes[0].StatusLabel != "Newer commit green" {
+	if prsPage.Lanes[0].StatusLabel != kpiStatusNewerCommitGreen {
 		t.Fatalf("resolved non-rerun row StatusLabel = %q, want 'Newer commit green'", prsPage.Lanes[0].StatusLabel)
 	}
 	if prsPage.Lanes[0].CauseLabel != "Some errors on main" {

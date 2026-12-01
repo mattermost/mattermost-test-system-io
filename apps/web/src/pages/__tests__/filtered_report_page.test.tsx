@@ -11,7 +11,7 @@
  * and an initial entry that supplies values plus an optional query string.
  */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -252,5 +252,109 @@ describe('FilteredReportPage', () => {
 
     const dispatchTab = screen.getByRole('tab', { name: /Dispatch/i });
     expect(dispatchTab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('falls back to uploaded reports when a terminal orchestration run has zero units', () => {
+    useConsolidatedResultsMock.mockReturnValue({
+      data: populatedConsolidated(),
+      isLoading: false,
+      error: null,
+    });
+    useReportDetailMock.mockReturnValue({ data: reportDetail() });
+    useOrchestrationRunMock.mockReturnValue({
+      data: {
+        ...orchestrationSnapshot(),
+        status: 'timed_out',
+        total_units: 421,
+        units: [],
+      },
+    });
+
+    renderPage();
+
+    expect(screen.getAllByText('playwright-e2e').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/No spec files dispatched/i)).toBeNull();
+  });
+
+  it('derives Failed verdict from uploaded results on completed zero-unit fallback and forwards gh_run_attempt', () => {
+    useConsolidatedResultsMock.mockReturnValue({
+      data: {
+        ...populatedConsolidated(),
+        overall_status: 'failed',
+        passed: 4,
+        failed: 1,
+        available_run_attempts: [1, 2],
+      },
+      isLoading: false,
+      error: null,
+    });
+    useReportDetailMock.mockReturnValue({ data: reportDetail() });
+    useOrchestrationRunMock.mockReturnValue({
+      data: {
+        ...orchestrationSnapshot(),
+        status: 'completed',
+        total_units: 0,
+        units: [],
+      },
+    });
+
+    renderPage({ search: '?gh_run_id=45847818582&gh_run_attempt=2' });
+
+    expect(useConsolidatedResultsMock).toHaveBeenCalledWith(
+      'mattermost/mattermost',
+      'main',
+      'abcdef0123456789abcdef0123456789abcdef01',
+      'playwright-e2e',
+      2,
+      undefined,
+      '45847818582',
+    );
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.queryByText('Passed')).toBeNull();
+
+    // Clicking "Latest" clears both run_attempt and gh_run_attempt so attempt 2 is not re-applied.
+    fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
+    expect(useConsolidatedResultsMock).toHaveBeenLastCalledWith(
+      'mattermost/mattermost',
+      'main',
+      'abcdef0123456789abcdef0123456789abcdef01',
+      'playwright-e2e',
+      undefined,
+      undefined,
+      '45847818582',
+    );
+  });
+
+  it('preserves orchestration units and failure verdict when completed snapshot omits units array', () => {
+    useConsolidatedResultsMock.mockReturnValue({
+      data: populatedConsolidated(),
+      isLoading: false,
+      error: null,
+    });
+    useReportDetailMock.mockReturnValue({ data: reportDetail() });
+    useOrchestrationRunMock.mockReturnValue({
+      data: {
+        ...orchestrationSnapshot(),
+        status: 'completed',
+        total_units: 4,
+        counts: {
+          ...orchestrationSnapshot().counts,
+          pending: 0,
+          completed_pass: 3,
+          completed_fail: 1,
+        },
+        units: undefined,
+      },
+    });
+
+    // Combine stays in dispatch view rather than falling back to passed uploaded reports.
+    const combine = renderPage();
+    expect(screen.getByText(/No spec files dispatched/i)).toBeInTheDocument();
+    combine.unmount();
+
+    // Reports tab derives Failed from orchestration counts instead of Passed from uploaded reports.
+    renderPage({ search: '?tab=reports' });
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.queryByText('Passed')).toBeNull();
   });
 });

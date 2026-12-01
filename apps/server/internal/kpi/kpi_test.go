@@ -759,8 +759,8 @@ func TestPaginationOverflowValidation(t *testing.T) {
 		raw  string
 		want bool
 	}{
-		{"valid_max_page", "1000000", true},
-		{"over_max_page", "1000001", false},
+		{"valid_max_page", "1000", true},
+		{"over_max_page", "1001", false},
 		{"int64_offset_overflow", "999999999999999999", false},
 		{"int64_max", "9223372036854775807", false},
 		{"zero", "0", false},
@@ -888,5 +888,19 @@ func TestNilPoolAndStoreGuards(t *testing.T) {
 		if _, err := store.QueryTestState(ctx, uuid.New(), p); err == nil {
 			t.Fatal("QueryTestState with nil store/pool should fail")
 		}
+	}
+}
+
+func TestFailureHistoryStart_CoversFullClassifierWindow(t *testing.T) {
+	to := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	from14d := to.AddDate(0, 0, -13)
+	got := failureHistoryStart(FilterParams{
+		WindowDays:  14,
+		CurFromDate: from14d,
+		CurToDate:   to,
+	})
+	want := to.AddDate(0, 0, -failureHistoryMaxDays)
+	if !got.Equal(want) {
+		t.Fatalf("failureHistoryStart(14d) = %s, want %s (365d classifier history)", got, want)
 	}
 }

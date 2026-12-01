@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/url"
 	"regexp"
@@ -24,6 +25,8 @@ type RunPageOpts struct {
 	GHRunAttempt string
 	Page         int // 1-based unit list page
 	StatusRule   teststatus.Rule
+	HasFallback  bool
+	Logger       *slog.Logger
 }
 
 // Crumb is one breadcrumb entry.
@@ -170,6 +173,9 @@ type RunPage struct {
 	UnitShowEnd   int
 
 	ReportsHint string
+
+	RepoKPIHref string
+	LaneKPIHref string
 }
 
 // RunDispatchLive is the live fragment body (header chips + rows).
@@ -284,9 +290,40 @@ func BuildRunPage(
 		}
 		return RunPage{}, nil, err
 	}
+	if opts.HasFallback && len(snap.Units) == 0 && snap.Run.Status != orchestration.RunStatusInProgress {
+		hasReports, repErr := hasUploadedReportForRun(ctx, pool, snap.Run.Identity)
+		if repErr != nil {
+			if opts.Logger != nil {
+				opts.Logger.Warn("htmlpage uploaded report lookup failed", slog.String("error", repErr.Error()))
+			}
+		} else if hasReports {
+			return base, nil, nil
+		}
+	}
 
 	fillRunPageFromSnap(&base, snap, repoSlug, branch, pageNum, opts.StatusRule)
 	return base, nil, nil
+}
+
+func hasUploadedReportForRun(ctx context.Context, pool *pgxpool.Pool, id orchestration.CompositeIdentity) (bool, error) {
+	attempt := strings.TrimSpace(id.GHRunAttempt)
+	if attempt == "" {
+		attempt = "1"
+	}
+	var exists bool
+	err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			  FROM report_groups rg
+			  JOIN reports r ON r.report_group_id = rg.id
+			 WHERE rg.repository = $1
+			   AND rg.commit_sha = $2
+			   AND rg.name = $3
+			   AND rg.gh_run_id = $4
+			   AND COALESCE(NULLIF(rg.gh_run_attempt, ''), '1') = $5
+		)
+	`, id.Repository, id.CommitSHA, id.Name, id.GHRunID, attempt).Scan(&exists)
+	return exists, err
 }
 
 func fillRunPageFromSnap(base *RunPage, snap *orchestration.RunWithUnits, repoSlug, branch string, pageNum int, rule teststatus.Rule) {
@@ -316,6 +353,12 @@ func fillRunPageFromSnap(base *RunPage, snap *orchestration.RunWithUnits, repoSl
 
 	base.Mode = "dispatch"
 	base.IsLive = run.Status == orchestration.RunStatusInProgress
+	if id.Repository != "" {
+		base.RepoKPIHref = "/kpi?repo=" + url.QueryEscape(id.Repository)
+		if id.Name != "" {
+			base.LaneKPIHref = "/kpi?lane=" + url.QueryEscape(id.Name) + "&repo=" + url.QueryEscape(id.Repository)
+		}
+	}
 
 	applyRunSummary(base, snap, rule)
 	applyUnitPagination(base, snap.Units, pageNum, rule)

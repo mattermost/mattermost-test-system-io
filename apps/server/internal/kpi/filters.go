@@ -19,6 +19,9 @@ var ErrValidation = errors.New("invalid KPI query parameter")
 // ErrNotFound indicates a requested KPI resource (such as a signature ID) does not exist.
 var ErrNotFound = errors.New("kpi resource not found")
 
+// ErrOverloaded indicates the KPI read concurrency bulkhead rejected or timed out the request.
+var ErrOverloaded = errors.New("kpi store overloaded")
+
 const (
 	maxAppLen      = 64
 	maxRepoLen     = 256
@@ -26,7 +29,7 @@ const (
 	maxPlatformLen = 64
 	defaultLimit   = 50
 	maxLimit       = 100
-	maxPage        = 1_000_000
+	maxPage        = 1000
 )
 
 // ParseSummaryParams parses and validates query parameters for GET /api/v1/kpi/summary.
@@ -158,6 +161,19 @@ func validatePaginationParams(f FilterParams) error {
 		return fmt.Errorf("%w: invalid pagination page=%d limit=%d", ErrValidation, f.Page, f.Limit)
 	}
 	return nil
+}
+
+// ParseTriagePage parses an optional triage_page query parameter, defaulting to 1.
+func ParseTriagePage(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > maxPage || n-1 > math.MaxInt/maxLimit {
+		return 0, fmt.Errorf("%w: triage_page must be an integer between 1 and %d", ErrValidation, maxPage)
+	}
+	return n, nil
 }
 
 // WindowDays returns the number of UTC days in a window literal.

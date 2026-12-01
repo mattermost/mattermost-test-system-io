@@ -16,6 +16,8 @@ type KPIRepoScorecardRow struct {
 	Repository      string
 	DisplayName     string
 	Href            string
+	PRsHref         string
+	FlakyHref       string
 	RunnersSummary  string
 	IsOrchestrated  bool
 	MainRunPassText string
@@ -35,6 +37,7 @@ type KPIRepoScorecardRow struct {
 type KPILaneBreakdownRow struct {
 	Lane           string
 	Href           string
+	PRsHref        string
 	Stage          string
 	RunsCount      int
 	RunPassText    string
@@ -47,6 +50,7 @@ type KPILaneBreakdownRow struct {
 
 // KPIMainPassCard holds KPI 1 card data (single-repo view).
 type KPIMainPassCard struct {
+	ShowCard           bool
 	HasData            bool
 	HealthLabel        string
 	HealthClass        string
@@ -67,6 +71,7 @@ type KPIMainPassCard struct {
 
 // KPIPRFalseRedCard holds KPI 2 card data (single-repo view).
 type KPIPRFalseRedCard struct {
+	ShowCard             bool
 	HasData              bool
 	HealthLabel          string
 	HealthClass          string
@@ -82,13 +87,15 @@ type KPIPRFalseRedCard struct {
 
 // KPIFlakyCard holds KPI 3 card data (single-repo view).
 type KPIFlakyCard struct {
-	HasData     bool
-	HealthLabel string
-	HealthClass string
-	Count       int
-	Delta       string
-	DeltaClass  string
-	RuleNote    string
+	HasData      bool
+	HealthLabel  string
+	HealthClass  string
+	Count        int
+	Delta        string
+	DeltaClass   string
+	BaselineNote string
+	RuleNote     string
+	FlakyHref    string
 }
 
 // KPIDurationCard holds KPI 5 + run completion card data (orchestrated repos).
@@ -110,17 +117,19 @@ type KPIDurationCard struct {
 type KPIRecurringFailureRow struct {
 	SignatureID        string
 	Href               string
-	Title              string
-	NormalizedMessage  string
+	Category           string
+	CategoryClass      string
+	Summary            string
+	RawTooltip         string
 	TopFrame           string
+	ShortFrame         string
 	StateLabel         string
 	StateClass         string
+	ShowStateInline    bool
 	OccurrenceCount    int
 	GroupCount         int
 	AffectedTestCount  int
 	MetaSummary        string
-	DeltaRate14d       string
-	DeltaClass         string
 	LastSeenISO        string
 	LastSeenRel        string
 	ReposSummary       string
@@ -135,12 +144,13 @@ type KPIOverviewPage struct {
 	Filters           KPIFilterBar
 	OverviewHref      string
 	PRsHref           string
+	FlakyHref         string
 	IsAllRepos        bool
 	ActiveRepoLabel   string
-	PulseSummary      string
 	HasScorecard      bool
 	RepoScorecard     []KPIRepoScorecardRow
 	HasLaneRows       bool
+	LaneCountText     string
 	LaneRows          []KPILaneBreakdownRow
 	MainPass          KPIMainPassCard
 	PRFalseRed        KPIPRFalseRedCard
@@ -168,6 +178,70 @@ type KPIOverviewPage struct {
 	HasNext           bool
 	PrevHref          string
 	NextHref          string
+	TriageVerdicts    KPITriageOverviewSummary
+}
+
+// KPITriageOverviewSummary holds compact PR AI-triage unblock/block counts for GET /kpi.
+type KPITriageOverviewSummary struct {
+	HasVerdicts        bool
+	HeaderSubtitle     string
+	UnblockedRunsText  string
+	BlockedRunsText    string
+	OtherVerdictCount  int
+	UnblockReasonsText string
+	BlockReasonsText   string
+	ViewAllHref        string
+	UnblockedHref      string
+	BlockedHref        string
+}
+
+// ApplyPRTriageOverview attaches AI-triage PR verdict summary metrics and deep-links to KPIOverviewPage.
+func ApplyPRTriageOverview(page *KPIOverviewPage, tr kpi.PRTriageVerdictsResponse) {
+	if page == nil {
+		return
+	}
+	base := page.PRsHref
+	s := KPITriageOverviewSummary{
+		HasVerdicts:        tr.TotalVerdicts > 0,
+		HeaderSubtitle:     pluralize(tr.TotalTriagedPRCount, "PR", "PRs") + " triaged · " + pluralize(tr.TotalVerdicts, "verdict", "verdicts"),
+		UnblockedRunsText:  pluralize(tr.UnblockedVerdictCount, "run", "runs"),
+		BlockedRunsText:    pluralize(tr.BlockedVerdictCount, "run", "runs"),
+		OtherVerdictCount:  tr.OtherVerdictCount,
+		UnblockReasonsText: formatReasonCountList(tr.UnblockReasons, 3),
+		BlockReasonsText:   formatReasonCountList(tr.BlockReasons, 3),
+		ViewAllHref:        base + "#ai-triage",
+		UnblockedHref:      appendQueryParam(base, "triage", kpiTriageUnblocked) + "#ai-triage",
+		BlockedHref:        appendQueryParam(base, "triage", kpiTriageBlocked) + "#ai-triage",
+	}
+	page.TriageVerdicts = s
+}
+
+func formatReasonCountList(items []kpi.TriageReasonCount, maxItems int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	limit := len(items)
+	if maxItems > 0 && limit > maxItems {
+		limit = maxItems
+	}
+	parts := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		parts = append(parts, fmt.Sprintf("%s (%d)", items[i].Reason, items[i].Count))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func appendQueryParam(rawURL, key, val string) string {
+	if val == "" {
+		return rawURL
+	}
+	sep := "?"
+	if strings.HasSuffix(rawURL, "?") {
+		sep = ""
+	} else if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + url.QueryEscape(key) + "=" + url.QueryEscape(val)
 }
 
 // BuildKPIOverviewPage maps KPI summary and failures into KPIOverviewPage defaulting to Active-only.
@@ -190,118 +264,56 @@ func BuildKPIOverviewPageWithShow(
 	now time.Time,
 	showAll bool,
 ) KPIOverviewPage {
+	mode := ""
+	if showAll {
+		mode = kpiShowAll
+	}
+	return BuildKPIOverviewPageWithShowMode(site, opts, summary, failures, now, mode)
+}
+
+// BuildKPIOverviewPageWithShowMode maps KPI summary and failures into KPIOverviewPage while preserving explicit show mode ("", "all", "active").
+func BuildKPIOverviewPageWithShowMode(
+	site SiteInfo,
+	opts kpi.FilterOptions,
+	summary kpi.SummaryResponse,
+	failures kpi.FailuresResponse,
+	now time.Time,
+	showMode string,
+) KPIOverviewPage {
+	showAll := showMode == kpiShowAll
 	filterParams := failures.Filters
 	if filterParams.Window == "" {
 		filterParams = summary.Filters
 	}
-	filterBar := buildKPIFilterBarWithShow(filterParams, opts, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, showAll)
+	filterBar := buildKPIFilterBarWithShowMode(filterParams, opts, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, showMode)
 
 	overviewHref := kpiHref("/kpi", filterBar.State, 1, "", false)
 	prsHref := kpiHref("/kpi/prs", filterBar.State, 1, "", false)
+	flakyHref := kpiFlakyHref(filterBar.State)
 	activeOnlyHref := kpiOverviewHref(filterBar.State, false)
 	showAllHref := kpiOverviewHref(filterBar.State, true)
 
 	isAllRepos := !filterBar.IsSingleRepo && filterBar.State.Lane == ""
 	activeRepoLabel := ""
-	if filterBar.State.Repo != "" {
+	switch {
+	case filterBar.State.Repo != "":
 		activeRepoLabel = friendlyRepoName(filterBar.State.Repo)
-	} else if filterBar.State.App != "" {
+	case filterBar.State.App != "":
 		activeRepoLabel = filterBar.State.App
+	case filterBar.State.Lane != "":
+		activeRepoLabel = filterBar.State.Lane
 	}
 
 	scorecard := buildRepoScorecard(opts, summary, filterBar.State)
-	laneRows := buildLaneBreakdown(summary, filterBar.State)
-
-	// Single-repo cards.
-	tl := summary.MainPassRate.TestLevel
-	ll := summary.MainPassRate.LaneLevel
-	mainRate := formatPct(ll.PassRate)
-	mainDelta := formatDeltaPP(ll.DeltaPP)
-	mainDeltaClass := deltaClassHigherGood(ll.DeltaPP)
-	mainHealthLabel, mainHealthClass := healthBadgeHigherGood(ll.PassRate, 90, 75)
-	if ll.TotalLanes == 0 && tl.TotalTests > 0 {
-		mainRate = formatPct(tl.PassRate)
-		mainDelta = formatDeltaPP(tl.DeltaPP)
-		mainDeltaClass = deltaClassHigherGood(tl.DeltaPP)
-		mainHealthLabel, mainHealthClass = healthBadgeHigherGood(tl.PassRate, 95, 85)
-	}
-	mainMeta := fmt.Sprintf(
-		"%d of %s green · %s first-try tests (%d/%d)",
-		ll.PassedLanes,
-		pluralize(ll.TotalLanes, "run", "runs"),
-		formatPct(tl.PassRate),
-		tl.FirstAttemptPassed,
-		tl.TotalTests,
-	)
-	mainCard := KPIMainPassCard{
-		HasData:            tl.TotalTests > 0 || ll.TotalLanes > 0,
-		HealthLabel:        mainHealthLabel,
-		HealthClass:        mainHealthClass,
-		PrimaryRate:        mainRate,
-		PrimaryDelta:       mainDelta,
-		DeltaClass:         mainDeltaClass,
-		PrimaryMeta:        mainMeta,
-		FirstAttemptPassed: tl.FirstAttemptPassed,
-		TotalTests:         tl.TotalTests,
-		LaneRate:           formatPct(ll.PassRate),
-		LanePassed:         ll.PassedLanes,
-		LaneTotal:          ll.TotalLanes,
-		HasStrict:          ll.StrictTotalLanes > 0,
-		StrictRate:         formatPct(ll.StrictPassRate),
-		StrictPassed:       ll.StrictPassedLanes,
-		StrictTotal:        ll.StrictTotalLanes,
+	var laneRows []KPILaneBreakdownRow
+	if filterBar.State.Lane == "" {
+		laneRows = buildLaneBreakdown(summary, filterBar.State)
 	}
 
+	mainCard := buildMainPassCard(summary.MainPassRate)
 	prCard := buildPRFalseRedCard(summary.PRFalseRed, prsHref)
-
-	flakyHasData := summary.FlakyTests.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
-	var flakyHealthLabel, flakyHealthClass string
-	if flakyHasData {
-		cnt := float64(summary.FlakyTests.Count)
-		flakyHealthLabel, flakyHealthClass = healthBadgeLowerGood(&cnt, 0, 5)
-	}
-	ruleNote := "Trailing 14d · passed & failed on same commit ≥2 times"
-	if flakyHasData && summary.FlakyTests.Delta == nil {
-		ruleNote += " · no prior 14d baseline"
-	} else if flakyHasData && summary.FlakyTests.Delta != nil {
-		hasUnbaselined := false
-		for _, a := range summary.FlakyTests.ByApp {
-			if a.Count > 0 && a.Delta == nil {
-				hasUnbaselined = true
-				break
-			}
-		}
-		if hasUnbaselined {
-			ruleNote += " · comparable apps only"
-		}
-	}
-	flakyCard := KPIFlakyCard{
-		HasData:     flakyHasData,
-		HealthLabel: flakyHealthLabel,
-		HealthClass: flakyHealthClass,
-		Count:       summary.FlakyTests.Count,
-		Delta:       formatSignedIntDelta(summary.FlakyTests.Delta),
-		DeltaClass:  deltaIntLowerGoodClass(summary.FlakyTests.Delta),
-		RuleNote:    ruleNote,
-	}
-
-	dur := summary.E2EDuration
-	durCard := KPIDurationCard{
-		ShowCard:      dur.SampleCount > 0 || summary.LaneCoverage.OrchestratedRuns > 0,
-		HasData:       dur.SampleCount > 0 && dur.P50Ms != nil,
-		P50:           formatDurationMs(dur.P50Ms),
-		P50Delta:      formatDeltaDurationMs(dur.DeltaP50Ms),
-		P50DeltaClass: deltaClassLowerGood(dur.DeltaP50Ms),
-		P90:           formatDurationMs(dur.P90Ms),
-		SampleCount:   dur.SampleCount,
-		SampleText:    pluralize(dur.SampleCount, "orchestrated PR run", "orchestrated PR runs"),
-	}
-	if summary.Triage != nil && summary.Triage.RunCompletion.TotalRuns > 0 {
-		rc := summary.Triage.RunCompletion
-		durCard.TimedOutRuns = rc.TimedOutRuns
-		durCard.CompletedRuns = rc.CompletedRuns
-		durCard.CompletionRate = formatPct(rc.CompletionRate)
-	}
+	flakyCard := buildFlakyCard(summary, flakyHref)
+	durCard := buildDurationCard(summary)
 
 	recSum := failures.Summary
 	if recSum.TotalSignatures == 0 && summary.RecurringFailures != nil {
@@ -309,17 +321,29 @@ func BuildKPIOverviewPageWithShow(
 	}
 	activeTotal := recSum.ActiveCount + recSum.ResurfacedCount
 	dormantTotal := recSum.QuietCount + recSum.NotEnoughRunsCount
-
-	weeklyBars, chartW := buildWeeklyChartBars(summary.WeeklySeries)
-
-	rowState := filterBar.State
-	if failures.Pagination.Page > 0 {
-		rowState.Page = failures.Pagination.Page
+	if activeTotal == 0 && recSum.TotalSignatures > 0 {
+		activeState := filterBar.State
+		activeState.ShowActive = true
+		activeOnlyHref = kpiOverviewHref(activeState, false)
 	}
-	failureRows := buildFailureTableRows(failures.Failures, rowState, now)
-	pag := buildKPIPagination(filterBar.State, failures.Pagination.Page, failures.Pagination.Limit, failures.Pagination.Total, failures.Pagination.TotalPages)
 
-	pulse := buildOverviewPulse(isAllRepos, activeRepoLabel, filterBar.State.Window, scorecard, mainCard, flakyCard, activeTotal)
+	if filterBar.State.Lane != "" {
+		if mainCard.HasData && !prCard.HasData && prCard.UnsettledRedLanes == 0 {
+			prCard.ShowCard = false
+		}
+		if !mainCard.HasData && (prCard.HasData || prCard.UnsettledRedLanes > 0 || durCard.HasData) {
+			mainCard.ShowCard = false
+		}
+	}
+
+	minWeeklyActive := 1
+	if filterBar.State.Lane != "" {
+		minWeeklyActive = 2
+	}
+	weeklyBars, chartW := buildWeeklyChartBars(summary.WeeklySeries, minWeeklyActive)
+
+	failureRows := buildFailureTableRows(failures.Failures, filterBar.State, now, showAll)
+	pag := buildKPIPagination(filterBar.State, failures.Pagination.Page, failures.Pagination.Limit, failures.Pagination.Total, failures.Pagination.TotalPages)
 
 	return KPIOverviewPage{
 		Title:             "KPIs · Test System IO",
@@ -327,12 +351,13 @@ func BuildKPIOverviewPageWithShow(
 		Filters:           filterBar,
 		OverviewHref:      overviewHref,
 		PRsHref:           prsHref,
+		FlakyHref:         flakyHref,
 		IsAllRepos:        isAllRepos,
 		ActiveRepoLabel:   activeRepoLabel,
-		PulseSummary:      pulse,
 		HasScorecard:      len(scorecard) > 0,
 		RepoScorecard:     scorecard,
 		HasLaneRows:       len(laneRows) > 0,
+		LaneCountText:     pluralize(len(laneRows), "active lane", "active lanes"),
 		LaneRows:          laneRows,
 		MainPass:          mainCard,
 		PRFalseRed:        prCard,
@@ -363,35 +388,111 @@ func BuildKPIOverviewPageWithShow(
 	}
 }
 
-func buildOverviewPulse(
-	isAllRepos bool,
-	repoLabel, window string,
-	scorecard []KPIRepoScorecardRow,
-	mainCard KPIMainPassCard,
-	flakyCard KPIFlakyCard,
-	activePatterns int,
-) string {
-	if isAllRepos {
-		if len(scorecard) == 0 {
-			return fmt.Sprintf("Org Pulse (%s): No test runs in this window.", window)
+func buildMainPassCard(mp kpi.MainPassRate) KPIMainPassCard {
+	tl := mp.TestLevel
+	ll := mp.LaneLevel
+	mainRate := formatPct(ll.PassRate)
+	mainDelta := formatDeltaPP(ll.DeltaPP)
+	mainDeltaClass := deltaClassHigherGood(ll.DeltaPP)
+	mainHealthLabel, mainHealthClass := healthBadgeHigherGood(ll.PassRate, 90, 75)
+	if ll.TotalLanes > 0 && ll.TotalLanes < 3 {
+		mainHealthLabel = kpiLabelLowSample
+		mainHealthClass = kpiBadgeNeutral
+	}
+	if ll.TotalLanes == 0 && tl.TotalTests > 0 {
+		mainRate = formatPct(tl.PassRate)
+		mainDelta = formatDeltaPP(tl.DeltaPP)
+		mainDeltaClass = deltaClassHigherGood(tl.DeltaPP)
+		mainHealthLabel, mainHealthClass = healthBadgeHigherGood(tl.PassRate, 95, 85)
+		if tl.TotalTests < 10 {
+			mainHealthLabel = kpiLabelLowSample
+			mainHealthClass = kpiBadgeNeutral
 		}
-		parts := make([]string, 0, len(scorecard))
-		for _, r := range scorecard {
-			parts = append(parts, fmt.Sprintf("%s %s", r.DisplayName, r.MainRunPassText))
+	}
+	mainMeta := fmt.Sprintf(
+		"%d of %s green · %s first-try tests (%d/%d)",
+		ll.PassedLanes,
+		pluralize(ll.TotalLanes, "run", "runs"),
+		formatPct(tl.PassRate),
+		tl.FirstAttemptPassed,
+		tl.TotalTests,
+	)
+	return KPIMainPassCard{
+		ShowCard:           true,
+		HasData:            tl.TotalTests > 0 || ll.TotalLanes > 0,
+		HealthLabel:        mainHealthLabel,
+		HealthClass:        mainHealthClass,
+		PrimaryRate:        mainRate,
+		PrimaryDelta:       mainDelta,
+		DeltaClass:         mainDeltaClass,
+		PrimaryMeta:        mainMeta,
+		FirstAttemptPassed: tl.FirstAttemptPassed,
+		TotalTests:         tl.TotalTests,
+		LaneRate:           formatPct(ll.PassRate),
+		LanePassed:         ll.PassedLanes,
+		LaneTotal:          ll.TotalLanes,
+		HasStrict:          ll.StrictTotalLanes > 0,
+		StrictRate:         formatPct(ll.StrictPassRate),
+		StrictPassed:       ll.StrictPassedLanes,
+		StrictTotal:        ll.StrictTotalLanes,
+	}
+}
+
+func buildFlakyCard(summary kpi.SummaryResponse, flakyHref string) KPIFlakyCard {
+	winDays := summary.FlakyTests.WindowDays
+	if winDays <= 0 {
+		winDays = summary.Filters.WindowDays
+	}
+	if winDays <= 0 {
+		winDays = 14
+	}
+	flakyHasData := summary.FlakyTests.LaneCoverage.TotalRuns > 0 || summary.FlakyTests.Count > 0
+	var flakyHealthLabel, flakyHealthClass string
+	if flakyHasData {
+		cnt := float64(summary.FlakyTests.Count)
+		flakyHealthLabel, flakyHealthClass = healthBadgeLowerGood(&cnt, 0, 5)
+	}
+	flakyBaselineNote := ""
+	if flakyHasData && summary.FlakyTests.Delta != nil {
+		for _, a := range summary.FlakyTests.ByApp {
+			if a.Count > 0 && a.Delta == nil {
+				flakyBaselineNote = " · comparable apps only"
+				break
+			}
 		}
-		return fmt.Sprintf("Org Pulse (%s) · Main run pass: %s · %s.",
-			window, strings.Join(parts, " · "), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
 	}
-	if !mainCard.HasData {
-		return fmt.Sprintf("%s (%s): %s · %s.",
-			repoLabel, window, pluralize(flakyCard.Count, "flaky test", "flaky tests"), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
+	return KPIFlakyCard{
+		HasData:      flakyHasData,
+		HealthLabel:  flakyHealthLabel,
+		HealthClass:  flakyHealthClass,
+		Count:        summary.FlakyTests.Count,
+		Delta:        formatSignedIntDelta(summary.FlakyTests.Delta),
+		DeltaClass:   deltaIntLowerGoodClass(summary.FlakyTests.Delta),
+		BaselineNote: flakyBaselineNote,
+		RuleNote:     fmt.Sprintf("Last %dd · mixed pass/fail across ≥2 commits", winDays),
+		FlakyHref:    flakyHref,
 	}
-	rateLabel := "Main run pass"
-	if mainCard.LaneTotal == 0 {
-		rateLabel = "First-try test pass"
+}
+
+func buildDurationCard(summary kpi.SummaryResponse) KPIDurationCard {
+	dur := summary.E2EDuration
+	card := KPIDurationCard{
+		ShowCard:      dur.SampleCount > 0 || summary.LaneCoverage.OrchestratedRuns > 0,
+		HasData:       dur.SampleCount > 0 && dur.P50Ms != nil,
+		P50:           formatDurationMs(dur.P50Ms),
+		P50Delta:      formatDeltaDurationMs(dur.DeltaP50Ms),
+		P50DeltaClass: deltaClassLowerGood(dur.DeltaP50Ms),
+		P90:           formatDurationMs(dur.P90Ms),
+		SampleCount:   dur.SampleCount,
+		SampleText:    pluralize(dur.SampleCount, "orchestrated PR run", "orchestrated PR runs"),
 	}
-	return fmt.Sprintf("%s (%s): %s %s · %s · %s.",
-		repoLabel, window, rateLabel, mainCard.PrimaryRate, pluralize(flakyCard.Count, "flaky test", "flaky tests"), pluralize(activePatterns, "active failure pattern", "active failure patterns"))
+	if summary.Triage != nil && summary.Triage.PRRunCompletion != nil && summary.Triage.PRRunCompletion.TotalRuns > 0 {
+		rc := summary.Triage.PRRunCompletion
+		card.TimedOutRuns = rc.TimedOutRuns
+		card.CompletedRuns = rc.CompletedRuns
+		card.CompletionRate = formatPct(rc.CompletionRate)
+	}
+	return card
 }
 
 type repoAccum struct {
@@ -505,8 +606,10 @@ func formatRepoScorecardRow(
 	base KPIFilterState,
 ) KPIRepoScorecardRow {
 	rState := KPIFilterState{Repo: a.repo, Window: base.Window, Limit: base.Limit, ActionPath: "/kpi"}
+	prsHref := kpiHref("/kpi/prs", rState, 1, "", false)
+	flakyHref := kpiFlakyHref(rState)
 	isOrch := a.orchRuns+a.prOrch > 0
-	mode := "Upload-only"
+	mode := "Results upload"
 	if isOrch {
 		mode = "Orchestrated"
 	}
@@ -516,6 +619,9 @@ func formatRepoScorecardRow(
 		pct := float64(a.lanesPassed) * 100.0 / float64(a.lanesTotal)
 		mainRunText = fmt.Sprintf("%.1f%% (%d/%d)", pct, a.lanesPassed, a.lanesTotal)
 		_, mainRunClass = healthBadgeHigherGood(&pct, 90, 75)
+		if a.lanesTotal < 3 {
+			mainRunClass = kpiBadgeNeutral
+		}
 	}
 	if a.testsTotal > 0 {
 		testPct := float64(a.firstPass) * 100.0 / float64(a.testsTotal)
@@ -559,6 +665,8 @@ func formatRepoScorecardRow(
 		Repository:      a.repo,
 		DisplayName:     friendlyRepoName(a.repo),
 		Href:            kpiHref("/kpi", rState, 1, "", false),
+		PRsHref:         prsHref,
+		FlakyHref:       flakyHref,
 		RunnersSummary:  mode,
 		IsOrchestrated:  isOrch,
 		MainRunPassText: mainRunText,
@@ -577,21 +685,22 @@ func formatRepoScorecardRow(
 
 func formatRepoPRFalseRedCell(a *repoAccum) (text, sub string) {
 	if a.settledRed > 0 {
-		if a.wentGreen == 0 && a.failingElsewhere == 0 {
-			text = fmt.Sprintf("0/%d settled", a.settledRed)
-			sub = "unclassified"
-		} else {
-			pct := float64(a.settledFalse) * 100.0 / float64(a.settledRed)
-			text = fmt.Sprintf("at least %.1f%% (%d/%d)", pct, a.settledFalse, a.settledRed)
+		pct := float64(a.settledFalse) * 100.0 / float64(a.settledRed)
+		text = fmt.Sprintf("%.1f%% (%d/%d)", pct, a.settledFalse, a.settledRed)
+		switch {
+		case a.wentGreen > 0:
+			sub = "flaky rerun"
+		case a.failingElsewhere > 0:
+			sub = "shared issue"
 		}
 	} else {
-		text = "0 settled"
+		text = kpiDash
 	}
 	if a.unsettled > 0 {
 		if sub != "" {
 			sub += " · "
 		}
-		sub += fmt.Sprintf("%d <24h", a.unsettled)
+		sub += fmt.Sprintf("%d pending", a.unsettled)
 	}
 	return text, sub
 }
@@ -701,6 +810,9 @@ func buildLaneBreakdown(summary kpi.SummaryResponse, state KPIFilterState) []KPI
 			pct := float64(a.mainRow.LanesPassed) * 100.0 / float64(a.mainRow.LanesTotal)
 			runPassText = fmt.Sprintf("%.1f%% (%d/%d)", pct, a.mainRow.LanesPassed, a.mainRow.LanesTotal)
 			_, runPassClass = healthBadgeHigherGood(&pct, 90, 75)
+			if a.mainRow.LanesTotal < 3 {
+				runPassClass = kpiBadgeNeutral
+			}
 			if a.mainRow.TestsTotal > 0 {
 				testPassText = fmt.Sprintf("%s (%d/%d)", formatPct(a.mainRow.TestPassRate), a.mainRow.FirstAttemptPassed, a.mainRow.TestsTotal)
 			}
@@ -713,19 +825,23 @@ func buildLaneBreakdown(summary kpi.SummaryResponse, state KPIFilterState) []KPI
 			prDurText = fmt.Sprintf("%s (p90: %s · %d)", formatDurationMs(a.durRow.P50Ms), formatDurationMs(a.durRow.P90Ms), a.durRow.SampleCount)
 		}
 		prRedText := kpiDash
+		prsHref := ""
+		lState := state
+		lState.Repo = a.repo
+		lState.Lane = a.lane
 		if a.prRow != nil && (a.prRow.SettledRedLanes > 0 || a.prRow.UnsettledRedLanes > 0) {
+			prsHref = kpiHref("/kpi/prs", lState, 1, "", false)
 			if a.prRow.SettledRedLanes > 0 {
-				prRedText = fmt.Sprintf("%d/%d settled red", a.prRow.SettledFalseRedLanes, a.prRow.SettledRedLanes)
+				prRedText = fmt.Sprintf("%d/%d", a.prRow.SettledFalseRedLanes, a.prRow.SettledRedLanes)
 			} else {
-				prRedText = fmt.Sprintf("%d <24h", a.prRow.UnsettledRedLanes)
+				prRedText = fmt.Sprintf("%d pending", a.prRow.UnsettledRedLanes)
 			}
 		}
 
-		lState := state
-		lState.Lane = a.lane
 		out = append(out, KPILaneBreakdownRow{
 			Lane:           a.lane,
 			Href:           kpiHref("/kpi", lState, 1, "", false),
+			PRsHref:        prsHref,
 			Stage:          stage,
 			RunsCount:      a.runsCount,
 			RunPassText:    runPassText,
@@ -739,7 +855,7 @@ func buildLaneBreakdown(summary kpi.SummaryResponse, state KPIFilterState) []KPI
 	return out
 }
 
-func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState, now time.Time) []KPIRecurringFailureRow {
+func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState, now time.Time, showAll bool) []KPIRecurringFailureRow {
 	out := make([]KPIRecurringFailureRow, 0, len(rows))
 	for _, r := range rows {
 		stateLabel, stateClass := mapFailureStateBadge(r.State, r.QuietDays)
@@ -758,31 +874,25 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 		} else if len(r.Repositories) > 1 {
 			reposSummary = fmt.Sprintf("%s (+%d)", friendlyRepoName(r.Repositories[0]), len(r.Repositories)-1)
 		}
-		title := shortSignatureLabel(r.ErrorClass, r.NormalizedMessage)
-		normMsg := r.NormalizedMessage
-		// Avoid showing "Error" title right above "Error: exact same sentence".
-		if r.ErrorClass != nil && strings.HasPrefix(strings.TrimSpace(normMsg), strings.TrimSpace(*r.ErrorClass)+":") {
-			title = normMsg
-			normMsg = ""
-		} else if strings.EqualFold(strings.TrimSpace(title), strings.TrimSpace(normMsg)) {
-			normMsg = ""
-		}
+		cat, catClass, summary := classifyAndSummarizeFailure(r.ErrorClass, r.NormalizedMessage)
+		rawTooltip := truncateRunes(collapseSpaces(r.NormalizedMessage), 400)
 
-		deltaText, deltaClass := formatFailureDelta14d(r.DeltaRatePer1k, r.Occurrences14d, r.AffectedRuns14d, r.PriorOccurrences14d, r.PriorAffectedRuns14d)
 		out = append(out, KPIRecurringFailureRow{
 			SignatureID:        r.SignatureID,
-			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, state.Page, state.Sort, true),
-			Title:              title,
-			NormalizedMessage:  normMsg,
+			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, 1, "", false),
+			Category:           cat,
+			CategoryClass:      catClass,
+			Summary:            summary,
+			RawTooltip:         rawTooltip,
 			TopFrame:           topFrame,
+			ShortFrame:         shortFrameLocation(topFrame),
 			StateLabel:         stateLabel,
 			StateClass:         stateClass,
+			ShowStateInline:    showAll || r.State != kpi.FailureStateActive,
 			OccurrenceCount:    r.OccurrenceCount,
 			GroupCount:         r.GroupCount,
 			AffectedTestCount:  r.AffectedTestCount,
-			MetaSummary:        pluralize(r.AffectedTestCount, "test", "tests") + " · " + pluralize(r.GroupCount, "CI run", "CI runs"),
-			DeltaRate14d:       deltaText,
-			DeltaClass:         deltaClass,
+			MetaSummary:        pluralize(r.AffectedTestCount, "test", "tests") + " · " + pluralize(r.GroupCount, "run", "runs"),
 			LastSeenISO:        lastISO,
 			LastSeenRel:        lastRel,
 			ReposSummary:       reposSummary,
@@ -794,9 +904,10 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 
 func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRedCard {
 	card := KPIPRFalseRedCard{
+		ShowCard:     true,
 		HeadlineRate: kpiNotAvailable,
 		DeltaClass:   kpiDeltaNeutral,
-		SettledNote:  "No data — settled (>24h) red PR lanes; pushed fixes excluded.",
+		SettledNote:  "Excludes runs <24h old and failures resolved on a new commit.",
 		PRsHref:      prsHref,
 	}
 	if pr == nil {
@@ -806,10 +917,6 @@ func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRe
 	if settledHours <= 0 {
 		settledHours = 24
 	}
-	qualifier := pr.RateQualifier
-	if qualifier == "" {
-		qualifier = "at least"
-	}
 	card.SettledFalseRedLanes = pr.SettledFalseRedLanes
 	card.SettledRedLanes = pr.SettledRedLanes
 	card.UnsettledRedLanes = pr.UnsettledRedLanes
@@ -818,31 +925,28 @@ func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRe
 	switch {
 	case pr.FalseRedRate != nil:
 		card.HasData = true
-		card.HeadlineRate = fmt.Sprintf("%s %.1f%%", qualifier, *pr.FalseRedRate)
-		if pr.ReasonMix.Total > 0 && pr.ReasonMix.Other == pr.ReasonMix.Total {
-			card.HealthLabel = "Unclassified"
-			card.HealthClass = kpiBadgeNeutral
-		} else {
-			card.HealthLabel, card.HealthClass = healthBadgeLowerGood(pr.FalseRedRate, 5, 15)
-		}
-		card.SettledNote = fmt.Sprintf("Settled >%dh runs; new-commit fixes excluded.", settledHours)
+		card.HeadlineRate = fmt.Sprintf("%.1f%%", *pr.FalseRedRate)
+		card.HealthLabel, card.HealthClass = healthBadgeLowerGood(pr.FalseRedRate, 5, 15)
+		card.SettledNote = fmt.Sprintf("Excludes runs <%dh old and failures resolved on a new commit.", settledHours)
 	case pr.UnsettledRedLanes > 0:
-		card.SettledNote = fmt.Sprintf("%d recent red runs (<%dh unsettled); new-commit fixes excluded.", pr.UnsettledRedLanes, settledHours)
+		card.SettledNote = fmt.Sprintf("%d pending red runs (<%dh old); excludes failures resolved on a new commit.", pr.UnsettledRedLanes, settledHours)
 	default:
-		card.SettledNote = fmt.Sprintf("No settled (>%dh) red PR runs in window.", settledHours)
+		card.SettledNote = fmt.Sprintf("No red PR runs >%dh old in window.", settledHours)
 	}
 	return card
 }
 
-func buildWeeklyChartBars(series []kpi.WeeklyPoint) (bars []KPIChartBar, chartWidth int) {
-	hasActivity := false
+func buildWeeklyChartBars(series []kpi.WeeklyPoint, minActiveWeeks int) (bars []KPIChartBar, chartWidth int) {
+	if minActiveWeeks <= 0 {
+		minActiveWeeks = 1
+	}
+	activeWeeks := 0
 	for _, pt := range series {
 		if pt.MainTestPassRate != nil || pt.MainLanePassRate != nil || pt.MainTestsTotal > 0 || pt.MainLanesTotal > 0 {
-			hasActivity = true
-			break
+			activeWeeks++
 		}
 	}
-	if !hasActivity {
+	if activeWeeks < minActiveWeeks {
 		return nil, 0
 	}
 	const (

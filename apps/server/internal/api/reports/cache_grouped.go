@@ -24,8 +24,11 @@ import (
 // Per-pod, in-memory. Pod restarts cold-start; a single missed cache hit
 // is fine. Cross-pod consistency is not required — the cache merely
 // shapes load, not authoritative state.
+const groupedCacheMaxEntries = 512
+
 type groupedCache struct {
-	ttl time.Duration
+	ttl        time.Duration
+	maxEntries int
 
 	mu      sync.Mutex
 	entries map[string]*groupedCacheEntry // key = "limit:offset"
@@ -37,6 +40,7 @@ type groupedCacheEntry struct {
 	// (post-compute) check expiresAt to decide whether to recompute.
 	done      chan struct{}
 	expiresAt time.Time
+	timer     *time.Timer
 
 	body []byte // marshaled JSON response body
 	err  error
@@ -44,9 +48,17 @@ type groupedCacheEntry struct {
 
 func newGroupedCache(ttl time.Duration) *groupedCache {
 	return &groupedCache{
-		ttl:     ttl,
-		entries: map[string]*groupedCacheEntry{},
+		ttl:        ttl,
+		maxEntries: groupedCacheMaxEntries,
+		entries:    map[string]*groupedCacheEntry{},
 	}
+}
+
+func (c *groupedCache) limit() int {
+	if c.maxEntries > 0 {
+		return c.maxEntries
+	}
+	return groupedCacheMaxEntries
 }
 
 // get returns the cached body for (limit, offset), or computes one via
@@ -78,7 +90,7 @@ func (c *groupedCache) get(
 			// eviction and could loop on the same expired entry.
 			c.mu.Lock()
 			if cur, ok := c.entries[key]; ok && cur == e {
-				delete(c.entries, key)
+				c.deleteEntryLocked(key, e)
 			}
 			c.mu.Unlock()
 			return c.get(ctx, limit, offset, repository, branchFilter, compute)
@@ -86,7 +98,16 @@ func (c *groupedCache) get(
 			return nil, ctx.Err()
 		}
 	}
-	// Cache miss: install a pending entry, release the lock, compute.
+	// Cache miss: bound entry map size before inserting so high-cardinality filters
+	// cannot grow memory without limit.
+	if len(c.entries) >= c.limit() {
+		c.evictLocked(time.Now())
+		if len(c.entries) >= c.limit() {
+			// All slots are occupied by in-flight computations; bypass cache insertion.
+			c.mu.Unlock()
+			return compute(ctx)
+		}
+	}
 	e := &groupedCacheEntry{done: make(chan struct{})}
 	c.entries[key] = e
 	c.mu.Unlock()
@@ -99,10 +120,10 @@ func (c *groupedCache) get(
 
 	// On error, drop the entry so the next caller retries instead of
 	// caching the failure for 5s.
+	c.mu.Lock()
 	if err != nil {
-		c.mu.Lock()
 		if c.entries[key] == e {
-			delete(c.entries, key)
+			c.deleteEntryLocked(key, e)
 		}
 		c.mu.Unlock()
 		return nil, err
@@ -110,13 +131,48 @@ func (c *groupedCache) get(
 
 	// Schedule eviction so the map doesn't grow unbounded across many
 	// (limit, offset) keys over time.
-	time.AfterFunc(c.ttl, func() {
-		c.mu.Lock()
-		if cur, ok := c.entries[key]; ok && cur == e {
-			delete(c.entries, key)
-		}
-		c.mu.Unlock()
-	})
+	if c.entries[key] == e {
+		e.timer = time.AfterFunc(c.ttl, func() {
+			c.mu.Lock()
+			if cur, ok := c.entries[key]; ok && cur == e {
+				c.deleteEntryLocked(key, e)
+			}
+			c.mu.Unlock()
+		})
+	}
+	c.mu.Unlock()
 
 	return body, nil
+}
+
+func (c *groupedCache) deleteEntryLocked(key string, e *groupedCacheEntry) {
+	if e != nil && e.timer != nil {
+		e.timer.Stop()
+		e.timer = nil
+	}
+	delete(c.entries, key)
+}
+
+func (c *groupedCache) evictLocked(now time.Time) {
+	var oldestKey string
+	var oldestEntry *groupedCacheEntry
+	var oldestExp time.Time
+	for k, cur := range c.entries {
+		select {
+		case <-cur.done:
+			if !now.Before(cur.expiresAt) || cur.err != nil {
+				c.deleteEntryLocked(k, cur)
+				continue
+			}
+			if oldestEntry == nil || cur.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestEntry = cur
+				oldestExp = cur.expiresAt
+			}
+		default:
+		}
+	}
+	if len(c.entries) >= c.limit() && oldestEntry != nil {
+		c.deleteEntryLocked(oldestKey, oldestEntry)
+	}
 }

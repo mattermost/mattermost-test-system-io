@@ -30,6 +30,7 @@ func TestKPISSRRoutesMountedWhenHTMLViewEnabled(t *testing.T) {
 		"GET /kpi",
 		"GET /kpi/prs",
 		"GET /kpi/failures/{id}",
+		"GET /kpi/triage/{id}",
 	} {
 		if !mounted[want] {
 			t.Fatalf("expected SSR route %s to be registered when HTMLViewEnabled=true", want)
@@ -43,7 +44,10 @@ func TestKPISSRRoutesMountedWhenHTMLViewEnabled(t *testing.T) {
 		"/kpi?page=999999999999999999",
 		"/kpi/prs?sort=invalid_sort",
 		"/kpi/prs?page=999999999999999999",
+		"/kpi/prs?triage_page=0",
+		"/kpi/prs?triage_page=999999999999999999",
 		"/kpi/failures/not-a-uuid",
+		"/kpi/triage/not-a-uuid",
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -65,7 +69,7 @@ func TestKPISSRRoutesMountedWhenHTMLViewEnabled(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("chi.Walk disabled: %v", err)
 	}
-	for _, route := range []string{"GET /kpi", "GET /kpi/prs", "GET /kpi/failures/{id}"} {
+	for _, route := range []string{"GET /kpi", "GET /kpi/prs", "GET /kpi/failures/{id}", "GET /kpi/triage/{id}"} {
 		if disabledMounted[route] {
 			t.Fatalf("route %s should not be registered when HTMLViewEnabled=false", route)
 		}

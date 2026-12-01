@@ -8,6 +8,7 @@ import (
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
 		LogFormat:                         "json",
+		AuthzMode:                         "log-only",
 		MaxUploadBytes:                    1024,
 		MaxArtifactBytes:                  512,
 		MaxJSONBodyBytes:                  256,
@@ -18,36 +19,43 @@ func TestValidate_defaults(t *testing.T) {
 	}
 }
 
+func TestValidate_rejectsBadAuthzMode(t *testing.T) {
+	c := Config{LogFormat: "json", AuthzMode: "strict", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
+	if err := c.validate(); err == nil {
+		t.Fatal("expected error for bad authz mode")
+	}
+}
+
 func TestValidate_rejectsBadLogFormat(t *testing.T) {
-	c := Config{LogFormat: "xml", MaxUploadBytes: 1, MaxArtifactBytes: 1}
+	c := Config{LogFormat: "xml", AuthzMode: "log-only", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for bad log format")
 	}
 }
 
 func TestValidate_rejectsZeroMaxUpload(t *testing.T) {
-	c := Config{LogFormat: "json", MaxUploadBytes: 0, MaxArtifactBytes: 1}
+	c := Config{LogFormat: "json", AuthzMode: "log-only", MaxUploadBytes: 0, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for zero MaxUploadBytes")
 	}
 }
 
 func TestValidate_rejectsNegativeMaxArtifact(t *testing.T) {
-	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: -1}
+	c := Config{LogFormat: "json", AuthzMode: "log-only", MaxUploadBytes: 1, MaxArtifactBytes: -1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for negative MaxArtifactBytes")
 	}
 }
 
 func TestValidate_rejectsZeroMaxJSONBody(t *testing.T) {
-	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: 1}
+	c := Config{LogFormat: "json", AuthzMode: "log-only", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for zero MaxJSONBodyBytes")
 	}
 }
 
 func TestValidate_rejectsZeroMaxOrchestrationCompleteBody(t *testing.T) {
-	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256}
+	c := Config{LogFormat: "json", AuthzMode: "log-only", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for zero MaxOrchestrationCompleteBodyBytes")
 	}

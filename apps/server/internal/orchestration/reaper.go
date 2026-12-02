@@ -96,9 +96,10 @@ func (r *Reaper) Stop() {
 		}
 		return
 	}
+	stopComplete := make(chan struct{})
 	r.cancel = nil
 	r.done = nil
-	r.stoppingDone = done
+	r.stoppingDone = stopComplete
 	r.mu.Unlock()
 
 	cancel()
@@ -107,10 +108,11 @@ func (r *Reaper) Stop() {
 	}
 
 	r.mu.Lock()
-	if r.stoppingDone == done {
+	if r.stoppingDone == stopComplete {
 		r.stoppingDone = nil
 	}
 	r.mu.Unlock()
+	close(stopComplete)
 }
 
 func (r *Reaper) loop(ctx context.Context, done chan struct{}) {

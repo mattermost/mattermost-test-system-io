@@ -91,6 +91,7 @@ func (s *Store) RecordCompletion(
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
 		// Lock the lease row first, matching expireOneLease's lock order
 		// (leases -> attempts -> dispatch_units -> orchestration_runs).
+		// Leases are keyed by (run, gh_job_name, gh_job_id) per OpenAPI contract; each GHA job has a distinct gh_job_id.
 		var err error
 		lease, err = findLeaseByWorkerForUpdateTx(ctx, tx, run.ID, worker)
 		if err != nil {
@@ -357,7 +358,7 @@ func updateAttemptsForCompletionTx(
 			       test_cases = $7,
 			       reported_at = $8,
 			       late_report = $9
-			 WHERE lease_id = $1 AND spec_path = $2
+			 WHERE lease_id = $1 AND spec_path = $2 AND reported_at IS NULL
 		`, leaseID, r.SpecPath, r.Status, r.ActualDurationMs, r.ErrorMessage, r.ErrorStack, testCases, now, lateReport)
 	}
 	br := tx.SendBatch(ctx, batch)

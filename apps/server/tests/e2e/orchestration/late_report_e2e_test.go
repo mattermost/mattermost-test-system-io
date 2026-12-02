@@ -43,7 +43,7 @@ func TestLateReportAcceptedAfterReassign(t *testing.T) {
 			"tests/late.spec.ts",
 			"tests/spare.spec.ts",
 		}, map[string]any{
-			"lease_timeout_ms": 1000, // 1s
+			"lease_timeout_ms": 10_000,
 			"idle_timeout_ms":  60_000,
 		}))
 	expectStatus(t, beginResp, http.StatusCreated)
@@ -58,8 +58,11 @@ func TestLateReportAcceptedAfterReassign(t *testing.T) {
 	}
 	leasedUnitID := unitIDOf(t, unitsA[0].(map[string]any))
 
-	// --- Wait until A's lease has timed out (rely on reaper or lazy on next checkout).
-	time.Sleep(1500 * time.Millisecond)
+	// --- Expire only A's lease so B gets a full 10s lease on reclaim. ---
+	if _, err := env.Pool.Exec(context.Background(),
+		`UPDATE leases SET deadline = now() - interval '1 second' WHERE gh_job_id = 'job-late-A'`); err != nil {
+		t.Fatalf("expire A lease: %v", err)
+	}
 
 	// --- Worker B picks up the reclaimed unit. ---
 	checkB := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
@@ -187,7 +190,7 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 
 	beginResp := postJSON(t, env, tok, "/api/v1/orchestration/begin",
 		beginRunBody([]string{"tests/reclaimed.spec.ts"}, map[string]any{
-			"lease_timeout_ms": 500,
+			"lease_timeout_ms": 10_000,
 			"idle_timeout_ms":  60_000,
 		}))
 	expectStatus(t, beginResp, http.StatusCreated)
@@ -198,8 +201,11 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 	bodyA := expectStatus(t, checkA, http.StatusOK)
 	unitID := unitIDOf(t, bodyA["units"].([]any)[0].(map[string]any))
 
-	// Expire A's lease and let B reclaim U while B keeps it in state='leased'.
-	time.Sleep(700 * time.Millisecond)
+	// Expire only A's lease and let B reclaim U with a full 10s lease.
+	if _, err := env.Pool.Exec(context.Background(),
+		`UPDATE leases SET deadline = now() - interval '1 second' WHERE gh_job_id = 'job-active-A'`); err != nil {
+		t.Fatalf("expire A lease: %v", err)
+	}
 	checkB := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 		checkoutBody("playwright-shard-B", "job-active-B", 1))
 	bodyB := expectStatus(t, checkB, http.StatusOK)
@@ -471,6 +477,14 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 				}
 				// 409 RUN_NOT_IN_PROGRESS is valid if A completed before B checked out.
 				if resp.StatusCode == http.StatusConflict {
+					var errBody map[string]any
+					if err := decodeMapBytes(body, &errBody); err != nil {
+						errCheckout = fmt.Errorf("decode B 409 conflict: %w (body=%s)", err, body)
+						return
+					}
+					if errBody["error"] != "RUN_NOT_IN_PROGRESS" {
+						errCheckout = fmt.Errorf("B checkout 409 error = %v, want RUN_NOT_IN_PROGRESS (body=%s)", errBody["error"], body)
+					}
 					return
 				}
 				if resp.StatusCode != http.StatusOK {
@@ -506,6 +520,13 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 					t.Fatalf("iter %d: B re-checkout: %v", i, err)
 				}
 				if resp.StatusCode == http.StatusConflict {
+					var errBody map[string]any
+					if err := decodeMapBytes(body, &errBody); err != nil {
+						t.Fatalf("iter %d: decode B re-checkout 409 conflict: %v (body=%s)", i, err, body)
+					}
+					if errBody["error"] != "RUN_NOT_IN_PROGRESS" {
+						t.Fatalf("iter %d: B re-checkout 409 error = %v, want RUN_NOT_IN_PROGRESS (body=%s)", i, errBody["error"], body)
+					}
 					break // A finished the run between polls.
 				}
 				if resp.StatusCode != http.StatusOK {

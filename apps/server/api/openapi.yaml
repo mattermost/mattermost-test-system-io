@@ -2184,7 +2184,7 @@ components:
           type: boolean
         late_report:
           type: boolean
-          description: True if the report was received after the lease deadline.
+          description: True if the report was received after the lease deadline or after the lease was already released.
         unit_states_changed:
           type: array
           description: |
@@ -2366,7 +2366,7 @@ components:
           nullable: true
         late_report:
           type: boolean
-          description: True if the worker reported after the lease deadline.
+          description: True if the worker reported after the lease deadline or after the lease was already released.
         expired:
           type: boolean
           description: True once the reaper marked the lease expired (persists through any later late report).

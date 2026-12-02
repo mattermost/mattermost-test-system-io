@@ -1763,14 +1763,17 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatal("unified /api/v1/kpi/failures/{id} violated copy guardrails")
 	}
 
-	// Additive backend keeps SSR /kpi/prs serving 200 OK until SEC-11649 retires SSR routes.
-	ssrResp, ssrErr := http.Get(env.ServerURL + "/kpi/prs?app=mattermost&window=14d") //nolint:gosec
-	if ssrErr != nil {
-		t.Fatalf("GET /kpi/prs: %v", ssrErr)
+	// Verify /kpi/prs 301 redirect preserves filter params.
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	_ = ssrResp.Body.Close()
-	if ssrResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /kpi/prs status = %d, want 200", ssrResp.StatusCode)
+	redirResp, rerr := noRedir.Get(env.ServerURL + "/kpi/prs?app=mattermost&window=14d") //nolint:gosec
+	if rerr != nil {
+		t.Fatalf("GET /kpi/prs redirect: %v", rerr)
+	}
+	_ = redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusMovedPermanently || redirResp.Header.Get("Location") != "/kpi/false-red?app=mattermost&window=14d" {
+		t.Fatalf("GET /kpi/prs redirect = (%d, %q)", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 }
 

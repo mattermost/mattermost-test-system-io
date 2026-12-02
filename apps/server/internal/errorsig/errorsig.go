@@ -89,6 +89,7 @@ var (
 	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
 	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
 	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
+	atFrameLocRE            = regexp.MustCompile(`(?::\d+(?::\d+)?\)*$|\((?:Unknown Source|Native Method|native|index \d+)\)$|<anonymous>\)*$)`)
 
 	frameSuffixRE     = regexp.MustCompile(`\.(?:[cm]?[jt]sx?|cy\.[jt]s|ya?ml|kt|java|go):\d+(?::\d+)?$`)
 	bareSimpleFrameRE = regexp.MustCompile(`^(?:webpack://[^/\s]*/|https?://[^\s/]+/)?[^/\\\s(:*][^\s(:]*$`)
@@ -178,7 +179,7 @@ func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 // normalizes dynamic tokens while keeping stable selectors, collapses
 // whitespace, and truncates to 500 UTF-8 runes.
 func NormalizeMessage(raw string) string {
-	line := firstMeaningfulLine(raw, false)
+	line := firstMeaningfulLine(raw, true)
 	if line == "" {
 		return ""
 	}
@@ -205,9 +206,9 @@ func NormalizeMessage(raw string) string {
 		return parts[1] + protect(parts[2])
 	})
 
+	s = urlRE.ReplaceAllString(s, phURL)
 	s = uuidRE.ReplaceAllString(s, phUUID)
 	s = isoTSRE.ReplaceAllString(s, phTS)
-	s = urlRE.ReplaceAllString(s, phURL)
 	s = winTmpRE.ReplaceAllString(s, phTmp)
 	s = unixTmpRE.ReplaceAllString(s, phTmp)
 	s = ghWorkRE.ReplaceAllString(s, phRepo)
@@ -268,47 +269,22 @@ func ExtractErrorClass(firstLine string) string {
 }
 
 // ExtractTopFrame finds the first non-runtime application stack frame from
-// stack, falling back to msg lines after the first line (for Detox/Maestro).
+// stack, falling back to msg lines (including frame-only messages).
 func ExtractTopFrame(stack, msg string) string {
-	if frame := scanLinesForFrame(stack, false); frame != "" {
+	if frame := scanLinesForFrame(stack); frame != "" {
 		return frame
 	}
-	if frame := scanLinesForFrame(msg, true); frame != "" {
-		return frame
-	}
-	if first := firstMeaningfulRawLine(msg); first != "" && isFrameLine(first) {
-		return scanLinesForFrame(msg, false)
-	}
-	return ""
+	return scanLinesForFrame(msg)
 }
 
-func firstMeaningfulRawLine(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
-	cleaned := strings.ReplaceAll(stripANSI(raw), "\r\n", "\n")
-	for _, line := range strings.Split(cleaned, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || decorLineRE.MatchString(trimmed) {
-			continue
-		}
-		return trimmed
-	}
-	return ""
-}
-
-func scanLinesForFrame(raw string, skipFirst bool) string {
+func scanLinesForFrame(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
 	cleaned := strings.ReplaceAll(stripANSI(raw), "\r\n", "\n")
 	lines := strings.Split(cleaned, "\n")
-	start := 0
-	if skipFirst {
-		start = 1
-	}
-	for i := start; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || isRuntimeFrame(line) {
 			continue
 		}
@@ -320,7 +296,7 @@ func scanLinesForFrame(raw string, skipFirst bool) string {
 }
 
 func isFrameLine(line string) bool {
-	return strings.HasPrefix(line, "at ") || isBareFrame(line)
+	return (strings.HasPrefix(line, "at ") && atFrameLocRE.MatchString(line)) || isBareFrame(line)
 }
 
 func isBareFrame(line string) bool {
@@ -473,21 +449,19 @@ func normalizeFrame(line string) string {
 
 func splitFrame(f string) (prefix, loc, suffix string) {
 	if strings.HasSuffix(f, ")") {
-		depth := 0
-		for i := len(f) - 1; i >= 0; i-- {
-			switch f[i] {
-			case ')':
-				depth++
-			case '(':
-				depth--
-				if depth == 0 {
-					return f[:i+1], f[i+1 : len(f)-1], ")"
-				}
-			}
+		p, l, s, depth := splitTrailingParen(f)
+		if depth == 0 {
+			return p, l, s
 		}
 		// Strip only the unmatched trailing ')' characters (e.g. "interactive_dialog_plugin_helper.ts:224:78)").
 		for trimmed := 0; trimmed < depth && strings.HasSuffix(f, ")"); trimmed++ {
 			f = f[:len(f)-1]
+		}
+		if strings.HasSuffix(f, ")") {
+			p, l, s, depth2 := splitTrailingParen(f)
+			if depth2 == 0 {
+				return p, l, s
+			}
 		}
 	}
 	norm := strings.ReplaceAll(f, `\`, "/")
@@ -498,6 +472,22 @@ func splitFrame(f string) (prefix, loc, suffix string) {
 		}
 	}
 	return "", f, ""
+}
+
+func splitTrailingParen(f string) (prefix, loc, suffix string, excess int) {
+	depth := 0
+	for i := len(f) - 1; i >= 0; i-- {
+		switch f[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				return f[:i+1], f[i+1 : len(f)-1], ")", 0
+			}
+		}
+	}
+	return "", "", "", depth
 }
 
 func isFrameRoot(s string) bool {

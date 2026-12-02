@@ -709,4 +709,27 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 			t.Fatalf("bare header detail dropped: %q", grpc.NormalizedMessage)
 		}
 	})
+
+	t.Run("coderabbit_round2_url_frame_prose_and_resplit", func(t *testing.T) {
+		if got := NormalizeMessage("Error: fetch https://host/files/550e8400-e29b-41d4-a716-446655440000/run-a failed"); got != "Error: fetch <url> failed" {
+			t.Fatalf("url with embedded uuid got %q, want Error: fetch <url> failed", got)
+		}
+		if got := NormalizeMessage("at specs/a.spec.ts:10:2"); got != "" {
+			t.Fatalf("frame-only NormalizeMessage got %q, want empty", got)
+		}
+		if got := ExtractTopFrame("", "at specs/a.spec.ts:10:2\nat specs/b.spec.ts:20:3"); got != "specs/a.spec.ts:10:2" {
+			t.Fatalf("multi-line frame-only message got %q", got)
+		}
+		proseSig := Compute(Input{
+			Framework:    "playwright",
+			Status:       "failed",
+			ErrorMessage: "at least one visible element is required",
+		})
+		if proseSig.Fallback != "" || proseSig.TopFrame != "" || proseSig.NormalizedMessage != "at least one visible element is required" {
+			t.Fatalf("at-prefixed prose misclassified as frame: %+v", proseSig)
+		}
+		if got := ExtractTopFrame("    at myFunc (/home/runner/work/repo/repo/specs/a.ts:10:2))", ""); got != "myFunc (<repo>/specs/a.ts:10:2)" {
+			t.Fatalf("extra trailing paren resplit got %q", got)
+		}
+	})
 }

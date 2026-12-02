@@ -608,6 +608,8 @@ func TestEdgeCaseRegressions(t *testing.T) {
 			{"nested_win_work_not_rechopped", `    at myFunc (C:\a\org\repo\packages\work\a\a\b.ts:10:2)`, "myFunc (<repo>/packages/work/a/a/b.ts:10:2)"},
 			{"nested_custom_work_not_rechopped", "    at myFunc (/opt/actions/work/mattermost/mattermost/apps/work/a/a/b.ts:10:2)", "myFunc (<repo>/apps/work/a/a/b.ts:10:2)"},
 			{"unrooted_relative_work_untouched", "    at myFunc (src/work/a/a/b.ts:10:2)", "myFunc (src/work/a/a/b.ts:10:2)"},
+			{"unmatched_trailing_paren", "    at interactive_dialog_plugin_helper.ts:224:78)", "interactive_dialog_plugin_helper.ts:224:78"},
+			{"extra_trailing_paren_keeps_balanced_group", "    at myFunc (src/a.ts:10:2))", "myFunc (src/a.ts:10:2)"},
 		} {
 			if got := ExtractTopFrame(tc.in, ""); got != tc.want {
 				t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)

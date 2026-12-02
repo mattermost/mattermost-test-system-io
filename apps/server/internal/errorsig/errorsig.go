@@ -420,8 +420,10 @@ func splitFrame(f string) (prefix, loc, suffix string) {
 				}
 			}
 		}
-		// Strip unmatched trailing ')' (e.g. "interactive_dialog_plugin_helper.ts:224:78)")
-		f = strings.TrimRight(f, ")")
+		// Strip only the unmatched trailing ')' characters (e.g. "interactive_dialog_plugin_helper.ts:224:78)").
+		for trimmed := 0; trimmed < depth && strings.HasSuffix(f, ")"); trimmed++ {
+			f = f[:len(f)-1]
+		}
 	}
 	norm := strings.ReplaceAll(f, `\`, "/")
 	if !isFrameRoot(norm) {

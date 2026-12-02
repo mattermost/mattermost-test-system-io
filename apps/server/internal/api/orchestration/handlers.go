@@ -333,19 +333,13 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	recordedNoWork := false
 	lease, units, _, err := h.Store.AtomicCheckout(r.Context(), identity, worker, batchSize)
 	if err != nil {
-		switch {
-		case errors.Is(err, orchestration.ErrWorkerHasActiveLease):
-			api.WriteErrorCode(w, http.StatusConflict, "WORKER_HAS_ACTIVE_LEASE",
-				"worker already holds an active lease on this run")
-		case errors.Is(err, orchestration.ErrRunNotInProgress):
-			api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
-				"run is not in progress")
-		default:
-			api.WriteError(w, r, err)
+		var handled bool
+		if recordedNoWork, handled = writeCheckoutStoreError(w, r, err); handled {
+			return
 		}
-		return
 	}
 
 	isRetest := false
@@ -353,25 +347,19 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	// fall through to the retest dispatch. AtomicRetestCheckout returns
 	// (nil, nil, false, nil) when there is nothing for this caller — we then
 	// surface a clean queue_empty: true so the worker exits.
-	if lease == nil && run.RetestOnFail {
+	if lease == nil && !recordedNoWork && run.RetestOnFail {
 		retestLease, retestUnits, retestIsRetest, retestErr := h.Store.AtomicRetestCheckout(
 			r.Context(), identity, worker, batchSize)
 		if retestErr != nil {
-			switch {
-			case errors.Is(retestErr, orchestration.ErrWorkerHasActiveLease):
-				api.WriteErrorCode(w, http.StatusConflict, "WORKER_HAS_ACTIVE_LEASE",
-					"worker already holds an active lease on this run")
-			case errors.Is(retestErr, orchestration.ErrRunNotInProgress):
-				api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
-					"run is not in progress")
-			default:
-				api.WriteError(w, r, retestErr)
+			var handled bool
+			if recordedNoWork, handled = writeCheckoutStoreError(w, r, retestErr); handled {
+				return
 			}
-			return
+		} else {
+			lease = retestLease
+			units = retestUnits
+			isRetest = retestIsRetest
 		}
-		lease = retestLease
-		units = retestUnits
-		isRetest = retestIsRetest
 	}
 
 	if lease == nil {
@@ -379,8 +367,8 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		// exit cleanly. Counts loaded earlier (line ~252) are stale after
 		// AtomicCheckout / AtomicRetestCheckout. When work is still pending
 		// (e.g. transiently locked by SKIP LOCKED), in flight (leased > 0), or
-		// queued for retest (retest_eligible > 0), the worker should sleep and
-		// re-check rather than exit.
+		// queued for retest (retest_eligible > 0), an eligible worker should
+		// sleep and re-check; a worker that recorded no-work must exit cleanly.
 		resp := map[string]any{
 			"queue_empty": true,
 			"is_retest":   false,
@@ -388,7 +376,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		}
 		if freshRun, ferr := h.Store.FindRunByIdentity(r.Context(), identity); ferr == nil {
 			c := freshRun.Counts
-			if freshRun.Status == orchestration.RunStatusInProgress && (c.Pending > 0 || c.Leased > 0 || c.RetestEligible > 0) {
+			if !recordedNoWork && freshRun.Status == orchestration.RunStatusInProgress && (c.Pending > 0 || c.Leased > 0 || c.RetestEligible > 0) {
 				resp["retry_after_ms"] = checkoutRetryAfterMs()
 			}
 			// Lets a polling worker log queue depth alongside its own
@@ -429,6 +417,24 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["db_pool"] = dbPoolPayload(h.Pool)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func writeCheckoutStoreError(w http.ResponseWriter, r *http.Request, err error) (recordedNoWork, handled bool) {
+	switch {
+	case errors.Is(err, orchestration.ErrWorkerRecordedNoWork):
+		return true, false
+	case errors.Is(err, orchestration.ErrWorkerHasActiveLease):
+		api.WriteErrorCode(w, http.StatusConflict, "WORKER_HAS_ACTIVE_LEASE",
+			"worker already holds an active lease on this run")
+		return false, true
+	case errors.Is(err, orchestration.ErrRunNotInProgress):
+		api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
+			"run is not in progress")
+		return false, true
+	default:
+		api.WriteError(w, r, err)
+		return false, true
+	}
 }
 
 // workersPayload projects WorkerCounts into the response's "workers"

@@ -406,12 +406,12 @@ func TestRetestLeaseExpiryRestoresCompletedFailAndAllowsSecondWorkerRetest(t *te
 	}
 }
 
-func postJSONRaw(serverURL, token, path string, body any) (int, string, error) {
+func postJSONRaw(ctx context.Context, serverURL, token, path string, body any) (int, string, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return 0, "", err
 	}
-	req, err := http.NewRequest(http.MethodPost, serverURL+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+path, bytes.NewReader(raw))
 	if err != nil {
 		return 0, "", err
 	}
@@ -490,6 +490,7 @@ func TestConcurrentMarkRunTimedOutAndRecordCompletionNoDeadlock(t *testing.T) {
 			t.Fatalf("backdate last_activity_at: %v", err)
 		}
 
+		iterCtx, iterCancel := context.WithTimeout(ctx, 15*time.Second)
 		startCh := make(chan struct{})
 		var wg sync.WaitGroup
 		errCh := make(chan string, len(units)+1)
@@ -499,7 +500,7 @@ func TestConcurrentMarkRunTimedOutAndRecordCompletionNoDeadlock(t *testing.T) {
 			defer wg.Done()
 			<-startCh
 			var err error
-			timedOut, err = env.Orchestrator.MarkRunTimedOut(ctx, curRunID)
+			timedOut, err = env.Orchestrator.MarkRunTimedOut(iterCtx, curRunID)
 			if err != nil {
 				errCh <- fmt.Sprintf("iter=%d MarkRunTimedOut err=%v", iter, err)
 			}
@@ -510,7 +511,7 @@ func TestConcurrentMarkRunTimedOutAndRecordCompletionNoDeadlock(t *testing.T) {
 				defer wg.Done()
 				<-startCh
 				cmp := merge(completeBody(fmt.Sprintf("worker-%d", w), fmt.Sprintf("job-dl-%d-%d", iter, w), passResults([]string{units[w]})), idMap)
-				code, body, err := postJSONRaw(env.ServerURL, tok, "/api/v1/orchestration/complete", cmp)
+				code, body, err := postJSONRaw(iterCtx, env.ServerURL, tok, "/api/v1/orchestration/complete", cmp)
 				if err != nil {
 					errCh <- fmt.Sprintf("iter=%d worker=%d request err=%v", iter, w, err)
 					return
@@ -522,6 +523,7 @@ func TestConcurrentMarkRunTimedOutAndRecordCompletionNoDeadlock(t *testing.T) {
 		}
 		close(startCh)
 		wg.Wait()
+		iterCancel()
 		close(errCh)
 		for e := range errCh {
 			t.Fatalf("unexpected error/deadlock during concurrent timeout+complete: %s", e)

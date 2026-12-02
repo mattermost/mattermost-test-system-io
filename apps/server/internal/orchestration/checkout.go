@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var errWorkerRecordedNoWork = errors.New("orchestration: worker already recorded no-work")
+// ErrWorkerRecordedNoWork indicates the calling worker already finalized its
+// participation via /orchestration/no-work and must not lease or retry further.
+var ErrWorkerRecordedNoWork = errors.New("orchestration: worker already recorded no-work")
 
 // AtomicCheckout performs the work-queue dispatch: SELECT ... FOR UPDATE
 // SKIP LOCKED on dispatch_units WHERE state='pending', INSERT one leases row
@@ -159,8 +161,8 @@ func (s *Store) AtomicCheckout(
 		return nil
 	})
 	if txErr != nil {
-		if errors.Is(txErr, errWorkerRecordedNoWork) {
-			return nil, nil, false, nil
+		if errors.Is(txErr, ErrWorkerRecordedNoWork) {
+			return nil, nil, false, ErrWorkerRecordedNoWork
 		}
 		// Map the partial-unique-index conflict to a clear sentinel.
 		var pgErr *pgconn.PgError
@@ -314,8 +316,8 @@ func (s *Store) AtomicRetestCheckout(
 		return nil
 	})
 	if txErr != nil {
-		if errors.Is(txErr, errWorkerRecordedNoWork) {
-			return nil, nil, false, nil
+		if errors.Is(txErr, ErrWorkerRecordedNoWork) {
+			return nil, nil, false, ErrWorkerRecordedNoWork
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(txErr, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "leases_active_worker_uq" {
@@ -486,24 +488,20 @@ func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdenti
 		return nil, fmt.Errorf("check worker no-work: %w", err)
 	}
 	if recordedNoWork {
-		return nil, errWorkerRecordedNoWork
+		return nil, ErrWorkerRecordedNoWork
 	}
 
 	leaseID := uuid.Must(uuid.NewV7())
 	placeholder := []uuid.UUID{leaseID}
+	// Sample after acquiring the worker advisory lock so lock contention does
+	// not shrink the issued lease window before checkout completes.
+	issuedAt := time.Now().UTC()
+	deadline := issuedAt.Add(time.Duration(run.LeaseTimeoutMs) * time.Millisecond)
 
-	var (
-		issuedAt time.Time
-		deadline time.Time
-	)
-	err := tx.QueryRow(ctx, `
-		INSERT INTO leases (id, run_id, gh_job_name, gh_job_id, unit_ids, kind, deadline)
-		VALUES ($1, $2, $3, $4, $5, $6,
-		        now() + make_interval(secs => $7::double precision / 1000.0))
-		RETURNING issued_at, deadline
-	`, leaseID, run.ID, worker.GHJobName, worker.GHJobID, placeholder, kind, run.LeaseTimeoutMs).
-		Scan(&issuedAt, &deadline)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO leases (id, run_id, gh_job_name, gh_job_id, unit_ids, kind, issued_at, deadline)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	`, leaseID, run.ID, worker.GHJobName, worker.GHJobID, placeholder, kind, issuedAt, deadline); err != nil {
 		return nil, fmt.Errorf("insert lease: %w", err)
 	}
 	return &Lease{

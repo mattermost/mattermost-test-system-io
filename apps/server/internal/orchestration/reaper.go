@@ -48,9 +48,10 @@ type Reaper struct {
 	stoppingDone chan struct{}
 }
 
-// Start launches the reaper goroutine. It returns immediately; the goroutine
-// runs until the supplied ctx is canceled or Stop is called. Calling Start
-// twice is a no-op (the existing goroutine continues).
+// Start launches the reaper goroutine. It returns once any in-flight Stop
+// shutdown finishes and the new goroutine is scheduled; the goroutine runs
+// until the supplied ctx is canceled or Stop is called. Calling Start twice
+// is a no-op (the existing goroutine continues).
 func (r *Reaper) Start(ctx context.Context) error {
 	for {
 		r.mu.Lock()

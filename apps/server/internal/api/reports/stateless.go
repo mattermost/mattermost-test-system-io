@@ -651,6 +651,26 @@ func upsertReportGroup(
 	runCtx.Normalize()
 	explicitStage := runCtx.Stage != ""
 	resolvedStage := ResolveRunStage(runCtx.Stage, runCtx.EventName, branch, prNumber)
+	// Reconcile pre-normalization `<repo>.git` groups created before repository trimming
+	// so in-flight uploads keep landing on the original row instead of splitting the group.
+	targetRepo := repository
+	var existingRepo string
+	if lookupErr := tx.QueryRow(ctx, `
+		SELECT repository
+		  FROM report_groups
+		 WHERE repository IN ($1, $1 || '.git')
+		   AND commit_sha = $2
+		   AND gh_run_id = $3
+		   AND name = $4
+		   AND gh_run_attempt = $5
+		 ORDER BY (repository = $1) DESC
+		 LIMIT 1
+		 FOR UPDATE
+	`, repository, commit, runID, name, runAttempt).Scan(&existingRepo); lookupErr == nil {
+		targetRepo = existingRepo
+	} else if !errors.Is(lookupErr, pgx.ErrNoRows) {
+		return reportGroupUpsert{}, fmt.Errorf("lookup report_group: %w", lookupErr)
+	}
 	err := tx.QueryRow(ctx, `
 		INSERT INTO report_groups (
 			framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
@@ -692,7 +712,7 @@ func upsertReportGroup(
 		                edition = COALESCE(NULLIF(report_groups.edition, ''), EXCLUDED.edition)
 		RETURNING id, (xmax = 0) AS created, total_reports_expected, run_group,
 		          (old.status = 'completed' AND new.status = 'in_progress') IS TRUE AS reopened
-	`, framework, name, runGroupArg, repository, branch, commit, runID, runAttempt,
+	`, framework, name, runGroupArg, targetRepo, branch, commit, runID, runAttempt,
 		prNumber, totalReportsExpected, string(env),
 		resolvedStage, runCtx.EventName, runCtx.BaseRef, runCtx.HeadRef,
 		runCtx.Platform, runCtx.ServerVersion, runCtx.AppVersion, runCtx.Edition, explicitStage,

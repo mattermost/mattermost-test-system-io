@@ -30357,12 +30357,12 @@ function uniqueName(name, used) {
 
 // src/lease.ts
 var LEASE_MARGIN_MS = 3e4;
-function leaseEndsAt(deadline, serverDate, receivedAt) {
+function leaseEndsAt(deadline, serverDate, sentAt) {
   const end = deadline ? Date.parse(deadline) : NaN;
   if (Number.isNaN(end)) return null;
   const date = serverDate ? Date.parse(serverDate) : NaN;
-  const serverNow = Number.isNaN(date) ? receivedAt : date;
-  return receivedAt + (end - serverNow) - LEASE_MARGIN_MS;
+  const serverNow = Number.isNaN(date) ? sentAt : date;
+  return sentAt + (end - serverNow) - LEASE_MARGIN_MS;
 }
 function withinLease(ceilingMs, leaseEnd, now, reserveMs = 0) {
   if (leaseEnd === null) return { timeoutMs: ceilingMs, byLease: false };
@@ -30705,7 +30705,7 @@ async function drain(cfg) {
     const specLabels = (body.units || []).map((u) => `${u.dispatch_seq} ${u.spec_path}`);
     info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
     const iterationSeq = cfg.nextIterationSeq();
-    const leaseEnd = cfg.preUnitCommand || cfg.postUnitCommand ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.receivedAt ?? Date.now()) : null;
+    const leaseEnd = cfg.preUnitCommand || cfg.postUnitCommand ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.sentAt ?? Date.now()) : null;
     const postReserveMs = cfg.postUnitCommand ? cfg.unitHookTimeoutMs : 0;
     const hookCtx = {
       framework: cfg.framework,
@@ -30933,6 +30933,7 @@ async function resolveJobId(token, ghJobName) {
 async function postJSON2(cfg, urlPath, body) {
   const delays = [500, 1500, 4e3];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
+    const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
       return fetch(`${cfg.baseURL}${urlPath}`, {
@@ -30961,7 +30962,7 @@ async function postJSON2(cfg, urlPath, body) {
       status: res.status,
       body: parsed,
       serverDate: res.headers.get("date"),
-      receivedAt: Date.now()
+      sentAt
     };
   }
   return { status: 0, body: null };

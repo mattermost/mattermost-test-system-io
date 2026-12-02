@@ -6,26 +6,29 @@
  * for the post hook so cleanup still runs.
  */
 
-/** How long before the lease's deadline the unit must be done, for redaction, uploads and /complete. */
+/**
+ * How long before the lease's deadline the unit must be done, for redaction and /complete. Screenshot
+ * uploads stop at the start of it.
+ */
 export const LEASE_MARGIN_MS = 30_000;
 
 /**
  * The local time by which the worker must be done with a lease: the checkout's deadline less
  * LEASE_MARGIN_MS, measured from the server's own clock (its Date header, which absorbs clock skew
- * between the runner and the server) and applied from when the response arrived. Null when the
- * checkout gave no deadline.
+ * between the runner and the server) and applied from when the request was sent, which is before the
+ * server stamped its Date, so the end can only come early. Null when the checkout gave no deadline.
  */
 export function leaseEndsAt(
   deadline: string | undefined,
   serverDate: string | null,
-  receivedAt: number,
+  sentAt: number,
 ): number | null {
   const end = deadline ? Date.parse(deadline) : NaN;
   if (Number.isNaN(end)) return null;
   const date = serverDate ? Date.parse(serverDate) : NaN;
-  const serverNow = Number.isNaN(date) ? receivedAt : date;
+  const serverNow = Number.isNaN(date) ? sentAt : date;
   // Date has whole seconds, so serverNow can read up to 1s early; LEASE_MARGIN_MS covers that.
-  return receivedAt + (end - serverNow) - LEASE_MARGIN_MS;
+  return sentAt + (end - serverNow) - LEASE_MARGIN_MS;
 }
 
 export interface LeaseBudget {

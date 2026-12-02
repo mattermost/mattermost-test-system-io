@@ -2,18 +2,18 @@ import { test } from "node:test";
 import * as assert from "node:assert/strict";
 import { LEASE_MARGIN_MS, leaseEndsAt, withinLease } from "./lease.ts";
 
-test("leaseEndsAt: the deadline less the margin, on the server's clock, from when the checkout arrived", () => {
+test("leaseEndsAt: the deadline less the margin, on the server's clock, from when the checkout was sent", () => {
   // The runner's clock is 1h ahead of the server's; the lease has 10 minutes left on the server.
-  const receivedAt = Date.parse("2026-01-01T13:00:00Z");
-  const end = leaseEndsAt("2026-01-01T12:10:00Z", "Thu, 01 Jan 2026 12:00:00 GMT", receivedAt);
-  assert.equal(end, receivedAt + 600_000 - LEASE_MARGIN_MS);
+  const sentAt = Date.parse("2026-01-01T13:00:00Z");
+  const end = leaseEndsAt("2026-01-01T12:10:00Z", "Thu, 01 Jan 2026 12:00:00 GMT", sentAt);
+  assert.equal(end, sentAt + 600_000 - LEASE_MARGIN_MS);
   // No Date header: the runner's clock.
   assert.equal(
-    leaseEndsAt("2026-01-01T13:10:00Z", null, receivedAt),
-    receivedAt + 600_000 - LEASE_MARGIN_MS,
+    leaseEndsAt("2026-01-01T13:10:00Z", null, sentAt),
+    sentAt + 600_000 - LEASE_MARGIN_MS,
   );
-  assert.equal(leaseEndsAt(undefined, null, receivedAt), null);
-  assert.equal(leaseEndsAt("not a time", null, receivedAt), null);
+  assert.equal(leaseEndsAt(undefined, null, sentAt), null);
+  assert.equal(leaseEndsAt("not a time", null, sentAt), null);
 });
 
 test("withinLease: the ceiling unless the lease, less what's reserved after, ends first", () => {

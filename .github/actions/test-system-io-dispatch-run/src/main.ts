@@ -406,7 +406,7 @@ async function drain(cfg: DrainConfig): Promise<number> {
     // Only a unit with hooks is held to its lease, so a run without them is timed as before.
     const leaseEnd =
       cfg.preUnitCommand || cfg.postUnitCommand
-        ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.receivedAt ?? Date.now())
+        ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.sentAt ?? Date.now())
         : null;
     const postReserveMs = cfg.postUnitCommand ? cfg.unitHookTimeoutMs : 0;
     const hookCtx = {
@@ -717,8 +717,8 @@ interface PostResponse<T> {
   body: T | null;
   /** The response's Date header: the server's clock when it answered. */
   serverDate?: string | null;
-  /** The local time the response arrived. */
-  receivedAt?: number;
+  /** The local time the answered request was sent, before the server stamped its Date. */
+  sentAt?: number;
 }
 
 /**
@@ -739,6 +739,7 @@ async function postJSON<T>(
 ): Promise<PostResponse<T>> {
   const delays = [500, 1500, 4000];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
+    const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
       return fetch(`${cfg.baseURL}${urlPath}`, {
@@ -769,7 +770,7 @@ async function postJSON<T>(
       status: res.status,
       body: parsed,
       serverDate: res.headers.get("date"),
-      receivedAt: Date.now(),
+      sentAt,
     };
   }
   // Unreachable: the loop above either returns or continues with `attempt < delays.length`.

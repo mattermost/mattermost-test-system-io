@@ -33,7 +33,7 @@ var (
 var (
 	ipv6HostRE      = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
 	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"'<>)\]#]*`)
+	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>)\]#]*`)
 	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>()\]#,;]*`)
 	bearerRE        = regexp.MustCompile(`(?i)\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
@@ -181,7 +181,7 @@ func RedactErrorContext(raw json.RawMessage) (json.RawMessage, error) {
 func RedactString(s string) string {
 	s = sanitizeUTF8ForRedaction(s)
 	s = redactURLCredentials(s)
-	s = urlQueryRE.ReplaceAllString(s, "${1}?"+redactedPlaceholder)
+	s = redactHTTPURLQueries(s)
 	s = pgURLQueryRE.ReplaceAllString(s, "${1}?"+redactedPlaceholder)
 	s = ghTokenRE.ReplaceAllString(s, redactedPlaceholder)
 	s = slackTokenRE.ReplaceAllString(s, redactedPlaceholder)
@@ -192,6 +192,34 @@ func RedactString(s string) string {
 	s = redactBearerTokens(s)
 	s = emailRE.ReplaceAllString(s, redactedPlaceholder)
 	return s
+}
+
+func redactHTTPURLQueries(s string) string {
+	matches := urlQueryRE.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range matches {
+		matchStart, matchEnd := loc[0], loc[1]
+		baseEnd := loc[3]
+		if matchStart > 0 && s[matchStart-1] == '\'' {
+			if closeQuote := strings.IndexByte(s[baseEnd:matchEnd], '\''); closeQuote >= 0 {
+				matchEnd = baseEnd + closeQuote
+			}
+		}
+		if b.Len() == 0 {
+			b.Grow(len(s))
+		}
+		b.WriteString(s[last:matchStart])
+		b.WriteString(s[matchStart:baseEnd])
+		b.WriteByte('?')
+		b.WriteString(redactedPlaceholder)
+		last = matchEnd
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 func redactURLCredentials(s string) string {
@@ -235,7 +263,7 @@ func findURLUserinfoEnd(s string, authStart int) int {
 		}
 		if s[i] == ',' || s[i] == ';' {
 			if i >= validAtThrough {
-				atIdx, ok := separatorHasUserinfoAt(s, i)
+				atIdx, ok := separatorHasUserinfoAt(s, i, lastAt >= 0 || s[i] == ',')
 				if !ok {
 					break
 				}
@@ -250,13 +278,13 @@ func findURLUserinfoEnd(s string, authStart int) int {
 	return lastAt
 }
 
-func separatorHasUserinfoAt(s string, sepIdx int) (int, bool) {
+func separatorHasUserinfoAt(s string, sepIdx int, stopOnEquals bool) (int, bool) {
 	for i := sepIdx + 1; i < len(s); i++ {
 		b := s[i]
 		if b == '@' {
 			return i, true
 		}
-		if b == '=' || isURLAuthorityStop(b) {
+		if (stopOnEquals && b == '=') || isURLAuthorityStop(b) {
 			return 0, false
 		}
 	}
@@ -574,6 +602,11 @@ func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int) {
 }
 
 func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
+	delims := " \t\n\r\f\v\"',;&}]"
+	if allowSemicolon {
+		// RFC 6265 permits '&' inside Cookie/Set-Cookie values.
+		delims = " \t\n\r\f\v\"',;}]"
+	}
 	end := pos
 	for end < len(s) {
 		if strings.HasPrefix(s[end:], redactedPlaceholder) {
@@ -594,12 +627,12 @@ func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
 			for next < len(s) && (s[next] == ' ' || s[next] == '\t') {
 				next++
 			}
-			if next < len(s) && strings.IndexByte(" \t\n\r\f\v\"',;&}]", s[next]) < 0 {
+			if next < len(s) && strings.IndexByte(delims, s[next]) < 0 {
 				end = next
 				continue
 			}
 		}
-		if strings.IndexByte(" \t\n\r\f\v\"',;&}]", s[end]) >= 0 {
+		if strings.IndexByte(delims, s[end]) >= 0 {
 			break
 		}
 		end++

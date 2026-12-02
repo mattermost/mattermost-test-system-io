@@ -278,9 +278,10 @@ func prepareBatchInput(in BatchInput) (string, []preparedItem, error) {
 		var fpPtr *string
 		if item.Fingerprint != nil {
 			fp := strings.TrimSpace(sanitizeUTF8(*item.Fingerprint))
-			if fp != "" {
-				fpPtr = &fp
+			if fp == "" {
+				return "", nil, fmt.Errorf("%w: verdicts[%d].fingerprint must not be empty", ErrValidation, i)
 			}
+			fpPtr = &fp
 		}
 		triageURL, err := validateTriageURL(item.TriageURL)
 		if err != nil {

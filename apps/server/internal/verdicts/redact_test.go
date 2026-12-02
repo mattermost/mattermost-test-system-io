@@ -984,6 +984,21 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			in:   `{"auth":{"pin":123456},"auth_provider":"github"}`,
 			want: `{"auth":[REDACTED],"auth_provider":"github"}`,
 		},
+		{
+			name: "cookie values containing ampersand are redacted completely",
+			in:   `Cookie: sid=abc&def=123; Path=/` + "\n" + `Set-Cookie: sess=tok&extra; HttpOnly`,
+			want: `Cookie: [REDACTED]` + "\n" + `Set-Cookie: [REDACTED]`,
+		},
+		{
+			name: "URL credentials containing semicolon and equals are redacted",
+			in:   `https://user:pa;ss=1@host.com/path`,
+			want: `https://[REDACTED]@host.com/path`,
+		},
+		{
+			name: "unquoted URL query with apostrophe and quoted URL query with sibling field",
+			in:   `unquoted https://host.com/search?q=it's&token=secret vs 'https://host.com/q?a=1' token=secret2`,
+			want: `unquoted https://host.com/search?[REDACTED] vs 'https://host.com/q?[REDACTED]' token=[REDACTED]`,
+		},
 	}
 
 	for _, tc := range cases {

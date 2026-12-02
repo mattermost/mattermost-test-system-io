@@ -970,13 +970,25 @@ func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(15 * time.Second)
+	var lastStatus string
+	var lastErr error
 	for time.Now().Before(deadline) {
 		var status string
 		err := env.Pool.QueryRow(t.Context(), `SELECT status FROM reports WHERE id = $1`, regBody.UploadID).Scan(&status)
-		if err == nil && status == "complete" {
-			break
+		lastErr = err
+		if err == nil {
+			lastStatus = status
+			if status == "complete" {
+				break
+			}
+			if status == "failed" {
+				t.Fatalf("report %s ingest failed", regBody.UploadID)
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if lastStatus != "complete" {
+		t.Fatalf("report %s did not reach complete (status=%q err=%v)", regBody.UploadID, lastStatus, lastErr)
 	}
 
 	casesPath := fmt.Sprintf("/api/v1/reports/%s/cases", regBody.ReportID)

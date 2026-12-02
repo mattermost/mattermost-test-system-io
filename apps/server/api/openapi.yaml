@@ -2485,6 +2485,7 @@ components:
           type: object
           additionalProperties: true
           nullable: true
+          description: Optional structured diagnostic context (serialized JSON must not exceed 65,536 bytes / 64 KiB; secrets are redacted server-side).
         reused_from_id: { type: string, format: uuid, nullable: true }
 
     VerdictsBatchRequest:

@@ -13,7 +13,7 @@ CREATE TABLE verdicts (
     triage_url      text,
     error_context   jsonb,
     reused_from_id  uuid        REFERENCES verdicts(id),
-    created_at      timestamptz NOT NULL DEFAULT now(),
+    created_at      timestamptz NOT NULL DEFAULT statement_timestamp(),
     superseded_at   timestamptz
 );
 

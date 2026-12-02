@@ -136,6 +136,8 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 				SameSite: http.SameSiteLaxMode,
 				Expires:  time.Now().Add(h.Refresher.TTL),
 			})
+		} else {
+			slog.Warn("auth: failed to issue refresh token on callback", "session_id", sess.ID, "err", err)
 		}
 	}
 
@@ -194,6 +196,7 @@ func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 	res, err := h.rotateSession(r.Context(), c.Value, h.Sessions.TTL, clientIPFromRequest(r), r.UserAgent())
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) || errors.Is(err, session.ErrReuseDetected) {
+			expireSessionCookie(w, r)
 			expireRefreshCookie(w, r)
 			apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 			return

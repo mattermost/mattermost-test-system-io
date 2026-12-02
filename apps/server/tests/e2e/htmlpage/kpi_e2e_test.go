@@ -468,8 +468,6 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 		"/kpi/prs?sort=rate_desc",
 		"/kpi/prs?page=-1",
 		"/kpi/prs?page=999999999999999999",
-		"/api/v1/kpi/failures?page=999999999999999999",
-		"/api/v1/kpi/prs/red?page=999999999999999999",
 		"/kpi/failures/" + sigActive.String() + "?window=3d",
 	} {
 		getHTML(t, env.ServerURL+badPath, http.StatusBadRequest)

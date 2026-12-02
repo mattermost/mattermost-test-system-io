@@ -1,8 +1,8 @@
 import { useEffect, useMemo } from 'react';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Loader2, Inbox } from 'lucide-react';
 import { useGroupedReports, useBranchFilters } from '@/services/api';
-import { RepoGroupCard } from '@/components/repo_group_card';
+import { GroupedRunsList, RepoGroupCard } from '@/components/repo_group_card';
 import { Breadcrumb } from '@/components/breadcrumb';
 import { isLiveHomeRun } from '@/components/report_summary';
 import type { RepositoryGroup } from '@/types';
@@ -41,12 +41,12 @@ export type FilteredReportsPageProps = {
 };
 
 export function FilteredReportsPage(props: FilteredReportsPageProps = {}) {
-  const params = useParams<{
-    repo: string;
-    branch: string;
-    commit: string;
-    param: string;
-  }>();
+  const params = useParams({ strict: false }) as {
+    repo?: string;
+    branch?: string;
+    commit?: string;
+    param?: string;
+  };
   const repoName = props.repo ?? params.repo ?? params.param;
   const branch = props.branch ?? params.branch;
   const commit = props.commit ?? params.commit;
@@ -56,31 +56,48 @@ export function FilteredReportsPage(props: FilteredReportsPageProps = {}) {
   const isBranchScoped = !!repoName && !!branch && !commit;
   const isPagedList = isRepoScoped || isBranchScoped;
 
-  const [searchParams, setSearchParams] = useSearchParams();
-  const selectedBranchFilter = searchParams.get('branch_filter') || '';
-  const pageParam = parseInt(searchParams.get('page') || '1', 10);
-  const page = isNaN(pageParam) || pageParam < 1 ? 1 : pageParam;
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as {
+    branch_filter?: string;
+    page?: number | string;
+  };
+  const selectedBranchFilter = typeof search.branch_filter === 'string' ? search.branch_filter : '';
+  const pageParam =
+    typeof search.page === 'number' ? search.page : parseInt(String(search.page || '1'), 10);
+  const page = Number.isNaN(pageParam) || pageParam < 1 ? 1 : pageParam;
   const limit = 50;
 
   const setBranchFilter = (branchFilter: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (branchFilter) {
-      next.set('branch_filter', branchFilter);
-    } else {
-      next.delete('branch_filter');
-    }
-    next.delete('page');
-    setSearchParams(next, { replace: true });
+    void navigate({
+      search: ((prev: Record<string, unknown>) => {
+        const next = { ...prev };
+        if (branchFilter) {
+          next.branch_filter = branchFilter;
+        } else {
+          delete next.branch_filter;
+        }
+        delete next.page;
+        return next;
+      }) as never,
+      replace: true,
+      resetScroll: false,
+    });
   };
 
   const setPage = (p: number) => {
-    const next = new URLSearchParams(searchParams);
-    if (p <= 1) {
-      next.delete('page');
-    } else {
-      next.set('page', String(p));
-    }
-    setSearchParams(next, { replace: true });
+    void navigate({
+      search: ((prev: Record<string, unknown>) => {
+        const next = { ...prev };
+        if (p <= 1) {
+          delete next.page;
+        } else {
+          next.page = p;
+        }
+        return next;
+      }) as never,
+      replace: true,
+      resetScroll: false,
+    });
   };
 
   const { data: branchFiltersData } = useBranchFilters(repoName || '', {
@@ -110,7 +127,7 @@ export function FilteredReportsPage(props: FilteredReportsPageProps = {}) {
   const { data: groupedData, isLoading, error } = useGroupedReports(page, limit, groupedOptions);
 
   const { data: liveSourceData } = useGroupedReports(1, limit, {
-    enabled: isPagedList,
+    enabled: isPagedList && page > 1,
     ...groupedOptions,
   });
 
@@ -120,13 +137,14 @@ export function FilteredReportsPage(props: FilteredReportsPageProps = {}) {
     return filterGroups(groupedData.groups, repoName, branch, commit);
   }, [groupedData, isPagedList, repoName, branch, commit]);
 
+  const effectiveLiveSource = page === 1 ? groupedData : liveSourceData;
   const liveRuns = useMemo(() => {
-    if (!isPagedList || !liveSourceData) return [];
-    return liveSourceData.groups
+    if (!isPagedList || !effectiveLiveSource) return [];
+    return effectiveLiveSource.groups
       .flatMap((g) => g.runs)
       .filter(isLiveHomeRun)
       .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
-  }, [isPagedList, liveSourceData]);
+  }, [isPagedList, effectiveLiveSource]);
 
   const breadcrumbItems: { label: string; to?: string }[] = [{ label: 'Reports', to: '/reports' }];
   if (repoName) {
@@ -157,10 +175,10 @@ export function FilteredReportsPage(props: FilteredReportsPageProps = {}) {
         .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
     : [];
   const total = isPagedList ? (groupedData?.total ?? repoRuns.length) : 0;
-  const totalPages = isPagedList ? Math.max(1, Math.ceil(total / limit)) : 0;
 
   return (
     <div>
+      <h1 className="visually-hidden">Reports</h1>
       <div className={isPagedList ? undefined : 'mb-6'}>
         <Breadcrumb items={breadcrumbItems} />
       </div>
@@ -211,81 +229,15 @@ export function FilteredReportsPage(props: FilteredReportsPageProps = {}) {
       )}
 
       {isPagedList && !isLoading && !error && (liveRuns.length > 0 || staticRuns.length > 0) && (
-        <div className={`space-y-4 ${isBranchScoped ? 'mt-6' : ''}`}>
-          {liveRuns.length > 0 && (
-            <div className="rounded-lg border border-blue-200 bg-white dark:border-blue-900/60 dark:bg-gray-800/50">
-              <div className="flex items-center gap-2 border-b border-blue-100 px-3 py-2 dark:border-blue-900/40">
-                <span
-                  className="h-2 w-2 flex-shrink-0 rounded-full bg-blue-500 shadow-[0_0_0_3px_rgba(59,130,246,0.2)]"
-                  aria-hidden
-                />
-                <span className="text-xs font-semibold text-gray-600 dark:text-gray-300">
-                  In progress
-                </span>
-                <span className="tabular-nums text-xs text-gray-400 dark:text-gray-500">
-                  {liveRuns.length}
-                </span>
-              </div>
-              <RepoGroupCard
-                group={{
-                  repository: '',
-                  repository_name: '',
-                  latest_run_at: '',
-                  runs: liveRuns,
-                }}
-                startNumber={1}
-                bare
-              />
-            </div>
-          )}
-          {staticRuns.length > 0 && (
-            <RepoGroupCard
-              group={{
-                repository: '',
-                repository_name: '',
-                latest_run_at: '',
-                runs: staticRuns,
-              }}
-              startNumber={(page - 1) * limit + 1}
-            />
-          )}
-          {liveRuns.length > 0 && staticRuns.length === 0 && (
-            <div className="rounded-lg border border-gray-200 bg-white px-3 py-4 text-center text-sm text-gray-400 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-500">
-              No completed runs on this page
-            </div>
-          )}
-          {totalPages > 1 && (
-            <div className="flex items-center justify-between border-t border-gray-200 pt-4 dark:border-gray-700">
-              <div className="text-sm text-gray-500 dark:text-gray-400">
-                <span className="hidden sm:inline">
-                  Showing {(page - 1) * limit + 1} to {Math.min(page * limit, total)} of {total}{' '}
-                  report groups
-                </span>
-                <span className="sm:hidden">
-                  {(page - 1) * limit + 1}-{Math.min(page * limit, total)} of {total}
-                </span>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPage(page - 1)}
-                  disabled={page === 1}
-                  className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPage(page + 1)}
-                  disabled={page >= totalPages}
-                  className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                >
-                  Next
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        <GroupedRunsList
+          liveRuns={liveRuns}
+          staticRuns={staticRuns}
+          page={page}
+          limit={limit}
+          total={total}
+          onPageChange={setPage}
+          className={isBranchScoped ? 'mt-6' : undefined}
+        />
       )}
 
       {!isPagedList && groupedData && filteredGroups.length === 0 && !isLoading && (

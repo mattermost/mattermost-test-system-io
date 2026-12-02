@@ -1,11 +1,12 @@
-import { render, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
 import { HtmlViewEnabledContext } from '@/contexts/html_view_context';
+import { renderWithTestRouter } from '@/test_utils/router';
 import { ReportSummary } from './report_summary';
 
 describe('ReportSummary KPI links', () => {
-  it('renders Repo KPIs and Lane KPIs links when repository and name are provided', () => {
-    render(
+  it('renders Repo KPIs and Lane KPIs links when repository and name are provided', async () => {
+    await renderWithTestRouter(
       <ReportSummary
         name="mobile-main-detox-android"
         passed={10}
@@ -27,8 +28,8 @@ describe('ReportSummary KPI links', () => {
     );
   });
 
-  it('omits Lane KPIs when name is omitted', () => {
-    render(
+  it('omits Lane KPIs when name is omitted', async () => {
+    await renderWithTestRouter(
       <ReportSummary
         passed={5}
         failed={0}
@@ -46,8 +47,8 @@ describe('ReportSummary KPI links', () => {
     expect(screen.queryByRole('link', { name: 'Lane KPIs' })).not.toBeInTheDocument();
   });
 
-  it('hides Repo KPIs and Lane KPIs when htmlViewEnabled is false', () => {
-    render(
+  it('hides Repo KPIs and Lane KPIs when htmlViewEnabled is false', async () => {
+    await renderWithTestRouter(
       <HtmlViewEnabledContext.Provider value={false}>
         <ReportSummary
           name="mobile-main-detox-android"

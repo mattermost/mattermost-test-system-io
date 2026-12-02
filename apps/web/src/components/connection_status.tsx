@@ -68,28 +68,42 @@ export function ConnectionStatus() {
   }
 
   const config = statusConfig[displayStatus];
-
-  return (
-    <button
-      type="button"
-      onClick={() => config.clickable && reconnect()}
-      disabled={!config.clickable}
-      className={`relative flex items-center justify-center p-2 rounded-full transition-colors ${
-        config.clickable
-          ? 'hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer'
-          : 'cursor-default'
-      }`}
-      title={config.tooltip}
-      aria-label={config.tooltip}
-    >
-      {/* Pulsating ring for connected state */}
+  const indicator = (
+    <>
+      {/* Pulsating ring for active/loading states */}
       {config.animate && (
         <span
+          aria-hidden="true"
           className={`absolute h-3 w-3 rounded-full ${config.bgColor} opacity-75 animate-ping`}
         />
       )}
       {/* Solid circle */}
-      <span className={`relative h-2.5 w-2.5 rounded-full ${config.bgColor}`} />
+      <span aria-hidden="true" className={`relative h-2.5 w-2.5 rounded-full ${config.bgColor}`} />
+    </>
+  );
+
+  if (!config.clickable) {
+    return (
+      <span
+        role="status"
+        className="relative inline-flex items-center justify-center rounded-full p-2"
+        title={config.tooltip}
+        aria-label={config.tooltip}
+      >
+        {indicator}
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => reconnect()}
+      className="relative flex cursor-pointer items-center justify-center rounded-full p-2 transition-colors hover:bg-gray-100 dark:hover:bg-gray-800"
+      title={config.tooltip}
+      aria-label={config.tooltip}
+    >
+      {indicator}
     </button>
   );
 }

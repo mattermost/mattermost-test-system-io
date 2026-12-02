@@ -2,25 +2,20 @@
  * Component tests for `FilteredReportPage`.
  *
  * Mocks the React Query hooks the page consumes (`useConsolidatedResults`,
- * `useOrchestrationRun`, etc.) to drive the four states the page can land in:
+ * `useOrchestrationRun`, etc.) to drive the states the page can land in:
  * report-only, orchestration-only, both-empty (404-style), and explicit
  * `?tab=dispatch` URL override.
  *
- * The page reads URL params via `react-router-dom`, so each render is wrapped
- * in a `MemoryRouter` with a route at `/reports/:repo/:branch/:commit/:name`
- * and an initial entry that supplies values plus an optional query string.
+ * The page reads URL params via `@tanstack/react-router`, so each render is
+ * wrapped in a memory-backed TanStack Router at `/reports/$repo/$branch/$commit/$name`.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { ConsolidatedResultsResponse, ReportDetail, TestSuiteListResponse } from '@/types';
 import type { RunSnapshot } from '@/types/orchestration';
+import { renderWithTestRouter } from '@/test_utils/router';
 
-// Stub every hook the page reaches into. Each test reassigns the
-// implementation via `mockReturnValue` so the same module-scoped vi.fn()
-// can simulate the four scenarios under test.
 const useConsolidatedResultsMock = vi.fn();
 const useReportDetailMock = vi.fn();
 const useReportSuitesMock = vi.fn();
@@ -38,16 +33,10 @@ vi.mock('@/services/api', async (importOriginal) => {
     useOrchestrationRun: (...args: unknown[]) => useOrchestrationRunMock(...args),
     fetchReportDetail: (...args: unknown[]) => fetchReportDetailMock(...args),
     fetchReportSuites: (...args: unknown[]) => fetchReportSuitesMock(...args),
-    // The TestSuitesView reaches for `useClientConfig`; stub it with a static
-    // shape so the suites view is happy to render in jsdom without firing
-    // real fetches.
     useClientConfig: () => ({ data: { search_min_length: 2 } }),
   };
 });
 
-// `useQueries` is used internally to fan out per-contributing-report fetches.
-// Stub it to return an empty array so the component does not actually fire
-// network calls during tests.
 vi.mock('@tanstack/react-query', async () => {
   const actual =
     await vi.importActual<typeof import('@tanstack/react-query')>('@tanstack/react-query');
@@ -140,20 +129,12 @@ interface RenderOptions {
   search?: string;
 }
 
-function renderPage({ search = '' }: RenderOptions = {}) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+async function renderPage({ search = '' }: RenderOptions = {}) {
   const initialEntry = `/reports/mattermost%2Fmattermost/main/abcdef0123456789abcdef0123456789abcdef01/playwright-e2e${search}`;
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
-        <Routes>
-          <Route path="/reports/:repo/:branch/:commit/:name" element={<FilteredReportPage />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return renderWithTestRouter(<FilteredReportPage />, {
+    initialEntry,
+    routePath: '/reports/$repo/$branch/$commit/$name',
+  });
 }
 
 describe('FilteredReportPage', () => {
@@ -165,12 +146,11 @@ describe('FilteredReportPage', () => {
     fetchReportDetailMock.mockReset();
     fetchReportSuitesMock.mockReset();
 
-    // Sensible defaults; tests override per-scenario.
     useReportDetailMock.mockReturnValue({ data: undefined });
     useReportSuitesMock.mockReturnValue({ data: emptySuites(), isLoading: false });
   });
 
-  it('hides tabs by default and renders the combine body when the report group has data', () => {
+  it('hides tabs by default and renders the combine body when the report group has data', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: populatedConsolidated(),
       isLoading: false,
@@ -179,14 +159,14 @@ describe('FilteredReportPage', () => {
     useReportDetailMock.mockReturnValue({ data: reportDetail() });
     useOrchestrationRunMock.mockReturnValue({ data: null });
 
-    renderPage();
+    await renderPage();
 
     expect(screen.queryByRole('tab', { name: /Combine/i })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Dispatch/i })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Reports/i })).toBeNull();
   });
 
-  it('hides tabs by default when only the orchestration run has data', () => {
+  it('hides tabs by default when only the orchestration run has data', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: emptyConsolidated(),
       isLoading: false,
@@ -194,13 +174,13 @@ describe('FilteredReportPage', () => {
     });
     useOrchestrationRunMock.mockReturnValue({ data: orchestrationSnapshot() });
 
-    renderPage();
+    await renderPage();
 
     expect(screen.queryByRole('tab', { name: /Combine/i })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Dispatch/i })).toBeNull();
   });
 
-  it('shows tabs when ?compare=1 is set, with combine selected by default', () => {
+  it('shows tabs when ?compare=1 is set, with combine selected by default', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: populatedConsolidated(),
       isLoading: false,
@@ -209,7 +189,7 @@ describe('FilteredReportPage', () => {
     useReportDetailMock.mockReturnValue({ data: reportDetail() });
     useOrchestrationRunMock.mockReturnValue({ data: orchestrationSnapshot() });
 
-    renderPage({ search: '?compare=1' });
+    await renderPage({ search: '?compare=1' });
 
     const combineTab = screen.getByRole('tab', { name: /Combine/i });
     const dispatchTab = screen.getByRole('tab', { name: /Dispatch/i });
@@ -222,7 +202,7 @@ describe('FilteredReportPage', () => {
     expect(reportsTab.getAttribute('aria-selected')).toBe('false');
   });
 
-  it('renders the empty state when neither source has data', () => {
+  it('renders the empty state when neither source has data', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: emptyConsolidated(),
       isLoading: false,
@@ -230,16 +210,15 @@ describe('FilteredReportPage', () => {
     });
     useOrchestrationRunMock.mockReturnValue({ data: null });
 
-    renderPage();
+    await renderPage();
 
     expect(screen.getByText('No matching reports')).toBeInTheDocument();
-    // Tabs must not render in the empty state.
     expect(screen.queryByRole('tab', { name: /Combine/i })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Dispatch/i })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Reports/i })).toBeNull();
   });
 
-  it('honours ?tab=dispatch in the URL and reveals the tabs implicitly', () => {
+  it('honours ?tab=dispatch in the URL and reveals the tabs implicitly', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: populatedConsolidated(),
       isLoading: false,
@@ -248,13 +227,13 @@ describe('FilteredReportPage', () => {
     useReportDetailMock.mockReturnValue({ data: reportDetail() });
     useOrchestrationRunMock.mockReturnValue({ data: orchestrationSnapshot() });
 
-    renderPage({ search: '?tab=dispatch' });
+    await renderPage({ search: '?tab=dispatch' });
 
     const dispatchTab = screen.getByRole('tab', { name: /Dispatch/i });
     expect(dispatchTab.getAttribute('aria-selected')).toBe('true');
   });
 
-  it('falls back to uploaded reports when a terminal orchestration run has zero units', () => {
+  it('falls back to uploaded reports when a terminal orchestration run has zero units', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: populatedConsolidated(),
       isLoading: false,
@@ -270,13 +249,13 @@ describe('FilteredReportPage', () => {
       },
     });
 
-    renderPage();
+    await renderPage();
 
     expect(screen.getAllByText('playwright-e2e').length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText(/No spec files dispatched/i)).toBeNull();
   });
 
-  it('derives Failed verdict from uploaded results on completed zero-unit fallback and forwards gh_run_attempt', () => {
+  it('derives Failed verdict from uploaded results on completed zero-unit fallback and forwards gh_run_attempt', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: {
         ...populatedConsolidated(),
@@ -298,7 +277,7 @@ describe('FilteredReportPage', () => {
       },
     });
 
-    renderPage({ search: '?gh_run_id=45847818582&gh_run_attempt=2' });
+    await renderPage({ search: '?gh_run_id=45847818582&gh_run_attempt=2' });
 
     expect(useConsolidatedResultsMock).toHaveBeenCalledWith(
       'mattermost/mattermost',
@@ -314,18 +293,20 @@ describe('FilteredReportPage', () => {
 
     // Clicking "Latest" clears both run_attempt and gh_run_attempt so attempt 2 is not re-applied.
     fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
-    expect(useConsolidatedResultsMock).toHaveBeenLastCalledWith(
-      'mattermost/mattermost',
-      'main',
-      'abcdef0123456789abcdef0123456789abcdef01',
-      'playwright-e2e',
-      undefined,
-      undefined,
-      '45847818582',
-    );
+    await waitFor(() => {
+      expect(useConsolidatedResultsMock).toHaveBeenLastCalledWith(
+        'mattermost/mattermost',
+        'main',
+        'abcdef0123456789abcdef0123456789abcdef01',
+        'playwright-e2e',
+        undefined,
+        undefined,
+        '45847818582',
+      );
+    });
   });
 
-  it('preserves orchestration units and failure verdict when completed snapshot omits units array', () => {
+  it('preserves orchestration units and failure verdict when completed snapshot omits units array', async () => {
     useConsolidatedResultsMock.mockReturnValue({
       data: populatedConsolidated(),
       isLoading: false,
@@ -347,14 +328,39 @@ describe('FilteredReportPage', () => {
       },
     });
 
-    // Combine stays in dispatch view rather than falling back to passed uploaded reports.
-    const combine = renderPage();
+    const combine = await renderPage();
     expect(screen.getByText(/No spec files dispatched/i)).toBeInTheDocument();
     combine.unmount();
 
-    // Reports tab derives Failed from orchestration counts instead of Passed from uploaded reports.
-    renderPage({ search: '?tab=reports' });
+    await renderPage({ search: '?tab=reports' });
     expect(screen.getByText('Failed')).toBeInTheDocument();
     expect(screen.queryByText('Passed')).toBeNull();
+  });
+
+  it('disables useOrchestrationRun when report detail has no orchestration summary (prevents 404s)', async () => {
+    useConsolidatedResultsMock.mockReturnValue({
+      data: populatedConsolidated(),
+      isLoading: false,
+      error: null,
+    });
+    useReportDetailMock.mockReturnValue({ data: reportDetail() });
+    useOrchestrationRunMock.mockReturnValue({ data: null });
+
+    const nonOrch = await renderPage({ search: '?gh_run_id=12345&gh_run_attempt=1' });
+    expect(useOrchestrationRunMock).toHaveBeenLastCalledWith(expect.anything(), {
+      enabled: false,
+    });
+    nonOrch.unmount();
+
+    useReportDetailMock.mockReturnValue({
+      data: {
+        ...reportDetail(),
+        orchestration: { status: 'completed', total_units: 4 },
+      },
+    });
+    await renderPage({ search: '?gh_run_id=12345&gh_run_attempt=1' });
+    expect(useOrchestrationRunMock).toHaveBeenLastCalledWith(expect.anything(), {
+      enabled: true,
+    });
   });
 });

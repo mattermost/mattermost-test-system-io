@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useParams, Link, Navigate } from 'react-router-dom';
+import { useParams, Link, Navigate } from '@tanstack/react-router';
 import { useReportDetail, useReportSuites } from '@/services/api';
 import { TestSuitesView } from '@/components/test_suites_view';
 import { Loader2, AlertCircle } from 'lucide-react';
@@ -14,10 +14,11 @@ import {
   encodeBranchPathSegment,
   repositoryDisplayName,
   shortSHA,
+  splitPathAndSearch,
 } from '@/lib/report_urls';
 
 export function ReportDetailPage() {
-  const { id } = useParams<{ id: string }>();
+  const { id } = useParams({ strict: false }) as { id?: string };
   const reportId = id || '';
   const { data: report, isLoading, error } = useReportDetail(reportId);
   // Use the group ID for suites (reportId may be an individual report UUID)
@@ -128,11 +129,13 @@ export function ReportDetailPage() {
 
   const consolidatedHref = runConsolidatedHref(report);
   if (consolidatedHref) {
-    return <Navigate to={consolidatedHref} replace />;
+    const target = splitPathAndSearch(consolidatedHref);
+    return <Navigate to={target.pathname} search={target.search} replace />;
   }
 
   return (
     <div className="space-y-6">
+      <h1 className="visually-hidden">Report Details</h1>
       {/* Breadcrumb */}
       <Breadcrumb
         items={[

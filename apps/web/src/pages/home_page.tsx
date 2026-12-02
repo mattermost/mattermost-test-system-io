@@ -6,7 +6,8 @@ import {
   useBranchFilters,
   type IndividualReportSummary,
 } from '@/services/api';
-import { RepoGroupCard } from '@/components/repo_group_card';
+import { GroupedRunsList } from '@/components/repo_group_card';
+import { PaginationBar } from '@/components/ui/pagination_bar';
 import {
   Loader2,
   Inbox,
@@ -18,8 +19,19 @@ import {
   Clock,
   GitBranch,
   GitCommit,
+  X,
 } from 'lucide-react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
+import {
+  parseSearchWithNotices,
+  reportsSearchSchema,
+  searchStrToRecord,
+  type ReportsEventFilter,
+  type ReportsStatusFilter,
+  type ReportsCauseFilter,
+} from '@/schemas/search_params';
+import { useUrlFallbackNotices } from '@/hooks/use_url_fallback_notices';
+import { NoticeBanner } from '@/components/kpi/notice_banner';
 import {
   formatDuration,
   calculatePassRate,
@@ -71,11 +83,13 @@ function IndividualReportCard({ report }: { report: IndividualReportSummary }) {
     );
 
   const hasFailed = hasStats && stats.failed > 0;
+  const rowDurationMs = stats?.duration_ms ?? report.duration_ms;
 
   return (
     <div>
       <Link
-        to={`/reports/r/${report.id}`}
+        to="/reports/r/$id"
+        params={{ id: report.id }}
         className={`flex cursor-pointer items-center rounded-md px-3 py-2 text-sm transition-colors ${
           hasFailed
             ? 'bg-red-50/50 hover:bg-red-50 dark:bg-red-950/20 dark:hover:bg-red-950/30'
@@ -156,15 +170,12 @@ function IndividualReportCard({ report }: { report: IndividualReportSummary }) {
         {/* Right: duration + relative time */}
         <div className="flex items-center text-xs flex-shrink-0">
           <span className="inline-flex items-center justify-end gap-1 text-gray-400 dark:text-gray-500 w-20 text-right">
-            {hasStats &&
-              stats &&
-              (stats.duration_ms ?? report.duration_ms) != null &&
-              (stats.duration_ms ?? report.duration_ms ?? 0) > 0 && (
-                <>
-                  <Clock className="h-3 w-3" />
-                  {formatDuration((stats.duration_ms ?? report.duration_ms)!)}
-                </>
-              )}
+            {hasStats && stats && rowDurationMs != null && rowDurationMs > 0 && (
+              <>
+                <Clock className="h-3 w-3" />
+                {formatDuration(rowDurationMs)}
+              </>
+            )}
           </span>
           <span className="text-gray-400 dark:text-gray-600 w-16 text-right">
             {format_time(report.created_at)}
@@ -184,56 +195,111 @@ function IndividualReportCard({ report }: { report: IndividualReportSummary }) {
 }
 
 export function HomePage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const searchStr = useRouterState({
+    select: (state) => state.location.searchStr,
+  });
+  const search = useMemo(
+    () => parseSearchWithNotices(searchStrToRecord(searchStr), reportsSearchSchema).search,
+    [searchStr],
+  );
+  const urlFallbackNotices = useUrlFallbackNotices(reportsSearchSchema);
+
+  const updateSearch = (mutate: (next: Record<string, unknown>) => void) => {
+    void navigate({
+      search: ((prev: Record<string, unknown>) => {
+        const next: Record<string, unknown> = {
+          ...parseSearchWithNotices(prev, reportsSearchSchema).search,
+        };
+        mutate(next);
+        return next;
+      }) as never,
+      replace: true,
+      resetScroll: false,
+    });
+  };
+
   // Individual-report view is reserved for power users / debugging; only
   // exposed when the URL opts in via `?individual=1`. Without that flag the
   // toggle is hidden and the page is locked to the grouped view, so the
   // average visitor never sees the unfiltered shard list.
-  const showViewToggle = searchParams.get('individual') === '1';
-  const viewMode: ViewMode = showViewToggle
-    ? ((searchParams.get('view') as ViewMode) ?? 'grouped')
-    : 'grouped';
+  const showViewToggle = String(search.individual ?? '') === '1';
+  const viewMode: ViewMode = showViewToggle ? (search.view ?? 'grouped') : 'grouped';
   const setViewMode = (mode: ViewMode) => {
-    if (mode === 'grouped') {
-      searchParams.delete('view');
-    } else {
-      searchParams.set('view', mode);
-    }
-    setSearchParams(searchParams, { replace: true });
+    updateSearch((next) => {
+      if (mode === 'grouped') {
+        delete next.view;
+      } else {
+        next.view = mode;
+      }
+    });
   };
-  const selectedRepository = searchParams.get('repository') || '';
-  const selectedBranchFilter = searchParams.get('branch_filter') || '';
+  const selectedRepository = search.repository || '';
+  const selectedBranchFilter = search.branch_filter || '';
+  const selectedEvent: ReportsEventFilter = search.event ?? '';
+  const selectedStatus: ReportsStatusFilter = search.status ?? '';
+  const selectedCause: ReportsCauseFilter = search.cause ?? '';
+  const selectedLane = search.lane || '';
+  const selectedWindow = search.window || '';
+  const selectedSettled = search.settled === '1' || search.settled === 'true' ? search.settled : '';
+
   const setRepository = (repository: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (repository) {
-      next.set('repository', repository);
-    } else {
-      next.delete('repository');
-    }
-    next.delete('branch_filter');
-    next.delete('page');
-    setSearchParams(next, { replace: true });
+    updateSearch((next) => {
+      if (repository) {
+        next.repository = repository;
+      } else {
+        delete next.repository;
+      }
+      delete next.branch_filter;
+      delete next.lane;
+      delete next.page;
+    });
   };
   const setBranchFilter = (branchFilter: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (branchFilter) {
-      next.set('branch_filter', branchFilter);
-    } else {
-      next.delete('branch_filter');
-    }
-    next.delete('page');
-    setSearchParams(next, { replace: true });
+    updateSearch((next) => {
+      if (branchFilter) {
+        next.branch_filter = branchFilter;
+      } else {
+        delete next.branch_filter;
+      }
+      delete next.page;
+    });
   };
-  const pageParam = parseInt(searchParams.get('page') || '1', 10);
-  const page = isNaN(pageParam) || pageParam < 1 ? 1 : pageParam;
+  const setRunFilter = (key: 'event' | 'status' | 'cause' | 'lane', value: string) => {
+    updateSearch((next) => {
+      if (value) {
+        next[key] = value;
+      } else {
+        delete next[key];
+      }
+      delete next.page;
+    });
+  };
+  const clearAllFilters = () => {
+    updateSearch((next) => {
+      delete next.repository;
+      delete next.branch_filter;
+      delete next.event;
+      delete next.status;
+      delete next.cause;
+      delete next.lane;
+      delete next.window;
+      delete next.settled;
+      delete next.page;
+    });
+  };
+
+  const pageParam = typeof search.page === 'number' ? search.page : 1;
+  const page = Number.isNaN(pageParam) || pageParam < 1 ? 1 : pageParam;
   const limit = 50;
   const setPage = (p: number) => {
-    if (p <= 1) {
-      searchParams.delete('page');
-    } else {
-      searchParams.set('page', String(p));
-    }
-    setSearchParams(searchParams, { replace: true });
+    updateSearch((next) => {
+      if (p <= 1) {
+        delete next.page;
+      } else {
+        next.page = p;
+      }
+    });
   };
 
   // Grouped data (paginated). Only fetches when the grouped view is
@@ -241,7 +307,16 @@ export function HomePage() {
   const { data: repositoriesData } = useReportRepositories();
   const { data: branchFiltersData } = useBranchFilters(selectedRepository);
   const branchOptions = branchFiltersData?.options ?? [];
-  const soleBranchOption = branchOptions.length === 1 ? branchOptions[0] : null;
+  const hasStructuredRunFilter = Boolean(
+    selectedEvent ||
+    selectedStatus ||
+    selectedCause ||
+    selectedLane ||
+    selectedWindow ||
+    selectedSettled,
+  );
+  const soleBranchOption =
+    !hasStructuredRunFilter && branchOptions.length === 1 ? branchOptions[0] : null;
   const effectiveBranchFilter =
     selectedBranchFilter || (soleBranchOption ? soleBranchOption.value : '');
 
@@ -259,12 +334,24 @@ export function HomePage() {
     enabled: viewMode === 'grouped',
     repository: selectedRepository,
     branchFilter: effectiveBranchFilter,
+    event: selectedEvent,
+    status: selectedStatus,
+    cause: selectedCause,
+    ...(selectedLane ? { lane: selectedLane } : {}),
+    ...(selectedWindow ? { window: selectedWindow } : {}),
+    ...(selectedSettled ? { settled: selectedSettled } : {}),
   });
 
   const { data: liveSourceData } = useGroupedReports(1, limit, {
-    enabled: viewMode === 'grouped',
+    enabled: viewMode === 'grouped' && page > 1,
     repository: selectedRepository,
     branchFilter: effectiveBranchFilter,
+    event: selectedEvent,
+    status: selectedStatus,
+    cause: selectedCause,
+    ...(selectedLane ? { lane: selectedLane } : {}),
+    ...(selectedWindow ? { window: selectedWindow } : {}),
+    ...(selectedSettled ? { settled: selectedSettled } : {}),
   });
 
   // Individual data (paginated). Same `enabled` gating in the other direction.
@@ -299,16 +386,18 @@ export function HomePage() {
     });
   }, [individualData, selectedRepository, effectiveBranchFilter]);
 
+  const effectiveLiveSource = page === 1 ? groupedData : liveSourceData;
   const liveRuns = useMemo(() => {
-    if (!liveSourceData) return [];
-    return liveSourceData.groups
+    if (!effectiveLiveSource) return [];
+    return effectiveLiveSource.groups
       .flatMap((g) => g.runs)
       .filter(isLiveHomeRun)
       .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
-  }, [liveSourceData]);
+  }, [effectiveLiveSource]);
 
   return (
     <div>
+      <h1 className="visually-hidden">Reports</h1>
       <section className="mb-6" aria-label="Report filters">
         {showViewToggle && (
           <div className="mb-3 flex items-center justify-between">
@@ -345,7 +434,7 @@ export function HomePage() {
             aria-label="Filter by repository"
             value={selectedRepository}
             onChange={(e) => setRepository(e.target.value)}
-            className="w-64 max-w-full cursor-pointer px-3 py-1.5 text-sm border border-gray-200 rounded-md bg-white dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            className="w-64 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
           >
             <option value="">All repositories</option>
             {(repositoriesData?.repositories ?? []).map((repo) => (
@@ -359,7 +448,7 @@ export function HomePage() {
             value={effectiveBranchFilter}
             onChange={(e) => setBranchFilter(e.target.value)}
             disabled={!selectedRepository}
-            className="w-64 max-w-full cursor-pointer px-3 py-1.5 text-sm border border-gray-200 rounded-md bg-white disabled:cursor-not-allowed disabled:opacity-60 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            className="w-64 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {branchOptions.length !== 1 && <option value="">All branches</option>}
             {branchOptions.map((opt) => (
@@ -368,8 +457,78 @@ export function HomePage() {
               </option>
             ))}
           </select>
+          <select
+            aria-label="Filter by event"
+            value={selectedEvent}
+            onChange={(e) => setRunFilter('event', e.target.value)}
+            className="w-40 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
+          >
+            <option value="">All events</option>
+            <option value="pr">PR</option>
+            <option value="main">Main</option>
+            <option value="release">Release</option>
+            <option value="nightly">Nightly</option>
+            <option value="manual">Manual</option>
+            <option value="other">Other</option>
+          </select>
+          <select
+            aria-label="Filter by status"
+            value={selectedStatus}
+            onChange={(e) => setRunFilter('status', e.target.value)}
+            className="w-40 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
+          >
+            <option value="">All statuses</option>
+            <option value="failed">Failed</option>
+            <option value="passed">Passed</option>
+            <option value="flaky">Flaky</option>
+            <option value="in_progress">In progress</option>
+          </select>
+          <select
+            aria-label="Filter by cause"
+            value={selectedCause}
+            onChange={(e) => setRunFilter('cause', e.target.value)}
+            className="w-48 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
+          >
+            <option value="">All causes</option>
+            <option value="flaky_rerun">Flaky rerun</option>
+            <option value="shared_or_main">Shared or main issue</option>
+            <option value="pr_specific">PR-specific</option>
+          </select>
+          {selectedLane && (
+            <button
+              type="button"
+              onClick={() => setRunFilter('lane', '')}
+              aria-label={`Clear lane filter ${selectedLane}`}
+              className="inline-flex min-h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--kpi-text-primary)] hover:bg-[var(--kpi-bg-card)]"
+            >
+              <span className="text-[var(--kpi-text-muted)]">Lane:</span>
+              <span className="truncate font-mono">{selectedLane}</span>
+              <X className="h-3.5 w-3.5 shrink-0 text-[var(--kpi-text-muted)]" aria-hidden="true" />
+            </button>
+          )}
+          {(selectedRepository ||
+            effectiveBranchFilter ||
+            selectedEvent ||
+            selectedStatus ||
+            selectedCause ||
+            selectedLane ||
+            selectedWindow ||
+            selectedSettled) && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="min-h-8 cursor-pointer rounded-md border border-[var(--kpi-border)] bg-[var(--kpi-bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--kpi-text-secondary)] hover:text-[var(--kpi-text-primary)]"
+            >
+              Clear filters
+            </button>
+          )}
         </div>
       </section>
+
+      <NoticeBanner
+        notices={[...urlFallbackNotices, ...(groupedData?.notices ?? [])]}
+        className="mb-4"
+      />
 
       {/* Loading */}
       {isLoading && (
@@ -391,7 +550,14 @@ export function HomePage() {
           {(!groupedData || groupedData.groups.flatMap((g) => g.runs).length === 0) && (
             <div className="flex flex-col items-center justify-center py-12 text-gray-400 dark:text-gray-500">
               <Inbox className="h-12 w-12 mb-3" />
-              {selectedRepository || effectiveBranchFilter ? (
+              {selectedRepository ||
+              effectiveBranchFilter ||
+              selectedEvent ||
+              selectedStatus ||
+              selectedCause ||
+              selectedLane ||
+              selectedWindow ||
+              selectedSettled ? (
                 <p className="text-sm">No reports match the current filters</p>
               ) : (
                 <>
@@ -411,83 +577,15 @@ export function HomePage() {
                 );
               const staticRuns = allRuns.filter((r) => !isLiveHomeRun(r));
               const total = groupedData.total ?? allRuns.length;
-              const totalPages = Math.max(1, Math.ceil(total / limit));
               return (
-                <div className="space-y-4">
-                  {liveRuns.length > 0 && (
-                    <div className="rounded-lg border border-blue-200 bg-white dark:border-blue-900/60 dark:bg-gray-800/50">
-                      <div className="flex items-center gap-2 border-b border-blue-100 px-3 py-2 dark:border-blue-900/40">
-                        <span
-                          className="h-2 w-2 flex-shrink-0 rounded-full bg-blue-500 shadow-[0_0_0_3px_rgba(59,130,246,0.2)]"
-                          aria-hidden
-                        />
-                        <span className="text-xs font-semibold text-gray-600 dark:text-gray-300">
-                          In progress
-                        </span>
-                        <span className="tabular-nums text-xs text-gray-400 dark:text-gray-500">
-                          {liveRuns.length}
-                        </span>
-                      </div>
-                      <RepoGroupCard
-                        group={{
-                          repository: '',
-                          repository_name: '',
-                          latest_run_at: '',
-                          runs: liveRuns,
-                        }}
-                        startNumber={1}
-                        bare
-                      />
-                    </div>
-                  )}
-                  {staticRuns.length > 0 && (
-                    <RepoGroupCard
-                      group={{
-                        repository: '',
-                        repository_name: '',
-                        latest_run_at: '',
-                        runs: staticRuns,
-                      }}
-                      startNumber={(page - 1) * limit + 1}
-                    />
-                  )}
-                  {liveRuns.length > 0 && staticRuns.length === 0 && (
-                    <div className="rounded-lg border border-gray-200 bg-white px-3 py-4 text-center text-sm text-gray-400 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-500">
-                      No completed runs on this page
-                    </div>
-                  )}
-                  {totalPages > 1 && (
-                    <div className="flex items-center justify-between border-t border-gray-200 pt-4 dark:border-gray-700">
-                      <div className="text-sm text-gray-500 dark:text-gray-400">
-                        <span className="hidden sm:inline">
-                          Showing {(page - 1) * limit + 1} to {Math.min(page * limit, total)} of{' '}
-                          {total} report groups
-                        </span>
-                        <span className="sm:hidden">
-                          {(page - 1) * limit + 1}-{Math.min(page * limit, total)} of {total}
-                        </span>
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setPage(page - 1)}
-                          disabled={page === 1}
-                          className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                        >
-                          Previous
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPage(page + 1)}
-                          disabled={page >= totalPages}
-                          className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                        >
-                          Next
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <GroupedRunsList
+                  liveRuns={liveRuns}
+                  staticRuns={staticRuns}
+                  page={page}
+                  limit={limit}
+                  total={total}
+                  onPageChange={setPage}
+                />
               );
             })()}
         </>
@@ -532,35 +630,15 @@ export function HomePage() {
                     </div>
                   ) : (
                     totalPages > 1 && (
-                      <div className="flex items-center justify-between border-t border-gray-200 pt-4 dark:border-gray-700">
-                        <div className="text-sm text-gray-500 dark:text-gray-400">
-                          <span className="hidden sm:inline">
-                            Showing {(page - 1) * limit + 1} to {Math.min(page * limit, total)} of{' '}
-                            {total} reports
-                          </span>
-                          <span className="sm:hidden">
-                            {(page - 1) * limit + 1}-{Math.min(page * limit, total)} of {total}
-                          </span>
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setPage(page - 1)}
-                            disabled={page === 1}
-                            className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                          >
-                            Previous
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPage(page + 1)}
-                            disabled={page >= totalPages}
-                            className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                          >
-                            Next
-                          </button>
-                        </div>
-                      </div>
+                      <PaginationBar
+                        currentPage={page}
+                        totalPages={totalPages}
+                        totalItems={total}
+                        pageSize={limit}
+                        onPageChange={setPage}
+                        itemLabel="report"
+                        position="bottom"
+                      />
                     )
                   )}
                 </div>

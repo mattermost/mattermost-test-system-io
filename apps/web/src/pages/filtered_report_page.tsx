@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useSearch } from '@tanstack/react-router';
 import { useQueries } from '@tanstack/react-query';
 import {
   useConsolidatedResults,
@@ -39,26 +39,34 @@ export type FilteredReportPageProps = {
 };
 
 export function FilteredReportPage(props: FilteredReportPageProps = {}) {
-  const params = useParams<{
-    repo: string;
-    branch: string;
-    commit: string;
-    name: string;
-  }>();
+  const params = useParams({ strict: false }) as {
+    repo?: string;
+    branch?: string;
+    commit?: string;
+    name?: string;
+  };
 
   const repo = props.repo ?? params.repo;
   const branch = props.branch ?? params.branch;
   const commit = props.commit ?? params.commit;
   const name = props.name ?? params.name;
 
-  const [search_params, setSearchParams] = useSearchParams();
-  const run_attempt_raw = search_params.get('run_attempt') ?? search_params.get('gh_run_attempt');
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as Record<string, unknown>;
+  const getSearchStr = (key: string): string | undefined => {
+    const val = search[key];
+    if (typeof val === 'string' && val.length > 0) return val;
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    return undefined;
+  };
+
+  const run_attempt_raw = getSearchStr('run_attempt') ?? getSearchStr('gh_run_attempt');
   const parsed_attempt = run_attempt_raw ? parseInt(run_attempt_raw, 10) : NaN;
   const run_attempt =
     Number.isFinite(parsed_attempt) && parsed_attempt > 0 ? parsed_attempt : undefined;
-  const gid = search_params.get('gid') || undefined;
-  const gh_run_id_param = search_params.get('gh_run_id') || undefined;
-  const gh_run_attempt_param = search_params.get('gh_run_attempt') || undefined;
+  const gid = getSearchStr('gid');
+  const gh_run_id_param = getSearchStr('gh_run_id');
+  const gh_run_attempt_param = getSearchStr('gh_run_attempt');
 
   // Step 1: consolidated results to find contributing report IDs.
   const { data, isLoading, error } = useConsolidatedResults(
@@ -121,17 +129,16 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   const hasPartialSuiteData =
     allSuitesQueries.some((q) => q.isError) && mergedSuites.suites.length > 0;
 
-  // Auto-resolve gh_run_id when neither the URL nor the latest contributing
-  // report carries one. Hits /orchestration/runs to find every run matching
-  // the display identity (repo trailing-segment + branch + commit + name)
-  // and stamps a chosen run's gh_run_id into the URL. Selection rule:
-  //   - prefer the most recent run still in progress so a bare URL during a
-  //     live run lands on the live dispatch view (no reports uploaded yet
-  //     means the consolidated path has nothing to render),
-  //   - else the most recent run overall,
-  //   - 0 matches → no-op, the existing empty state takes over.
-  // Disabled once any source provides a gh_run_id.
-  const need_resolve = !gh_run_id_param && !report?.gh_run_id;
+  // Check for orchestration runs only when no contributing reports have been
+  // uploaded yet (e.g. a live orchestration run before shards upload). When
+  // reports already exist, `report.orchestration` from `/api/v1/reports/{id}`
+  // indicates whether an orchestration run exists so we never fire 404
+  // `/orchestration/status` calls on non-orchestrated runs.
+  const hasContributingReports = contributingIds.length > 0;
+  const reportHasOrchestration =
+    Boolean(report?.orchestration) || allReportQueries.some((q) => Boolean(q.data?.orchestration));
+  const shouldCheckOrchestrationRuns =
+    !isLoading && !hasContributingReports && !reportHasOrchestration;
   const { data: candidate_runs } = useOrchestrationRuns(
     {
       repository: repo || '',
@@ -139,9 +146,10 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       name: name || '',
       branch: branch || undefined,
     },
-    need_resolve,
+    shouldCheckOrchestrationRuns,
   );
 
+  const need_resolve = shouldCheckOrchestrationRuns && !gh_run_id_param && !report?.gh_run_id;
   const auto_resolved_run = useMemo(() => {
     if (!need_resolve || !candidate_runs || candidate_runs.length === 0) return undefined;
     const inProgress = candidate_runs.filter((r) => r.status === 'in_progress');
@@ -153,20 +161,29 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
 
   useEffect(() => {
     if (!auto_resolved_run) return;
-    const next = new URLSearchParams(search_params);
-    next.set('gh_run_id', auto_resolved_run.gh_run_id);
-    if (auto_resolved_run.gh_run_attempt && !gh_run_attempt_param) {
-      next.set('gh_run_attempt', auto_resolved_run.gh_run_attempt);
-    }
-    setSearchParams(next, { replace: true });
-  }, [auto_resolved_run, search_params, setSearchParams, gh_run_attempt_param]);
+    void navigate({
+      search: ((prev: Record<string, unknown>) => {
+        const next: Record<string, unknown> = {
+          ...prev,
+          gh_run_id: auto_resolved_run.gh_run_id,
+        };
+        if (auto_resolved_run.gh_run_attempt && !gh_run_attempt_param) {
+          next.gh_run_attempt = auto_resolved_run.gh_run_attempt;
+        }
+        return next;
+      }) as never,
+      replace: true,
+      resetScroll: false,
+    });
+  }, [auto_resolved_run, navigate, gh_run_attempt_param]);
 
   // Composite identity for the orchestration query. `gh_run_id` may arrive
   // from the URL search param (preferred, set by direct links), the latest
   // contributing report's metadata once the report fetch resolves, or the
   // single auto-resolved candidate from /orchestration/runs (stamped into the
-  // URL by the effect above on its next render). Only when all three sources
-  // are absent does the orchestration query stay disabled.
+  // URL by the effect above on its next render). Only when orchestration is
+  // confirmed (via `report.orchestration` or `/orchestration/runs`) do we
+  // query `/orchestration/status`.
   const auto_resolved_run_id = auto_resolved_run?.gh_run_id;
   const orchestrationIdentity = useMemo<CompositeIdentity>(
     () => ({
@@ -189,7 +206,18 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
     ],
   );
 
-  const { data: orchestrationRun } = useOrchestrationRun(orchestrationIdentity);
+  const hasMatchingCandidateRun = Boolean(
+    candidate_runs &&
+    (gh_run_id_param
+      ? candidate_runs.some((r) => r.gh_run_id === gh_run_id_param)
+      : candidate_runs.length > 0),
+  );
+  const shouldFetchOrchestration =
+    reportHasOrchestration || (!isLoading && !hasContributingReports && hasMatchingCandidateRun);
+
+  const { data: orchestrationRun } = useOrchestrationRun(orchestrationIdentity, {
+    enabled: shouldFetchOrchestration,
+  });
 
   // Sum report entries across every contributing group, split by retest vs
   // numbered shard so the summary can render the "4+1 reports" form.
@@ -324,7 +352,7 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       (orchestrationRun.units !== undefined
         ? orchestrationRun.units.length > 0
         : orchestrationRun.total_units > 0));
-  const tabFromUrl = search_params.get('tab');
+  const tabFromUrl = getSearchStr('tab');
   const isValidTab =
     tabFromUrl === 'combine' || tabFromUrl === 'dispatch' || tabFromUrl === 'reports';
   const activeTab = isValidTab ? tabFromUrl : 'combine';
@@ -334,12 +362,17 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   // when the user opts into comparison via `?compare=1`, or implicitly
   // when an explicit `?tab=...` deep-link is followed (so existing links
   // still land on the requested tab without also passing `compare=1`).
-  const showTabs = search_params.get('compare') === '1' || isValidTab;
+  const showTabs = getSearchStr('compare') === '1' || isValidTab;
 
   const handleTabChange = (next: string) => {
-    const sp = new URLSearchParams(search_params);
-    sp.set('tab', next);
-    setSearchParams(sp, { replace: true });
+    void navigate({
+      search: ((prev: Record<string, unknown>) => ({
+        ...prev,
+        tab: next,
+      })) as never,
+      replace: true,
+      resetScroll: false,
+    });
   };
 
   const bothMissing =
@@ -510,6 +543,7 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
 
   return (
     <div className="space-y-6">
+      <h1 className="visually-hidden">Filtered Report</h1>
       {/* Breadcrumb */}
       <div className="mb-4">
         <Breadcrumb

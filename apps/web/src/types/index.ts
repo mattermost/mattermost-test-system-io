@@ -346,6 +346,8 @@ export interface GroupedReportsResponse {
   limit: number;
   /** Echo of the offset applied (skip-pagination cursor). */
   offset: number;
+  /** Non-fatal filter/fallback notices returned by the server. */
+  notices: string[];
   groups: RepositoryGroup[];
 }
 

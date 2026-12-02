@@ -235,16 +235,23 @@ export function redactDir(dir: string, needles: string[]): number {
  * text, a JSON document, with needles scrubbed out of every decoded string and key and serialized
  * again in its own indentation; text itself when nothing changed, or null when it isn't JSON. Decoding
  * first catches a value escaped more than once (a hook's JSON output inside a JSON report), which no
- * needle over the file's text matches.
+ * needle over the file's text matches. A number whose source text holds a needle becomes the string
+ * REDACTED; its source is matched, not its value, which JSON.parse may have rounded.
  */
 function redactJSONText(text: string, needles: string[]): string | null {
+  let changed = false;
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
+      const source = context?.source;
+      if (typeof value !== "number" || source === undefined) return value;
+      if (redactText(source, needles) === source) return value;
+      changed = true;
+      return REDACTED;
+    });
   } catch {
     return null;
   }
-  let changed = false;
   const scrub = (s: string) => {
     const out = redactText(s, needles);
     if (out !== s) changed = true;

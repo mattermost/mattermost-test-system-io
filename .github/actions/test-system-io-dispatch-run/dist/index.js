@@ -30006,13 +30006,19 @@ function redactDir(dir, needles) {
   return changed;
 }
 function redactJSONText(text, needles) {
+  let changed = false;
   let doc;
   try {
-    doc = JSON.parse(text);
+    doc = JSON.parse(text, (_key, value, context3) => {
+      const source = context3?.source;
+      if (typeof value !== "number" || source === void 0) return value;
+      if (redactText(source, needles) === source) return value;
+      changed = true;
+      return REDACTED;
+    });
   } catch {
     return null;
   }
-  let changed = false;
   const scrub = (s) => {
     const out = redactText(s, needles);
     if (out !== s) changed = true;

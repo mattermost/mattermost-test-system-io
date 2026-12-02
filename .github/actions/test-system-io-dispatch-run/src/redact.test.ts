@@ -280,3 +280,21 @@ test("redactDir: scrubs a secret JSON-escaped twice in a JSON report, keeping th
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("redactDir: replaces a JSON number holding a secret with the redacted string, by its source text", () => {
+  // Past 2^53, so JSON.parse rounds it and only the source text still matches.
+  const pin = "123456789012345678901";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "redact-json-number-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "report.json"),
+      `{"pin": ${pin}, "duration": 42, "pins": [${pin}]}`,
+    );
+
+    assert.equal(redactDir(dir, redactionNeedles([pin])), 1);
+    const out = fs.readFileSync(path.join(dir, "report.json"), "utf8");
+    assert.deepEqual(JSON.parse(out), { pin: REDACTED, duration: 42, pins: [REDACTED] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -24,6 +24,7 @@ export function RunAttemptSelector({
           delete next.gh_run_attempt;
         } else {
           next.run_attempt = String(attempt);
+          delete next.gh_run_attempt;
         }
         return next;
       }) as never,

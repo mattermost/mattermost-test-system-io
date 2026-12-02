@@ -262,11 +262,14 @@ async function traverseRouteClickables(page: Page, routePath: string): Promise<v
     }
     const beforeNormalized = normalizeSameOriginTarget(page.url(), origin);
     const targetNormalized = normalizeSameOriginTarget(href, origin);
+    const expectedNormalized = targetNormalized.startsWith('/kpi/prs')
+      ? targetNormalized.replace(/^\/kpi\/prs(?=\?|$)/, '/kpi/false-red')
+      : targetNormalized;
     await link.click();
-    if (targetNormalized !== beforeNormalized) {
+    if (expectedNormalized !== beforeNormalized) {
       await expect
         .poll(() => normalizeSameOriginTarget(page.url(), origin), { timeout: 5000 })
-        .not.toBe(beforeNormalized);
+        .toBe(expectedNormalized);
       await page.waitForLoadState('domcontentloaded');
     }
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);

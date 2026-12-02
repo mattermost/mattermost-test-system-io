@@ -231,7 +231,7 @@ export function TopFlakyCard({
             ) : (
               <ul className="space-y-3.5">
                 {items.map((item) => (
-                  <li key={item.test_id} className="space-y-1">
+                  <li key={item.test_id} data-testid="kpi-top-flaky-row" className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="kpi-tabular font-semibold text-[var(--kpi-text-primary)]">
                         {item.flaky_commit_count.toLocaleString('en-US')} of{' '}

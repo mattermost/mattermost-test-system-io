@@ -3,6 +3,9 @@ import { defineConfig, devices } from '@playwright/test';
 const mode = process.env.TSIO_E2E_MODE === 'live' ? 'live' : 'mock';
 const mockPort = process.env.TSIO_MOCK_PORT || '4173';
 const explicitBaseUrl = process.env.TSIO_BASE_URL?.trim();
+if (mode === 'live' && !explicitBaseUrl) {
+  throw new Error('TSIO_BASE_URL must be set when TSIO_E2E_MODE=live');
+}
 const baseURL = explicitBaseUrl || `http://127.0.0.1:${mockPort}`;
 
 export default defineConfig({

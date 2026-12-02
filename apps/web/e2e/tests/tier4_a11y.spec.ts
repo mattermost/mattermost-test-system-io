@@ -37,10 +37,28 @@ const THEMES = ['light', 'dark'] as const;
 
 type AxePage = ConstructorParameters<typeof AxeBuilder>[0]['page'];
 
-async function runWcagScan(page: Page, contextLabel: string): Promise<void> {
+async function runWcagScan(
+  page: Page,
+  contextLabel: string,
+  failOnAnyViolation = false,
+): Promise<void> {
   const results = await new AxeBuilder({ page: page as unknown as AxePage })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();
+
+  if (failOnAnyViolation) {
+    expect(
+      results.violations,
+      `[${contextLabel}] WCAG AA axe violations: ${JSON.stringify(
+        results.violations.map((v) => ({
+          id: v.id,
+          impact: v.impact,
+          nodes: v.nodes.length,
+        })),
+      )}`,
+    ).toEqual([]);
+    return;
+  }
 
   const severe = results.violations.filter(
     (v) => v.impact === 'critical' || v.impact === 'serious',
@@ -67,7 +85,8 @@ async function assertKeyboardFocusProgress(
   steps: number,
   checkFocusRing: boolean,
 ): Promise<void> {
-  const visitedTags: string[] = [];
+  const distinctDomIndices = new Set<number>();
+  const landmarks = new Set<string>();
 
   for (let i = 0; i < steps; i += 1) {
     await page.keyboard.press('Tab');
@@ -99,7 +118,16 @@ async function assertKeyboardFocusProgress(
         hasFocusBoxShadow = focusedBoxShadow !== unfocusedBoxShadow;
       }
 
+      const domIndex = Array.from(document.querySelectorAll('*')).indexOf(el);
+      const landmark = el.closest('header')
+        ? 'header'
+        : el.closest('main')
+          ? 'main'
+          : 'other';
+
       return {
+        domIndex,
+        landmark,
         tag: el.tagName.toLowerCase(),
         text: (el.textContent ?? '').trim().slice(0, 30),
         hasVisibleRing: hasOutline || hasFocusBoxShadow,
@@ -107,7 +135,8 @@ async function assertKeyboardFocusProgress(
     }, checkFocusRing);
 
     if (active) {
-      visitedTags.push(`${active.tag}:${active.text}`);
+      distinctDomIndices.add(active.domIndex);
+      landmarks.add(active.landmark);
       if (checkFocusRing) {
         expect(
           active.hasVisibleRing,
@@ -118,9 +147,13 @@ async function assertKeyboardFocusProgress(
   }
 
   expect(
-    visitedTags.length,
-    'Tab traversal must move focus onto interactive elements',
+    distinctDomIndices.size,
+    'Tab traversal must move focus across at least 4 distinct interactive elements',
   ).toBeGreaterThanOrEqual(4);
+  expect(
+    landmarks.has('header') && landmarks.has('main'),
+    `Tab traversal must reach both header and main controls, reached: ${[...landmarks].join(', ')}`,
+  ).toBe(true);
 }
 
 async function disableTransitions(page: Page): Promise<void> {
@@ -184,7 +217,7 @@ test.describe('Tier 4 — Full WCAG AA, Non-Color Indicators & Keyboard Navigati
       for (const theme of THEMES) {
         await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
         await toggleTheme(page, theme);
-        await runWcagScan(page, `${route.name}:${theme}`);
+        await runWcagScan(page, `${route.name}:${theme}`, true);
       }
     });
   }

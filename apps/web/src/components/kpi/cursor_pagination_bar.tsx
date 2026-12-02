@@ -30,11 +30,13 @@ export function useCursorPagination(
   const prevResetKeyRef = React.useRef(resetKey);
   const prevCursorRef = React.useRef(currentCursor);
   const pendingForwardRef = React.useRef<{ from: string | undefined; to: string } | null>(null);
+  const pendingBackwardRef = React.useRef<{ expectedCursor: string | undefined } | null>(null);
 
   React.useEffect(() => {
     if (prevResetKeyRef.current !== resetKey) {
       prevResetKeyRef.current = resetKey;
       pendingForwardRef.current = null;
+      pendingBackwardRef.current = null;
       setHistory([]);
     }
   }, [resetKey]);
@@ -42,20 +44,31 @@ export function useCursorPagination(
   React.useEffect(() => {
     const prev = prevCursorRef.current;
     prevCursorRef.current = currentCursor;
-    if (!currentCursor) {
-      pendingForwardRef.current = null;
-      if (prev) {
-        setHistory([]);
-      }
+    if (prev === currentCursor) {
       return;
     }
-    const pending = pendingForwardRef.current;
-    if (pending && pending.to === currentCursor) {
+    if (!currentCursor) {
       pendingForwardRef.current = null;
-      setHistory((stack) => [...stack, pending.from]);
-    } else if (pending && prev !== currentCursor) {
-      pendingForwardRef.current = null;
+      pendingBackwardRef.current = null;
+      setHistory([]);
+      return;
     }
+    const pendingForward = pendingForwardRef.current;
+    const pendingBackward = pendingBackwardRef.current;
+    pendingForwardRef.current = null;
+    pendingBackwardRef.current = null;
+    if (pendingForward && pendingForward.to === currentCursor) {
+      setHistory((stack) => [...stack, pendingForward.from]);
+      return;
+    }
+    if (pendingBackward && pendingBackward.expectedCursor === currentCursor) {
+      return;
+    }
+    // Synchronize cursor stack on external URL changes (browser Back/Forward).
+    setHistory((stack) => {
+      const idx = stack.lastIndexOf(currentCursor);
+      return idx >= 0 ? stack.slice(0, idx) : [];
+    });
   }, [currentCursor]);
 
   const goNext = React.useCallback(
@@ -64,6 +77,7 @@ export function useCursorPagination(
       if (!trimmed || trimmed.length > MAX_CURSOR_LEN || trimmed === currentCursor) {
         return;
       }
+      pendingBackwardRef.current = null;
       pendingForwardRef.current = { from: currentCursor, to: trimmed };
       onCursorChange(trimmed);
     },
@@ -81,18 +95,21 @@ export function useCursorPagination(
     if (history.length > 0) {
       const target = history[history.length - 1];
       pendingForwardRef.current = null;
+      pendingBackwardRef.current = { expectedCursor: target };
       setHistory((prev) => prev.slice(0, -1));
       onCursorChange(target);
       return;
     }
     if (canUsePrevCursorFallback) {
       pendingForwardRef.current = null;
+      pendingBackwardRef.current = { expectedCursor: trimmedPrevCursor };
       onCursorChange(trimmedPrevCursor);
     }
   }, [canUsePrevCursorFallback, history, onCursorChange, trimmedPrevCursor]);
 
   const reset = React.useCallback(() => {
     pendingForwardRef.current = null;
+    pendingBackwardRef.current = null;
     setHistory([]);
   }, []);
 

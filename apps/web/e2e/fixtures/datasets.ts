@@ -1752,6 +1752,47 @@ function buildSeeded90d(): ProfileDataset {
     },
   ];
 
+  for (let i = 1; i <= 30; i += 1) {
+    const reportId = makeSeedUuid('41000000', i);
+    const matchedTest = seedFlakyDefs[i - 1];
+    const repo =
+      matchedTest?.repo ??
+      (i % 3 === 0 ? REPOS.MOBILE : i % 3 === 1 ? REPOS.DESKTOP : REPOS.WEB_SERVER);
+    reports.push({
+      repository: repo,
+      entry: {
+        report_id: reportId,
+        framework: matchedTest?.framework ?? (repo === REPOS.MOBILE ? 'detox' : 'playwright'),
+        name:
+          matchedTest?.lanes[0] ??
+          (repo === REPOS.MOBILE
+            ? 'mobile-pr-detox-ios'
+            : repo === REPOS.DESKTOP
+              ? 'desktop-pr'
+              : 'playwright-full'),
+        status: i === 15 ? 'failed' : 'completed',
+        branch: `pr-${10300 + i - 1}`,
+        commit: `deadbeef${(i - 1).toString(16).padStart(4, '0')}${'0'.repeat(28)}`,
+        short_sha: 'deadbef',
+        gh_run_attempt: '1',
+        gh_run_id: `run-history-${i}`,
+        gh_pr_number: 10300 + i - 1,
+        stage: 'pr',
+        platform: matchedTest?.platform ?? (repo === REPOS.MOBILE ? 'ios' : 'web'),
+        test_stats: {
+          total: 10,
+          passed: i === 15 ? 9 : 10,
+          failed: i === 15 ? 1 : 0,
+          skipped: 0,
+          flaky: 0,
+        },
+        created_at: new Date(Date.parse(NOW_ISO) - i * 86_400_000).toISOString(),
+        url_path: `/reports/g/${reportId}`,
+      },
+      cause: i % 4 === 0 ? 'flaky_rerun' : null,
+    });
+  }
+
   const topFailuresItems: KPIOverviewTopFailureItem[] = signatures.slice(0, 3).map((s) => ({
     signature_id: s.signature_id,
     category: s.category ?? 'Failure',

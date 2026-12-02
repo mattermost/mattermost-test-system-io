@@ -115,6 +115,42 @@ test.describe('Tier 4 — Data Quality & Design Alignment Audit (Real React SPA)
       }
     }
 
+    const topFlakyRows = page.locator('[data-testid="kpi-top-flaky-row"]');
+    const topFlakyRowCount = await topFlakyRows.count();
+    for (let i = 0; i < topFlakyRowCount; i += 1) {
+      const rowText = await topFlakyRows.nth(i).innerText();
+      const match = rowText.match(
+        /(\d[\d,]*)\s+of\s+(\d[\d,]*)\s+commits?[\s\S]*?(\d+(?:\.\d+)?)%\s+flake rate/i,
+      );
+      expect(match, `Unexpected top-flaky widget row format: ${rowText}`).not.toBeNull();
+      if (match) {
+        const flakyCount = Number(match[1]!.replaceAll(',', ''));
+        const totalCount = Number(match[2]!.replaceAll(',', ''));
+        const shownPct = Number(match[3]!);
+        if (totalCount > 0) {
+          assertRatioMatchesPct(flakyCount, totalCount, shownPct, `rendered top_flaky row ${i}`);
+        }
+      }
+    }
+
+    await gotoKpi(ROUTES.KPI_FLAKY);
+    await waitForReady(page);
+    const flakyTableRows = page.locator('main table tbody tr');
+    const flakyTableRowCount = await flakyTableRows.count();
+    for (let i = 0; i < Math.min(flakyTableRowCount, 10); i += 1) {
+      const rowText = await flakyTableRows.nth(i).innerText();
+      const countMatch = rowText.match(/(\d[\d,]*)\s+of\s+(\d[\d,]*)/);
+      const pctMatch = rowText.match(/(\d+(?:\.\d+)?)%/);
+      if (countMatch && pctMatch) {
+        const flakyCount = Number(countMatch[1]!.replaceAll(',', ''));
+        const totalCount = Number(countMatch[2]!.replaceAll(',', ''));
+        const shownPct = Number(pctMatch[1]!);
+        if (totalCount > 0) {
+          assertRatioMatchesPct(flakyCount, totalCount, shownPct, `rendered flaky table row ${i}`);
+        }
+      }
+    }
+
     await gotoKpi(ROUTES.KPI_FIRST_TRY);
     await waitForReady(page);
     const firstTryMain = await page.locator('main').innerText();
@@ -262,8 +298,11 @@ test.describe('Tier 4 — Data Quality & Design Alignment Audit (Real React SPA)
       failuresRes.body.summary.active_count,
     );
 
-    const firstSigId =
-      failuresRes.body.page?.items?.[0]?.signature_id ?? SEEDED_IDS.SIGNATURES.INTERACTIVE_DIALOG_1;
+    const advertisedItems = failuresRes.body.page?.items ?? [];
+    if (advertisedItems.length === 0) {
+      return;
+    }
+    const firstSigId = advertisedItems[0]!.signature_id;
     const detailRes = await fetchKpiJson<{
       group_count: number;
       group_count_7d: number;
@@ -272,17 +311,19 @@ test.describe('Tier 4 — Data Quality & Design Alignment Audit (Real React SPA)
       affected_test_runs: number;
       affected_runs_7d: number;
     }>(page, `/api/v1/kpi/failures/${firstSigId}?window=30d`);
-    if (detailRes.ok) {
-      const detail = detailRes.body;
-      expect(detail.group_count_7d).toBeLessThanOrEqual(detail.group_count);
-      expect(detail.occurrences_7d).toBeLessThanOrEqual(detail.occurrence_count);
-      expect(detail.affected_runs_7d).toBeLessThanOrEqual(detail.affected_test_runs);
+    expect(
+      detailRes.ok,
+      `Failed loading detail for advertised signature ${firstSigId}: HTTP ${detailRes.status}`,
+    ).toBe(true);
+    const detail = detailRes.body;
+    expect(detail.group_count_7d).toBeLessThanOrEqual(detail.group_count);
+    expect(detail.occurrences_7d).toBeLessThanOrEqual(detail.occurrence_count);
+    expect(detail.affected_runs_7d).toBeLessThanOrEqual(detail.affected_test_runs);
 
-      await gotoKpi(`${ROUTES.KPI_FAILURES}/${firstSigId}?window=30d`);
-      await waitForReady(page);
-      const detailText = await page.locator('main').innerText();
-      expect(detailText).toMatch(/CI runs/i);
-    }
+    await gotoKpi(`${ROUTES.KPI_FAILURES}/${firstSigId}?window=30d`);
+    await waitForReady(page);
+    const detailText = await page.locator('main').innerText();
+    expect(detailText).toMatch(/CI runs/i);
   });
 
   test('7 & 8. MoM compares complete months without duplicate text/headings/status strips', async ({

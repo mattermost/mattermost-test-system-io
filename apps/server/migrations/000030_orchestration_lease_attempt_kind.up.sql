@@ -1,3 +1,7 @@
+-- Rollout note: DEFAULT 'fresh' assumes previous-release checkout writers are
+-- quiesced before applying this migration; if rolling out with live old writers,
+-- re-run the backfill CTE after old checkout writers drain so late reclaim rows
+-- written without an explicit `kind` are classified accurately.
 ALTER TABLE leases
     ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'fresh'
         CHECK (kind IN ('fresh', 'reclaim', 'retest'));

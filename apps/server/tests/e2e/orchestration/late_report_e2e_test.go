@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -430,8 +429,13 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 
 			jobA := fmt.Sprintf("job-reap-A-%d", i)
 			jobB := fmt.Sprintf("job-reap-B-%d", i)
-			expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+			checkA := expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 				merge(id, map[string]any{"gh_job_name": "shard-A", "gh_job_id": jobA, "batch_size": 1})), http.StatusOK)
+			unitsA := checkA["units"].([]any)
+			if len(unitsA) != 1 {
+				t.Fatalf("iter %d: worker A got %v units, want 1", i, unitsA)
+			}
+			unitID := unitsA[0].(map[string]any)["id"].(string)
 
 			// Expire A's lease directly instead of sleeping past a short timeout.
 			if _, err := env.Pool.Exec(context.Background(),
@@ -543,8 +547,8 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 				if len(completeBodyMap["unit_states_changed"].([]any)) != 0 {
 					t.Fatalf("iter %d: both B reclaimed and A finalized unit", i)
 				}
-				if sup := stringSlice(t, completeBodyMap["superseded_unit_ids"]); len(sup) != 1 {
-					t.Fatalf("iter %d: expected A superseded_unit_ids len 1, got %v", i, sup)
+				if sup := stringSlice(t, completeBodyMap["superseded_unit_ids"]); len(sup) != 1 || sup[0] != unitID {
+					t.Fatalf("iter %d: expected A superseded_unit_ids = [%s], got %v", i, unitID, sup)
 				}
 				expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/complete",
 					merge(id, map[string]any{
@@ -556,6 +560,9 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 
 			// In all outcomes, run must end cleanly with completed_pass=1, leased=0, pending=0.
 			stat := expectStatus(t, getJSON(t, env, tok, statusURL(id)), http.StatusOK)
+			if stat["status"] != "completed" {
+				t.Fatalf("iter %d: final status = %v, want completed (stat=%+v)", i, stat["status"], stat)
+			}
 			c := counts(t, stat)
 			if c["completed_pass"] != 1 || c["leased"] != 0 || c["pending"] != 0 {
 				t.Fatalf("iter %d: final counts=%s, want pass=1 leased=0 pending=0", i, fmtCounts(c))
@@ -712,7 +719,9 @@ func doPostHTTP(fullURL, token string, body any) (*http.Response, []byte, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, fullURL, bytes.NewReader(raw))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(raw))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -750,12 +759,7 @@ func migrateURL(pgURL string) string {
 
 func loadOrchOpenAPISpec(t *testing.T) (*openapi3.T, *openapi3filter.Options) {
 	t.Helper()
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller")
-	}
-	serverDir := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filename))))
-	spec := filepath.Join(serverDir, "api", "openapi.yaml")
+	spec := filepath.Join("..", "..", "..", "api", "openapi.yaml")
 	loader := &openapi3.Loader{Context: t.Context()}
 	doc, err := loader.LoadFromFile(spec)
 	if err != nil {

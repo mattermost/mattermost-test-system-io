@@ -73,6 +73,8 @@ func (s *Store) RecordCompletion(
 	worker WorkerIdentity,
 	results []SpecResult,
 ) (*CompleteOutcome, error) {
+	receivedAt := time.Now().UTC()
+
 	run, err := s.FindRunByIdentity(ctx, identity)
 	if err != nil {
 		return nil, err
@@ -120,7 +122,7 @@ func (s *Store) RecordCompletion(
 		}
 
 		now := time.Now().UTC()
-		lateReport = isLateReportOrReleased(now, lease.Deadline, lease.ReleasedAt)
+		lateReport = isLateReportOrReleased(receivedAt, lease.Deadline, lease.ReleasedAt)
 
 		// Update the per-spec attempts rows.
 		if err := updateAttemptsForCompletionTx(ctx, tx, lease.ID, results, lateReport, now); err != nil {

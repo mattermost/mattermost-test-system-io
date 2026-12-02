@@ -43,7 +43,7 @@ Measured by `TestTop50ValidationComparison` (`go test -race -v ./internal/errors
 | Ground-truth root-cause clusters | 25 | 25 |
 | Distinct signatures produced | **43** | **47** |
 | Signatures per failure | **0.796** | **0.870** |
-| False splits (clusters split across >1 signature) | **18** | **22** |
+| False splits (excess signatures across split clusters) | **18** | **22** |
 | False merges (unrelated clusters sharing 1 signature) | **0** | **0** |
 | Total clustering errors (`splits + merges`) | **18** | **22** |
 

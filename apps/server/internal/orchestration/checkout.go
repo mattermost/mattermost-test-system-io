@@ -478,7 +478,7 @@ func (s *Store) CountWorkers(ctx context.Context, runID uuid.UUID) (WorkerCounts
 }
 
 // insertLeaseTx inserts a leases row for the given run + worker with deadline
-// = now() + run.lease_timeout_ms. unit_ids is initialized to the empty array
+// = clock_timestamp() + run.lease_timeout_ms (sampled after the worker lock). unit_ids is initialized to the empty array
 // here and overwritten once the dispatch CTE has chosen units.
 //
 // IMPORTANT: the leases_active_worker_uq partial UNIQUE constraint is
@@ -513,15 +513,23 @@ func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdenti
 
 	leaseID := uuid.Must(uuid.NewV7())
 	placeholder := []uuid.UUID{leaseID}
-	// Sample after acquiring the worker advisory lock so lock contention does
-	// not shrink the issued lease window before checkout completes.
-	issuedAt := time.Now().UTC()
-	deadline := issuedAt.Add(time.Duration(run.LeaseTimeoutMs) * time.Millisecond)
 
-	if _, err := tx.Exec(ctx, `
+	var (
+		issuedAt time.Time
+		deadline time.Time
+	)
+	// Sample PostgreSQL's wall clock after acquiring the worker advisory lock so
+	// lock contention does not shrink the lease window and expiry stays on DB time.
+	err := tx.QueryRow(ctx, `
+		WITH ts AS (SELECT clock_timestamp() AS t)
 		INSERT INTO leases (id, run_id, gh_job_name, gh_job_id, unit_ids, kind, issued_at, deadline)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, leaseID, run.ID, worker.GHJobName, worker.GHJobID, placeholder, kind, issuedAt, deadline); err != nil {
+		SELECT $1, $2, $3, $4, $5, $6, ts.t,
+		       ts.t + make_interval(secs => $7::double precision / 1000.0)
+		  FROM ts
+		RETURNING issued_at, deadline
+	`, leaseID, run.ID, worker.GHJobName, worker.GHJobID, placeholder, kind, run.LeaseTimeoutMs).
+		Scan(&issuedAt, &deadline)
+	if err != nil {
 		return nil, fmt.Errorf("insert lease: %w", err)
 	}
 	return &Lease{

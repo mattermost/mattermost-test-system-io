@@ -482,10 +482,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	// Prior rate = 1 / 2 * 100 = 50.0%
 	// DeltaPP = 7.142857 - 50.0 = -42.857143
 
-	f30, err := kpi.ParsePRsRedParams(nil, fixedNow)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams: %v", err)
-	}
+	f30 := testKPIFilters(nil, fixedNow, true)
 	res, err := store.QueryPRsRed(ctx, f30)
 	if err != nil {
 		t.Fatalf("QueryPRsRed: %v", err)
@@ -550,7 +547,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	}
 
 	// Platform slicing: ?platform=ios includes PR #202; ?platform=android returns 0 rows.
-	fIOS, _ := kpi.ParsePRsRedParams(map[string][]string{"platform": {"ios"}}, fixedNow)
+	fIOS := testKPIFilters(map[string][]string{"platform": {"ios"}}, fixedNow, true)
 	resIOS, err := store.QueryPRsRed(ctx, fIOS)
 	if err != nil {
 		t.Fatalf("QueryPRsRed(ios): %v", err)
@@ -558,7 +555,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	if resIOS.Pagination.Total != 1 || len(resIOS.Lanes) != 1 || resIOS.Lanes[0].GHPRNumber != 202 {
 		t.Fatalf("ios filter got total=%d lanes=%+v, want PR #202 only", resIOS.Pagination.Total, resIOS.Lanes)
 	}
-	fAnd, _ := kpi.ParsePRsRedParams(map[string][]string{"platform": {"android"}}, fixedNow)
+	fAnd := testKPIFilters(map[string][]string{"platform": {"android"}}, fixedNow, true)
 	resAnd, err := store.QueryPRsRed(ctx, fAnd)
 	if err != nil {
 		t.Fatalf("QueryPRsRed(android): %v", err)
@@ -613,10 +610,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	}
 	assertNearPtr(t, "overlap false_red_rate", resOverlap.FalseRedRate, 100.0/13.0, 1e-6)
 
-	sumFilter30, err := kpi.ParseSummaryParams(map[string][]string{"window": {"30d"}}, fixedNow)
-	if err != nil {
-		t.Fatalf("ParseSummaryParams(30d): %v", err)
-	}
+	sumFilter30 := testKPIFilters(map[string][]string{"window": {"30d"}}, fixedNow, false)
 	overlapSum, err := overlapStore.QuerySummary(ctx, sumFilter30)
 	if err != nil {
 		t.Fatalf("overlap QuerySummary: %v", err)
@@ -630,10 +624,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	}
 	assertNearPtr(t, "overlap summary false_red_rate", overlapSum.PRFalseRed.FalseRedRate, 100.0/13.0, 1e-6)
 
-	desktopAppFilter, err := kpi.ParsePRsRedParams(map[string][]string{"app": {"desktop"}}, fixedNow)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams(app=desktop): %v", err)
-	}
+	desktopAppFilter := testKPIFilters(map[string][]string{"app": {"desktop"}}, fixedNow, true)
 	resDesktopApp, err := overlapStore.QueryPRsRed(ctx, desktopAppFilter)
 	if err != nil {
 		t.Fatalf("overlap QueryPRsRed(app=desktop): %v", err)
@@ -666,10 +657,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 		resScopedDesktop.ConfiguredE2ELanes[0].Lane != "desktop-pr" {
 		t.Fatalf("scoped app=desktop configured_e2e_lanes = %+v, want [mattermost/desktop:desktop-pr]", resScopedDesktop.ConfiguredE2ELanes)
 	}
-	mobileAppFilter, err := kpi.ParsePRsRedParams(map[string][]string{"app": {"mobile"}}, fixedNow)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams(app=mobile): %v", err)
-	}
+	mobileAppFilter := testKPIFilters(map[string][]string{"app": {"mobile"}}, fixedNow, true)
 	resScopedMobile, err := scopedStore.QueryPRsRed(ctx, mobileAppFilter)
 	if err != nil {
 		t.Fatalf("scoped QueryPRsRed(app=mobile): %v", err)
@@ -704,10 +692,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	}
 
 	// Summary integration via Store (deterministic fixedNow).
-	sumFilter, err := kpi.ParseSummaryParams(map[string][]string{"window": {"30d"}, "stage": {"main"}}, fixedNow)
-	if err != nil {
-		t.Fatalf("ParseSummaryParams: %v", err)
-	}
+	sumFilter := testKPIFilters(map[string][]string{"window": {"30d"}, "stage": {"main"}}, fixedNow, false)
 	summary, err := store.QuerySummary(ctx, sumFilter)
 	if err != nil {
 		t.Fatalf("QuerySummary: %v", err)
@@ -1024,10 +1009,7 @@ func TestKPI_PRFalseRedCrossRunAttemptNotTreatedAsRerun(t *testing.T) {
 	insertCase(t, ctx, env.Pool, s404LaterGreen, t1, "t1", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, g404LaterGreen)
 
-	params, err := kpi.ParsePRsRedParams(nil, fixedNow)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams: %v", err)
-	}
+	params := testKPIFilters(nil, fixedNow, true)
 	res, err := store.QueryPRsRed(ctx, params)
 	if err != nil {
 		t.Fatalf("QueryPRsRed: %v", err)
@@ -1116,10 +1098,7 @@ func TestKPI_PRFalseRedSamePRSkippedOnlyAndPaginationGuard(t *testing.T) {
 	insertCase(t, ctx, env.Pool, s406Skip, t1, "t1", "skipped", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, g406Skip)
 
-	params, err := kpi.ParsePRsRedParams(nil, fixedNow)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams: %v", err)
-	}
+	params := testKPIFilters(nil, fixedNow, true)
 	res, err := store.QueryPRsRed(ctx, params)
 	if err != nil {
 		t.Fatalf("QueryPRsRed: %v", err)
@@ -1138,17 +1117,28 @@ func TestKPI_PRFalseRedSamePRSkippedOnlyAndPaginationGuard(t *testing.T) {
 		t.Fatalf("counts = settled:%d falseRed:%d, want 2/0", res.SettledRedLanes, res.SettledFalseRedLanes)
 	}
 
-	// Overflowing pagination must fail validation both at parse time and directly on Store.
-	overflowPage := fmt.Sprintf("%d", math.MaxInt/4+2)
-	if _, pErr := kpi.ParsePRsRedParams(url.Values{"page": {overflowPage}, "limit": {"4"}}, fixedNow); !errors.Is(pErr, kpi.ErrValidation) {
-		t.Fatalf("ParsePRsRedParams overflow err = %v, want ErrValidation", pErr)
-	}
+	// Overflowing pagination must fail validation directly on Store.
 	badFilter := params
 	badFilter.Page = math.MaxInt/4 + 2
 	badFilter.Limit = 4
 	if _, qErr := store.QueryPRsRed(ctx, badFilter); !errors.Is(qErr, kpi.ErrValidation) {
 		t.Fatalf("QueryPRsRed overflow err = %v, want ErrValidation", qErr)
 	}
+}
+
+func testKPIFilters(q url.Values, now time.Time, withPagination bool) kpi.FilterParams {
+	f := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
+		DefaultWindow:    kpi.Window30d,
+		DefaultSort:      kpi.SortCreatedDesc,
+		AllowedSorts:     []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
+		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		WithPagination:   withPagination,
+	}).Filters
+	if withPagination {
+		f.Page = 1
+		f.Limit = 50
+	}
+	return f
 }
 
 func window30dForTest() string { return kpi.Window30d }

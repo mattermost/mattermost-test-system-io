@@ -44,7 +44,11 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		return TestStateResponse{}, fmt.Errorf("load test %s: %w", testID, err)
 	}
 
-	curFrom14d, curTo14d, _, _ := WindowBounds(s.now(), TrendWindowDays)
+	curFromState, curToState, _, _ := WindowBounds(s.now(), flakyStateWindowDays(f.WindowDays))
+	fixedLookbackFrom := curToState.AddDate(0, 0, -90)
+	if !f.CurFromDate.IsZero() && f.CurFromDate.Before(fixedLookbackFrom) {
+		fixedLookbackFrom = f.CurFromDate
+	}
 
 	bc := &sqlFilterBuilder{}
 	cTestPH := bc.add(testID)
@@ -70,33 +74,47 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 
 	bf := &sqlFilterBuilder{}
 	fTestPH := bf.add(testID)
-	fFromPH := bf.add(curFrom14d)
-	fToPH := bf.add(curTo14d)
+	fLookbackPH := bf.add(fixedLookbackFrom)
+	fToPH := bf.add(curToState)
+	fT14PH := bf.add(curFromState)
 	fFilters := appendCommitFilters(bf, "c", f)
 
-	var flakyCommits14d int
+	var (
+		flakyCommits14d        int
+		historicalFlakyCommits int
+		lastFlakyDate          *time.Time
+	)
 	err = s.Pool.QueryRow(ctx, `
-		WITH commit_14d AS (
+		WITH commit_window AS (
 			SELECT
 				c.repository,
 				c.commit_sha,
 				c.project,
 				c.platform,
+				MAX(c.metric_date) AS max_metric_date,
 				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed
 			  FROM kpi_test_commit_outcomes c
 			 WHERE c.test_id = `+fTestPH+`
-			   AND c.metric_date >= `+fFromPH+`
+			   AND c.metric_date >= `+fLookbackPH+`
 			   AND c.metric_date <= `+fToPH+fFilters+`
 			 GROUP BY c.repository, c.commit_sha, c.project, c.platform
 		),
 		per_slice AS (
-			SELECT project, platform, COUNT(*) FILTER (WHERE is_mixed)::integer AS flaky_commits
-			  FROM commit_14d
+			SELECT
+				project,
+				platform,
+				COUNT(*) FILTER (WHERE is_mixed AND max_metric_date >= `+fT14PH+`)::integer AS flaky_commits_14d,
+				COUNT(*) FILTER (WHERE is_mixed)::integer AS historical_flaky_commits,
+				MAX(max_metric_date) FILTER (WHERE is_mixed) AS last_flaky_date
+			  FROM commit_window
 			 GROUP BY project, platform
 		)
-		SELECT COALESCE(MAX(flaky_commits), 0)::integer
+		SELECT
+			COALESCE(MAX(flaky_commits_14d), 0)::integer,
+			COALESCE(MAX(historical_flaky_commits), 0)::integer,
+			MAX(last_flaky_date)
 		  FROM per_slice
-	`, bf.args...).Scan(&flakyCommits14d)
+	`, bf.args...).Scan(&flakyCommits14d, &historicalFlakyCommits, &lastFlakyDate)
 	if err != nil {
 		return TestStateResponse{}, fmt.Errorf("query test flaky commits %s: %w", testID, err)
 	}
@@ -116,6 +134,26 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		return TestStateResponse{}, fmt.Errorf("query test executions %s: %w", testID, err)
 	}
 
+	var runsAfterLastFlaky int
+	if flakyCommits14d == 0 && historicalFlakyCommits > 0 && lastFlakyDate != nil {
+		ba := &sqlFilterBuilder{}
+		aTestPH := ba.add(testID)
+		aAfterPH := ba.add(*lastFlakyDate)
+		aToPH := ba.add(curToState)
+		aFilters := ba.appendSignatureExecFilters("e", f)
+		err = s.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(e.run_count), 0)::integer
+			  FROM kpi_daily_test_executions e
+			 WHERE e.test_id = `+aTestPH+`
+			   AND e.metric_date > `+aAfterPH+`
+			   AND e.metric_date <= `+aToPH+aFilters,
+			ba.args...,
+		).Scan(&runsAfterLastFlaky)
+		if err != nil {
+			return TestStateResponse{}, fmt.Errorf("query runs after last flaky %s: %w", testID, err)
+		}
+	}
+
 	latestLabel, err := s.loadLatestTestVerdictLabel(ctx, testID, f)
 	if err != nil {
 		return TestStateResponse{}, err
@@ -128,7 +166,9 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		lastSeenAt = *maxCommitLastSeen
 	}
 
-	state, isFlaky := classifyTestState(flakyCommits14d, totalCommits, firstSeenAt, curFrom14d)
+	state, isFlaky := classifyTestStateWithHistory(
+		flakyCommits14d, totalCommits, historicalFlakyCommits, runsAfterLastFlaky, firstSeenAt, curFromState,
+	)
 
 	resp.State = state
 	resp.IsFlaky = isFlaky
@@ -174,4 +214,17 @@ func classifyTestState(flakyCommits14d, totalCommits int, firstSeenAt, curFrom14
 		return TestStateNew, false
 	}
 	return TestStateKnown, false
+}
+
+func classifyTestStateWithHistory(
+	flakyCommits14d, totalCommits, historicalFlakyCommits, runsAfterLastFlaky int,
+	firstSeenAt, curFrom14d time.Time,
+) (string, bool) {
+	if flakyCommits14d >= 2 {
+		return TestStateFlaky, true
+	}
+	if flakyCommits14d == 0 && historicalFlakyCommits > 0 && runsAfterLastFlaky >= 5 {
+		return TestStateFixed, false
+	}
+	return classifyTestState(flakyCommits14d, totalCommits, firstSeenAt, curFrom14d)
 }

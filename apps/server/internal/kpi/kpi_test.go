@@ -2,208 +2,12 @@ package kpi
 
 import (
 	"errors"
-	"math"
-	"net/url"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-func TestParseSummaryParams_DefaultsAndValidation(t *testing.T) {
-	now := time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC)
-
-	params, err := ParseSummaryParams(url.Values{}, now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if params.Window != Window30d || params.WindowDays != 30 {
-		t.Fatalf("window = %q (%d), want 30d (30)", params.Window, params.WindowDays)
-	}
-	if params.Sort != SortLaneAsc {
-		t.Fatalf("sort = %q, want %q", params.Sort, SortLaneAsc)
-	}
-	if params.Page != 0 || params.Limit != 0 {
-		t.Fatalf("page=%d limit=%d, want 0/0 (summary has no pagination)", params.Page, params.Limit)
-	}
-	wantCurFrom := time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)
-	wantCurTo := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-	wantPriorFrom := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
-	wantPriorTo := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
-	if !params.CurFromDate.Equal(wantCurFrom) || !params.CurToDate.Equal(wantCurTo) {
-		t.Fatalf("cur bounds = [%s..%s], want [%s..%s]", params.CurFromDate, params.CurToDate, wantCurFrom, wantCurTo)
-	}
-	if !params.PriorFromDate.Equal(wantPriorFrom) || !params.PriorToDate.Equal(wantPriorTo) {
-		t.Fatalf("prior bounds = [%s..%s], want [%s..%s]", params.PriorFromDate, params.PriorToDate, wantPriorFrom, wantPriorTo)
-	}
-
-	// Repo normalization + valid params (including multi-byte Unicode rune limits)
-	q := url.Values{
-		"app":      {" mobile "},
-		"repo":     {" mattermost/mattermost-mobile.git "},
-		"stage":    {"pr"},
-		"lane":     {" detox-ios "},
-		"platform": {" ios "},
-		"window":   {"7d"},
-		"sort":     {SortDurationDesc},
-		"page":     {"0"},
-		"limit":    {"999"},
-	}
-	params, err = ParseSummaryParams(q, now)
-	if err != nil {
-		t.Fatalf("unexpected error for valid params: %v", err)
-	}
-	if params.App != "mobile" || params.Repo != "mattermost/mattermost-mobile" || params.Stage != "pr" ||
-		params.Lane != "detox-ios" || params.Platform != "ios" || params.WindowDays != 7 ||
-		params.Sort != SortDurationDesc || params.Page != 0 || params.Limit != 0 {
-		t.Fatalf("unexpected parsed params: %+v", params)
-	}
-
-	// Repository normalization trims .git while preserving mixed case to match SQL storage.
-	mixedRepoParams, err := ParseSummaryParams(url.Values{"repo": {" Mattermost/Mattermost-Mobile.git "}}, now)
-	if err != nil {
-		t.Fatalf("unexpected error for mixed-case repo: %v", err)
-	}
-	if mixedRepoParams.Repo != "Mattermost/Mattermost-Mobile" {
-		t.Fatalf("mixedRepoParams.Repo = %q, want %q", mixedRepoParams.Repo, "Mattermost/Mattermost-Mobile")
-	}
-
-	// Multi-byte UTF-8 rune count boundary: 64 runes (128 bytes) and 256 runes (512 bytes) must be accepted.
-	okUnicode := url.Values{
-		"app":      {strings.Repeat("é", 64)},
-		"repo":     {strings.Repeat("é", 256)},
-		"lane":     {strings.Repeat("é", 256)},
-		"platform": {strings.Repeat("é", 64)},
-	}
-	if _, err := ParseSummaryParams(okUnicode, now); err != nil {
-		t.Fatalf("expected 64/256 Unicode runes to pass, got %v", err)
-	}
-
-	badCases := []struct {
-		name string
-		q    url.Values
-	}{
-		{"bad_window", url.Values{"window": {"10d"}}},
-		{"bad_stage", url.Values{"stage": {"staging"}}},
-		{"bad_sort", url.Values{"sort": {"flaky_commits_desc"}}},
-		{"long_app", url.Values{"app": {strings.Repeat("a", 65)}}},
-		{"long_repo", url.Values{"repo": {strings.Repeat("r", 257)}}},
-		{"long_lane", url.Values{"lane": {strings.Repeat("l", 257)}}},
-		{"long_platform", url.Values{"platform": {strings.Repeat("p", 65)}}},
-		{"long_unicode_app", url.Values{"app": {strings.Repeat("é", 65)}}},
-		{"long_unicode_repo", url.Values{"repo": {strings.Repeat("é", 257)}}},
-		{"long_unicode_lane", url.Values{"lane": {strings.Repeat("é", 257)}}},
-		{"long_unicode_platform", url.Values{"platform": {strings.Repeat("é", 65)}}},
-		{"nul_app", url.Values{"app": {"matter\x00most"}}},
-		{"nul_repo", url.Values{"repo": {"mattermost/repo\x00"}}},
-		{"nul_lane", url.Values{"lane": {"e2e\x00-pr"}}},
-		{"nul_platform", url.Values{"platform": {"ios\x00"}}},
-		{"invalid_utf8_app", url.Values{"app": {"app\xff"}}},
-		{"invalid_utf8_repo", url.Values{"repo": {"mattermost/repo\xff"}}},
-		{"invalid_utf8_lane", url.Values{"lane": {"lane\xff"}}},
-		{"invalid_utf8_platform", url.Values{"platform": {"plat\xff"}}},
-	}
-	for _, tc := range badCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ParseSummaryParams(tc.q, now); !errors.Is(err, ErrValidation) {
-				t.Fatalf("expected ErrValidation for %s, got %v", tc.name, err)
-			}
-			if tc.name != "bad_sort" {
-				if _, err := ParseFlakyParams(tc.q, now); !errors.Is(err, ErrValidation) {
-					t.Fatalf("expected ParseFlakyParams ErrValidation for %s, got %v", tc.name, err)
-				}
-			}
-		})
-	}
-}
-
-func TestParseFlakyParams_DefaultsAndSorts(t *testing.T) {
-	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-
-	params, err := ParseFlakyParams(url.Values{}, now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if params.Window != Window14d || params.WindowDays != 14 {
-		t.Fatalf("window = %q (%d), want 14d (14)", params.Window, params.WindowDays)
-	}
-	if params.Sort != SortFlakyCommitsDesc {
-		t.Fatalf("sort = %q, want %q", params.Sort, SortFlakyCommitsDesc)
-	}
-	if params.Page != 1 || params.Limit != defaultLimit {
-		t.Fatalf("page=%d limit=%d, want 1/%d", params.Page, params.Limit, defaultLimit)
-	}
-
-	pValid, err := ParseFlakyParams(url.Values{"page": {"2"}, "limit": {"25"}}, now)
-	if err != nil || pValid.Page != 2 || pValid.Limit != 25 {
-		t.Fatalf("flaky pagination valid failed: p=%+v err=%v", pValid, err)
-	}
-
-	for _, bad := range []url.Values{
-		{"page": {"0"}},
-		{"page": {"abc"}},
-		{"limit": {"0"}},
-		{"limit": {"101"}},
-	} {
-		if _, err := ParseFlakyParams(bad, now); err == nil {
-			t.Fatalf("expected error for %v, got nil", bad)
-		}
-	}
-
-	for _, s := range []string{SortFlakyCommitsDesc, SortFlakeRateDesc, SortTotalRunsDesc, SortLastFlakyDesc, SortNameAsc} {
-		p, err := ParseFlakyParams(url.Values{"sort": {s}}, now)
-		if err != nil || p.Sort != s {
-			t.Fatalf("sort %q failed: p=%+v err=%v", s, p, err)
-		}
-	}
-	if _, err := ParseFlakyParams(url.Values{"sort": {SortLaneAsc}}, now); err == nil {
-		t.Fatal("expected summary sort to fail validation on /flaky")
-	}
-}
-
-func TestParsePRsRedParams_DefaultsAndValidation(t *testing.T) {
-	now := time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC)
-
-	params, err := ParsePRsRedParams(url.Values{}, now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if params.Window != Window30d || params.WindowDays != 30 {
-		t.Fatalf("window = %q (%d), want 30d (30)", params.Window, params.WindowDays)
-	}
-	if params.Sort != SortCreatedDesc {
-		t.Fatalf("sort = %q, want %q", params.Sort, SortCreatedDesc)
-	}
-	if params.Page != 1 || params.Limit != defaultLimit {
-		t.Fatalf("page=%d limit=%d, want 1/%d", params.Page, params.Limit, defaultLimit)
-	}
-
-	for _, s := range []string{SortCreatedDesc, SortAgeDesc, SortPRDesc, SortLaneAsc, SortReasonAsc} {
-		p, err := ParsePRsRedParams(url.Values{"sort": {s}}, now)
-		if err != nil || p.Sort != s {
-			t.Fatalf("sort %q failed: p=%+v err=%v", s, p, err)
-		}
-	}
-
-	for _, bad := range []url.Values{
-		{"sort": {SortFlakyCommitsDesc}},
-		{"sort": {SortDurationDesc}},
-		{"window": {"5d"}},
-		{"stage": {"bogus"}},
-		{"page": {"0"}},
-		{"limit": {"101"}},
-		{"app": {strings.Repeat("a", 65)}},
-		{"repo": {strings.Repeat("r", 257)}},
-		{"lane": {strings.Repeat("l", 257)}},
-		{"platform": {strings.Repeat("p", 65)}},
-	} {
-		if _, err := ParsePRsRedParams(bad, now); err == nil {
-			t.Fatalf("expected validation error for %v", bad)
-		}
-	}
-}
 
 func TestParseConfiguredE2ELanes(t *testing.T) {
 	if got := parseConfiguredE2ELanes(nil); got != nil {
@@ -316,33 +120,30 @@ func TestComputeGroupFlags_SinglePlatformStatsFallback(t *testing.T) {
 	if !flags.IsRed {
 		t.Fatal("expected single-platform test_stats_json-only fallback to set IsRed=true")
 	}
-}
 
-func TestParseFailuresParams_DefaultsAndSorts(t *testing.T) {
-	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-
-	params, err := ParseFailuresParams(url.Values{}, now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if params.Window != Window30d || params.WindowDays != 30 {
-		t.Fatalf("window = %q (%d), want 30d (30)", params.Window, params.WindowDays)
-	}
-	if params.Sort != SortOccurrencesDesc {
-		t.Fatalf("sort = %q, want %q", params.Sort, SortOccurrencesDesc)
+	// V1: orchestrated run with failed test cases and no retried units must be marked red/not attempt1-passed.
+	completedStatus := statusCompleted
+	orchFailed := computeGroupFlags(
+		orchState{HasOrchestration: true, OrchStatus: &completedStatus, FailCount: 0, HasRetriedUnit: false},
+		testStatsJSONPayload{Total: 103, Failed: 3},
+		sliceCounts{TestsTotal: 103, TestsPassed: 100, TestsFailed: 3},
+		1,
+		true, true, true,
+	)
+	if !orchFailed.IsRed || orchFailed.IsAttempt1Passed {
+		t.Fatalf("orchestrated unretried run with failed tests = %+v, want IsRed=true IsAttempt1Passed=false", orchFailed)
 	}
 
-	for _, s := range []string{SortOccurrencesDesc, SortCountDesc, SortRateDesc, SortTrendDesc, SortLastSeenDesc, SortNameAsc} {
-		p, err := ParseFailuresParams(url.Values{"sort": {s}}, now)
-		if err != nil || p.Sort != s {
-			t.Fatalf("sort %q failed: p=%+v err=%v", s, p, err)
-		}
-	}
-	if _, err := ParseFailuresParams(url.Values{"sort": {SortFlakyCommitsDesc}}, now); err == nil {
-		t.Fatal("expected flaky sort to fail validation on /failures")
-	}
-	if _, err := ParseFailureDetailParams(url.Values{"window": {"99d"}}, now); err == nil {
-		t.Fatal("expected invalid window to fail validation on /failures/{id}")
+	// Orchestrated run where a retried unit resolved the failure remains green.
+	orchRetriedGreen := computeGroupFlags(
+		orchState{HasOrchestration: true, OrchStatus: &completedStatus, FailCount: 0, HasRetriedUnit: true},
+		testStatsJSONPayload{Total: 103, Failed: 3},
+		sliceCounts{TestsTotal: 103, TestsPassed: 100, TestsFailed: 3},
+		1,
+		true, true, true,
+	)
+	if orchRetriedGreen.IsRed || !orchRetriedGreen.IsAttempt1Passed {
+		t.Fatalf("orchestrated retried-green run = %+v, want IsRed=false IsAttempt1Passed=true", orchRetriedGreen)
 	}
 }
 
@@ -533,26 +334,6 @@ func TestTestExecKeyNetZeroDeltaWithoutApp(t *testing.T) {
 	}
 }
 
-func TestSafePageOffset(t *testing.T) {
-	if off, ok := safePageOffset(1, 50); !ok || off != 0 {
-		t.Fatalf("page=1 limit=50 got (%d, %v), want (0, true)", off, ok)
-	}
-	if off, ok := safePageOffset(3, 25); !ok || off != 50 {
-		t.Fatalf("page=3 limit=25 got (%d, %v), want (50, true)", off, ok)
-	}
-	// Overflow boundary: (page-1)*2 would overflow math.MaxInt.
-	overflowPage := math.MaxInt/2 + 2
-	if off, ok := safePageOffset(overflowPage, 2); ok || off != 0 {
-		t.Fatalf("overflow page=%d limit=2 got (%d, %v), want (0, false)", overflowPage, off, ok)
-	}
-	if _, ok := safePageOffset(0, 10); ok {
-		t.Fatal("expected page=0 to fail")
-	}
-	if _, ok := safePageOffset(1, 0); ok {
-		t.Fatal("expected limit=0 to fail")
-	}
-}
-
 func TestHasScopeFilters(t *testing.T) {
 	if hasScopeFilters(FilterParams{Window: Window30d, Sort: SortOccurrencesDesc, Page: 1, Limit: 50}) {
 		t.Fatal("expected hasScopeFilters=false when only window/sort/pagination are set")
@@ -596,7 +377,7 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 	}
 
 	scopedBound := todayDay - 1
-	scopedRates := computeWindowRates(acc, runsByDay, curFromDay, todayDay, &scopedBound)
+	scopedRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &scopedBound)
 	if scopedRates.state != FailureStateActive {
 		t.Fatalf("scoped state = %q, want %q", scopedRates.state, FailureStateActive)
 	}
@@ -604,48 +385,9 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 	// Conversely, if the scoped occurrence history shows an occurrence >365d ago (before historyFrom),
 	// and there were >=500 quiet runs in [-365d..-2d], state must be Resurfaced.
 	oldBound := todayDay - 400
-	resurfRates := computeWindowRates(acc, runsByDay, curFromDay, todayDay, &oldBound)
+	resurfRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &oldBound)
 	if resurfRates.state != FailureStateResurfaced {
 		t.Fatalf("pre-history scoped state = %q, want %q", resurfRates.state, FailureStateResurfaced)
-	}
-}
-
-func TestPaginateRecurringFailures_OverflowAndBounds(t *testing.T) {
-	rows := []RecurringFailureRow{
-		{SignatureID: "s1"},
-		{SignatureID: "s2"},
-		{SignatureID: "s3"},
-	}
-
-	if got := paginateRecurringFailures(rows, 1, 2); len(got) != 2 || got[0].SignatureID != "s1" || got[1].SignatureID != "s2" {
-		t.Fatalf("page=1 limit=2 got %+v", got)
-	}
-	if got := paginateRecurringFailures(rows, 2, 2); len(got) != 1 || got[0].SignatureID != "s3" {
-		t.Fatalf("page=2 limit=2 got %+v", got)
-	}
-	if got := paginateRecurringFailures(rows, 3, 2); got == nil || len(got) != 0 {
-		t.Fatalf("page=3 limit=2 got %+v, want non-nil empty slice", got)
-	}
-	// Overflow boundary: (page-1)*limit would wrap negative in signed arithmetic without safePageOffset.
-	if got := paginateRecurringFailures(rows, math.MaxInt, 50); got == nil || len(got) != 0 {
-		t.Fatalf("overflow page=MaxInt limit=50 got %+v, want non-nil empty slice", got)
-	}
-}
-
-func TestParseTestStateParams_Validation(t *testing.T) {
-	now := time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC)
-	p, err := ParseTestStateParams(url.Values{"app": {"webapp"}, "window": {"30d"}, "stage": {"pr"}}, now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if p.App != "webapp" || p.Window != Window30d || p.Stage != "pr" {
-		t.Fatalf("unexpected parsed params: %+v", p)
-	}
-	if _, err := ParseTestStateParams(url.Values{"window": {"5d"}}, now); err == nil {
-		t.Fatal("expected error for invalid window")
-	}
-	if _, err := ParseTestStateParams(url.Values{"stage": {"bogus"}}, now); err == nil {
-		t.Fatal("expected error for invalid stage")
 	}
 }
 
@@ -751,47 +493,41 @@ func TestClassifyTestState(t *testing.T) {
 	}
 }
 
-func TestPaginationOverflowValidation(t *testing.T) {
-	now := time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC)
+func TestClassifyTestStateWithHistory(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays)
 
-	for _, tc := range []struct {
-		name string
-		raw  string
-		want bool
-	}{
-		{"valid_max_page", "1000", true},
-		{"over_max_page", "1001", false},
-		{"int64_offset_overflow", "999999999999999999", false},
-		{"int64_max", "9223372036854775807", false},
-		{"zero", "0", false},
-		{"negative", "-1", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			q := url.Values{"page": {tc.raw}}
-			for _, fn := range []struct {
-				label string
-				parse func(url.Values, time.Time) (FilterParams, error)
-			}{
-				{"failure_detail", ParseFailureDetailParams},
-				{"failures", ParseFailuresParams},
-				{"prs_red", ParsePRsRedParams},
-				{"flaky", ParseFlakyParams},
-			} {
-				p, err := fn.parse(q, now)
-				if tc.want {
-					if err != nil {
-						t.Fatalf("%s(%q): unexpected error %v", fn.label, tc.raw, err)
-					}
-					if p.Page != maxPage {
-						t.Fatalf("%s(%q): page = %d, want %d", fn.label, tc.raw, p.Page, maxPage)
-					}
-				} else if !errors.Is(err, ErrValidation) {
-					t.Fatalf("%s(%q): err = %v, want ErrValidation", fn.label, tc.raw, err)
-				}
-			}
-		})
+	// Fixed: 0 flaky commits in trailing 14d, historical flakiness > 0, and >= 5 runs after last_flaky_date.
+	state, flaky := classifyTestStateWithHistory(0, 8, 1, 5, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	if state != TestStateFixed || flaky {
+		t.Fatalf("fixed got (%q, %v), want (fixed, false)", state, flaky)
 	}
 
+	// Not enough runs after last flaky (< 5) falls back to known when older than 14d and >= 2 commits.
+	state, flaky = classifyTestStateWithHistory(0, 4, 1, 4, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	if state != TestStateKnown || flaky {
+		t.Fatalf("under-threshold runs got (%q, %v), want (known, false)", state, flaky)
+	}
+
+	// 1 flaky commit in trailing 14d is not fixed even with >= 5 runs.
+	state, flaky = classifyTestStateWithHistory(1, 8, 1, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	if state != TestStateKnown || flaky {
+		t.Fatalf("1 recent flaky commit got (%q, %v), want (known, false)", state, flaky)
+	}
+
+	// >= 2 flaky commits in trailing 14d stays flaky even with >= 5 runs.
+	state, flaky = classifyTestStateWithHistory(2, 8, 2, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	if state != TestStateFlaky || !flaky {
+		t.Fatalf("flaky got (%q, %v), want (flaky, true)", state, flaky)
+	}
+
+	// RepoDisplayName("") remains safe empty string for non-header callers.
+	if got := RepoDisplayName(""); got != "" {
+		t.Fatalf("RepoDisplayName(\"\") = %q, want \"\"", got)
+	}
+}
+
+func TestPaginationOverflowValidation(t *testing.T) {
 	// Defense-in-depth: store query methods reject overflowing/invalid pagination even if called directly.
 	store := &Store{Pool: new(pgxpool.Pool)}
 	for _, bad := range []FilterParams{
@@ -799,14 +535,8 @@ func TestPaginationOverflowValidation(t *testing.T) {
 		{Page: 0, Limit: 50},
 		{Page: 1, Limit: 0},
 	} {
-		if _, err := store.QueryFailures(t.Context(), bad); !errors.Is(err, ErrValidation) {
-			t.Fatalf("QueryFailures(%+v): err = %v, want ErrValidation", bad, err)
-		}
 		if _, err := store.QueryPRsRed(t.Context(), bad); !errors.Is(err, ErrValidation) {
 			t.Fatalf("QueryPRsRed(%+v): err = %v, want ErrValidation", bad, err)
-		}
-		if _, err := store.QueryFlaky(t.Context(), bad); !errors.Is(err, ErrValidation) {
-			t.Fatalf("QueryFlaky(%+v): err = %v, want ErrValidation", bad, err)
 		}
 	}
 }
@@ -870,20 +600,38 @@ func TestNilPoolAndStoreGuards(t *testing.T) {
 	ctx := t.Context()
 	p := FilterParams{Window: Window30d, WindowDays: 30, Page: 1, Limit: 50}
 	for _, store := range []*Store{nil, {}} {
+		if _, err := store.QueryOverview(ctx, p, ""); err == nil {
+			t.Fatal("QueryOverview with nil store/pool should fail")
+		}
+		if _, err := store.QueryMetricDetail(ctx, "main-pass", p); err == nil {
+			t.Fatal("QueryMetricDetail with nil store/pool should fail")
+		}
+		if _, err := store.QueryRepoDetail(ctx, "mattermost/mattermost", p); err == nil {
+			t.Fatal("QueryRepoDetail with nil store/pool should fail")
+		}
 		if _, err := store.QuerySummary(ctx, p); err == nil {
 			t.Fatal("QuerySummary with nil store/pool should fail")
 		}
-		if _, err := store.QueryFlaky(ctx, p); err == nil {
-			t.Fatal("QueryFlaky with nil store/pool should fail")
+		if _, err := store.QueryFlakyIndex(ctx, p, FlakyStateAll, "", ""); err == nil {
+			t.Fatal("QueryFlakyIndex with nil store/pool should fail")
 		}
 		if _, err := store.QueryPRsRed(ctx, p); err == nil {
 			t.Fatal("QueryPRsRed with nil store/pool should fail")
 		}
-		if _, err := store.QueryFailures(ctx, p); err == nil {
-			t.Fatal("QueryFailures with nil store/pool should fail")
+		if _, err := store.QueryFalseRed(ctx, p, "", ""); err == nil {
+			t.Fatal("QueryFalseRed with nil store/pool should fail")
+		}
+		if _, err := store.QueryFailuresIndex(ctx, p, FailuresTabAll, "", "", "", ""); err == nil {
+			t.Fatal("QueryFailuresIndex with nil store/pool should fail")
+		}
+		if _, err := store.QueryTriageIndex(ctx, p, TriageFilterAll, ""); err == nil {
+			t.Fatal("QueryTriageIndex with nil store/pool should fail")
 		}
 		if _, err := store.QueryFailureDetail(ctx, uuid.New(), p); err == nil {
 			t.Fatal("QueryFailureDetail with nil store/pool should fail")
+		}
+		if _, err := store.QueryTestDetail(ctx, uuid.New(), p); err == nil {
+			t.Fatal("QueryTestDetail with nil store/pool should fail")
 		}
 		if _, err := store.QueryTestState(ctx, uuid.New(), p); err == nil {
 			t.Fatal("QueryTestState with nil store/pool should fail")

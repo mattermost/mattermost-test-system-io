@@ -36,6 +36,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/session"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/db"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/server"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
@@ -65,6 +66,18 @@ type startConfig struct {
 	htmlView        bool
 	authzMode       authapi.AuthzMode
 	statusRule      teststatus.Rule
+	kpiCacheTTL     time.Duration
+	kpiNow          func() time.Time
+}
+
+// WithKPICacheTTL enables the in-memory KPI cache with the given TTL.
+func WithKPICacheTTL(d time.Duration) Option {
+	return func(c *startConfig) { c.kpiCacheTTL = d }
+}
+
+// WithKPINow overrides the KPI store clock function.
+func WithKPINow(fn func() time.Time) Option {
+	return func(c *startConfig) { c.kpiNow = fn }
 }
 
 // WithAuthzMode sets TSIO_AUTHZ_MODE for the server. Default is log-only.
@@ -205,6 +218,15 @@ func Start(t *testing.T, opts ...Option) *Env {
 		})
 	}
 
+	var kpiStore *kpi.Store
+	if cfg.kpiCacheTTL > 0 || cfg.kpiNow != nil {
+		kpiStore = &kpi.Store{
+			Pool:     pool,
+			CacheTTL: cfg.kpiCacheTTL,
+			Now:      cfg.kpiNow,
+		}
+	}
+
 	handler := server.Build(server.Deps{
 		Logger:                 logger,
 		Pool:                   pool,
@@ -227,6 +249,8 @@ func Start(t *testing.T, opts ...Option) *Env {
 		SearchMinLength: 3,
 		Environment:     "test",
 		RepoURL:         "https://github.com/mattermost/mattermost-test-system-io",
+		KPICacheTTL:     cfg.kpiCacheTTL,
+		KPIStore:        kpiStore,
 		// OpenAPISpecPath intentionally unset — tests craft synthetic requests,
 		// some of which legitimately don't match the spec (missing auth etc.).
 		MaxUploadBytes:   1 << 24, // 16 MiB

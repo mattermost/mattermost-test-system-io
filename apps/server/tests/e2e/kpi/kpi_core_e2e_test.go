@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -461,17 +462,17 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 		t.Fatalf("mobile ios sample_count = %d, want 1", iosSummary.E2EDuration.SampleCount)
 	}
 
-	// ---- Assert GET /api/v1/kpi/flaky pagination & sorting ----
-	flakyP1 := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&sort=name_asc&page=1&limit=1")
-	if flakyP1.TotalFlakyTests != 2 || flakyP1.Pagination.TotalPages != 2 || len(flakyP1.Tests) != 1 {
+	// ---- Assert GET /api/v1/kpi/flaky keyset pagination & sorting ----
+	flakyP1 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&sort=name_asc&limit=1")
+	if flakyP1.Summary.FlakyCount != 2 || flakyP1.Page.TotalCount != 2 || len(flakyP1.Page.Items) != 1 || flakyP1.Page.NextCursor == nil {
 		t.Fatalf("flaky page 1 = %+v", flakyP1)
 	}
-	if flakyP1.Tests[0].TestID != pwFlaky.String() {
-		t.Fatalf("page 1 sorted name_asc got %s, want %s (%s)", flakyP1.Tests[0].FullTitle, pwFlaky, flakyP1.Tests[0].TestID)
+	if flakyP1.Page.Items[0].TestID != pwFlaky.String() {
+		t.Fatalf("page 1 sorted name_asc got %s, want %s (%s)", flakyP1.Page.Items[0].FullTitle, pwFlaky, flakyP1.Page.Items[0].TestID)
 	}
-	flakyP2 := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&sort=name_asc&page=2&limit=1")
-	if len(flakyP2.Tests) != 1 || flakyP2.Tests[0].TestID != cyFlaky.String() {
-		t.Fatalf("page 2 sorted name_asc got %+v, want %s", flakyP2.Tests, cyFlaky)
+	flakyP2 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&sort=name_asc&limit=1&cursor="+url.QueryEscape(*flakyP1.Page.NextCursor))
+	if len(flakyP2.Page.Items) != 1 || flakyP2.Page.Items[0].TestID != cyFlaky.String() {
+		t.Fatalf("page 2 sorted name_asc got %+v, want %s", flakyP2.Page.Items, cyFlaky)
 	}
 }
 
@@ -1136,7 +1137,7 @@ func TestKPI_TimedOutStrictPassRate14dFlakyCoveragePerAppPriorAndFirstAttemptSki
 	}
 	assertAppFlaky("/kpi/summary?window=14d", summary14d.FlakyTests.ByApp)
 
-	flaky := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
+	flaky := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
 	assertAppFlaky("/kpi/flaky?window=14d", flaky.ByApp)
 }
 
@@ -1173,13 +1174,13 @@ func TestKPI_SummaryVersionOutOfWindowFlakyMixedLaneOldestSweepAndForShare(t *te
 		mustRefresh(t, ctx, env.Pool, gNew)
 	}
 
-	flaky14 := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
-	if flaky14.TotalFlakyTests != 0 {
-		t.Fatalf("14d flaky count = %d, want 0 (out-of-window fail must not leak into 14d)", flaky14.TotalFlakyTests)
+	flaky14 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
+	if flaky14.Summary.FlakyCount != 0 {
+		t.Fatalf("14d flaky count = %d, want 0 (out-of-window fail must not leak into 14d)", flaky14.Summary.FlakyCount)
 	}
-	flaky30 := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=30d")
-	if flaky30.TotalFlakyTests != 1 {
-		t.Fatalf("30d flaky count = %d, want 1", flaky30.TotalFlakyTests)
+	flaky30 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=30d")
+	if flaky30.Summary.FlakyCount != 1 {
+		t.Fatalf("30d flaky count = %d, want 1", flaky30.Summary.FlakyCount)
 	}
 
 	// 2. Mixed lane (1 orchestrated + 1 upload-only run on the same lane):
@@ -1492,12 +1493,12 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("post verdict status = %d, want 200", vResp.StatusCode)
 	}
 
-	// ---- Assert /api/v1/kpi/failures?window=30d ----
-	rawFailures := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?window=30d&sort=occurrences_desc")
+	// ---- Assert /api/v1/kpi/failures?state=all&window=30d ----
+	rawFailures := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=30d&sort=occurrences_desc")
 	if strings.Contains(rawFailures, "ghp_super_secret_error_context_12345") || strings.Contains(rawFailures, "error_context") {
 		t.Fatal("/kpi/failures leaked error_context")
 	}
-	var failResp kpi.FailuresResponse
+	var failResp kpi.FailuresIndexResponse
 	if err := json.Unmarshal([]byte(rawFailures), &failResp); err != nil {
 		t.Fatalf("unmarshal /kpi/failures: %v", err)
 	}
@@ -1513,7 +1514,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	}
 
 	bySig := map[string]kpi.RecurringFailureRow{}
-	for _, row := range failResp.Failures {
+	for _, row := range failResp.Page.Items {
 		bySig[row.SignatureID] = row
 		if row.State == "Fixed" {
 			t.Fatalf("state must never be Fixed: %+v", row)
@@ -1565,9 +1566,9 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	}
 
 	// Verify Resurfaced persists under window=14d as well.
-	fail14d := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=14d")
+	fail14d := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=14d")
 	foundResurf14d := false
-	for _, r := range fail14d.Failures {
+	for _, r := range fail14d.Page.Items {
 		if r.SignatureID == sigResurf.String() {
 			foundResurf14d = true
 			if r.State != kpi.FailureStateResurfaced {
@@ -1639,7 +1640,14 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 
 	// ---- Assert KPISummaryResponse.recurring_failures & weekly_series[].recurring_failures_count ----
 	summary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	if summary.RecurringFailures == nil || *summary.RecurringFailures != failResp.Summary {
+	if summary.RecurringFailures == nil ||
+		summary.RecurringFailures.TotalSignatures != failResp.Summary.TotalSignatures ||
+		summary.RecurringFailures.ActiveCount != failResp.Summary.ActiveCount ||
+		summary.RecurringFailures.ResurfacedCount != failResp.Summary.ResurfacedCount ||
+		summary.RecurringFailures.QuietCount != failResp.Summary.QuietCount ||
+		summary.RecurringFailures.NotEnoughRunsCount != failResp.Summary.NotEnoughRunsCount ||
+		summary.RecurringFailures.TotalOccurrences != failResp.Summary.TotalOccurrences ||
+		summary.RecurringFailures.TriagedCount != failResp.Summary.TriagedCount {
 		t.Fatalf("summary.recurring_failures = %+v, want %+v", summary.RecurringFailures, failResp.Summary)
 	}
 	nonZeroWeek := false
@@ -1711,12 +1719,12 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	insertMetric(-1, "pr", "e2e-cross-pr", sCross, 1, tCross)
 	insertExec(-1, "pr", "e2e-cross-pr", tCross, 10, 1)
 
-	prList := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?repo=mattermost/mattermost&stage=pr&window=30d")
-	if len(prList.Failures) != 1 || prList.Failures[0].SignatureID != sCross.String() {
-		t.Fatalf("prList.Failures = %+v, want 1 row for %s", prList.Failures, sCross)
+	prList := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?repo=mattermost/mattermost&stage=pr&window=30d")
+	if len(prList.Page.Items) != 1 || prList.Page.Items[0].SignatureID != sCross.String() {
+		t.Fatalf("prList.Page.Items = %+v, want 1 row for %s", prList.Page.Items, sCross)
 	}
-	if prList.Failures[0].State != kpi.FailureStateActive {
-		t.Fatalf("GET /kpi/failures?stage=pr state = %q, want %q", prList.Failures[0].State, kpi.FailureStateActive)
+	if prList.Page.Items[0].State != kpi.FailureStateActive {
+		t.Fatalf("GET /kpi/failures?stage=pr state = %q, want %q", prList.Page.Items[0].State, kpi.FailureStateActive)
 	}
 	prDetail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sCross.String()+"?repo=mattermost/mattermost&stage=pr&window=30d")
 	if prDetail.State != kpi.FailureStateActive {
@@ -1768,12 +1776,12 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	insertMetric(-1, "pr", "e2e-lasso", l2, 2, tLasso)
 	insertExec(-1, "pr", "e2e-lasso", tLasso, 100, 3)
 
-	lassoList := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?lane=e2e-lasso&window=30d")
-	if lassoList.Summary.TotalSignatures != 1 || lassoList.Summary.TotalOccurrences != 3 || len(lassoList.Failures) != 1 {
-		t.Fatalf("lassoList summary/len = (%+v, %d), want 1 sig / 3 occ", lassoList.Summary, len(lassoList.Failures))
+	lassoList := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?lane=e2e-lasso&window=30d")
+	if lassoList.Summary.TotalSignatures != 1 || lassoList.Summary.TotalOccurrences != 3 || len(lassoList.Page.Items) != 1 {
+		t.Fatalf("lassoList summary/len = (%+v, %d), want 1 sig / 3 occ", lassoList.Summary, len(lassoList.Page.Items))
 	}
-	if lassoList.Failures[0].SignatureID != l2.String() || lassoList.Failures[0].OccurrenceCount != 3 || lassoList.Failures[0].AffectedTestRuns != 100 {
-		t.Fatalf("lassoList row = %+v, want sig=%s occ=3 runs=100", lassoList.Failures[0], l2)
+	if lassoList.Page.Items[0].SignatureID != l2.String() || lassoList.Page.Items[0].OccurrenceCount != 3 || lassoList.Page.Items[0].AffectedTestRuns != 100 {
+		t.Fatalf("lassoList row = %+v, want sig=%s occ=3 runs=100", lassoList.Page.Items[0], l2)
 	}
 
 	for _, reqID := range []uuid.UUID{l1, l2, l3} {
@@ -2152,22 +2160,32 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 		t.Fatalf("mobile test state = %+v, want state=known is_flaky=false flaky_14d=0 app=mobile", stMob)
 	}
 
-	// 400 and 404 checks.
+	// 400 and 404 checks + permissive query param fallback.
 	for _, tc := range []struct {
 		path string
 		want int
 	}{
 		{"/api/v1/tests/not-a-uuid/state", http.StatusBadRequest},
 		{"/api/v1/tests/" + uuid.NewString() + "/state", http.StatusNotFound},
-		{"/api/v1/tests/" + tKnown.String() + "/state?window=99d", http.StatusBadRequest},
+		{"/api/v1/tests/" + tKnown.String() + "/state?window=99d", http.StatusOK},
 	} {
 		resp, gerr := http.Get(env.ServerURL + tc.path) //nolint:gosec
 		if gerr != nil {
 			t.Fatalf("GET %s: %v", tc.path, gerr)
 		}
+		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != tc.want {
-			t.Fatalf("GET %s status = %d, want %d", tc.path, resp.StatusCode, tc.want)
+			t.Fatalf("GET %s status = %d, want %d (body=%s)", tc.path, resp.StatusCode, tc.want, string(body))
+		}
+		if tc.want == http.StatusOK {
+			var st kpi.TestStateResponse
+			if err := json.Unmarshal(body, &st); err != nil {
+				t.Fatalf("unmarshal permissive state: %v", err)
+			}
+			if len(st.Notices) == 0 {
+				t.Fatalf("GET %s expected fallback notices", tc.path)
+			}
 		}
 	}
 }

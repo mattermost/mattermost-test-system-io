@@ -459,6 +459,30 @@ paths:
           name: branch_filter
           schema: { type: string }
           description: Branch category filter from /reports/branch-filters (branch:main-master, kind:release, kind:pr). Omit for all branches.
+        - in: query
+          name: event
+          schema: { type: string }
+          description: Optional run stage/event filter (`pr`, `main`, `release`, `nightly`, `manual`, `other`). Unknown values are ignored safely.
+        - in: query
+          name: status
+          schema: { type: string }
+          description: Optional run status filter (`failed`, `passed`, `flaky`, `in_progress`). Unknown values are ignored safely.
+        - in: query
+          name: cause
+          schema: { type: string }
+          description: Optional PR red attribution filter (`flaky_rerun`, `shared_or_main`, `pr_specific`). Unknown values are ignored safely.
+        - in: query
+          name: lane
+          schema: { type: string }
+          description: Optional run lane/group name filter (`report_groups.name`, max 256 chars). Oversized or invalid values are ignored safely.
+        - in: query
+          name: window
+          schema: { type: string }
+          description: Optional UTC date window filter (`7d`, `14d`, `30d`, `90d`, `6m`) matching KPI windows. Unknown values are ignored safely.
+        - in: query
+          name: settled
+          schema: { type: string }
+          description: Optional boolean (`1`, `true`) restricting to settled (>24h) red PR E2E lanes matching KPI false-red counts.
       responses:
         '200':
           description: Grouped reports
@@ -1314,6 +1338,174 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/kpi/overview:
+    get:
+      tags: [kpi]
+      summary: Get redesigned KPI Overview across 5 graded metrics, trends, MoM table, scorecard, and action cards
+      operationId: kpiOverview
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/KpiSort'
+        - in: query
+          name: metric
+          required: false
+          schema: { type: string }
+          description: Highlighted KPI metric (`main_pass_rate`, `first_try_test_rate`, `pr_false_red_rate`, `flaky_test_rate`, `pr_run_time_p50_ms` or slug alias). Invalid values fall back with a notice.
+      responses:
+        '200':
+          description: 'Overview KPI payload (panels degrade independently with `degraded: true`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIOverviewResponse' }
+
+  /api/v1/kpi/metrics/{metric}:
+    parameters:
+      - in: path
+        name: metric
+        required: true
+        schema: { type: string }
+        description: Metric slug (`main-pass`, `first-try`, `run-time`, or canonical metric key).
+    get:
+      tags: [kpi]
+      summary: Get single KPI metric drill-down (hero, weekly trends, repo failure share, worst-first lanes, top reasons, failed runs)
+      operationId: kpiMetricDetail
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: Metric detail payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/kpi/main-pass:
+    get:
+      tags: [kpi]
+      summary: Get Main pass rate KPI drill-down (alias for /api/v1/kpi/metrics/main-pass)
+      operationId: kpiMainPassDetail
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: Main pass rate metric detail payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+
+  /api/v1/kpi/first-try:
+    get:
+      tags: [kpi]
+      summary: Get First-try test pass rate KPI drill-down (alias for /api/v1/kpi/metrics/first-try)
+      operationId: kpiFirstTryDetail
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: First-try pass rate metric detail payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+
+  /api/v1/kpi/run-time:
+    get:
+      tags: [kpi]
+      summary: Get PR run time p50 KPI drill-down (alias for /api/v1/kpi/metrics/run-time)
+      operationId: kpiRunTimeDetail
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: PR run time metric detail payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+
+  /api/v1/kpi/repos/{repo}:
+    parameters:
+      - in: path
+        name: repo
+        required: true
+        schema: { type: string }
+        description: Short repository slug (e.g. `mattermost`, `mobile`, `desktop`) or URL-encoded `owner%2Frepo`. Unknown slugs safely fall back with a notice.
+    get:
+      tags: [kpi]
+      summary: Get repository KPI drill-down by short slug
+      operationId: kpiRepoDetailBySlug
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: Repository KPI detail payload (unknown slugs safely fall back with `notices`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIRepoDetailResponse' }
+
+  /api/v1/kpi/repos/{owner}/{repo}:
+    parameters:
+      - in: path
+        name: owner
+        required: true
+        schema: { type: string }
+        description: Repository owner (e.g. `mattermost`).
+      - in: path
+        name: repo
+        required: true
+        schema: { type: string }
+        description: Repository name (e.g. `mattermost`, `mattermost-mobile`, `desktop`).
+    get:
+      tags: [kpi]
+      summary: Get repository KPI drill-down by full owner/repo slug
+      operationId: kpiRepoDetailByOwnerRepo
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: Repository KPI detail payload (unknown repos safely fall back with `notices`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIRepoDetailResponse' }
+
   /api/v1/kpi/summary:
     get:
       tags: [kpi]
@@ -1327,25 +1519,18 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
-        - in: query
-          name: sort
-          required: false
-          schema:
-            type: string
-            enum: [lane_asc, pass_rate_asc, pass_rate_desc, duration_desc, duration_asc]
-            default: lane_asc
+        - $ref: '#/components/parameters/KpiSort'
       responses:
         '200':
           description: Pre-aggregated KPI summary
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPISummaryResponse' }
-        '400': { $ref: '#/components/responses/BadRequest' }
 
   /api/v1/kpi/flaky:
     get:
       tags: [kpi]
-      summary: Get flaky test counts and paginated top flaky tests
+      summary: Get flaky test rate, New/Ongoing/Fixed state counts, weekly trend, and keyset-paginated flaky tests
       operationId: kpiFlaky
       security: []
       parameters:
@@ -1355,22 +1540,123 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/KpiSort'
         - in: query
-          name: sort
+          name: state
           required: false
-          schema:
-            type: string
-            enum: [flaky_commits_desc, flake_rate_desc, total_runs_desc, last_flaky_desc, name_asc]
-            default: flaky_commits_desc
-        - $ref: '#/components/parameters/KpiPage'
+          schema: { type: string }
+          description: Flaky state filter (`all`, `new`, `ongoing`, `fixed`). Invalid values fall back to `all` with a notice.
+        - $ref: '#/components/parameters/KpiQuery'
+        - $ref: '#/components/parameters/KpiCursor'
         - $ref: '#/components/parameters/KpiLimit'
       responses:
         '200':
-          description: Flaky test counts and paginated flaky tests
+          description: Flaky test index payload with keyset CursorPage
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/KPIFlakyResponse' }
+              schema: { $ref: '#/components/schemas/KPIFlakyIndexResponse' }
+
+  /api/v1/kpi/tests/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+        description: Test UUID from `tests`.
+    get:
+      tags: [kpi]
+      summary: Get single test KPI drill-down (metadata, 4 tiles, 30-run history, how it fails, where it flakes, recent runs)
+      operationId: kpiTestDetail
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+      responses:
+        '200':
+          description: Test KPI detail payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPITestDetailResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/kpi/triage:
+    get:
+      tags: [kpi]
+      summary: Get AI triage verdicts index (5 tiles, conflict callouts, weekly stacked bars, confidence distribution, keyset page)
+      operationId: kpiTriage
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+        - in: query
+          name: verdict
+          required: false
+          schema: { type: string }
+          description: Verdict outcome filter (`all`, `unblocked`, `blocked`, `needs_review`). Invalid values fall back to `all` with a notice.
+        - $ref: '#/components/parameters/KpiCursor'
+        - $ref: '#/components/parameters/KpiLimit'
+      responses:
+        '200':
+          description: AI triage index payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPITriageIndexResponse' }
+
+  /api/v1/kpi/triage/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+        description: Report group UUID.
+    get:
+      tags: [kpi]
+      summary: Get single report group AI triage summary and active verdicts
+      operationId: kpiTriageDetail
+      security: []
+      responses:
+        '200':
+          description: Report group AI triage detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPITriageGroupDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/kpi/false-red:
+    get:
+      tags: [kpi]
+      summary: Get redesigned PR false-red drill-down (graded hero, by_repo, 3-way attribution, keyset red lanes, tests behind false reds)
+      operationId: kpiFalseRed
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiApp'
+        - $ref: '#/components/parameters/KpiRepo'
+        - $ref: '#/components/parameters/KpiStage'
+        - $ref: '#/components/parameters/KpiLane'
+        - $ref: '#/components/parameters/KpiPlatform'
+        - $ref: '#/components/parameters/KpiWindow'
+        - in: query
+          name: cause
+          required: false
+          schema: { type: string }
+          description: Cause attribution filter (`flaky_rerun`, `shared_or_main`, `pr_specific`). Invalid values clear with a notice.
+        - $ref: '#/components/parameters/KpiCursor'
+        - $ref: '#/components/parameters/KpiLimit'
+      responses:
+        '200':
+          description: PR false-red drill-down payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPIFalseRedResponse' }
 
   /api/v1/kpi/prs/red:
     get:
@@ -1385,13 +1671,7 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
-        - in: query
-          name: sort
-          required: false
-          schema:
-            type: string
-            enum: [created_desc, age_desc, pr_desc, lane_asc, reason_asc]
-            default: created_desc
+        - $ref: '#/components/parameters/KpiSort'
         - $ref: '#/components/parameters/KpiPage'
         - $ref: '#/components/parameters/KpiLimit'
       responses:
@@ -1400,12 +1680,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIPRRedResponse' }
-        '400': { $ref: '#/components/responses/BadRequest' }
 
   /api/v1/kpi/failures:
     get:
       tags: [kpi]
-      summary: Get recurring failure signatures with rates, 14d trends, and Active/Quiet/Resurfaced state
+      summary: Get recurring failure patterns with shared root causes, error type chips, 14d trends, and keyset CursorPage
       operationId: kpiFailures
       security: []
       parameters:
@@ -1415,22 +1694,31 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/KpiSort'
         - in: query
-          name: sort
+          name: state
           required: false
-          schema:
-            type: string
-            enum: [occurrences_desc, count_desc, rate_desc, trend_desc, last_seen_desc, name_asc]
-            default: occurrences_desc
-        - $ref: '#/components/parameters/KpiPage'
+          schema: { type: string }
+          description: Pattern state tab (`active`, `dormant`, `new`, `rising`, `all`). Invalid values fall back to `active` with a notice.
+        - in: query
+          name: error_type
+          required: false
+          schema: { type: string }
+          description: Failure category filter (`UI Timeout`, `API Error`, `Element Missing`, `Assertion`, `Infra`, `Hook Timeout`, `Browser Closed`, `Failure`).
+        - in: query
+          name: token
+          required: false
+          schema: { type: string }
+          description: Domain token filter from `shared_root_causes`.
+        - $ref: '#/components/parameters/KpiQuery'
+        - $ref: '#/components/parameters/KpiCursor'
         - $ref: '#/components/parameters/KpiLimit'
       responses:
         '200':
-          description: Recurring failure summary and paginated signatures
+          description: Recurring failure index payload with keyset CursorPage
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/KPIFailuresResponse' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+              schema: { $ref: '#/components/schemas/KPIFailuresIndexResponse' }
 
   /api/v1/kpi/failures/{id}:
     parameters:
@@ -1460,6 +1748,22 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/kpi/search:
+    get:
+      tags: [kpi]
+      summary: Global KPI search across pages, repositories, lanes, tests, and failure signatures
+      operationId: kpiSearch
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/KpiQuery'
+        - $ref: '#/components/parameters/KpiLimit'
+      responses:
+        '200':
+          description: Grouped KPI search matches
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KPISearchResponse' }
+
   /api/v1/tests/{id}/state:
     parameters:
       - in: path
@@ -1469,7 +1773,7 @@ paths:
         description: Test UUID from `tests`.
     get:
       tags: [kpi]
-      summary: Get deterministic test state (flaky, new, or known) and summary metadata
+      summary: Get deterministic test state (flaky, new, known, or fixed) and summary metadata
       operationId: getTestState
       security: []
       parameters:
@@ -1523,52 +1827,68 @@ components:
       in: query
       name: app
       required: false
-      schema: { type: string, maxLength: 64 }
-      description: Filter by app name from `apps` table (e.g. `mattermost`, `mobile`, `desktop`).
+      schema: { type: string }
+      description: Filter by app name from `apps` table (e.g. `mattermost`, `mobile`, `desktop`). Max 64 chars; invalid values clear with a notice.
     KpiRepo:
       in: query
       name: repo
       required: false
-      schema: { type: string, maxLength: 256 }
-      description: Filter by repository slug or trailing repo name.
+      schema: { type: string }
+      description: Filter by repository slug or trailing repo name. Max 256 chars; invalid values clear with a notice.
     KpiStage:
       in: query
       name: stage
       required: false
-      schema:
-        type: string
-        enum: [pr, main, release, nightly, manual, other]
-      description: Filter by run stage.
+      schema: { type: string }
+      description: Filter by run stage (`pr`, `main`, `release`, `nightly`, `manual`, `other`). Invalid values clear with a notice.
     KpiLane:
       in: query
       name: lane
       required: false
-      schema: { type: string, maxLength: 256 }
-      description: Filter by lane (`report_groups.name`).
+      schema: { type: string }
+      description: Filter by lane (`report_groups.name`). Max 256 chars; invalid values clear with a notice.
     KpiPlatform:
       in: query
       name: platform
       required: false
-      schema: { type: string, maxLength: 64 }
-      description: Filter by effective platform (e.g. `ios`, `android`).
+      schema: { type: string }
+      description: Filter by effective platform (e.g. `ios`, `android`). Max 64 chars; invalid values clear with a notice.
     KpiWindow:
       in: query
       name: window
       required: false
-      schema:
-        type: string
-        enum: [7d, 14d, 30d, 90d]
-      description: Lookback window (`30d` default on `/summary`, `/prs/red`, and `/failures`, `14d` default on `/flaky`).
+      schema: { type: string }
+      description: Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice.
+    KpiSort:
+      in: query
+      name: sort
+      required: false
+      schema: { type: string }
+      description: Sort order allowlisted per endpoint. Invalid values fall back to the endpoint default with a notice.
     KpiPage:
       in: query
       name: page
       required: false
-      schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+      schema: { type: string }
+      description: Legacy 1-based page number (`1..1000`). Invalid values fall back to 1 with a notice.
     KpiLimit:
       in: query
       name: limit
       required: false
-      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      schema: { type: string }
+      description: Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice.
+    KpiCursor:
+      in: query
+      name: cursor
+      required: false
+      schema: { type: string }
+      description: Opaque URL-safe base64 keyset pagination cursor. Invalid cursors reset to the first page with a notice.
+    KpiQuery:
+      in: query
+      name: q
+      required: false
+      schema: { type: string }
+      description: Search query string (max 128 chars; truncated/sanitized with a notice).
 
   schemas:
     HealthStatus:
@@ -1792,8 +2112,14 @@ components:
 
     GroupedReportsResponse:
       type: object
-      required: [groups]
+      required: [groups, total, limit, offset, notices]
       properties:
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+        notices:
+          type: array
+          items: { type: string }
         groups:
           type: array
           items: { $ref: '#/components/schemas/RepositoryGroup' }
@@ -2999,6 +3325,10 @@ components:
       type: object
       required: [filters, lane_coverage, main_pass_rate, flaky_tests, e2e_duration, weekly_series, pr_false_red, recurring_failures]
       properties:
+        computed_at: { type: string, format: date-time, nullable: true }
+        notices:
+          type: array
+          items: { type: string }
         filters: { $ref: '#/components/schemas/KPIFilters' }
         lane_coverage: { $ref: '#/components/schemas/KPILaneCoverage' }
         main_pass_rate: { $ref: '#/components/schemas/KPIMainPassRate' }
@@ -3060,8 +3390,12 @@ components:
         total_commit_count: { type: integer }
         total_runs: { type: integer }
         flake_rate: { type: number }
+        impact_score: { type: integer }
+        state: { type: string }
+        runs_after_last_flaky: { type: integer }
         last_flaky_at: { type: string, format: date-time }
         last_commit_sha: { type: string }
+        last_run_url: { type: string }
         lanes:
           type: array
           items: { type: string }
@@ -3214,7 +3548,11 @@ components:
         failed_signature_count: { type: integer }
         tests_failed: { type: integer }
         reason: { type: string, enum: [went_green_on_rerun, failing_elsewhere, other] }
+        cause: { type: string }
         run_url: { type: string }
+        flaky_tests:
+          type: array
+          items: { $ref: '#/components/schemas/KPIFalseRedTestRef' }
 
     KPIPRRedResponse:
       type: object
@@ -3237,6 +3575,10 @@ components:
         - pagination
         - lanes
       properties:
+        computed_at: { type: string, format: date-time, nullable: true }
+        notices:
+          type: array
+          items: { type: string }
         filters: { $ref: '#/components/schemas/KPIFilters' }
         window_days: { type: integer }
         settled_after_hours: { type: integer }
@@ -3321,6 +3663,9 @@ components:
         error_class: { type: string, nullable: true }
         normalized_message: { type: string }
         top_frame: { type: string, nullable: true }
+        category: { type: string }
+        category_class: { type: string }
+        short_summary: { type: string }
         merged_signature_ids:
           type: array
           items: { type: string, format: uuid }
@@ -3334,6 +3679,7 @@ components:
         affected_test_count: { type: integer }
         affected_test_runs: { type: integer }
         rate_per_1k: { type: number, nullable: true }
+        affected_run_pct: { type: number, nullable: true }
         occurrences_14d: { type: integer }
         affected_runs_14d: { type: integer }
         rate_per_1k_14d: { type: number, nullable: true }
@@ -3343,6 +3689,10 @@ components:
         delta_rate_per_1k: { type: number, nullable: true }
         occurrences_7d: { type: integer }
         affected_runs_7d: { type: integer }
+        trend_14d:
+          type: array
+          items: { type: integer }
+        trend_direction: { type: string }
         first_seen_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
         repositories:
@@ -3397,6 +3747,7 @@ components:
         branch: { type: string, nullable: true }
         commit_sha: { type: string, nullable: true }
         gh_pr_number: { type: integer, nullable: true }
+        run_url: { type: string }
 
     KPIFailureDailyPoint:
       type: object
@@ -3435,6 +3786,7 @@ components:
         group_count: { type: integer }
         affected_runs: { type: integer }
         rate_per_1k: { type: number, nullable: true }
+        affected_run_pct: { type: number, nullable: true }
         lanes:
           type: array
           items: { type: string }
@@ -3458,6 +3810,7 @@ components:
         - occurrence_count
         - raw_attempt_count
         - group_count
+        - group_count_7d
         - affected_test_count
         - affected_test_runs
         - rate_per_1k
@@ -3475,9 +3828,15 @@ components:
         - latest_verdict
         - daily_series
         - affected_tests
+        - affected_tests_truncated
+        - affected_tests_limit
         - affected_repos
         - pr_numbers
       properties:
+        computed_at: { type: string, format: date-time }
+        notices:
+          type: array
+          items: { type: string }
         filters: { $ref: '#/components/schemas/KPIFilters' }
         requested_signature_id: { type: string, format: uuid }
         canonical_signature_id: { type: string, format: uuid }
@@ -3490,6 +3849,9 @@ components:
         error_class: { type: string, nullable: true }
         normalized_message: { type: string }
         top_frame: { type: string, nullable: true }
+        category: { type: string }
+        category_class: { type: string }
+        short_summary: { type: string }
         sample_message: { type: string, nullable: true }
         state:
           type: string
@@ -3498,9 +3860,11 @@ components:
         occurrence_count: { type: integer }
         raw_attempt_count: { type: integer }
         group_count: { type: integer }
+        group_count_7d: { type: integer }
         affected_test_count: { type: integer }
         affected_test_runs: { type: integer }
         rate_per_1k: { type: number, nullable: true }
+        affected_run_pct: { type: number, nullable: true }
         occurrences_14d: { type: integer }
         affected_runs_14d: { type: integer }
         rate_per_1k_14d: { type: number, nullable: true }
@@ -3512,6 +3876,7 @@ components:
         affected_runs_7d: { type: integer }
         last_seen_at: { type: string, format: date-time, nullable: true }
         first_seen: { $ref: '#/components/schemas/KPIFailureFirstSeen' }
+        latest_run_url: { type: string }
         latest_verdict:
           $ref: '#/components/schemas/KPIFailureVerdict'
           nullable: true
@@ -3521,6 +3886,8 @@ components:
         affected_tests:
           type: array
           items: { $ref: '#/components/schemas/KPIFailureAffectedTest' }
+        affected_tests_truncated: { type: boolean }
+        affected_tests_limit: { type: integer }
         affected_repos:
           type: array
           items: { $ref: '#/components/schemas/KPIFailureAffectedRepo' }
@@ -3599,6 +3966,9 @@ components:
         - last_seen_at
         - latest_verdict_label
       properties:
+        notices:
+          type: array
+          items: { type: string }
         test_id: { type: string, format: uuid }
         test_key: { type: string }
         zephyr_key: { type: string, nullable: true }
@@ -3609,7 +3979,7 @@ components:
         framework: { type: string }
         state:
           type: string
-          enum: [flaky, new, known]
+          enum: [flaky, new, known, fixed]
         is_flaky: { type: boolean }
         flaky_commit_count_14d: { type: integer }
         total_commits: { type: integer }
@@ -3617,6 +3987,1092 @@ components:
         first_seen_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
         latest_verdict_label: { type: string, nullable: true }
+
+    KPIFalseRedTestRef:
+      type: object
+      required: [test_id, full_title, file]
+      properties:
+        test_id: { type: string, format: uuid }
+        full_title: { type: string }
+        file: { type: string }
+
+    KPITargetSpec:
+      type: object
+      required: [metric, repository, direction, threshold, unit, min_sample_size, label, effective_from]
+      properties:
+        metric: { type: string }
+        repository: { type: string }
+        direction: { type: string, enum: [gte, lte] }
+        threshold: { type: number }
+        unit: { type: string, enum: [percent, ms] }
+        min_sample_size: { type: integer }
+        label: { type: string }
+        effective_from: { type: string, format: date }
+
+    KPIGradeResult:
+      type: object
+      required: [status, label, gap_text, value, target, direction]
+      properties:
+        status: { type: string, enum: [on_track, at_risk, off_track, not_applicable] }
+        label: { type: string }
+        gap_text: { type: string }
+        value: { type: number, nullable: true }
+        target: { type: number }
+        direction: { type: string }
+
+    KPIPanelError:
+      type: object
+      required: [code, message, timed_out]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        timed_out: { type: boolean }
+
+    KPIFilterOptions:
+      type: object
+      required: [apps, repos, stages, lanes, platforms]
+      properties:
+        apps: { type: array, items: { type: string } }
+        repos: { type: array, items: { type: string } }
+        stages: { type: array, items: { type: string } }
+        lanes: { type: array, items: { type: string } }
+        platforms: { type: array, items: { type: string } }
+
+    KPIWeeklyTrendPoint:
+      type: object
+      required:
+        - week_start
+        - is_partial
+        - has_activity
+        - main_pass_rate
+        - main_lane_pass_rate
+        - main_strict_lane_pass_rate
+        - main_tests_total
+        - main_lanes_total
+        - first_try_test_rate
+        - first_try_passed
+        - first_try_total
+        - pr_false_red_rate
+        - pr_false_red_count
+        - pr_settled_red_count
+        - flaky_test_rate
+        - flaky_test_count
+        - flaky_tests_total
+        - e2e_p50_ms
+        - e2e_p90_ms
+        - e2e_sample_count
+        - recurring_failures_count
+        - triage_coverage_rate
+      properties:
+        week_start: { type: string, format: date }
+        is_partial: { type: boolean }
+        bucket_label: { type: string }
+        has_activity: { type: boolean }
+        main_pass_rate: { type: number, nullable: true }
+        main_lane_pass_rate: { type: number, nullable: true }
+        main_strict_lane_pass_rate: { type: number, nullable: true }
+        main_tests_total: { type: integer, nullable: true }
+        main_lanes_total: { type: integer, nullable: true }
+        first_try_test_rate: { type: number, nullable: true }
+        first_try_passed: { type: integer, nullable: true }
+        first_try_total: { type: integer, nullable: true }
+        pr_false_red_rate: { type: number, nullable: true }
+        pr_false_red_count: { type: integer, nullable: true }
+        pr_settled_red_count: { type: integer, nullable: true }
+        flaky_test_rate: { type: number, nullable: true }
+        flaky_test_count: { type: integer, nullable: true }
+        flaky_tests_total: { type: integer, nullable: true }
+        e2e_p50_ms: { type: number, nullable: true }
+        e2e_p90_ms: { type: number, nullable: true }
+        e2e_sample_count: { type: integer, nullable: true }
+        recurring_failures_count: { type: integer, nullable: true }
+        triage_coverage_rate: { type: number, nullable: true }
+
+    KPIRepoWeeklyTrendSeries:
+      type: object
+      required: [repository, display_name, series]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        series:
+          type: array
+          items: { $ref: '#/components/schemas/KPIWeeklyTrendPoint' }
+
+    KPIOverviewWeeklyTrendsPanel:
+      type: object
+      required: [overall, by_repo]
+      properties:
+        overall:
+          type: array
+          items: { $ref: '#/components/schemas/KPIWeeklyTrendPoint' }
+        by_repo:
+          type: array
+          items: { $ref: '#/components/schemas/KPIRepoWeeklyTrendSeries' }
+
+    KPIOverviewHealthRollup:
+      type: object
+      required: [on_track, at_risk, off_track, not_applicable, period_label, summary_text]
+      properties:
+        on_track: { type: integer }
+        at_risk: { type: integer }
+        off_track: { type: integer }
+        not_applicable: { type: integer }
+        period_label: { type: string }
+        summary_text: { type: string }
+
+    KPIOverviewKpiCard:
+      type: object
+      required: [metric, slug, title, value, prior_value, display_value, comparison_text, direction_label, target, target_label, grade, sample_size, sample_label, sparkline, href]
+      properties:
+        metric: { type: string }
+        slug: { type: string }
+        title: { type: string }
+        value: { type: number, nullable: true }
+        prior_value: { type: number, nullable: true }
+        display_value: { type: string }
+        comparison_text: { type: string }
+        direction_label: { type: string }
+        target: { $ref: '#/components/schemas/KPITargetSpec' }
+        target_label: { type: string }
+        grade: { $ref: '#/components/schemas/KPIGradeResult' }
+        sample_size: { type: integer }
+        sample_label: { type: string }
+        sparkline:
+          type: array
+          items: { type: number, nullable: true }
+        href: { type: string }
+        subtext: { type: string }
+
+    KPIOverviewCardsPanel:
+      type: object
+      required: [cards, health_rollup]
+      properties:
+        cards:
+          type: array
+          items: { $ref: '#/components/schemas/KPIOverviewKpiCard' }
+        health_rollup: { $ref: '#/components/schemas/KPIOverviewHealthRollup' }
+
+    KPIOverviewMoMCell:
+      type: object
+      required: [metric, value, display_value, sample_size, grade]
+      properties:
+        metric: { type: string }
+        value: { type: number, nullable: true }
+        display_value: { type: string }
+        sample_size: { type: integer }
+        grade: { $ref: '#/components/schemas/KPIGradeResult' }
+
+    KPIOverviewMoMRow:
+      type: object
+      required: [month_key, month_label, is_current, is_partial, metrics]
+      properties:
+        month_key: { type: string }
+        month_label: { type: string }
+        is_current: { type: boolean }
+        is_partial: { type: boolean }
+        metrics:
+          type: array
+          items: { $ref: '#/components/schemas/KPIOverviewMoMCell' }
+
+    KPIOverviewMoMPanel:
+      type: object
+      required: [months]
+      properties:
+        months:
+          type: array
+          items: { $ref: '#/components/schemas/KPIOverviewMoMRow' }
+
+    KPIOverviewScorecardRow:
+      type: object
+      required: [repository, display_name, is_orchestrated, runs_count, main_pass_rate, first_try_test_rate, pr_false_red_rate, flaky_test_rate, pr_run_time_p50_ms, href]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        is_orchestrated: { type: boolean }
+        runs_count: { type: integer }
+        main_pass_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        first_try_test_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        pr_false_red_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        flaky_test_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        pr_run_time_p50_ms: { $ref: '#/components/schemas/KPIGradeResult' }
+        href: { type: string }
+
+    KPIOverviewScorecardPanel:
+      type: object
+      required: [repos]
+      properties:
+        repos:
+          type: array
+          items: { $ref: '#/components/schemas/KPIOverviewScorecardRow' }
+
+    KPIOverviewTopFailureItem:
+      type: object
+      required: [signature_id, category, category_class, short_summary, state, occurrence_count, rate_per_1k, trend_direction, href]
+      properties:
+        signature_id: { type: string, format: uuid }
+        category: { type: string }
+        category_class: { type: string }
+        short_summary: { type: string }
+        state: { type: string }
+        occurrence_count: { type: integer }
+        rate_per_1k: { type: number, nullable: true }
+        affected_run_pct: { type: number, nullable: true }
+        trend_direction: { type: string }
+        href: { type: string }
+
+    KPIOverviewTopFailuresPanel:
+      type: object
+      required: [items, total_count, href]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/KPIOverviewTopFailureItem' }
+        total_count: { type: integer }
+        href: { type: string }
+
+    KPIOverviewTopFlakyItem:
+      type: object
+      required: [test_id, full_title, repository, flaky_commit_count, total_commit_count, total_runs, flake_rate, impact_score, href]
+      properties:
+        test_id: { type: string, format: uuid }
+        full_title: { type: string }
+        repository: { type: string }
+        flaky_commit_count: { type: integer }
+        total_commit_count: { type: integer }
+        total_runs: { type: integer }
+        flake_rate: { type: number }
+        impact_score: { type: integer }
+        last_run_url: { type: string }
+        href: { type: string }
+
+    KPIOverviewTopFlakyPanel:
+      type: object
+      required: [items, total_count, href]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/KPIOverviewTopFlakyItem' }
+        total_count: { type: integer }
+        href: { type: string }
+
+    KPITriageReasonCount:
+      type: object
+      required: [reason, count]
+      properties:
+        reason: { type: string }
+        count: { type: integer }
+
+    KPIOverviewTriagePanel:
+      type: object
+      required: [total_verdicts, triaged_prs, unblocked_count, blocked_count, needs_review_count, conflict_count, reuse_rate, unblock_reasons, block_reasons, href]
+      properties:
+        total_verdicts: { type: integer }
+        triaged_prs: { type: integer }
+        unblocked_count: { type: integer }
+        blocked_count: { type: integer }
+        needs_review_count: { type: integer }
+        conflict_count: { type: integer }
+        reuse_rate: { type: number, nullable: true }
+        reasons:
+          type: array
+          items: { $ref: '#/components/schemas/KPITriageReasonCount' }
+        unblock_reasons:
+          type: array
+          items: { $ref: '#/components/schemas/KPITriageReasonCount' }
+        block_reasons:
+          type: array
+          items: { $ref: '#/components/schemas/KPITriageReasonCount' }
+        href: { type: string }
+
+    KPIOverviewResponse:
+      type: object
+      required: [computed_at, filters, highlighted_metric, sample_size, filter_options, notices, degraded, cards, weekly_trends, mom_table, scorecard, top_failures, top_flaky, triage_summary]
+      properties:
+        computed_at: { type: string, format: date-time }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        highlighted_metric: { type: string }
+        sample_size: { type: integer }
+        filter_options: { $ref: '#/components/schemas/KPIFilterOptions' }
+        notices: { type: array, items: { type: string } }
+        degraded: { type: boolean }
+        cards:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewCardsPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        weekly_trends:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewWeeklyTrendsPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        mom_table:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewMoMPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        scorecard:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewScorecardPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        top_failures:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewTopFailuresPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        top_flaky:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewTopFlakyPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        triage_summary:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewTriagePanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+
+    KPIMetricDetailHero:
+      type: object
+      required: [metric, slug, title, definition, value, prior_value, display_value, comparison_text, direction_label, target, target_label, grade, sample_size, sample_label]
+      properties:
+        metric: { type: string }
+        slug: { type: string }
+        title: { type: string }
+        definition: { type: string }
+        value: { type: number, nullable: true }
+        prior_value: { type: number, nullable: true }
+        display_value: { type: string }
+        comparison_text: { type: string }
+        direction_label: { type: string }
+        target: { $ref: '#/components/schemas/KPITargetSpec' }
+        target_label: { type: string }
+        grade: { $ref: '#/components/schemas/KPIGradeResult' }
+        sample_size: { type: integer }
+        sample_label: { type: string }
+
+    KPIMetricRepoShareRow:
+      type: object
+      required: [repository, display_name, count, total, share_percent]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        count: { type: integer }
+        total: { type: integer }
+        share_percent: { type: number }
+
+    KPIMetricLaneRow:
+      type: object
+      required: [repository, display_name, lane, stage, runs_count, passed_count, failed_count, value, display_value, grade, is_perfect, is_low_sample, is_orchestrated]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        lane: { type: string }
+        stage: { type: string }
+        runs_count: { type: integer }
+        passed_count: { type: integer }
+        failed_count: { type: integer }
+        total_count: { type: integer }
+        value: { type: number, nullable: true }
+        display_value: { type: string }
+        grade: { $ref: '#/components/schemas/KPIGradeResult' }
+        first_try_value: { type: number, nullable: true }
+        first_try_display_value: { type: string }
+        first_try_passed: { type: integer }
+        first_try_total: { type: integer }
+        first_try_grade:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/KPIGradeResult' }]
+        false_red_value: { type: number, nullable: true }
+        false_red_display_value: { type: string }
+        false_red_count: { type: integer }
+        false_red_settled_count: { type: integer }
+        false_red_grade:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/KPIGradeResult' }]
+        is_perfect: { type: boolean }
+        is_low_sample: { type: boolean }
+        is_orchestrated: { type: boolean }
+
+    KPIMetricLanesPanel:
+      type: object
+      required: [items, perfect_lanes_count, total_lanes_count]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/KPIMetricLaneRow' } }
+        perfect_lanes_count: { type: integer }
+        total_lanes_count: { type: integer }
+        unorchestrated_repos: { type: array, items: { type: string } }
+
+    KPIMetricRetriedTestRow:
+      type: object
+      required: [test_id, full_title, repository, display_name, retry_count, runs_count, lanes, href]
+      properties:
+        test_id: { type: string, format: uuid }
+        full_title: { type: string }
+        repository: { type: string }
+        display_name: { type: string }
+        retry_count: { type: integer }
+        runs_count: { type: integer }
+        lanes: { type: array, items: { type: string } }
+        href: { type: string }
+
+    KPIMetricReasonRow:
+      type: object
+      required: [signature_id, category, category_class, short_summary, occurrence_count, group_count, href]
+      properties:
+        signature_id: { type: string, format: uuid }
+        category: { type: string }
+        category_class: { type: string }
+        short_summary: { type: string }
+        occurrence_count: { type: integer }
+        group_count: { type: integer }
+        href: { type: string }
+
+    KPIMetricFailedRunRow:
+      type: object
+      required: [report_group_id, repository, display_name, lane, stage, branch, commit_sha, short_sha, gh_pr_number, created_at, run_url, tests_failed, tests_total, duration_ms]
+      properties:
+        report_group_id: { type: string, format: uuid }
+        repository: { type: string }
+        display_name: { type: string }
+        lane: { type: string }
+        stage: { type: string }
+        branch: { type: string }
+        commit_sha: { type: string }
+        short_sha: { type: string }
+        gh_pr_number: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time }
+        run_url: { type: string }
+        tests_failed: { type: integer }
+        tests_total: { type: integer }
+        duration_ms: { type: integer, nullable: true }
+
+    KPIMetricDetailResponse:
+      type: object
+      required: [computed_at, metric, slug, filters, sample_size, notices, degraded, hero, weekly_trend, failure_share_by_repo, lanes, top_reasons, failed_runs]
+      properties:
+        computed_at: { type: string, format: date-time }
+        metric: { type: string }
+        slug: { type: string }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        filter_options: { $ref: '#/components/schemas/KPIFilterOptions' }
+        sample_size: { type: integer }
+        notices: { type: array, items: { type: string } }
+        degraded: { type: boolean }
+        hero:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIMetricDetailHero' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        weekly_trend:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewWeeklyTrendsPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        failure_share_by_repo:
+          type: object
+          required: [data, error]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/KPIMetricRepoShareRow' }, nullable: true }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        lanes:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIMetricLanesPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        top_reasons:
+          type: object
+          required: [data, error]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/KPIMetricReasonRow' }, nullable: true }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        failed_runs:
+          type: object
+          required: [data, error]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/KPIMetricFailedRunRow' }, nullable: true }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        retried_tests:
+          type: object
+          required: [data, error]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/KPIMetricRetriedTestRow' }, nullable: true }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+
+    KPIRepoDetailHeader:
+      type: object
+      required: [repository, display_name, tracking_mode, is_orchestrated, available_platforms, main_runs_count, pr_runs_count, total_runs_count]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        tracking_mode: { type: string }
+        is_orchestrated: { type: boolean }
+        available_platforms: { type: array, items: { type: string } }
+        main_runs_count: { type: integer }
+        pr_runs_count: { type: integer }
+        total_runs_count: { type: integer }
+
+    KPIRepoPlatformRow:
+      type: object
+      required: [platform, runs_count, main_pass_rate, first_try_test_rate, pr_false_red_rate, flaky_test_rate]
+      properties:
+        platform: { type: string }
+        runs_count: { type: integer }
+        main_pass_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        first_try_test_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        pr_false_red_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        flaky_test_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+
+    KPIRepoDetailResponse:
+      type: object
+      required: [computed_at, repository, filters, sample_size, notices, degraded, header, tiles, weekly_trends, platform_comparison, lanes, top_failures, top_flaky]
+      properties:
+        computed_at: { type: string, format: date-time }
+        repository: { type: string }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        sample_size: { type: integer }
+        notices: { type: array, items: { type: string } }
+        degraded: { type: boolean }
+        header:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIRepoDetailHeader' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        tiles:
+          type: object
+          required: [data, error]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/KPIOverviewKpiCard' }, nullable: true }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        weekly_trends:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewWeeklyTrendsPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        platform_comparison:
+          type: object
+          required: [data, error]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/KPIRepoPlatformRow' }, nullable: true }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        lanes:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIMetricLanesPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        top_failures:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewTopFailuresPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+        top_flaky:
+          type: object
+          required: [data, error]
+          properties:
+            data: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIOverviewTopFlakyPanel' }] }
+            error: { nullable: true, allOf: [{ $ref: '#/components/schemas/KPIPanelError' }] }
+
+    KPIFlakyIndexSummary:
+      type: object
+      required: [flaky_rate, flaky_count, total_tested, prior_flaky_rate, comparison_text, direction_label, target_label, new_count, ongoing_count, fixed_count, all_count]
+      properties:
+        flaky_rate: { $ref: '#/components/schemas/KPIGradeResult' }
+        flaky_count: { type: integer }
+        total_tested: { type: integer }
+        prior_flaky_rate: { type: number, nullable: true }
+        comparison_text: { type: string }
+        direction_label: { type: string }
+        target_label: { type: string }
+        state_window_days: { type: integer }
+        new_count: { type: integer }
+        ongoing_count: { type: integer }
+        fixed_count: { type: integer }
+        all_count: { type: integer }
+
+    KPIFlakyCursorPage:
+      type: object
+      required: [items, next_cursor, prev_cursor, has_next, total_count]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/KPIFlakyTestRow' } }
+        next_cursor: { type: string, nullable: true }
+        prev_cursor: { type: string, nullable: true }
+        has_next: { type: boolean }
+        total_count: { type: integer }
+
+    KPIFlakyIndexResponse:
+      type: object
+      required: [computed_at, filters, state_filter, window_days, min_flaky_commits, sample_size, notices, summary, by_app, lane_coverage, weekly_series, page]
+      properties:
+        computed_at: { type: string, format: date-time }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        filter_options: { $ref: '#/components/schemas/KPIFilterOptions' }
+        state_filter: { type: string }
+        search_query: { type: string }
+        window_days: { type: integer }
+        min_flaky_commits: { type: integer }
+        sample_size: { type: integer }
+        notices: { type: array, items: { type: string } }
+        summary: { $ref: '#/components/schemas/KPIFlakyIndexSummary' }
+        by_app: { type: array, items: { $ref: '#/components/schemas/KPIAppFlakyCount' } }
+        lane_coverage: { $ref: '#/components/schemas/KPILaneCoverage' }
+        weekly_series: { type: array, items: { $ref: '#/components/schemas/KPIWeeklyTrendPoint' } }
+        page: { $ref: '#/components/schemas/KPIFlakyCursorPage' }
+
+    KPITestDetailSummary:
+      type: object
+      required: [flake_rate, flaky_commits, total_commits, runs_affected, total_runs, pass_count, fail_count, flaky_count, first_flaky_at, last_flaky_at]
+      properties:
+        flake_rate: { type: number, nullable: true }
+        flaky_commits: { type: integer }
+        total_commits: { type: integer }
+        runs_affected: { type: integer }
+        total_runs: { type: integer }
+        pass_count: { type: integer }
+        fail_count: { type: integer }
+        flaky_count: { type: integer }
+        first_flaky_at: { type: string, format: date-time, nullable: true }
+        last_flaky_at: { type: string, format: date-time, nullable: true }
+
+    KPITestDetailRunPoint:
+      type: object
+      required: [report_group_id, outcome, stage, lane, commit_sha, short_sha, branch, gh_pr_number, created_at, report_url, attempts_summary, signature_ids]
+      properties:
+        report_group_id: { type: string, format: uuid }
+        outcome: { type: string }
+        stage: { type: string }
+        lane: { type: string }
+        platform: { type: string }
+        commit_sha: { type: string }
+        short_sha: { type: string }
+        branch: { type: string }
+        gh_pr_number: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time }
+        report_url: { type: string }
+        github_pr_url: { type: string }
+        attempts_summary: { type: string }
+        signature_ids: { type: array, items: { type: string, format: uuid } }
+
+    KPITestDetailFailureGroup:
+      type: object
+      required: [signature_id, category, category_class, short_summary, error_class, normalized_message, top_frame, occurrence_count, latest_verdict_label]
+      properties:
+        signature_id: { type: string, format: uuid }
+        category: { type: string }
+        category_class: { type: string }
+        short_summary: { type: string }
+        error_class: { type: string, nullable: true }
+        normalized_message: { type: string }
+        top_frame: { type: string, nullable: true }
+        occurrence_count: { type: integer }
+        latest_verdict_label: { type: string, nullable: true }
+
+    KPITestDetailLaneRow:
+      type: object
+      required: [lane, stage, runs_count, flaky_count, fail_count, flake_rate]
+      properties:
+        lane: { type: string }
+        stage: { type: string }
+        platform: { type: string }
+        runs_count: { type: integer }
+        flaky_count: { type: integer }
+        fail_count: { type: integer }
+        flake_rate: { type: number, nullable: true }
+
+    KPITestDetailResponse:
+      type: object
+      required: [computed_at, filters, notices, sample_size, test_id, test_key, zephyr_key, file, full_title, repository, app, framework, state, is_flaky, first_seen_at, last_seen_at, latest_verdict_label, summary, run_history, how_it_fails, where_it_flakes, recent_runs]
+      properties:
+        computed_at: { type: string, format: date-time }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        notices: { type: array, items: { type: string } }
+        sample_size: { type: integer }
+        test_id: { type: string, format: uuid }
+        test_key: { type: string }
+        zephyr_key: { type: string, nullable: true }
+        file: { type: string }
+        full_title: { type: string }
+        repository: { type: string }
+        app: { type: string }
+        framework: { type: string }
+        github_file_url: { type: string }
+        state: { type: string }
+        is_flaky: { type: boolean }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        latest_verdict_label: { type: string, nullable: true }
+        summary: { $ref: '#/components/schemas/KPITestDetailSummary' }
+        run_history: { type: array, items: { $ref: '#/components/schemas/KPITestDetailRunPoint' } }
+        how_it_fails: { type: array, items: { $ref: '#/components/schemas/KPITestDetailFailureGroup' } }
+        where_it_flakes: { type: array, items: { $ref: '#/components/schemas/KPITestDetailLaneRow' } }
+        recent_runs: { type: array, items: { $ref: '#/components/schemas/KPITestDetailRunPoint' } }
+
+    KPIPRTriageVerdictRow:
+      type: object
+      required: [id, report_group_id, has_workflow_summary, repository, pr_number, lane, commit_sha, run_url, test_title, signature_id, error_class, error_message, label, outcome, decided_by, rule, confidence, model, summary, triage_url, reused, is_conflict, needs_review, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        report_group_id: { type: string, format: uuid }
+        has_workflow_summary: { type: boolean }
+        ai_cost_usd: { type: number, nullable: true }
+        repository: { type: string }
+        pr_number: { type: integer }
+        lane: { type: string }
+        commit_sha: { type: string }
+        run_url: { type: string }
+        test_title: { type: string }
+        signature_id: { type: string }
+        error_class: { type: string }
+        error_message: { type: string }
+        label: { type: string }
+        outcome: { type: string }
+        decided_by: { type: string }
+        rule: { type: string }
+        confidence: { type: number, nullable: true }
+        model: { type: string }
+        summary: { type: string }
+        triage_url: { type: string }
+        reused: { type: boolean }
+        is_conflict: { type: boolean }
+        needs_review: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    KPIOverturnRatePlaceholder:
+      type: object
+      required: [tracked, label, description]
+      properties:
+        tracked: { type: boolean }
+        label: { type: string }
+        description: { type: string }
+
+    KPITriageIndexSummary:
+      type: object
+      required: [total_verdicts, triaged_prs, unblocked_count, blocked_count, needs_review_count, conflict_count, reused_count, reuse_rate, overturn_rate]
+      properties:
+        total_verdicts: { type: integer }
+        triaged_prs: { type: integer }
+        unblocked_count: { type: integer }
+        blocked_count: { type: integer }
+        needs_review_count: { type: integer }
+        conflict_count: { type: integer }
+        conflict_verdict_count: { type: integer }
+        low_confidence_count: { type: integer }
+        reused_count: { type: integer }
+        reuse_rate: { type: number, nullable: true }
+        total_ai_cost_usd: { type: number, nullable: true }
+        ai_calls_count: { type: integer }
+        overturn_rate: { $ref: '#/components/schemas/KPIOverturnRatePlaceholder' }
+
+    KPITriageConflict:
+      type: object
+      required: [repository, gh_pr_number, signature_id, signature_summary, unblocked, blocked]
+      properties:
+        repository: { type: string }
+        gh_pr_number: { type: integer }
+        signature_id: { type: string }
+        signature_summary: { type: string }
+        unblocked: { type: array, items: { $ref: '#/components/schemas/KPIPRTriageVerdictRow' } }
+        blocked: { type: array, items: { $ref: '#/components/schemas/KPIPRTriageVerdictRow' } }
+
+    KPITriageWeeklyCount:
+      type: object
+      required: [week_start, is_partial, unblocked, blocked, other, total]
+      properties:
+        week_start: { type: string, format: date }
+        is_partial: { type: boolean }
+        bucket_label: { type: string }
+        unblocked: { type: integer }
+        blocked: { type: integer }
+        other: { type: integer }
+        total: { type: integer }
+
+    KPITriageConfidenceDist:
+      type: object
+      required: [below_70, mid_70_85, above_85, unscored]
+      properties:
+        below_70: { type: integer }
+        mid_70_85: { type: integer }
+        above_85: { type: integer }
+        unscored: { type: integer }
+
+    KPITriageCursorPage:
+      type: object
+      required: [items, next_cursor, prev_cursor, has_next, total_count]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/KPIPRTriageVerdictRow' } }
+        next_cursor: { type: string, nullable: true }
+        prev_cursor: { type: string, nullable: true }
+        has_next: { type: boolean }
+        total_count: { type: integer }
+
+    KPITriageIndexResponse:
+      type: object
+      required: [computed_at, filters, verdict_filter, sample_size, notices, summary, conflicts, weekly_counts, confidence_distribution, unblock_reasons, block_reasons, page]
+      properties:
+        computed_at: { type: string, format: date-time }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        filter_options: { $ref: '#/components/schemas/KPIFilterOptions' }
+        verdict_filter: { type: string }
+        sample_size: { type: integer }
+        notices: { type: array, items: { type: string } }
+        summary: { $ref: '#/components/schemas/KPITriageIndexSummary' }
+        conflicts: { type: array, items: { $ref: '#/components/schemas/KPITriageConflict' } }
+        weekly_counts: { type: array, items: { $ref: '#/components/schemas/KPITriageWeeklyCount' } }
+        confidence_distribution: { $ref: '#/components/schemas/KPITriageConfidenceDist' }
+        unblock_reasons: { type: array, items: { $ref: '#/components/schemas/KPITriageReasonCount' } }
+        block_reasons: { type: array, items: { $ref: '#/components/schemas/KPITriageReasonCount' } }
+        page: { $ref: '#/components/schemas/KPITriageCursorPage' }
+
+    KPITriageGroupDetail:
+      type: object
+      required: [report_group_id, repository, branch, commit_sha, lane, framework, stage, status, gh_run_id, gh_run_attempt, pr_number, run_url, triage_url, triage_summary, created_at, verdicts, computed_at]
+      properties:
+        report_group_id: { type: string, format: uuid }
+        repository: { type: string }
+        branch: { type: string }
+        commit_sha: { type: string }
+        lane: { type: string }
+        framework: { type: string }
+        stage: { type: string }
+        status: { type: string }
+        gh_run_id: { type: string }
+        gh_run_attempt: { type: string }
+        pr_number: { type: integer, nullable: true }
+        run_url: { type: string }
+        triage_url: { type: string }
+        triage_summary: { type: string }
+        ai_cost_usd: { type: number, nullable: true }
+        ai_calls_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        run_created_at: { type: string, format: date-time }
+        verdicts: { type: array, items: { $ref: '#/components/schemas/KPIPRTriageVerdictRow' } }
+        computed_at: { type: string, format: date-time }
+
+    KPIFalseRedHero:
+      type: object
+      required: [grade, false_red_rate, prior_false_red_rate, comparison_text, direction_label, target_label, settled_red_lanes, settled_false_red_lanes, unsettled_red_lanes, still_red_lanes, definition]
+      properties:
+        grade: { $ref: '#/components/schemas/KPIGradeResult' }
+        false_red_rate: { type: number, nullable: true }
+        prior_false_red_rate: { type: number, nullable: true }
+        comparison_text: { type: string }
+        direction_label: { type: string }
+        target_label: { type: string }
+        settled_red_lanes: { type: integer }
+        settled_false_red_lanes: { type: integer }
+        unsettled_red_lanes: { type: integer }
+        still_red_lanes: { type: integer }
+        definition: { type: string }
+
+    KPIFalseRedRepoRow:
+      type: object
+      required: [repository, display_name, false_red_rate, grade, settled_red_lanes, settled_false_red_lanes, unsettled_red_lanes, went_green_on_rerun, failing_elsewhere, other, reports_href]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        false_red_rate: { type: number, nullable: true }
+        grade: { $ref: '#/components/schemas/KPIGradeResult' }
+        settled_red_lanes: { type: integer }
+        settled_false_red_lanes: { type: integer }
+        unsettled_red_lanes: { type: integer }
+        went_green_on_rerun: { type: integer }
+        failing_elsewhere: { type: integer }
+        other: { type: integer }
+        reports_href: { type: string }
+
+    KPIFalseRedAttributionCard:
+      type: object
+      required: [cause, reason, label, description, count, share, reports_href]
+      properties:
+        cause: { type: string }
+        reason: { type: string }
+        label: { type: string }
+        description: { type: string }
+        count: { type: integer }
+        share: { type: number }
+        reports_href: { type: string }
+
+    KPIFalseRedTestSummary:
+      type: object
+      required: [test_id, full_title, file, repository, false_reds, runs_count]
+      properties:
+        test_id: { type: string, format: uuid }
+        full_title: { type: string }
+        file: { type: string }
+        repository: { type: string }
+        false_reds: { type: integer }
+        runs_count: { type: integer }
+
+    KPIFalseRedCursorPage:
+      type: object
+      required: [items, next_cursor, prev_cursor, has_next, total_count]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/KPIRedPRLaneRow' } }
+        next_cursor: { type: string, nullable: true }
+        prev_cursor: { type: string, nullable: true }
+        has_next: { type: boolean }
+        total_count: { type: integer }
+
+    KPIFalseRedResponse:
+      type: object
+      required: [computed_at, filters, cause_filter, window_days, settled_after_hours, is_lower_bound, rate_qualifier, sample_size, notices, hero, by_repo, attribution, reason_mix, false_reds, tests_behind_false_reds, unsettled_red_lanes, lane_coverage]
+      properties:
+        computed_at: { type: string, format: date-time }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        filter_options: { $ref: '#/components/schemas/KPIFilterOptions' }
+        cause_filter: { type: string }
+        window_days: { type: integer }
+        settled_after_hours: { type: integer }
+        is_lower_bound: { type: boolean }
+        rate_qualifier: { type: string }
+        sample_size: { type: integer }
+        notices: { type: array, items: { type: string } }
+        hero: { $ref: '#/components/schemas/KPIFalseRedHero' }
+        by_repo: { type: array, items: { $ref: '#/components/schemas/KPIFalseRedRepoRow' } }
+        attribution: { type: array, items: { $ref: '#/components/schemas/KPIFalseRedAttributionCard' } }
+        reason_mix: { $ref: '#/components/schemas/KPIPRFalseRedReasonMix' }
+        false_reds: { $ref: '#/components/schemas/KPIFalseRedCursorPage' }
+        tests_behind_false_reds: { type: array, items: { $ref: '#/components/schemas/KPIFalseRedTestSummary' } }
+        unsettled_red_lanes: { type: integer }
+        lane_coverage: { $ref: '#/components/schemas/KPILaneCoverage' }
+
+    KPIFailuresIndexSummary:
+      type: object
+      required: [total_signatures, active_count, resurfaced_count, quiet_count, not_enough_runs_count, dormant_count, new_count, rising_count, history_too_short, total_occurrences, triaged_count]
+      properties:
+        total_signatures: { type: integer }
+        active_count: { type: integer }
+        resurfaced_count: { type: integer }
+        quiet_count: { type: integer }
+        not_enough_runs_count: { type: integer }
+        dormant_count: { type: integer }
+        new_count: { type: integer }
+        rising_count: { type: integer }
+        history_too_short: { type: boolean }
+        total_occurrences: { type: integer }
+        triaged_count: { type: integer }
+
+    KPISharedRootCauseGroup:
+      type: object
+      required: [token, label, signature_count, total_occurrences, signature_ids, sample_summary]
+      properties:
+        token: { type: string }
+        label: { type: string }
+        signature_count: { type: integer }
+        distinct_test_count: { type: integer }
+        total_occurrences: { type: integer }
+        signature_ids: { type: array, items: { type: string, format: uuid } }
+        sample_summary: { type: string }
+        member_signatures: { type: array, items: { type: string } }
+
+    KPIErrorTypeChip:
+      type: object
+      required: [category, category_class, count]
+      properties:
+        category: { type: string }
+        category_class: { type: string }
+        count: { type: integer }
+
+    KPIFailuresCursorPage:
+      type: object
+      required: [items, next_cursor, prev_cursor, has_next, total_count]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/KPIRecurringFailureRow' } }
+        next_cursor: { type: string, nullable: true }
+        prev_cursor: { type: string, nullable: true }
+        has_next: { type: boolean }
+        total_count: { type: integer }
+
+    KPIFailuresIndexResponse:
+      type: object
+      required: [computed_at, filters, state_filter, window_days, sample_size, notices, summary, shared_root_causes, error_type_chips, lane_coverage, page]
+      properties:
+        computed_at: { type: string, format: date-time }
+        filters: { $ref: '#/components/schemas/KPIFilters' }
+        filter_options: { $ref: '#/components/schemas/KPIFilterOptions' }
+        state_filter: { type: string }
+        error_type_filter: { type: string }
+        token_filter: { type: string }
+        search_query: { type: string }
+        window_days: { type: integer }
+        sample_size: { type: integer }
+        notices: { type: array, items: { type: string } }
+        summary: { $ref: '#/components/schemas/KPIFailuresIndexSummary' }
+        shared_root_causes: { type: array, items: { $ref: '#/components/schemas/KPISharedRootCauseGroup' } }
+        error_type_chips: { type: array, items: { $ref: '#/components/schemas/KPIErrorTypeChip' } }
+        lane_coverage: { $ref: '#/components/schemas/KPILaneCoverage' }
+        page: { $ref: '#/components/schemas/KPIFailuresCursorPage' }
+
+    KPISearchPageMatch:
+      type: object
+      required: [title, description, href]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        href: { type: string }
+
+    KPISearchRepoMatch:
+      type: object
+      required: [repository, display_name, href]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        href: { type: string }
+
+    KPISearchLaneMatch:
+      type: object
+      required: [repository, display_name, lane, href]
+      properties:
+        repository: { type: string }
+        display_name: { type: string }
+        lane: { type: string }
+        href: { type: string }
+
+    KPISearchTestMatch:
+      type: object
+      required: [test_id, full_title, file, repository, zephyr_key, href]
+      properties:
+        test_id: { type: string, format: uuid }
+        full_title: { type: string }
+        file: { type: string }
+        repository: { type: string }
+        zephyr_key: { type: string, nullable: true }
+        href: { type: string }
+
+    KPISearchSignatureMatch:
+      type: object
+      required: [signature_id, category, short_summary, href]
+      properties:
+        signature_id: { type: string, format: uuid }
+        category: { type: string }
+        short_summary: { type: string }
+        href: { type: string }
+
+    KPISearchResponse:
+      type: object
+      required: [computed_at, query, limit, notices, pages, repos, lanes, tests, failure_signatures]
+      properties:
+        computed_at: { type: string, format: date-time }
+        query: { type: string }
+        limit: { type: integer }
+        notices: { type: array, items: { type: string } }
+        pages: { type: array, items: { $ref: '#/components/schemas/KPISearchPageMatch' } }
+        repos: { type: array, items: { $ref: '#/components/schemas/KPISearchRepoMatch' } }
+        lanes: { type: array, items: { $ref: '#/components/schemas/KPISearchLaneMatch' } }
+        tests: { type: array, items: { $ref: '#/components/schemas/KPISearchTestMatch' } }
+        failure_signatures: { type: array, items: { $ref: '#/components/schemas/KPISearchSignatureMatch' } }
 
     Error:
       type: object

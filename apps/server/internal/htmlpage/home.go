@@ -18,6 +18,14 @@ type HomePage struct {
 	SelectedRepository   string
 	BranchFilterOptions  []reports.BranchFilterOption
 	SelectedBranchFilter string
+	SelectedEvent        string
+	SelectedStatus       string
+	SelectedCause        string
+	SelectedLane         string
+	SelectedWindow       string
+	SelectedSettled      bool
+	HasActiveFilters     bool
+	Notices              []string
 	Total                int
 	Limit                int
 	Offset               int
@@ -35,6 +43,11 @@ func BuildHomePage(ctx context.Context, pool *pgxpool.Pool, site SiteInfo, limit
 
 // BuildHomePageWithRule builds the home page view model using rule.
 func BuildHomePageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInfo, limit, offset int, repository, branchFilter string, rule teststatus.Rule) (HomePage, error) {
+	return BuildHomePageWithRuleFiltered(ctx, pool, site, limit, offset, repository, branchFilter, reports.RunFilterParams{}, rule)
+}
+
+// BuildHomePageWithRuleFiltered builds the home page view model using rule and run filters.
+func BuildHomePageWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, site SiteInfo, limit, offset int, repository, branchFilter string, runFilters reports.RunFilterParams, rule teststatus.Rule) (HomePage, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -47,7 +60,7 @@ func BuildHomePageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInf
 		return HomePage{}, err
 	}
 	branchFilter = reports.ResolveBranchFilter(branchFilter, branchOptions)
-	data, err := reports.LoadHomePageDataWithRule(ctx, pool, limit, offset, repository, branchFilter, rule)
+	data, err := reports.LoadHomePageDataWithRuleFiltered(ctx, pool, limit, offset, repository, branchFilter, runFilters, rule)
 	if err != nil {
 		return HomePage{}, err
 	}
@@ -77,6 +90,7 @@ func BuildHomePageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInf
 		rowStart = 0
 		showEnd = 0
 	}
+	hasActiveFilters := repository != "" || branchFilter != "" || runFilters.Active()
 	return HomePage{
 		Site:                 site,
 		LiveRuns:             liveRuns,
@@ -85,6 +99,13 @@ func BuildHomePageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInf
 		SelectedRepository:   repository,
 		BranchFilterOptions:  branchOptions,
 		SelectedBranchFilter: branchFilter,
+		SelectedEvent:        runFilters.Event,
+		SelectedStatus:       runFilters.Status,
+		SelectedCause:        runFilters.Cause,
+		SelectedLane:         runFilters.Lane,
+		SelectedWindow:       runFilters.Window,
+		SelectedSettled:      runFilters.Settled,
+		HasActiveFilters:     hasActiveFilters,
 		Total:                data.Total,
 		Limit:                data.Limit,
 		Offset:               data.Offset,
@@ -103,7 +124,12 @@ func BuildHomeLiveRows(ctx context.Context, pool *pgxpool.Pool, repository, bran
 
 // BuildHomeLiveRowsWithRule builds live row models using rule.
 func BuildHomeLiveRowsWithRule(ctx context.Context, pool *pgxpool.Pool, repository, branchFilter string, rule teststatus.Rule) ([]HomeRunRow, error) {
-	live, err := reports.LoadHomeLiveRunsWithRule(ctx, pool, repository, branchFilter, rule)
+	return BuildHomeLiveRowsWithRuleFiltered(ctx, pool, repository, branchFilter, reports.RunFilterParams{}, rule)
+}
+
+// BuildHomeLiveRowsWithRuleFiltered builds live row models using rule and run filters.
+func BuildHomeLiveRowsWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, repository, branchFilter string, runFilters reports.RunFilterParams, rule teststatus.Rule) ([]HomeRunRow, error) {
+	live, err := reports.LoadHomeLiveRunsWithRuleFiltered(ctx, pool, repository, branchFilter, runFilters, rule)
 	if err != nil {
 		return nil, err
 	}

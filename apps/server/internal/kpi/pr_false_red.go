@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -102,6 +103,20 @@ func appendE2ELanesFilter(b *sqlFilterBuilder, alias string, override []e2eLaneE
 	)`, repoPH, lanePH, alias, alias)
 }
 
+// AppendE2ELanesSQL appends the configured PR E2E lanes filter to args and returns its SQL predicate.
+func AppendE2ELanesSQL(args *[]any, alias string, rawLanes []string) string {
+	override := parseConfiguredE2ELanes(rawLanes)
+	b := &sqlFilterBuilder{args: *args}
+	sql := appendE2ELanesFilter(b, alias, override)
+	*args = b.args
+	return sql
+}
+
+// SettledFalseRedCutoff returns the UTC cutoff timestamp before which red PR runs are settled (>24h).
+func SettledFalseRedCutoff(now time.Time) time.Time {
+	return now.UTC().Add(-settledAfterHours * time.Hour)
+}
+
 func (s *Store) effectiveRefNow(f FilterParams) time.Time {
 	if !f.To.IsZero() {
 		return f.To.UTC()
@@ -125,7 +140,7 @@ func (s *Store) QueryPRsRed(ctx context.Context, f FilterParams) (PRRedResponse,
 func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (PRRedResponse, error) {
 
 	refNow := s.effectiveRefNow(f)
-	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
+	settledCutoff := SettledFalseRedCutoff(refNow)
 
 	var notes []string
 	if f.Stage != "" && f.Stage != "pr" {
@@ -196,7 +211,7 @@ func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (PRRedR
 
 func (s *Store) queryPRFalseRedSummary(ctx context.Context, f FilterParams, extraNotes []string) (PRFalseRedSummary, error) {
 	refNow := s.effectiveRefNow(f)
-	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
+	settledCutoff := SettledFalseRedCutoff(refNow)
 
 	cov, err := s.queryPRLaneCoverage(ctx, f, extraNotes)
 	if err != nil {
@@ -603,6 +618,7 @@ func (s *Store) queryRedPRLaneRows(
 			age = 0
 		}
 		r.AgeSeconds = age
+		r.Cause = reasonToCause(r.Reason)
 		r.RunURL = buildRunURL(r.Repository, rawBranch, r.CommitSHA, r.Lane, runGroup, r.GHRunID, r.GHRunAttempt)
 		out = append(out, r)
 	}
@@ -811,6 +827,31 @@ func (s *Store) queryPRLaneCoverage(ctx context.Context, f FilterParams, extraNo
 	return cov, nil
 }
 
+// CauseSQLPredicate returns a parameterized-free SQL predicate matching cause on kpi_group_rollups alias.
+func CauseSQLPredicate(alias, cause string) string {
+	switch cause {
+	case CauseFlakyRerun, ReasonWentGreenOnRerun:
+		return rerunGreenExpr(alias)
+	case CauseSharedOrMain, ReasonFailingElsewhere:
+		return fmt.Sprintf("(NOT %s AND %s)", rerunGreenExpr(alias), allSigsFailingElsewhereExpr(alias))
+	case CausePRSpecific, ReasonOther:
+		return fmt.Sprintf("(NOT %s AND NOT %s)", rerunGreenExpr(alias), allSigsFailingElsewhereExpr(alias))
+	default:
+		return ""
+	}
+}
+
+func reasonToCause(reason string) string {
+	switch reason {
+	case ReasonWentGreenOnRerun:
+		return CauseFlakyRerun
+	case ReasonFailingElsewhere:
+		return CauseSharedOrMain
+	default:
+		return CausePRSpecific
+	}
+}
+
 func rerunGreenExpr(alias string) string {
 	return fmt.Sprintf(`EXISTS (
 		SELECT 1
@@ -966,4 +1007,736 @@ func buildRunURL(repository, branch, commitSHA, lane, runGroup, ghRunID, ghRunAt
 		u += "?gh_run_id=" + url.QueryEscape(ghRunID) + "&gh_run_attempt=" + url.QueryEscape(att)
 	}
 	return u
+}
+
+// FalseRedHero captures the graded hero card for GET /api/v1/kpi/false-red.
+type FalseRedHero struct {
+	Grade                GradeResult `json:"grade"`
+	FalseRedRate         *float64    `json:"false_red_rate"`
+	PriorFalseRedRate    *float64    `json:"prior_false_red_rate"`
+	ComparisonText       string      `json:"comparison_text"`
+	DirectionLabel       string      `json:"direction_label"`
+	TargetLabel          string      `json:"target_label"`
+	SettledRedLanes      int         `json:"settled_red_lanes"`
+	SettledFalseRedLanes int         `json:"settled_false_red_lanes"`
+	UnsettledRedLanes    int         `json:"unsettled_red_lanes"`
+	StillRedLanes        int         `json:"still_red_lanes"`
+	Definition           string      `json:"definition"`
+}
+
+// FalseRedRepoRow breaks down settled false-red rates by repository.
+type FalseRedRepoRow struct {
+	Repository           string      `json:"repository"`
+	DisplayName          string      `json:"display_name"`
+	FalseRedRate         *float64    `json:"false_red_rate"`
+	Grade                GradeResult `json:"grade"`
+	SettledRedLanes      int         `json:"settled_red_lanes"`
+	SettledFalseRedLanes int         `json:"settled_false_red_lanes"`
+	UnsettledRedLanes    int         `json:"unsettled_red_lanes"`
+	WentGreenOnRerun     int         `json:"went_green_on_rerun"`
+	FailingElsewhere     int         `json:"failing_elsewhere"`
+	Other                int         `json:"other"`
+	ReportsHref          string      `json:"reports_href"`
+}
+
+// FalseRedAttributionCard represents one of the 3 attribution buckets with a /reports link.
+type FalseRedAttributionCard struct {
+	Cause       string  `json:"cause"`
+	Reason      string  `json:"reason"`
+	Label       string  `json:"label"`
+	Description string  `json:"description"`
+	Count       int     `json:"count"`
+	Share       float64 `json:"share"`
+	ReportsHref string  `json:"reports_href"`
+}
+
+// FalseRedTestSummary ranks tests behind settled false-red PR runs.
+type FalseRedTestSummary struct {
+	TestID     string `json:"test_id"`
+	FullTitle  string `json:"full_title"`
+	File       string `json:"file"`
+	Repository string `json:"repository"`
+	FalseReds  int    `json:"false_reds"`
+	RunsCount  int    `json:"runs_count"`
+}
+
+// FalseRedResponse is the wire shape for GET /api/v1/kpi/false-red.
+type FalseRedResponse struct {
+	ComputedAt           time.Time                 `json:"computed_at"`
+	Filters              FilterParams              `json:"filters"`
+	FilterOptions        FilterOptions             `json:"filter_options"`
+	CauseFilter          string                    `json:"cause_filter"`
+	WindowDays           int                       `json:"window_days"`
+	SettledAfterHours    int                       `json:"settled_after_hours"`
+	IsLowerBound         bool                      `json:"is_lower_bound"`
+	RateQualifier        string                    `json:"rate_qualifier"`
+	SampleSize           int                       `json:"sample_size"`
+	Notices              []string                  `json:"notices"`
+	Hero                 FalseRedHero              `json:"hero"`
+	ByRepo               []FalseRedRepoRow         `json:"by_repo"`
+	Attribution          []FalseRedAttributionCard `json:"attribution"`
+	ReasonMix            PRFalseRedReasonMix       `json:"reason_mix"`
+	FalseReds            CursorPage[RedPRLaneRow]  `json:"false_reds"`
+	TestsBehindFalseReds []FalseRedTestSummary     `json:"tests_behind_false_reds"`
+	UnsettledRedLanes    int                       `json:"unsettled_red_lanes"`
+	LaneCoverage         LaneCoverage              `json:"lane_coverage"`
+}
+
+type falseRedCursor struct {
+	CreatedAt     time.Time `json:"c"`
+	ReportGroupID string    `json:"g"`
+	Dir           string    `json:"dir,omitempty"`
+}
+
+// QueryFalseRed computes GET /api/v1/kpi/false-red with graded hero, by_repo,
+// 3-way attribution cards linked to /reports, keyset CursorPage, and tests behind false reds.
+func (s *Store) QueryFalseRed(
+	ctx context.Context,
+	f FilterParams,
+	causeFilter string,
+	rawCursor string,
+) (FalseRedResponse, error) {
+	if s == nil || s.Pool == nil {
+		return FalseRedResponse{}, errors.New("kpi store pool is nil")
+	}
+	if f.Limit <= 0 {
+		f.Limit = DefaultKeysetLimit
+	}
+	if f.Limit > MaxKeysetLimit {
+		f.Limit = MaxKeysetLimit
+	}
+	var notices []string
+	causeFilter = SanitizeEnumParam("cause", causeFilter, "",
+		[]string{CauseFlakyRerun, CauseSharedOrMain, CausePRSpecific},
+		map[string]string{
+			ReasonWentGreenOnRerun: CauseFlakyRerun,
+			ReasonFailingElsewhere: CauseSharedOrMain,
+			ReasonOther:            CausePRSpecific,
+		}, &notices)
+
+	cur, hasCur := DecodeCursorPermissive(rawCursor, func(c falseRedCursor) bool {
+		_, err := uuid.Parse(c.ReportGroupID)
+		return err == nil && !c.CreatedAt.IsZero() && isValidCursorDir(c.Dir)
+	}, &notices)
+	cursorKey := ""
+	if hasCur {
+		cursorKey = rawCursor
+	}
+
+	res, err := cachedQuery(ctx, s, filterCacheKey("false-red-v2", f, causeFilter+":"+cursorKey), func(ctx context.Context) (FalseRedResponse, error) {
+		return s.queryFalseRedUncached(ctx, f, causeFilter, cur, hasCur)
+	})
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+	res.Notices = notices
+	return res, nil
+}
+
+func (s *Store) queryFalseRedUncached(
+	ctx context.Context,
+	f FilterParams,
+	causeFilter string,
+	cur falseRedCursor,
+	hasCur bool,
+) (FalseRedResponse, error) {
+	refNow := s.effectiveRefNow(f)
+	settledCutoff := SettledFalseRedCutoff(refNow)
+	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+
+	var notes []string
+	if f.Stage != "" && f.Stage != "pr" {
+		notes = append(notes, fmt.Sprintf("stage=%q filter ignored for KPI 2: pr_false_red always evaluates PR lanes (gh_pr_number > 0)", f.Stage))
+	}
+	cov, err := s.queryPRLaneCoverage(ctx, f, notes)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+	curAgg, err := s.queryPRRedTotals(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+	byRepo, err := s.queryFalseRedByRepo(ctx, f, settledCutoff, refNow)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+
+	falseRedsPage, err := s.queryFalseRedKeysetRows(ctx, f, causeFilter, cur, hasCur, refNow, settledCutoff)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+
+	testsBehind, err := s.queryTestsBehindFalseReds(ctx, f, settledCutoff)
+	if err != nil {
+		return FalseRedResponse{}, err
+	}
+
+	curRate := pctPtr(curAgg.settledFalseRed, curAgg.settledRed)
+	priorRate := pctPtr(priorFalseRed, priorSettledRed)
+	target := targets[MetricPRFalseRedRate]
+	grade := GradeWithCounts(MetricPRFalseRedRate, curRate, target, curAgg.settledFalseRed, curAgg.settledRed, curAgg.settledRed, priorRate, priorSettledRed, 0, "")
+
+	mixTotal := curAgg.reasonMix.Total
+	shareOf := func(n int) float64 {
+		if mixTotal <= 0 {
+			return 0
+		}
+		return float64(n) * 100.0 / float64(mixTotal)
+	}
+	reportsHref := func(cause string) string {
+		href := "/reports?event=pr&status=failed&cause=" + url.QueryEscape(cause)
+		if f.Repo != "" {
+			href += "&repository=" + url.QueryEscape(f.Repo)
+		}
+		if f.Window != "" {
+			href += "&window=" + url.QueryEscape(f.Window)
+		}
+		return href + "&settled=1"
+	}
+
+	attribution := []FalseRedAttributionCard{
+		{
+			Cause:       CauseFlakyRerun,
+			Reason:      ReasonWentGreenOnRerun,
+			Label:       "Flaky rerun",
+			Description: "Same PR & commit passed on CI rerun without new commits",
+			Count:       curAgg.reasonMix.WentGreenOnRerun,
+			Share:       shareOf(curAgg.reasonMix.WentGreenOnRerun),
+			ReportsHref: reportsHref(CauseFlakyRerun),
+		},
+		{
+			Cause:       CauseSharedOrMain,
+			Reason:      ReasonFailingElsewhere,
+			Label:       "Shared / main issue",
+			Description: "Every failing signature also failed on main or ≥3 other PRs within ±24h",
+			Count:       curAgg.reasonMix.FailingElsewhere,
+			Share:       shareOf(curAgg.reasonMix.FailingElsewhere),
+			ReportsHref: reportsHref(CauseSharedOrMain),
+		},
+		{
+			Cause:       CausePRSpecific,
+			Reason:      ReasonOther,
+			Label:       "PR-specific",
+			Description: "Failure only seen on this PR (not shared on main or ≥3 other PRs)",
+			Count:       curAgg.reasonMix.Other,
+			Share:       shareOf(curAgg.reasonMix.Other),
+			ReportsHref: reportsHref(CausePRSpecific),
+		},
+	}
+
+	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopePR)
+	if optErr != nil {
+		filterOpts = emptyFilterOptions()
+	}
+
+	return FalseRedResponse{
+		ComputedAt:        s.now(),
+		Filters:           f,
+		FilterOptions:     filterOpts,
+		CauseFilter:       causeFilter,
+		WindowDays:        f.WindowDays,
+		SettledAfterHours: settledAfterHours,
+		IsLowerBound:      true,
+		RateQualifier:     rateQualifierAtLeast,
+		SampleSize:        curAgg.settledRed,
+		Notices:           []string{},
+		Hero: FalseRedHero{
+			Grade:                grade,
+			FalseRedRate:         curRate,
+			PriorFalseRedRate:    priorRate,
+			ComparisonText:       FormatComparisonTextWithSamples(MetricPRFalseRedRate, curRate, curAgg.settledRed, priorRate, priorSettledRed),
+			DirectionLabel:       DirectionLabelWithSamples(MetricPRFalseRedRate, curRate, curAgg.settledRed, priorRate, priorSettledRed),
+			TargetLabel:          target.Label,
+			SettledRedLanes:      curAgg.settledRed,
+			SettledFalseRedLanes: curAgg.settledFalseRed,
+			UnsettledRedLanes:    curAgg.unsettledRed,
+			StillRedLanes:        curAgg.stillRed,
+			Definition:           "Share of settled (>24h) red PR E2E lanes that went green on rerun of the same commit (lower bound).",
+		},
+		ByRepo:               byRepo,
+		Attribution:          attribution,
+		ReasonMix:            curAgg.reasonMix,
+		FalseReds:            falseRedsPage,
+		TestsBehindFalseReds: testsBehind,
+		UnsettledRedLanes:    curAgg.unsettledRed,
+		LaneCoverage:         cov,
+	}, nil
+}
+
+func (s *Store) queryFalseRedByRepo(
+	ctx context.Context,
+	f FilterParams,
+	settledCutoff, refNow time.Time,
+) ([]FalseRedRepoRow, error) {
+	override := parseConfiguredE2ELanes(s.E2ELanes)
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	priorFromPH := b.add(f.PriorFromDate)
+	priorToPH := b.add(f.PriorToDate)
+	cutoffPH := b.add(settledCutoff)
+
+	var where strings.Builder
+	fmt.Fprintf(&where, "gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.is_red = true AND gr.metric_date >= %s AND gr.metric_date <= %s", priorFromPH, toPH)
+	where.WriteString(appendE2ELanesFilter(b, "gr", override))
+	where.WriteString(b.appendCommonFilters("gr", f, false))
+	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
+
+	rows, err := s.Pool.Query(ctx, `
+		WITH red_lanes AS (
+			SELECT
+				gr.repository,
+				gr.metric_date,
+				(gr.group_created_at < `+cutoffPH+`) AS settled,
+				`+rerunGreenExpr("gr")+` AS went_green_on_rerun,
+				`+allSigsFailingElsewhereExpr("gr")+` AS all_signatures_failing_elsewhere
+			  FROM kpi_group_rollups gr
+			 WHERE `+where.String()+`
+		)
+		SELECT
+			repository,
+			COUNT(*) FILTER (WHERE metric_date >= `+fromPH+` AND settled)::integer AS settled_red,
+			COUNT(*) FILTER (WHERE metric_date >= `+fromPH+` AND settled AND went_green_on_rerun)::integer AS settled_false_red,
+			COUNT(*) FILTER (WHERE metric_date >= `+fromPH+` AND NOT settled)::integer AS unsettled_red,
+			COUNT(*) FILTER (WHERE metric_date >= `+fromPH+` AND settled AND went_green_on_rerun)::integer AS went_green,
+			COUNT(*) FILTER (WHERE metric_date >= `+fromPH+` AND settled AND NOT went_green_on_rerun AND all_signatures_failing_elsewhere)::integer AS failing_elsewhere,
+			COUNT(*) FILTER (WHERE metric_date >= `+fromPH+` AND settled AND NOT went_green_on_rerun AND NOT all_signatures_failing_elsewhere)::integer AS other,
+			COUNT(*) FILTER (WHERE metric_date <= `+priorToPH+` AND settled)::integer AS prior_settled_red,
+			COUNT(*) FILTER (WHERE metric_date <= `+priorToPH+` AND settled AND went_green_on_rerun)::integer AS prior_settled_false_red
+		  FROM red_lanes
+		 GROUP BY repository
+		 ORDER BY repository ASC
+	`, b.args...)
+	if err != nil {
+		return nil, fmt.Errorf("query false-red by repo: %w", err)
+	}
+	defer rows.Close()
+
+	out := []FalseRedRepoRow{}
+	for rows.Next() {
+		var r FalseRedRepoRow
+		var priorSettledRed, priorSettledFalseRed int
+		if err := rows.Scan(
+			&r.Repository,
+			&r.SettledRedLanes, &r.SettledFalseRedLanes, &r.UnsettledRedLanes,
+			&r.WentGreenOnRerun, &r.FailingElsewhere, &r.Other,
+			&priorSettledRed, &priorSettledFalseRed,
+		); err != nil {
+			return nil, fmt.Errorf("scan false-red by repo: %w", err)
+		}
+		if r.SettledRedLanes == 0 && r.UnsettledRedLanes == 0 {
+			continue
+		}
+		r.DisplayName = RepoDisplayName(r.Repository)
+		r.FalseRedRate = pctPtr(r.SettledFalseRedLanes, r.SettledRedLanes)
+		priorRate := pctPtr(priorSettledFalseRed, priorSettledRed)
+		targets, tErr := s.ResolveTargets(ctx, r.Repository, refNow)
+		if tErr != nil {
+			targets = DefaultTargets()
+		}
+		r.Grade = GradeWithCounts(MetricPRFalseRedRate, r.FalseRedRate, targets[MetricPRFalseRedRate], r.SettledFalseRedLanes, r.SettledRedLanes, r.SettledRedLanes, priorRate, priorSettledRed, 0, "")
+		r.ReportsHref = "/reports?event=pr&status=failed&repository=" + url.QueryEscape(r.Repository)
+		if f.Window != "" {
+			r.ReportsHref += "&window=" + url.QueryEscape(f.Window)
+		}
+		r.ReportsHref += "&settled=1"
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) queryFalseRedKeysetRows(
+	ctx context.Context,
+	f FilterParams,
+	causeFilter string,
+	cur falseRedCursor,
+	hasCur bool,
+	refNow, settledCutoff time.Time,
+) (CursorPage[RedPRLaneRow], error) {
+	override := parseConfiguredE2ELanes(s.E2ELanes)
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	cutoffPH := b.add(settledCutoff)
+
+	var baseWhere strings.Builder
+	fmt.Fprintf(&baseWhere, "gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.is_red = true AND gr.metric_date >= %s AND gr.metric_date <= %s AND gr.group_created_at < %s", fromPH, toPH, cutoffPH)
+	baseWhere.WriteString(appendE2ELanesFilter(b, "gr", override))
+	baseWhere.WriteString(b.appendCommonFilters("gr", f, false))
+	baseWhere.WriteString(appendPlatformScope(b, "gr", f.Platform))
+	if causeFilter != "" {
+		if pred := CauseSQLPredicate("gr", causeFilter); pred != "" {
+			baseWhere.WriteString(" AND " + pred)
+		}
+	}
+
+	var totalCount int
+	baseArgsLen := len(b.args)
+	if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*)::integer FROM kpi_group_rollups gr WHERE `+baseWhere.String(), b.args...).Scan(&totalCount); err != nil {
+		return CursorPage[RedPRLaneRow]{}, fmt.Errorf("count false-red keyset rows: %w", err)
+	}
+
+	var pageWhere strings.Builder
+	pageWhere.WriteString(baseWhere.String())
+	isPrev := hasCur && cur.Dir == cursorDirPrev
+	if hasCur {
+		curTimePH := b.add(cur.CreatedAt)
+		curIDPH := b.add(cur.ReportGroupID)
+		if isPrev {
+			fmt.Fprintf(&pageWhere, " AND (gr.group_created_at > %s OR (gr.group_created_at = %s AND gr.report_group_id > %s::uuid))", curTimePH, curTimePH, curIDPH)
+		} else {
+			fmt.Fprintf(&pageWhere, " AND (gr.group_created_at < %s OR (gr.group_created_at = %s AND gr.report_group_id < %s::uuid))", curTimePH, curTimePH, curIDPH)
+		}
+	}
+	limitPlusOnePH := b.add(f.Limit + 1)
+	pagedCTE := `
+		WITH paged_gr AS (
+			SELECT gr.*
+			  FROM kpi_group_rollups gr
+			 WHERE ` + pageWhere.String() + `
+			 ORDER BY gr.group_created_at DESC, gr.report_group_id DESC
+			 LIMIT ` + limitPlusOnePH + `
+		)`
+	if isPrev {
+		pagedCTE = `
+		WITH paged_asc AS (
+			SELECT gr.*
+			  FROM kpi_group_rollups gr
+			 WHERE ` + pageWhere.String() + `
+			 ORDER BY gr.group_created_at ASC, gr.report_group_id ASC
+			 LIMIT ` + limitPlusOnePH + `
+		),
+		paged_gr AS (
+			SELECT * FROM paged_asc
+		)`
+	}
+
+	rows, err := s.Pool.Query(ctx, pagedCTE+`
+		SELECT
+			gr.report_group_id::text,
+			gr.repository,
+			gr.app,
+			gr.lane,
+			COALESCE(rg.branch, '') AS branch,
+			COALESCE(rg.run_group, '') AS run_group,
+			gr.gh_pr_number,
+			gr.commit_sha,
+			gr.gh_run_id,
+			gr.gh_run_attempt,
+			NULLIF(gr.platform, '') AS platform,
+			gr.framework,
+			gr.has_orchestration,
+			gr.orch_status,
+			gr.group_created_at,
+			(gr.group_created_at < `+cutoffPH+`) AS settled,
+			(NOT `+rerunGreenExpr("gr")+` AND `+notGreenLaterExpr("gr")+`) AS still_red,
+			`+rerunGreenExpr("gr")+` AS went_green_on_rerun,
+			sa.failing_on_main,
+			sa.other_prs_count,
+			sa.all_signatures_failing_elsewhere,
+			sa.failed_signature_count,
+			gr.tests_failed,
+			CASE
+				WHEN `+rerunGreenExpr("gr")+` THEN '`+ReasonWentGreenOnRerun+`'
+				WHEN sa.all_signatures_failing_elsewhere THEN '`+ReasonFailingElsewhere+`'
+				ELSE '`+ReasonOther+`'
+			END AS reason
+		  FROM paged_gr gr
+		  JOIN report_groups rg ON rg.id = gr.report_group_id
+		  LEFT JOIN LATERAL (
+		      WITH lane_sigs AS (
+		          SELECT DISTINCT gs.signature_id
+		            FROM kpi_group_signature_rollups gs
+		           WHERE gs.report_group_id = gr.report_group_id
+		             AND gs.has_failed_test = true
+		             AND (gr.is_all_platforms OR gs.platform = gr.platform)
+		      ),
+		      sig_checks AS (
+		          SELECT
+		              ls.signature_id,
+		              EXISTS (
+		                  SELECT 1
+		                    FROM kpi_group_signature_rollups gs2
+		                    JOIN kpi_group_rollups gr2
+		                      ON gr2.report_group_id = gs2.report_group_id
+		                     AND gr2.is_all_platforms = true
+		                   WHERE gs2.has_failed_test = true
+		                     AND gs2.repository = gr.repository
+		                     AND gs2.signature_id = ls.signature_id
+		                     AND gs2.stage = 'main'
+		                     AND gs2.metric_date >= ((gr.group_created_at - interval '24 hours') AT TIME ZONE 'UTC')::date - 1
+		                     AND gs2.metric_date <= ((gr.group_created_at + interval '24 hours') AT TIME ZONE 'UTC')::date + 1
+		                     AND gr2.group_created_at BETWEEN gr.group_created_at - interval '24 hours'
+		                                                  AND gr.group_created_at + interval '24 hours'
+		              ) AS on_main_24h,
+		              (
+		                  SELECT COUNT(DISTINCT gs2.gh_pr_number)::integer
+		                    FROM kpi_group_signature_rollups gs2
+		                    JOIN kpi_group_rollups gr2
+		                      ON gr2.report_group_id = gs2.report_group_id
+		                     AND gr2.is_all_platforms = true
+		                   WHERE gs2.has_failed_test = true
+		                     AND gs2.repository = gr.repository
+		                     AND gs2.signature_id = ls.signature_id
+		                     AND gs2.gh_pr_number IS NOT NULL
+		                     AND gs2.gh_pr_number > 0
+		                     AND gs2.gh_pr_number <> gr.gh_pr_number
+		                     AND gs2.metric_date >= ((gr.group_created_at - interval '24 hours') AT TIME ZONE 'UTC')::date - 1
+		                     AND gs2.metric_date <= ((gr.group_created_at + interval '24 hours') AT TIME ZONE 'UTC')::date + 1
+		                     AND gr2.group_created_at BETWEEN gr.group_created_at - interval '24 hours'
+		                                                  AND gr.group_created_at + interval '24 hours'
+		              ) AS other_prs_24h
+		            FROM lane_sigs ls
+		      )
+		      SELECT
+		          COUNT(*)::integer AS failed_signature_count,
+		          COALESCE(BOOL_OR(sc.on_main_24h), false) AS failing_on_main,
+		          (
+		              SELECT COUNT(DISTINCT gs2.gh_pr_number)::integer
+		                FROM lane_sigs ls
+		                JOIN kpi_group_signature_rollups gs2
+		                  ON gs2.has_failed_test = true
+		                 AND gs2.repository = gr.repository
+		                 AND gs2.signature_id = ls.signature_id
+		                 AND gs2.gh_pr_number IS NOT NULL
+		                 AND gs2.gh_pr_number > 0
+		                 AND gs2.gh_pr_number <> gr.gh_pr_number
+		                 AND gs2.metric_date >= ((gr.group_created_at - interval '24 hours') AT TIME ZONE 'UTC')::date - 1
+		                 AND gs2.metric_date <= ((gr.group_created_at + interval '24 hours') AT TIME ZONE 'UTC')::date + 1
+		                JOIN kpi_group_rollups gr2
+		                  ON gr2.report_group_id = gs2.report_group_id
+		                 AND gr2.is_all_platforms = true
+		               WHERE gr2.group_created_at BETWEEN gr.group_created_at - interval '24 hours'
+		                                            AND gr.group_created_at + interval '24 hours'
+		          ) AS other_prs_count,
+		          COALESCE(COUNT(*) > 0 AND BOOL_AND(sc.on_main_24h OR sc.other_prs_24h >= 3), false) AS all_signatures_failing_elsewhere
+		        FROM sig_checks sc
+		  ) sa ON true
+		 ORDER BY gr.group_created_at DESC, gr.report_group_id DESC
+	`, b.args...)
+	if err != nil {
+		return CursorPage[RedPRLaneRow]{}, fmt.Errorf("query false-red keyset rows: %w", err)
+	}
+	defer rows.Close()
+
+	items := []RedPRLaneRow{}
+	for rows.Next() {
+		var r RedPRLaneRow
+		var rawBranch, runGroup string
+		if err := rows.Scan(
+			&r.ReportGroupID, &r.Repository, &r.App, &r.Lane,
+			&rawBranch, &runGroup,
+			&r.GHPRNumber, &r.CommitSHA, &r.GHRunID, &r.GHRunAttempt,
+			&r.Platform, &r.Framework, &r.HasOrchestration, &r.OrchStatus,
+			&r.CreatedAt, &r.Settled, &r.StillRed, &r.WentGreenOnRerun,
+			&r.FailingOnMain, &r.OtherPRsCount, &r.AllSignaturesFailingElsewhere,
+			&r.FailedSignatureCount, &r.TestsFailed, &r.Reason,
+		); err != nil {
+			return CursorPage[RedPRLaneRow]{}, fmt.Errorf("scan false-red keyset row: %w", err)
+		}
+		r.Branch = stripBranchRefPrefix(rawBranch)
+		age := int64(refNow.Sub(r.CreatedAt).Seconds())
+		if age < 0 {
+			age = 0
+		}
+		r.AgeSeconds = age
+		r.Cause = reasonToCause(r.Reason)
+		r.RunURL = buildRunURL(r.Repository, rawBranch, r.CommitSHA, r.Lane, runGroup, r.GHRunID, r.GHRunAttempt)
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return CursorPage[RedPRLaneRow]{}, err
+	}
+
+	var hasNext, hasPrev bool
+	if isPrev {
+		if len(items) > f.Limit {
+			hasPrev = true
+			items = items[len(items)-f.Limit:]
+		}
+		if len(items) > 0 {
+			last := items[len(items)-1]
+			nextArgs := append(append([]any{}, b.args[:baseArgsLen]...), last.CreatedAt, last.ReportGroupID)
+			n1 := fmt.Sprintf("$%d", baseArgsLen+1)
+			n2 := fmt.Sprintf("$%d", baseArgsLen+2)
+			if err := s.Pool.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM kpi_group_rollups gr WHERE `+baseWhere.String()+
+					` AND (gr.group_created_at < `+n1+` OR (gr.group_created_at = `+n1+` AND gr.report_group_id < `+n2+`::uuid)))`,
+				nextArgs...,
+			).Scan(&hasNext); err != nil {
+				return CursorPage[RedPRLaneRow]{}, fmt.Errorf("false red next cursor check: %w", err)
+			}
+		}
+	} else {
+		hasNext = len(items) > f.Limit
+		if hasNext {
+			items = items[:f.Limit]
+		}
+		if hasCur && len(items) > 0 {
+			first := items[0]
+			prevArgs := append(append([]any{}, b.args[:baseArgsLen]...), first.CreatedAt, first.ReportGroupID)
+			p1 := fmt.Sprintf("$%d", baseArgsLen+1)
+			p2 := fmt.Sprintf("$%d", baseArgsLen+2)
+			if err := s.Pool.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM kpi_group_rollups gr WHERE `+baseWhere.String()+
+					` AND (gr.group_created_at > `+p1+` OR (gr.group_created_at = `+p1+` AND gr.report_group_id > `+p2+`::uuid)))`,
+				prevArgs...,
+			).Scan(&hasPrev); err != nil {
+				return CursorPage[RedPRLaneRow]{}, fmt.Errorf("false red prev cursor check: %w", err)
+			}
+		}
+	}
+
+	if len(items) > 0 {
+		if err := s.enrichFalseRedGroupTests(ctx, items); err != nil {
+			return CursorPage[RedPRLaneRow]{}, fmt.Errorf("enrich false red group tests: %w", err)
+		}
+	}
+
+	var nextCur, prevCur *string
+	if hasNext && len(items) > 0 {
+		last := items[len(items)-1]
+		if tok, err := EncodeCursor(falseRedCursor{CreatedAt: last.CreatedAt, ReportGroupID: last.ReportGroupID}); err == nil {
+			nextCur = &tok
+		} else {
+			hasNext = false
+		}
+	}
+	if hasPrev && len(items) > 0 {
+		first := items[0]
+		if tok, err := EncodeCursor(falseRedCursor{CreatedAt: first.CreatedAt, ReportGroupID: first.ReportGroupID, Dir: cursorDirPrev}); err == nil {
+			prevCur = &tok
+		}
+	}
+
+	return CursorPage[RedPRLaneRow]{
+		Items:      items,
+		NextCursor: nextCur,
+		PrevCursor: prevCur,
+		HasNext:    hasNext,
+		TotalCount: totalCount,
+	}, nil
+}
+
+func (s *Store) enrichFalseRedGroupTests(ctx context.Context, items []RedPRLaneRow) error {
+	groupIDs := make([]uuid.UUID, 0, len(items))
+	for _, item := range items {
+		if id, err := uuid.Parse(item.ReportGroupID); err == nil {
+			groupIDs = append(groupIDs, id)
+		}
+	}
+	if len(groupIDs) == 0 {
+		return nil
+	}
+
+	rows, err := s.Pool.Query(ctx, `
+		WITH group_tests AS (
+			SELECT DISTINCT gs.report_group_id, tid
+			  FROM kpi_group_signature_rollups gs
+			 CROSS JOIN LATERAL UNNEST(gs.affected_test_ids) AS tid
+			 WHERE gs.report_group_id = ANY($1)
+			   AND gs.has_failed_test = true
+		)
+		SELECT gt.report_group_id::text, t.id::text, t.full_title, t.file
+		  FROM group_tests gt
+		  JOIN tests t ON t.id = gt.tid
+		 ORDER BY t.full_title ASC
+	`, groupIDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	byGroup := map[string][]FalseRedTestRef{}
+	for rows.Next() {
+		var gid string
+		var ref FalseRedTestRef
+		if err := rows.Scan(&gid, &ref.TestID, &ref.FullTitle, &ref.File); err != nil {
+			return err
+		}
+		if len(byGroup[gid]) < 5 {
+			byGroup[gid] = append(byGroup[gid], ref)
+		}
+	}
+	for i := range items {
+		items[i].FlakyTests = byGroup[items[i].ReportGroupID]
+	}
+	return rows.Err()
+}
+
+func (s *Store) queryTestsBehindFalseReds(
+	ctx context.Context,
+	f FilterParams,
+	settledCutoff time.Time,
+) ([]FalseRedTestSummary, error) {
+	override := parseConfiguredE2ELanes(s.E2ELanes)
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	cutoffPH := b.add(settledCutoff)
+
+	var where strings.Builder
+	fmt.Fprintf(&where, "gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.is_red = true AND gr.metric_date >= %s AND gr.metric_date <= %s AND gr.group_created_at < %s", fromPH, toPH, cutoffPH)
+	where.WriteString(appendE2ELanesFilter(b, "gr", override))
+	where.WriteString(b.appendCommonFilters("gr", f, false))
+	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
+
+	rows, err := s.Pool.Query(ctx, `
+		WITH false_red_groups AS (
+			SELECT gr.report_group_id, gr.repository, gr.is_all_platforms, gr.platform
+			  FROM kpi_group_rollups gr
+			 WHERE `+where.String()+`
+			   AND `+rerunGreenExpr("gr")+`
+		),
+		test_hits AS (
+			SELECT
+				tid AS test_id,
+				COUNT(DISTINCT fr.report_group_id)::integer AS false_reds
+			  FROM false_red_groups fr
+			  JOIN kpi_group_signature_rollups gs
+			    ON gs.report_group_id = fr.report_group_id
+			   AND gs.has_failed_test = true
+			   AND (fr.is_all_platforms OR gs.platform = fr.platform)
+			 CROSS JOIN LATERAL UNNEST(gs.affected_test_ids) AS tid
+			 GROUP BY tid
+		)
+		SELECT
+			t.id::text,
+			t.full_title,
+			t.file,
+			t.repository,
+			th.false_reds,
+			COALESCE((
+				SELECT SUM(e.run_count)::integer
+				  FROM kpi_daily_test_executions e
+				 WHERE e.test_id = t.id
+				   AND e.metric_date >= `+fromPH+`
+				   AND e.metric_date <= `+toPH+`
+			), 0)::integer AS runs_count
+		  FROM test_hits th
+		  JOIN tests t ON t.id = th.test_id
+		 ORDER BY th.false_reds DESC, runs_count DESC, t.full_title ASC
+		 LIMIT 10
+	`, b.args...)
+	if err != nil {
+		return nil, fmt.Errorf("query tests behind false reds: %w", err)
+	}
+	defer rows.Close()
+
+	out := []FalseRedTestSummary{}
+	for rows.Next() {
+		var item FalseRedTestSummary
+		if err := rows.Scan(&item.TestID, &item.FullTitle, &item.File, &item.Repository, &item.FalseReds, &item.RunsCount); err != nil {
+			return nil, fmt.Errorf("scan test behind false reds: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }

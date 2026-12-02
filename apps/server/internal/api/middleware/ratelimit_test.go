@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -80,27 +79,89 @@ func TestIPRateLimiter_BurstRefillAndBoundedMap(t *testing.T) {
 	}
 }
 
-func TestIPRateLimiter_DefaultMaxBucketsEviction(t *testing.T) {
+func TestIPRateLimiter_CapacityEvictionAndUnderfilledPreservation(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	lim := NewIPRateLimiter(60, 3)
-	lim.now = func() time.Time { return now }
+	var mu sync.Mutex
+	curNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
 
-	const totalIPs = rateLimitMaxBuckets + 250
-	for i := range totalIPs {
-		if i == rateLimitMaxBuckets {
-			now = now.Add(6 * time.Minute)
+	// 1 req/min (ratePerSec = 1/60), burst 10, maxBuckets 3.
+	// After 6 minutes (past 5m cutoff), an exhausted bucket only refills 6 < 10 tokens (underfilled),
+	// whereas a bucket that used 1 token refills 9+6 >= 10 (fully refilled).
+	lim := NewIPRateLimiter(1, 10)
+	lim.maxBuckets = 3
+	lim.now = curNow
+
+	// Exhaust ip-depleted (10 reqs -> 0 tokens).
+	for i := range 10 {
+		allowed, _, _ := lim.allow("ip-depleted")
+		if !allowed {
+			t.Fatalf("ip-depleted req %d denied unexpectedly", i)
 		}
-		ip := fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255)
-		if allowed, _, _ := lim.allow(ip); !allowed {
-			t.Fatalf("first request for distinct ip %d (%s) denied unexpectedly", i, ip)
-		}
+	}
+	// ip-refilled-1 and ip-refilled-2 each spend 1 token (9 tokens left).
+	mu.Lock()
+	now = now.Add(time.Second)
+	mu.Unlock()
+	if allowed, _, _ := lim.allow("ip-refilled-1"); !allowed {
+		t.Fatal("ip-refilled-1 denied unexpectedly")
+	}
+	mu.Lock()
+	now = now.Add(time.Second)
+	mu.Unlock()
+	if allowed, _, _ := lim.allow("ip-refilled-2"); !allowed {
+		t.Fatal("ip-refilled-2 denied unexpectedly")
+	}
+
+	// Advance 6 minutes (> 5m cutoff). ip-depleted has projected 6 < 10; ip-refilled-* have >= 10.
+	mu.Lock()
+	now = now.Add(6 * time.Minute)
+	mu.Unlock()
+
+	if allowed, _, _ := lim.allow("ip-new"); !allowed {
+		t.Fatal("ip-new should be allowed")
 	}
 
 	lim.mu.Lock()
-	gotBuckets := len(lim.buckets)
+	_, hasDepleted := lim.buckets["ip-depleted"]
+	_, hasRefilled1 := lim.buckets["ip-refilled-1"]
+	_, hasRefilled2 := lim.buckets["ip-refilled-2"]
+	bucketCount := len(lim.buckets)
 	lim.mu.Unlock()
 
-	if gotBuckets > rateLimitMaxBuckets {
-		t.Fatalf("len(buckets) = %d, want <= %d", gotBuckets, rateLimitMaxBuckets)
+	if !hasDepleted {
+		t.Fatal("underfilled bucket ip-depleted should be preserved over refilled buckets")
+	}
+	if hasRefilled1 || hasRefilled2 {
+		t.Fatalf("stale refilled buckets should have been evicted (r1=%v r2=%v)", hasRefilled1, hasRefilled2)
+	}
+	if bucketCount > 3 {
+		t.Fatalf("bucketCount = %d, want <= 3", bucketCount)
+	}
+
+	// When ip-depleted returns, it still has ~6 tokens (not reset to burst=10).
+	_, rem, _ := lim.allow("ip-depleted")
+	if rem >= 9 {
+		t.Fatalf("ip-depleted remaining = %d, expected preserved partial refill (<9, not reset to burst)", rem)
+	}
+
+	// Hard capacity cap holds even when all buckets are newly active and underfilled.
+	limCap := NewIPRateLimiter(1, 2)
+	limCap.maxBuckets = 4
+	limCap.now = curNow
+	for i := range 20 {
+		ip := "10.0.0." + string(rune('a'+i))
+		limCap.allow(ip)
+		limCap.allow(ip)
+	}
+	limCap.mu.Lock()
+	gotCap := len(limCap.buckets)
+	gotOrder := limCap.order.Len()
+	limCap.mu.Unlock()
+	if gotCap > 4 || gotOrder != gotCap {
+		t.Fatalf("bounded capacity failed: map=%d list=%d, want <=4 and equal", gotCap, gotOrder)
 	}
 }

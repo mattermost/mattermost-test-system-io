@@ -54,10 +54,17 @@ type Reaper struct {
 	Interval  time.Duration
 	// Results, when set, re-reads the results of shards whose extraction failed (see RetryStalledResults).
 	Results *Handlers
+	// KPIInvalidator, when set, clears cached KPI read responses after reaper rollup updates.
+	KPIInvalidator kpi.CacheInvalidator
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
+	// Optional test seams; nil in production.
+	refreshStaleSummaries func(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int, rule teststatus.Rule) (int, error)
+	refreshStaleRollups   func(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) (int, error)
+
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	done         chan struct{}
+	stoppingDone chan struct{}
 }
 
 // Start launches the reaper goroutine. Returns immediately; the goroutine
@@ -65,6 +72,12 @@ type Reaper struct {
 // no-op.
 func (r *Reaper) Start(ctx context.Context) error {
 	r.mu.Lock()
+	for r.stoppingDone != nil {
+		sd := r.stoppingDone
+		r.mu.Unlock()
+		<-sd
+		r.mu.Lock()
+	}
 	defer r.mu.Unlock()
 
 	if r.cancel != nil {
@@ -82,10 +95,11 @@ func (r *Reaper) Start(ctx context.Context) error {
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	r.cancel = cancel
-	r.done = make(chan struct{})
+	r.done = done
 
-	go r.loop(runCtx)
+	go r.loop(runCtx, done)
 	return nil
 }
 
@@ -93,23 +107,36 @@ func (r *Reaper) Start(ctx context.Context) error {
 // multiple times.
 func (r *Reaper) Stop() {
 	r.mu.Lock()
+	for r.stoppingDone != nil {
+		sd := r.stoppingDone
+		r.mu.Unlock()
+		<-sd
+		r.mu.Lock()
+	}
 	cancel := r.cancel
 	done := r.done
-	r.cancel = nil
-	r.done = nil
-	r.mu.Unlock()
-
 	if cancel == nil {
+		r.mu.Unlock()
 		return
 	}
+	r.cancel = nil
+	r.done = nil
+	r.stoppingDone = done
+	r.mu.Unlock()
+
 	cancel()
 	if done != nil {
 		<-done
 	}
+	r.mu.Lock()
+	if r.stoppingDone == done {
+		r.stoppingDone = nil
+	}
+	r.mu.Unlock()
 }
 
-func (r *Reaper) loop(ctx context.Context) {
-	defer close(r.done)
+func (r *Reaper) loop(ctx context.Context, done chan struct{}) {
+	defer close(done)
 
 	ticker := time.NewTicker(r.Interval)
 	defer ticker.Stop()
@@ -138,6 +165,9 @@ func (r *Reaper) loop(ctx context.Context) {
 // is older than the staleness window. Each transition publishes a
 // ReportUpdated event so dashboards see the new badge without polling.
 func (r *Reaper) markIncomplete(ctx context.Context) error {
+	if r.Pool == nil {
+		return nil
+	}
 	thresholdMs := int64(r.Timeout / time.Millisecond)
 	rows, err := r.Pool.Query(ctx, `
 		UPDATE report_groups
@@ -185,6 +215,9 @@ func (r *Reaper) markIncomplete(ctx context.Context) error {
 			}
 			kpi.RefreshGroupRollupsBestEffort(kpiCtx, r.Pool, r.Logger, id)
 		}
+		if r.KPIInvalidator != nil {
+			r.KPIInvalidator.InvalidateCache()
+		}
 	}
 	return nil
 }
@@ -192,11 +225,39 @@ func (r *Reaper) markIncomplete(ctx context.Context) error {
 func (r *Reaper) refreshKPIRollups(ctx context.Context) {
 	kpiCtx, cancel := context.WithTimeout(ctx, reaperKPIBudget)
 	defer cancel()
-	if err := RefreshStaleGroupSummariesWithRule(kpiCtx, r.Pool, r.Logger, reaperBatchLimit, r.statusRule()); err != nil {
-		r.Logger.Warn("reports reaper: refresh stale summaries", slog.String("error", err.Error()))
+	logger := r.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
-	if err := kpi.RefreshStaleGroupRollups(kpiCtx, r.Pool, r.Logger, reaperBatchLimit); err != nil {
-		r.Logger.Warn("reports reaper: refresh stale kpi rollups", slog.String("error", err.Error()))
+	var (
+		summariesRefreshed int
+		rollupsRefreshed   int
+		err                error
+	)
+	if r.refreshStaleSummaries != nil {
+		summariesRefreshed, err = r.refreshStaleSummaries(kpiCtx, r.Pool, logger, reaperBatchLimit, r.statusRule())
+		if err != nil {
+			logger.Warn("reports reaper: refresh stale summaries", slog.String("error", err.Error()))
+		}
+	} else if r.Pool != nil {
+		summariesRefreshed, err = RefreshStaleGroupSummariesCountWithRule(kpiCtx, r.Pool, logger, reaperBatchLimit, r.statusRule())
+		if err != nil {
+			logger.Warn("reports reaper: refresh stale summaries", slog.String("error", err.Error()))
+		}
+	}
+	if r.refreshStaleRollups != nil {
+		rollupsRefreshed, err = r.refreshStaleRollups(kpiCtx, r.Pool, logger, reaperBatchLimit)
+		if err != nil {
+			logger.Warn("reports reaper: refresh stale kpi rollups", slog.String("error", err.Error()))
+		}
+	} else if r.Pool != nil {
+		rollupsRefreshed, err = kpi.RefreshStaleGroupRollupsCount(kpiCtx, r.Pool, logger, reaperBatchLimit)
+		if err != nil {
+			logger.Warn("reports reaper: refresh stale kpi rollups", slog.String("error", err.Error()))
+		}
+	}
+	if (summariesRefreshed > 0 || rollupsRefreshed > 0) && r.KPIInvalidator != nil {
+		r.KPIInvalidator.InvalidateCache()
 	}
 }
 
@@ -219,7 +280,7 @@ const (
 // to start another shard: each read has its own limit (Handlers.FinalizeTimeout), so a large shard is not cut
 // short on every tick.
 func (r *Reaper) RetryStalledResults(parent context.Context) {
-	if r.Results == nil {
+	if r.Results == nil || r.Pool == nil {
 		return
 	}
 	deadline := time.Now().Add(stalledResultsBudget)

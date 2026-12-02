@@ -41,7 +41,7 @@ var (
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
 	awsKeyRE        = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["'])?\s*[=:]\s*)`)
+	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["'])?\s*[=:]\s*)`)
 	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])((?:[A-Za-z0-9_.-]|\\+u[0-9a-fA-F]{4})+)(\\*["']\s*:\s*)`)
 	emailRE         = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )

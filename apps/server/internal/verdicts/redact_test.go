@@ -1014,6 +1014,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			in:   `Cookie: a=[foo]; b={bar}`,
 			want: `Cookie: [REDACTED]`,
 		},
+		{
+			name: "SECRET_KEY assignment in plain text is redacted without touching object_key",
+			in:   `SECRET_KEY=my_opaque_secret object_key=artifacts/run.zip`,
+			want: `SECRET_KEY=[REDACTED] object_key=artifacts/run.zip`,
+		},
 	}
 
 	for _, tc := range cases {

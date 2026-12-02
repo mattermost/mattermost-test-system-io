@@ -57,25 +57,25 @@ func TestCreate_UnauthorizedAndValidation(t *testing.T) {
 			if _, err := toBatchInput(createBatchBody{
 				Repository:    "mattermost/mattermost",
 				ReportGroupID: &v,
-				Verdicts:      []createItemBody{{Label: "flaky"}},
+				Verdicts:      boundedVerdictItems{{Label: "flaky"}},
 			}); err == nil {
 				t.Fatalf("expected error for invalid report_group_id UUID %q", v)
 			}
 			if _, err := toBatchInput(createBatchBody{
 				Repository: "mattermost/mattermost",
-				Verdicts:   []createItemBody{{TestID: &v, Label: "flaky"}},
+				Verdicts:   boundedVerdictItems{{TestID: &v, Label: "flaky"}},
 			}); err == nil {
 				t.Fatalf("expected error for invalid test_id UUID %q", v)
 			}
 			if _, err := toBatchInput(createBatchBody{
 				Repository: "mattermost/mattermost",
-				Verdicts:   []createItemBody{{SignatureID: &v, Label: "flaky"}},
+				Verdicts:   boundedVerdictItems{{SignatureID: &v, Label: "flaky"}},
 			}); err == nil {
 				t.Fatalf("expected error for invalid signature_id UUID %q", v)
 			}
 			if _, err := toBatchInput(createBatchBody{
 				Repository: "mattermost/mattermost",
-				Verdicts:   []createItemBody{{ReusedFromID: &v, Label: "flaky"}},
+				Verdicts:   boundedVerdictItems{{ReusedFromID: &v, Label: "flaky"}},
 			}); err == nil {
 				t.Fatalf("expected error for invalid reused_from_id UUID %q", v)
 			}
@@ -144,5 +144,31 @@ func TestCreate_TrailingBytesMaxBytesReturns413(t *testing.T) {
 	}
 	if errResp.Error != "PAYLOAD_TOO_LARGE" {
 		t.Fatalf("error code = %q, want PAYLOAD_TOO_LARGE", errResp.Error)
+	}
+}
+
+func TestCreate_RejectsOverMaxBatchSizeDuringDecode(t *testing.T) {
+	h := &Handlers{
+		Store:     &verdicts.Store{},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		AuthzMode: authapi.AuthzEnforce,
+	}
+
+	items := make([]string, verdicts.MaxBatchSize+1)
+	for i := range items {
+		items[i] = `{"label":"flaky"}`
+	}
+	payload := `{"repository":"mattermost/mattermost","verdicts":[` + strings.Join(items, ",") + `]}`
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/verdicts", strings.NewReader(payload))
+	req = req.WithContext(authapi.WithSubject(req.Context(), authapi.Subject{
+		Kind: "apikey",
+		Role: policy.RoleUploader,
+	}))
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
 	}
 }

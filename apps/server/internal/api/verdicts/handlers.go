@@ -3,6 +3,7 @@
 package verdicts
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,9 +32,43 @@ type Handlers struct {
 }
 
 type createBatchBody struct {
-	Repository    string           `json:"repository"`
-	ReportGroupID *string          `json:"report_group_id"`
-	Verdicts      []createItemBody `json:"verdicts"`
+	Repository    string              `json:"repository"`
+	ReportGroupID *string             `json:"report_group_id"`
+	Verdicts      boundedVerdictItems `json:"verdicts"`
+}
+
+type boundedVerdictItems []createItemBody
+
+func (b *boundedVerdictItems) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		*b = nil
+		return nil
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '[' {
+		return errors.New("verdicts must be a JSON array")
+	}
+	var items []createItemBody
+	for dec.More() {
+		if len(items) >= verdicts.MaxBatchSize {
+			return fmt.Errorf("%w: batch size exceeds max %d", verdicts.ErrValidation, verdicts.MaxBatchSize)
+		}
+		var item createItemBody
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		items = append(items, item)
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	*b = items
+	return nil
 }
 
 type createItemBody struct {
@@ -63,6 +98,10 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 	var body createBatchBody
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&body); err != nil {
+		if errors.Is(err, verdicts.ErrValidation) {
+			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+			return
+		}
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			api.WriteError(w, r, api.ErrTooLarge)

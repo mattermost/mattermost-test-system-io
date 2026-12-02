@@ -73,7 +73,9 @@ func doJSONErr(method, url, bearer, apiKey string, body any) (int, []byte, error
 		}
 		rd = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, url, rd)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return 0, nil, fmt.Errorf("new request: %w", err)
 	}

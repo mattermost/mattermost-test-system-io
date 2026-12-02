@@ -42,7 +42,7 @@ var (
 	awsKeyRE        = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
 	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["'])?\s*[=:]\s*)`)
-	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])([A-Za-z0-9_.-]+)(\\*["']\s*:\s*)`)
+	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])((?:[A-Za-z0-9_.-]|\\+u[0-9a-fA-F]{4})+)(\\*["']\s*:\s*)`)
 	emailRE         = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
 
@@ -261,9 +261,10 @@ func findURLUserinfoEnd(s string, authStart int) int {
 			lastAt = i
 			continue
 		}
-		if s[i] == ',' || s[i] == ';' {
+		if s[i] == ',' || s[i] == ';' || s[i] == '(' || s[i] == ')' {
 			if i >= validAtThrough {
-				atIdx, ok := separatorHasUserinfoAt(s, i, lastAt >= 0 || s[i] == ',')
+				stopOnEquals := lastAt >= 0 || looksLikeHostPort(s[authStart:i])
+				atIdx, ok := separatorHasUserinfoAt(s, i, stopOnEquals)
 				if !ok {
 					break
 				}
@@ -276,6 +277,36 @@ func findURLUserinfoEnd(s string, authStart int) int {
 		}
 	}
 	return lastAt
+}
+
+func looksLikeHostPort(prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	var host, port string
+	if strings.HasPrefix(prefix, "[") {
+		end := strings.IndexByte(prefix, ']')
+		if end <= 1 || end+2 > len(prefix) || prefix[end+1] != ':' {
+			return false
+		}
+		host = prefix[:end+1]
+		port = prefix[end+2:]
+	} else {
+		var ok bool
+		host, port, ok = strings.Cut(prefix, ":")
+		if !ok || (!strings.Contains(host, ".") && host != "localhost") {
+			return false
+		}
+	}
+	if len(port) == 0 || len(port) > 5 {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	return !strings.ContainsAny(host, "/?#@,; \t\n\r")
 }
 
 func separatorHasUserinfoAt(s string, sepIdx int, stopOnEquals bool) (int, bool) {
@@ -292,7 +323,7 @@ func separatorHasUserinfoAt(s string, sepIdx int, stopOnEquals bool) (int, bool)
 }
 
 func isURLAuthorityStop(b byte) bool {
-	return strings.IndexByte("/?# \t\n\r\f\v\"'`<>()[]{}", b) >= 0
+	return strings.IndexByte("/?# \t\n\r\f\v\"'`<>[]{}", b) >= 0
 }
 
 func redactBearerTokens(s string) string {
@@ -431,6 +462,35 @@ func isCookieKey(key string) bool {
 	return strings.HasSuffix(strings.ToLower(key), "cookie")
 }
 
+func decodeEmbeddedJSONKey(raw string) string {
+	if !strings.ContainsRune(raw, '\\') {
+		return raw
+	}
+	var norm strings.Builder
+	norm.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			norm.WriteByte(raw[i])
+			continue
+		}
+		j := i
+		for j < len(raw) && raw[j] == '\\' {
+			j++
+		}
+		if j < len(raw) && raw[j] == 'u' {
+			norm.WriteString(`\u`)
+			i = j
+			continue
+		}
+		norm.WriteString(raw[i:j])
+		i = j - 1
+	}
+	if decoded, err := strconv.Unquote(`"` + norm.String() + `"`); err == nil {
+		return decoded
+	}
+	return raw
+}
+
 type kvCredMatch struct {
 	start     int
 	prefixEnd int
@@ -453,7 +513,7 @@ func collectKVCredMatches(s string) []kvCredMatch {
 	}
 	for _, loc := range jsonLocs {
 		openTok := s[loc[2]:loc[3]]
-		key := s[loc[4]:loc[5]]
+		key := decodeEmbeddedJSONKey(s[loc[4]:loc[5]])
 		closeTok := s[loc[6]:loc[7]]
 		openSlash := len(openTok) - 1
 		openQuote := openTok[openSlash]
@@ -604,8 +664,8 @@ func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int) {
 func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
 	delims := " \t\n\r\f\v\"',;&}]"
 	if allowSemicolon {
-		// RFC 6265 permits '&' inside Cookie/Set-Cookie values.
-		delims = " \t\n\r\f\v\"',;}]"
+		// RFC 6265 permits '&', ']', and '}' inside unquoted Cookie/Set-Cookie values.
+		delims = " \t\n\r\f\v\"',;"
 	}
 	end := pos
 	for end < len(s) {

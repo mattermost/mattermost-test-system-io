@@ -999,6 +999,21 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			in:   `unquoted https://host.com/search?q=it's&token=secret vs 'https://host.com/q?a=1' token=secret2`,
 			want: `unquoted https://host.com/search?[REDACTED] vs 'https://host.com/q?[REDACTED]' token=[REDACTED]`,
 		},
+		{
+			name: "embedded JSON keys with Unicode escapes are redacted",
+			in:   `{"\u0070assword":"topsecret"} and "{\"\\u0061pi_key\":\"k123\"}"`,
+			want: `{"\u0070assword":[REDACTED]} and "{\"\\u0061pi_key\":[REDACTED]}"`,
+		},
+		{
+			name: "URL userinfo containing parens and comma-equals is redacted",
+			in:   `https://user:p(w)d@host.com/app and https://user:a,b=c@host.com/db`,
+			want: `https://[REDACTED]@host.com/app and https://[REDACTED]@host.com/db`,
+		},
+		{
+			name: "Cookie values containing brackets and braces stay redacted",
+			in:   `Cookie: a=[foo]; b={bar}`,
+			want: `Cookie: [REDACTED]`,
+		},
 	}
 
 	for _, tc := range cases {

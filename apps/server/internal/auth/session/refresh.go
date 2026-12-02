@@ -41,56 +41,166 @@ func (m *RefreshManager) Issue(ctx context.Context, sessionID uuid.UUID) (string
 	return tok, nil
 }
 
-// Rotate atomically marks the presented token used, and issues a replacement bound
-// to the same session. Returns (newToken, sessionID). On reuse, returns ErrReuseDetected.
-func (m *RefreshManager) Rotate(ctx context.Context, presented string) (string, uuid.UUID, error) {
+// RotateResult holds the newly minted session and refresh tokens returned by a
+// single atomic Rotate transaction.
+type RotateResult struct {
+	SessionToken string
+	RefreshToken string
+	Session      Session
+}
+
+// Rotate atomically validates the presented refresh token and its parent
+// session under a row lock, marks the presented token used, issues a
+// replacement refresh token, and rotates the parent session's token_hash and
+// expiry in place inside a single transaction.
+//
+// On reuse of an already-spent token, Rotate revokes the parent session and
+// expires unused refresh tokens inside the same transaction, commits, and
+// returns ErrReuseDetected. If the parent session is already revoked or the
+// token is missing/expired, Rotate returns ErrNotFound without mutating state.
+func (m *RefreshManager) Rotate(
+	ctx context.Context,
+	presented string,
+	sessionTTL time.Duration,
+	ip, userAgent string,
+) (RotateResult, error) {
 	hash := hashRefresh(presented)
 	tx, err := m.Pool.Begin(ctx)
 	if err != nil {
-		return "", uuid.Nil, err
+		return RotateResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var id, sessionID uuid.UUID
-	var usedAt *time.Time
+	var usedAt, sessionRevokedAt *time.Time
 	var expiresAt time.Time
-	err = tx.QueryRow(ctx,
-		`SELECT id, session_id, used_at, expires_at FROM refresh_tokens WHERE token_hash = $1 LIMIT 1`,
-		hash).Scan(&id, &sessionID, &usedAt, &expiresAt)
+	err = tx.QueryRow(ctx, `
+		SELECT rt.id, rt.session_id, rt.used_at, rt.expires_at, s.revoked_at
+		FROM refresh_tokens rt
+		JOIN sessions s ON s.id = rt.session_id
+		WHERE rt.token_hash = $1
+		LIMIT 1
+		FOR UPDATE OF rt, s
+	`, hash).Scan(&id, &sessionID, &usedAt, &expiresAt, &sessionRevokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", uuid.Nil, ErrNotFound
+		return RotateResult{}, ErrNotFound
 	}
 	if err != nil {
-		return "", uuid.Nil, err
+		return RotateResult{}, err
 	}
 	if usedAt != nil {
-		// Revoke the whole session chain as an attack response.
-		_, _ = m.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, sessionID)
-		return "", uuid.Nil, ErrReuseDetected
+		// Revoke the whole session chain inside tx to avoid deadlocking on the
+		// FOR UPDATE row locks held above.
+		if _, err := tx.Exec(ctx,
+			`UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1`,
+			sessionID); err != nil {
+			return RotateResult{}, err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE refresh_tokens SET expires_at = LEAST(expires_at, now()) WHERE session_id = $1 AND used_at IS NULL`,
+			sessionID); err != nil {
+			return RotateResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return RotateResult{}, err
+		}
+		return RotateResult{}, ErrReuseDetected
 	}
-	if time.Now().After(expiresAt) {
-		return "", uuid.Nil, ErrNotFound
+	if sessionRevokedAt != nil || time.Now().UTC().After(expiresAt) {
+		return RotateResult{}, ErrNotFound
 	}
 
-	newTok, newHash, err := newRefreshToken()
+	newRefreshTok, newRefreshHash, err := newRefreshToken()
 	if err != nil {
-		return "", uuid.Nil, err
+		return RotateResult{}, err
 	}
+	newSessionTok, newSessionHash, err := newOpaqueToken()
+	if err != nil {
+		return RotateResult{}, err
+	}
+
+	now := time.Now().UTC()
+	refExpires := now.Add(m.TTL)
+	sessExpires := now.Add(sessionTTL)
+	cleanIP := normalizeIP(ip)
+
 	var newID uuid.UUID
 	if err := tx.QueryRow(ctx,
 		`INSERT INTO refresh_tokens (session_id, token_hash, expires_at) VALUES ($1,$2,$3) RETURNING id`,
-		sessionID, newHash, time.Now().UTC().Add(m.TTL)).Scan(&newID); err != nil {
-		return "", uuid.Nil, err
+		sessionID, newRefreshHash, refExpires).Scan(&newID); err != nil {
+		return RotateResult{}, err
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE refresh_tokens SET used_at = now(), replaced_by = $2 WHERE id = $1`,
 		id, newID); err != nil {
-		return "", uuid.Nil, err
+		return RotateResult{}, err
+	}
+	var sess Session
+	if err := tx.QueryRow(ctx, `
+		UPDATE sessions
+		SET token_hash   = $2,
+		    expires_at   = $3,
+		    last_seen_at = now(),
+		    ip           = NULLIF($4::text,'')::inet,
+		    user_agent   = NULLIF($5::text,'')
+		WHERE id = $1 AND revoked_at IS NULL
+		RETURNING id, user_id, issued_at, expires_at, last_seen_at
+	`, sessionID, newSessionHash, sessExpires, cleanIP, userAgent).
+		Scan(&sess.ID, &sess.UserID, &sess.IssuedAt, &sess.ExpiresAt, &sess.LastSeenAt); err != nil {
+		return RotateResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", uuid.Nil, err
+		return RotateResult{}, err
 	}
-	return newTok, sessionID, nil
+	return RotateResult{
+		SessionToken: newSessionTok,
+		RefreshToken: newRefreshTok,
+		Session:      sess,
+	}, nil
+}
+
+// RevokeSessionByToken revokes the session associated with the presented
+// refresh token and expires any unused refresh tokens for that session in a
+// single transaction. Missing tokens are ignored without error.
+func (m *RefreshManager) RevokeSessionByToken(ctx context.Context, presented string) error {
+	if presented == "" {
+		return nil
+	}
+	hash := hashRefresh(presented)
+	tx, err := m.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var sessionID uuid.UUID
+	// Lock both rt and s in the same order as Rotate (rt, s -> unused refresh_tokens)
+	// so concurrent Rotate reuse-revocation and Logout cannot deadlock.
+	err = tx.QueryRow(ctx, `
+		SELECT rt.session_id
+		FROM refresh_tokens rt
+		JOIN sessions s ON s.id = rt.session_id
+		WHERE rt.token_hash = $1
+		LIMIT 1
+		FOR UPDATE OF rt, s
+	`, hash).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1`,
+		sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE refresh_tokens SET expires_at = LEAST(expires_at, now()) WHERE session_id = $1 AND used_at IS NULL`,
+		sessionID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func newRefreshToken() (string, string, error) {

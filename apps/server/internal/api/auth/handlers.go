@@ -3,10 +3,15 @@
 package authapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"strings"
 	"time"
+
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +37,11 @@ type Handlers struct {
 	// AdminKey gates POST /auth/oidc-policies. When empty the endpoint is
 	// effectively disabled (always returns 401).
 	AdminKey string
+
+	// Optional unit-test hooks; nil in production.
+	rotateSessionFn func(ctx context.Context, tok string, sessionTTL time.Duration, ip, userAgent string) (session.RotateResult, error)
+	revokeSessionFn func(ctx context.Context, tok string) error
+	revokeRefreshFn func(ctx context.Context, tok string) error
 }
 
 // StartRedirect serves GET /api/v1/auth/github. Redirects the browser to the
@@ -99,7 +109,7 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cookieVal, sess, err := h.Sessions.Issue(r.Context(), u.ID, r.RemoteAddr, r.UserAgent())
+	cookieVal, sess, err := h.Sessions.Issue(r.Context(), u.ID, clientIPFromRequest(r), r.UserAgent())
 	if err != nil {
 		apiroot.WriteError(w, r, apiroot.ErrInternal)
 		return
@@ -144,48 +154,66 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, redirect, http.StatusFound)
 }
 
-// Me serves GET /api/v1/auth/me. Returns {user: null} for anonymous callers and
-// {user: {...}} for signed-in sessions. Never returns 401 — the React client
-// treats 401 as a hard error and this endpoint is polled unconditionally.
+// Me serves GET /api/v1/auth/me. Returns {user: null, can_refresh: false} for
+// anonymous callers and {user: {...}, can_refresh: false} for signed-in sessions.
+// can_refresh is true only when no active session exists and a refresh cookie is present.
+// Never returns 401 — the React client treats 401 as a hard error and this endpoint is polled unconditionally.
 func (h *Handlers) Me(w http.ResponseWriter, r *http.Request) {
 	user := h.currentUser(r)
+	canRefresh := user == nil && h.hasRefreshCookie(r)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{"user": user})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"user":        user,
+		"can_refresh": canRefresh,
+	})
 }
 
-// Refresh serves POST /api/v1/auth/refresh. Rotates the refresh token and issues
-// a fresh session cookie.
+func (h *Handlers) hasRefreshCookie(r *http.Request) bool {
+	if h.Refresher == nil || h.Sessions == nil {
+		return false
+	}
+	c, err := r.Cookie(refreshCookie)
+	return err == nil && c.Value != ""
+}
+
+// Refresh serves POST /api/v1/auth/refresh. Atomically rotates the refresh
+// token and updates the underlying session token in place.
 func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 	if h.Refresher == nil || h.Sessions == nil {
+		expireRefreshCookie(w, r)
 		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 		return
 	}
 	c, err := r.Cookie(refreshCookie)
 	if err != nil || c.Value == "" {
+		expireRefreshCookie(w, r)
 		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 		return
 	}
-	newTok, sessionID, err := h.Refresher.Rotate(r.Context(), c.Value)
+	res, err := h.rotateSession(r.Context(), c.Value, h.Sessions.TTL, clientIPFromRequest(r), r.UserAgent())
 	if err != nil {
-		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
-		return
-	}
-
-	// Issue a fresh session token for the same user. We look up the session's
-	// user_id from the existing row so the new session cookie stays bound to
-	// the same principal.
-	var userID string
-	if err := h.Pool.QueryRow(r.Context(),
-		`SELECT user_id::text FROM sessions WHERE id = $1 AND revoked_at IS NULL LIMIT 1`,
-		sessionID).Scan(&userID); err != nil {
-		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
+		if errors.Is(err, session.ErrNotFound) || errors.Is(err, session.ErrReuseDetected) {
+			expireRefreshCookie(w, r)
+			apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
+			return
+		}
+		apiroot.WriteError(w, r, apiroot.ErrInternal)
 		return
 	}
 
 	http.SetCookie(w, &http.Cookie{
+		Name:     session.CookieName,
+		Value:    res.SessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  time.Now().Add(h.Sessions.TTL),
+	})
+	http.SetCookie(w, &http.Cookie{
 		Name:     refreshCookie,
-		Value:    newTok,
+		Value:    res.RefreshToken,
 		Path:     "/api/v1/auth/",
 		HttpOnly: true,
 		Secure:   r.TLS != nil,
@@ -195,16 +223,87 @@ func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Logout clears the current session.
+func (h *Handlers) rotateSession(
+	ctx context.Context,
+	tok string,
+	sessionTTL time.Duration,
+	ip, userAgent string,
+) (session.RotateResult, error) {
+	if h.rotateSessionFn != nil {
+		return h.rotateSessionFn(ctx, tok, sessionTTL, ip, userAgent)
+	}
+	if h.Refresher == nil || h.Refresher.Pool == nil {
+		return session.RotateResult{}, errors.New("refresh manager pool is nil")
+	}
+	return h.Refresher.Rotate(ctx, tok, sessionTTL, ip, userAgent)
+}
+
+func expireSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     session.CookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func expireRefreshCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookie,
+		Value:    "",
+		Path:     "/api/v1/auth/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// clientIPFromRequest extracts a valid IP string (stripping any :port from
+// direct TCP RemoteAddr values) so Postgres inet columns never receive host:port.
+func clientIPFromRequest(r *http.Request) string {
+	s := strings.TrimSpace(r.RemoteAddr)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
+// Logout clears the current session and revokes both session and refresh chains.
 func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) {
-	c, err := r.Cookie(session.CookieName)
-	if err == nil {
-		if sess, err := h.Sessions.Verify(r.Context(), c.Value); err == nil {
-			_ = h.Sessions.Revoke(r.Context(), sess.ID)
+	var revokeErr error
+	if c, err := r.Cookie(session.CookieName); err == nil && c.Value != "" {
+		switch {
+		case h.revokeSessionFn != nil:
+			revokeErr = errors.Join(revokeErr, h.revokeSessionFn(r.Context(), c.Value))
+		case h.Sessions != nil && h.Sessions.Pool != nil:
+			revokeErr = errors.Join(revokeErr, h.Sessions.RevokeByToken(r.Context(), c.Value))
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: session.CookieName, Value: "", Path: "/", MaxAge: -1})
-	http.SetCookie(w, &http.Cookie{Name: refreshCookie, Value: "", Path: "/api/v1/auth/", MaxAge: -1})
+	if rc, err := r.Cookie(refreshCookie); err == nil && rc.Value != "" {
+		switch {
+		case h.revokeRefreshFn != nil:
+			revokeErr = errors.Join(revokeErr, h.revokeRefreshFn(r.Context(), rc.Value))
+		case h.Refresher != nil && h.Refresher.Pool != nil:
+			revokeErr = errors.Join(revokeErr, h.Refresher.RevokeSessionByToken(r.Context(), rc.Value))
+		}
+	}
+	expireSessionCookie(w, r)
+	expireRefreshCookie(w, r)
+	if revokeErr != nil {
+		slog.Default().Warn("logout revocation failed", slog.String("error", revokeErr.Error()))
+		apiroot.WriteErrorCode(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to revoke session")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -25,6 +25,7 @@ import (
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -90,6 +91,9 @@ type Handlers struct {
 
 	// StatusRule controls read-time test count aggregation ("" means legacy).
 	StatusRule teststatus.Rule
+
+	// KPIInvalidator, when set, clears cached KPI read responses after projection refreshes.
+	KPIInvalidator kpi.CacheInvalidator
 }
 
 // ---------- request/response bodies ----------

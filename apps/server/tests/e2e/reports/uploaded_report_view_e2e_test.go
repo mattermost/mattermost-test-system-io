@@ -5,9 +5,11 @@ package reportse2e
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +17,11 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/htmlpage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
 const reportViewMarker = "existing-report-view"
@@ -78,4 +83,99 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+func TestReportSearch_EscapesWildcards(t *testing.T) {
+	const searchJSON = `{
+  "suites": [
+    {
+      "title": "search.spec.ts",
+      "file": "search.spec.ts",
+      "specs": [
+        {
+          "title": "100% pass_rate",
+          "tests": [
+            {
+              "projectName": "chrome",
+              "status": "expected",
+              "results": [{"status": "passed", "duration": 50, "retry": 0, "startTime": "2026-01-01T00:00:00.000Z"}]
+            }
+          ]
+        },
+        {
+          "title": "1000 passXrate",
+          "tests": [
+            {
+              "projectName": "chrome",
+              "status": "expected",
+              "results": [{"status": "passed", "duration": 50, "retry": 0, "startTime": "2026-01-01T00:00:00.000Z"}]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}`
+	env := testenv.Start(t, testenv.WithStore(testenv.NewFakeStore()), testenv.WithReaperDisabled())
+	env.InsertPolicy(t, "allow-reports-search", 1, string(policy.RoleUploader), map[string]string{
+		"repository_owner": defaultRepoOwner,
+	})
+	tok := env.Mock.IssueToken(t, oidcmock.Claims{
+		Subject:         defaultOIDCSubject,
+		Audience:        "tsio",
+		Repository:      defaultRepository,
+		RepositoryOwner: defaultRepoOwner,
+		Workflow:        "ci",
+		Ref:             "refs/heads/main",
+	})
+	reg := env.RegisterStatelessUpload(t, "Bearer "+tok, map[string]any{
+		"repository":  defaultRepository,
+		"json_files":  []any{map[string]any{"path": "results.json", "size": len(searchJSON)}},
+		"screenshots": []any{},
+	})
+	if reg.StatusCode != http.StatusOK {
+		t.Fatalf("register status = %d, want 200 (body=%s)", reg.StatusCode, reg.Body)
+	}
+	var regResp struct {
+		ReportID string `json:"report_id"`
+		UploadID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(reg.Body, &regResp); err != nil {
+		t.Fatalf("unmarshal register: %v", err)
+	}
+	s := shard{env: env, token: tok, groupID: regResp.ReportID, uploadID: regResp.UploadID}
+	if code := s.post(t, "json", "results.json", searchJSON); code != http.StatusOK {
+		t.Fatalf("json upload status = %d, want 200", code)
+	}
+	s.waitComplete(t)
+
+	for _, tc := range []struct {
+		query     string
+		wantTitle string
+	}{
+		{"100%", "100% pass_rate"},
+		{"pass_rate", "100% pass_rate"},
+	} {
+		resp, err := http.Get(env.ServerURL + "/api/v1/reports/" + regResp.ReportID + "/search?q=" + url.QueryEscape(tc.query))
+		if err != nil {
+			t.Fatalf("GET search %q: %v", tc.query, err)
+		}
+		var payload struct {
+			TotalMatches int `json:"total_matches"`
+			Results      []struct {
+				Matches []struct {
+					Title string `json:"title"`
+				} `json:"matches"`
+			} `json:"results"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+			resp.Body.Close()
+			t.Fatalf("decode search %q: %v", tc.query, err)
+		}
+		resp.Body.Close()
+		if payload.TotalMatches != 1 || len(payload.Results) != 1 || len(payload.Results[0].Matches) != 1 ||
+			payload.Results[0].Matches[0].Title != tc.wantTitle {
+			t.Fatalf("search %q = %+v, want single match %q", tc.query, payload, tc.wantTitle)
+		}
+	}
 }

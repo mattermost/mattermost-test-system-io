@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -261,12 +262,12 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 
 	failuresBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
 	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures", failuresBody, sentinels, true)
-	var failuresResp kpi.FailuresResponse
+	var failuresResp kpi.FailuresIndexResponse
 	if err := json.Unmarshal([]byte(failuresBody), &failuresResp); err != nil {
 		t.Fatalf("decode /kpi/failures: %v", err)
 	}
-	if len(failuresResp.Failures) != 1 || failuresResp.Failures[0].SignatureID != sigCanon.String() {
-		t.Fatalf("expected /kpi/failures to roll up sigOld into canonical %s, got %+v", sigCanon, failuresResp.Failures)
+	if len(failuresResp.Page.Items) != 1 || failuresResp.Page.Items[0].SignatureID != sigCanon.String() {
+		t.Fatalf("expected /kpi/failures to roll up sigOld into canonical %s, got %+v", sigCanon, failuresResp.Page.Items)
 	}
 
 	failOldDetailBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld.String()+"?window=30d")
@@ -291,15 +292,19 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	prsRedBody := getRaw(t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
 	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/prs/red", prsRedBody, sentinels, true)
 
-	// 5. Assert zero leakage across ALL SSR HTML pages (/kpi, /kpi/prs, /kpi/failures/{id}).
-	for _, ssrPath := range []string{
-		"/kpi",
-		"/kpi/prs",
-		"/kpi/failures/" + sigOld.String(),
-		"/kpi/failures/" + sigCanon.String(),
+	// 5. Assert zero leakage across ALL redesigned KPI JSON endpoints.
+	for _, apiPath := range []string{
+		"/api/v1/kpi/overview?window=30d",
+		"/api/v1/kpi/metrics/main-pass?window=30d",
+		"/api/v1/kpi/false-red?window=30d",
+		"/api/v1/kpi/triage?window=30d",
+		"/api/v1/kpi/triage/" + rgID.String(),
+		"/api/v1/kpi/flaky?window=30d",
+		"/api/v1/kpi/tests/" + testID.String(),
+		"/api/v1/kpi/search?q=infra",
 	} {
-		htmlBody := getRaw(t, env.ServerURL+ssrPath)
-		assertNoSecretOrContextLeak(t, "SSR "+ssrPath, htmlBody, sentinels, true)
+		apiBody := getRaw(t, env.ServerURL+apiPath)
+		assertNoSecretOrContextLeak(t, "API "+apiPath, apiBody, sentinels, true)
 	}
 }
 
@@ -381,19 +386,19 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 	}
 
 	// 2. GET /api/v1/kpi/flaky?app=mobile&window=14d
-	flakyAll := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&window=14d")
-	if flakyAll.TotalFlakyTests != 1 || len(flakyAll.Tests) != 1 {
-		t.Fatalf("mobile /kpi/flaky = total:%d len:%d, want 1/1", flakyAll.TotalFlakyTests, len(flakyAll.Tests))
+	flakyAll := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&window=14d")
+	if flakyAll.Summary.FlakyCount != 1 || len(flakyAll.Page.Items) != 1 {
+		t.Fatalf("mobile /kpi/flaky = total:%d len:%d, want 1/1", flakyAll.Summary.FlakyCount, len(flakyAll.Page.Items))
 	}
-	row := flakyAll.Tests[0]
+	row := flakyAll.Page.Items[0]
 	if row.TestID != tAndroidFlaky.String() ||
 		row.Platform == nil || *row.Platform != "android" ||
 		row.Project == nil || *row.Project != "detox-e2e" ||
 		row.FlakyCommitCount != 2 || row.TotalCommitCount != 3 {
 		t.Fatalf("unexpected flaky row: %+v", row)
 	}
-	flakyIOS := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&platform=ios&window=14d")
-	if flakyIOS.TotalFlakyTests != 0 || len(flakyIOS.Tests) != 0 {
+	flakyIOS := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&platform=ios&window=14d")
+	if flakyIOS.Summary.FlakyCount != 0 || len(flakyIOS.Page.Items) != 0 {
 		t.Fatalf("mobile ios /kpi/flaky = %+v, want 0 rows", flakyIOS)
 	}
 
@@ -411,16 +416,14 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 		t.Fatalf("tAndroidFlaky on ios state = %+v, want state=known is_flaky=false flaky_14d=0", andFlakyIOSState)
 	}
 
-	// 4. SSR GET /kpi?app=mobile&window=14d
-	mobileHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&window=14d")
-	for _, want := range []string{`>1<`, `View flaky tests`, `Last 14d`} {
-		if !strings.Contains(mobileHTML, want) {
-			t.Fatalf("SSR /kpi?app=mobile&window=14d missing %q", want)
-		}
+	// 4. Overview API GET /api/v1/kpi/overview?app=mobile&window=14d (+ platform=ios)
+	mobileOv := getJSON[kpi.OverviewResponse](t, env.ServerURL+"/api/v1/kpi/overview?app=mobile&window=14d")
+	if mobileOv.TopFlaky.Data == nil || mobileOv.TopFlaky.Data.TotalCount != 1 {
+		t.Fatalf("overview ?app=mobile&window=14d top_flaky = %+v, want total=1", mobileOv.TopFlaky.Data)
 	}
-	iosHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&platform=ios&window=14d")
-	if strings.Contains(iosHTML, `View flaky tests`) || !strings.Contains(iosHTML, `>0<`) {
-		t.Fatalf("SSR /kpi?app=mobile&platform=ios&window=14d must show 0 flaky tests without View flaky tests link")
+	iosOv := getJSON[kpi.OverviewResponse](t, env.ServerURL+"/api/v1/kpi/overview?app=mobile&platform=ios&window=14d")
+	if iosOv.TopFlaky.Data == nil || iosOv.TopFlaky.Data.TotalCount != 0 {
+		t.Fatalf("overview ?app=mobile&platform=ios&window=14d top_flaky = %+v, want total=0", iosOv.TopFlaky.Data)
 	}
 }
 
@@ -491,20 +494,17 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	insertCase(t, ctx, env.Pool, sFlakyB, tFlaky, "lane precision", "passed", 1, "", 1)
 	mustRefresh(t, ctx, env.Pool, gidFlakyB)
 
-	flakyHTML := getRaw(t, env.ServerURL+"/kpi/flaky?repo="+url.QueryEscape(secMMRepo)+"&window=14d")
-	if !strings.Contains(flakyHTML, `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/flaky must link the flaky lane (lane-b-flaky, run 903), got HTML without expected URL")
-	}
-	if strings.Contains(flakyHTML, `gh_run_id=902`) || strings.Contains(flakyHTML, `gh_run_id=900`) {
-		t.Fatalf("/kpi/flaky must NOT link clean lane-a-pass (902) or out-of-window run (900)")
+	flakyResp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?repo="+url.QueryEscape(secMMRepo)+"&window=14d")
+	if len(flakyResp.Page.Items) != 1 || flakyResp.Page.Items[0].LastRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1` {
+		t.Fatalf("/kpi/flaky must link the flaky lane (lane-b-flaky, run 903), got %+v", flakyResp.Page.Items)
 	}
 
-	detailHTML := getRaw(t, env.ServerURL+"/kpi/failures/"+sigID.String())
-	if !strings.Contains(detailHTML, `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/failures/{id} View latest run must link run 903")
+	detailResp := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigID.String())
+	if detailResp.LatestRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1` {
+		t.Fatalf("/kpi/failures/{id} latest_run_url = %q, want run 903", detailResp.LatestRunURL)
 	}
-	if !strings.Contains(detailHTML, `/reports/mattermost/main/cafe000/lane-b-flaky?gh_run_id=901&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/failures/{id} View first run must link run 901")
+	if detailResp.FirstSeen.RunURL != `/reports/mattermost/main/cafe000/lane-b-flaky?gh_run_id=901&gh_run_attempt=1` {
+		t.Fatalf("/kpi/failures/{id} first_seen.run_url = %q, want run 901", detailResp.FirstSeen.RunURL)
 	}
 
 	// Same (repository, commit_sha, name) across two separate report_groups with different platforms:
@@ -542,12 +542,9 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	insertCase(t, ctx, env.Pool, sPlatIOS, tPlat, "platform run precision", "passed", 0, "detox-e2e", 0)
 	mustRefresh(t, ctx, env.Pool, gidPlatIOS)
 
-	platFlakyHTML := getRaw(t, env.ServerURL+"/kpi/flaky?app=mobile&platform=android&window=14d")
-	if !strings.Contains(platFlakyHTML, `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/flaky android must link android run 904, got HTML without expected URL")
-	}
-	if strings.Contains(platFlakyHTML, `gh_run_id=905`) {
-		t.Fatalf("/kpi/flaky android must NOT link newer ios run 905 on same commit+lane")
+	platFlakyResp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&platform=android&window=14d")
+	if len(platFlakyResp.Page.Items) != 1 || platFlakyResp.Page.Items[0].LastRunURL != `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&gh_run_attempt=1` {
+		t.Fatalf("/kpi/flaky android must link android run 904, got %+v", platFlakyResp.Page.Items)
 	}
 }
 
@@ -1091,23 +1088,20 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 		t.Fatalf("PR #408 (timed_out) unexpected: %+v", byPR[408])
 	}
 
-	// SSR GET /kpi/prs
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	for _, want := range []string{
-		`12.5%`,
-		`Flaky rerun`,
-		`Shared / main issue`,
-		`E2E red`,
-		`Failing on main`,
-		`Failing on 3 other PRs`,
-		`#408`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("SSR /kpi/prs missing %q", want)
-		}
+	// Redesigned GET /api/v1/kpi/false-red + 301 redirect check
+	frRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/false-red")
+	var fr kpi.FalseRedResponse
+	if err := json.Unmarshal([]byte(frRaw), &fr); err != nil {
+		t.Fatalf("unmarshal false-red: %v", err)
 	}
-	if strings.Contains(prsHTML, `kpi-status-e2e-red">Blocked`) || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("SSR /kpi/prs violated copy guardrails ('Blocked' on E2E red status or 'Fixed')")
+	if fr.Hero.FalseRedRate == nil || math.Abs(*fr.Hero.FalseRedRate-12.5) > 0.1 {
+		t.Fatalf("false-red rate = %v, want 12.5", fr.Hero.FalseRedRate)
+	}
+	if fr.ReasonMix.WentGreenOnRerun != 1 || fr.ReasonMix.FailingElsewhere != 5 || fr.ReasonMix.Other != 2 {
+		t.Fatalf("false-red reason mix = %+v", fr.ReasonMix)
+	}
+	if strings.Contains(frRaw, "Blocked") || strings.Contains(frRaw, "Fixed") {
+		t.Fatal("/api/v1/kpi/false-red violated copy guardrails ('Blocked' or 'Fixed')")
 	}
 }
 
@@ -1612,8 +1606,8 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	if sum14.FlakyTests.WindowDays != 14 || sum14.FlakyTests.Count != 2 || sum14.FlakyTests.PriorCount == nil || *sum14.FlakyTests.PriorCount != 0 || sum14.FlakyTests.Delta == nil || *sum14.FlakyTests.Delta != 2 {
 		t.Fatalf("KPI 3 flaky summary (14d) = %+v, want window=14 count=2 prior=0 delta=2", sum14.FlakyTests)
 	}
-	flakyList := getJSON[kpi.FlakyResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
-	if flakyList.TotalFlakyTests != 2 || len(flakyList.Tests) != 2 {
+	flakyList := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
+	if flakyList.Summary.FlakyCount != 2 || len(flakyList.Page.Items) != 2 {
 		t.Fatalf("GET /kpi/flaky = %+v, want 2 tests", flakyList)
 	}
 
@@ -1628,12 +1622,18 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		sum.RecurringFailures.TriagedCount != 2 {
 		t.Fatalf("KPI 4 summary = %+v, want 4/1/1/1/1/occ=8/triaged=2", sum.RecurringFailures)
 	}
-	failuresResp := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
-	if failuresResp.Summary != *sum.RecurringFailures {
+	failuresResp := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=30d")
+	if failuresResp.Summary.TotalSignatures != sum.RecurringFailures.TotalSignatures ||
+		failuresResp.Summary.ActiveCount != sum.RecurringFailures.ActiveCount ||
+		failuresResp.Summary.ResurfacedCount != sum.RecurringFailures.ResurfacedCount ||
+		failuresResp.Summary.QuietCount != sum.RecurringFailures.QuietCount ||
+		failuresResp.Summary.NotEnoughRunsCount != sum.RecurringFailures.NotEnoughRunsCount ||
+		failuresResp.Summary.TotalOccurrences != sum.RecurringFailures.TotalOccurrences ||
+		failuresResp.Summary.TriagedCount != sum.RecurringFailures.TriagedCount {
 		t.Fatalf("/kpi/failures summary %+v != /kpi/summary %+v", failuresResp.Summary, *sum.RecurringFailures)
 	}
-	stateBySig := make(map[string]string, len(failuresResp.Failures))
-	for _, f := range failuresResp.Failures {
+	stateBySig := make(map[string]string, len(failuresResp.Page.Items))
+	for _, f := range failuresResp.Page.Items {
 		stateBySig[f.SignatureID] = f.State
 	}
 	for sig, wantState := range map[uuid.UUID]string{
@@ -1650,7 +1650,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	if activeDetail.State != kpi.FailureStateActive || activeDetail.OccurrenceCount != 4 || activeDetail.AffectedTestRuns != 300 {
 		t.Fatalf("sigActive detail = state:%s occ:%d runs:%d, want Active/4/300", activeDetail.State, activeDetail.OccurrenceCount, activeDetail.AffectedTestRuns)
 	}
-	assertNearPtr(t, "sigActive rate_per_1k", activeDetail.RatePer1k, 4000.0/300.0, 1e-6)
+	assertNearPtr(t, "sigActive rate_per_1k", activeDetail.RatePer1k, 13.3, 1e-6)
 	assertNearPtr(t, "sigActive rate_per_1k_14d", activeDetail.RatePer1k14d, 30.0, 1e-6)
 	assertNearPtr(t, "sigActive prior_rate_per_1k_14d", activeDetail.PriorRatePer1k14d, 5.0, 1e-6)
 	assertNearPtr(t, "sigActive delta_rate_per_1k", activeDetail.DeltaRatePer1k, 25.0, 1e-6)
@@ -1703,117 +1703,77 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatalf("tMobileSplit state = %+v, want known (not flaky)", stKnown)
 	}
 
-	// ---- Verify ALL 3 SSR HTML routes + guardrails + URL-persisted filters ----
-	ovHTML := getRaw(t, env.ServerURL+"/kpi")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi", ovHTML, []string{unifiedSecret}, true)
-	for _, want := range []string{
-		`Repository Health Scorecard`,
-		`Web &amp; Server`,
-		`Mobile`,
-		`Desktop`,
-		`33.3%`,
-		`4m 10s`,
-		`6m 10s`,
-		`10m`,
-		`Active (2)`,
-		`All (4)`,
-		`Active`,
-		`Resurfaced`,
-	} {
-		if !strings.Contains(ovHTML, want) {
-			t.Fatalf("unified SSR /kpi missing %q", want)
-		}
+	// ---- Verify redesigned KPI JSON routes + guardrails + filter handling ----
+	ovRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/overview")
+	assertNoSecretOrContextLeak(t, "unified /api/v1/kpi/overview", ovRaw, []string{unifiedSecret}, true)
+	var ov kpi.OverviewResponse
+	if err := json.Unmarshal([]byte(ovRaw), &ov); err != nil {
+		t.Fatalf("decode unified overview: %v", err)
 	}
-	if strings.Contains(ovHTML, `Not enough runs`) || strings.Contains(ovHTML, `Quiet (10d)`) {
-		t.Fatal("unified SSR /kpi default Active view must hide Quiet and Dormant/Not enough runs rows")
+	if ov.Scorecard.Data == nil || len(ov.Scorecard.Data.Repos) < 3 {
+		t.Fatalf("unified overview scorecard repos = %+v, want >=3", ov.Scorecard.Data)
 	}
-	if strings.Contains(ovHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi violated copy guardrails")
+	if strings.Contains(ovRaw, "Fixed") {
+		t.Fatal("unified /api/v1/kpi/overview violated copy guardrails")
 	}
 
-	ovAllHTML := getRaw(t, env.ServerURL+"/kpi?show=all")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?show=all", ovAllHTML, []string{unifiedSecret}, true)
-	for _, want := range []string{`Quiet (10d)`, `Dormant`} {
-		if !strings.Contains(ovAllHTML, want) {
-			t.Fatalf("unified SSR /kpi?show=all missing %q", want)
+	failActive := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
+	for _, row := range failActive.Page.Items {
+		if row.State != kpi.FailureStateActive && row.State != kpi.FailureStateResurfaced {
+			t.Fatalf("unified default active failures tab returned non-active row %+v", row)
 		}
 	}
-
-	ovWebHTML := getRaw(t, env.ServerURL+"/kpi?repo=mattermost/mattermost")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?repo=mattermost/mattermost", ovWebHTML, []string{unifiedSecret}, true)
-	for _, want := range []string{
-		`Main pass rate`,
-		`4m 10s`,
-		`6m 10s`,
-		`Lanes in Web &amp; Server`,
-	} {
-		if !strings.Contains(ovWebHTML, want) {
-			t.Fatalf("unified SSR /kpi?repo=mattermost/mattermost missing %q", want)
-		}
+	failAll := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=30d")
+	if failAll.Summary.ActiveCount != 1 || failAll.Summary.ResurfacedCount != 1 || failAll.Summary.DormantCount != 2 {
+		t.Fatalf("unified failures?state=all summary = %+v", failAll.Summary)
 	}
 
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret}, true)
-	for _, want := range []string{
-		`33.3%`,
-		`Flaky rerun`,
-		`Shared / main issue`,
-		`E2E red`,
-		`#104`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("unified SSR /kpi/prs missing %q", want)
-		}
-	}
-	if strings.Contains(prsHTML, `kpi-status-e2e-red">Blocked`) || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi/prs violated copy guardrails")
+	repoDetail := getJSON[kpi.RepoDetailResponse](t, env.ServerURL+"/api/v1/kpi/repos/mattermost/mattermost?window=30d")
+	if repoDetail.Tiles.Data == nil || len(*repoDetail.Tiles.Data) != 5 || repoDetail.Lanes.Data == nil || len(repoDetail.Lanes.Data.Items) == 0 {
+		t.Fatalf("unified repo detail unexpected: %+v", repoDetail)
 	}
 
-	detailHTML := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String())
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/failures/{id}", detailHTML, []string{unifiedSecret}, true)
+	frRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/false-red")
+	assertNoSecretOrContextLeak(t, "unified /api/v1/kpi/false-red", frRaw, []string{unifiedSecret}, true)
+	var fr kpi.FalseRedResponse
+	if err := json.Unmarshal([]byte(frRaw), &fr); err != nil {
+		t.Fatalf("decode unified false-red: %v", err)
+	}
+	if fr.Hero.FalseRedRate == nil || math.Abs(*fr.Hero.FalseRedRate-33.3) > 0.2 {
+		t.Fatalf("unified false-red rate = %v, want ~33.3", fr.Hero.FalseRedRate)
+	}
+	if strings.Contains(frRaw, "Blocked") || strings.Contains(frRaw, "Fixed") {
+		t.Fatal("unified /api/v1/kpi/false-red violated copy guardrails")
+	}
+
+	detailRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigActive.String())
+	assertNoSecretOrContextLeak(t, "unified /api/v1/kpi/failures/{id}", detailRaw, []string{unifiedSecret}, true)
 	for _, want := range []string{
 		`TimeoutError`,
 		`waiting for #login-btn`,
-		`13.3 / 1k`,
-		`kpi-heatmap-strip`,
 		`flaky-infra`,
 		`Unified fixture verdict summary`,
 		`Active`,
 	} {
-		if !strings.Contains(detailHTML, want) {
-			t.Fatalf("unified SSR /kpi/failures/{id} missing %q", want)
+		if !strings.Contains(detailRaw, want) {
+			t.Fatalf("unified /api/v1/kpi/failures/{id} missing %q", want)
 		}
 	}
-	if strings.Contains(strings.ToLower(detailHTML), "blocked") || strings.Contains(detailHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi/failures/{id} violated copy guardrails")
+	if strings.Contains(strings.ToLower(detailRaw), "blocked") || strings.Contains(detailRaw, "Fixed") {
+		t.Fatal("unified /api/v1/kpi/failures/{id} violated copy guardrails")
 	}
 
-	// Verify URL-persisted filters across all 3 SSR routes.
-	ovFiltered := getRaw(t, env.ServerURL+"/kpi?app=mattermost&window=14d&sort=rate_desc")
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="rate_desc" selected>`,
-		`href="/kpi/prs?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(ovFiltered, want) {
-			t.Fatalf("filtered SSR /kpi missing %q", want)
-		}
+	// Verify /kpi/prs 301 redirect preserves filter params.
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	prsFiltered := getRaw(t, env.ServerURL+"/kpi/prs?app=mattermost&window=14d&sort=age_desc")
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="age_desc" selected>`,
-		`href="/kpi?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(prsFiltered, want) {
-			t.Fatalf("filtered SSR /kpi/prs missing %q", want)
-		}
+	redirResp, rerr := noRedir.Get(env.ServerURL + "/kpi/prs?app=mattermost&window=14d") //nolint:gosec
+	if rerr != nil {
+		t.Fatalf("GET /kpi/prs redirect: %v", rerr)
 	}
-	detailFiltered := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String()+"?app=mattermost&window=14d")
-	if !strings.Contains(detailFiltered, `href="/kpi?app=mattermost&amp;window=14d"`) {
-		t.Fatalf("filtered SSR /kpi/failures/{id} missing back-link filter preservation")
+	_ = redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusMovedPermanently || redirResp.Header.Get("Location") != "/kpi/false-red?app=mattermost&window=14d" {
+		t.Fatalf("GET /kpi/prs redirect = (%d, %q)", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 }
 
@@ -1993,47 +1953,43 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("insert PR verdicts: %v", err)
 	}
 
-	ovHTML := getRaw(t, env.ServerURL+"/kpi")
-	assertNoSecretOrContextLeak(t, "triage SSR /kpi", ovHTML, []string{triageSecret}, false)
-	for _, want := range []string{`AI triage verdicts`, `1 PR triaged · 2 verdicts`, `1 run`, `R-04 (1)`, `ai (1)`} {
-		if !strings.Contains(ovHTML, want) {
-			t.Fatalf("SSR /kpi missing %q", want)
-		}
+	ovTriageRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/overview")
+	assertNoSecretOrContextLeak(t, "triage API /api/v1/kpi/overview", ovTriageRaw, []string{triageSecret}, false)
+	var ovTriage kpi.OverviewResponse
+	if err := json.Unmarshal([]byte(ovTriageRaw), &ovTriage); err != nil {
+		t.Fatalf("decode overview triage: %v", err)
+	}
+	if ovTriage.TriageSummary.Data == nil || ovTriage.TriageSummary.Data.TotalVerdicts != 2 || ovTriage.TriageSummary.Data.TriagedPRs != 1 {
+		t.Fatalf("overview triage_summary = %+v, want 2 verdicts / 1 PR", ovTriage.TriageSummary.Data)
 	}
 
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo))
-	assertNoSecretOrContextLeak(t, "triage SSR /kpi/prs", prsHTML, []string{triageSecret}, false)
+	triageAllRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo))
+	assertNoSecretOrContextLeak(t, "triage API /api/v1/kpi/triage", triageAllRaw, []string{triageSecret}, false)
 	for _, want := range []string{
-		`Unblocked`,
-		`Blocked`,
-		`1 run`,
 		`Cleared by known upgrade infra rule R-04.`,
 		`Kept red due to matching PR API regression.`,
-		`View triage summary &rarr;`,
-		`/kpi/triage/` + gidClear.String(),
 		`R-04`,
-		`92%`,
-		`Model: claude-sonnet`,
-		`Model: claude-opus`,
+		`claude-sonnet`,
+		`claude-opus`,
 	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("SSR /kpi/prs missing %q", want)
+		if !strings.Contains(triageAllRaw, want) {
+			t.Fatalf("API /kpi/triage missing %q", want)
 		}
 	}
-	if strings.Contains(prsHTML, `<span class="kpi-badge kpi-badge-neutral">ai</span>`) {
-		t.Fatal("SSR /kpi/prs must not duplicate ai decided_by as a neutral rule badge")
+
+	unblockedIdx := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&verdict=unblocked")
+	if len(unblockedIdx.Page.Items) != 1 || unblockedIdx.Page.Items[0].Summary != "Cleared by known upgrade infra rule R-04." {
+		t.Fatalf("/api/v1/kpi/triage?verdict=unblocked page = %+v, want only cleared verdict", unblockedIdx.Page.Items)
+	}
+	if len(unblockedIdx.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict callout on opposing PR verdicts, got %d", len(unblockedIdx.Conflicts))
+	}
+	blockedIdx := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&verdict=blocked")
+	if len(blockedIdx.Page.Items) != 1 || blockedIdx.Page.Items[0].Summary != "Kept red due to matching PR API regression." {
+		t.Fatalf("/api/v1/kpi/triage?verdict=blocked page = %+v, want only blocked verdict", blockedIdx.Page.Items)
 	}
 
-	unblockedHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage=unblocked")
-	if !strings.Contains(unblockedHTML, `Cleared by known upgrade infra rule R-04.`) || strings.Contains(unblockedHTML, `Kept red due to matching PR API regression.`) {
-		t.Fatal("/kpi/prs?triage=unblocked must filter strictly to cleared verdicts")
-	}
-	blockedHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage=blocked")
-	if !strings.Contains(blockedHTML, `Kept red due to matching PR API regression.`) || strings.Contains(blockedHTML, `Cleared by known upgrade infra rule R-04.`) {
-		t.Fatal("/kpi/prs?triage=blocked must filter strictly to kept_red verdicts")
-	}
-
-	// 4. Native triage summary page (/kpi/triage/{id}): with stored redacted Markdown AND fallback without Markdown.
+	// 4. Triage detail endpoint (/api/v1/kpi/triage/{id}): with stored redacted Markdown AND fallback without Markdown.
 	const summarySecret = "ghp_Sec11515TriageSummaryPAT1234567890"
 	gidSummary := insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-11.7-esr", Status: "completed",
@@ -2077,66 +2033,76 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("stored triage_summary invalid/unredacted: %q", storedSummary)
 	}
 
-	triageSummaryHTML := getRaw(t, env.ServerURL+"/kpi/triage/"+gidSummary.String())
-	assertNoSecretOrContextLeak(t, "SSR /kpi/triage/{gidSummary}", triageSummaryHTML, []string{summarySecret}, false)
-	for _, want := range []string{
-		`Workflow Triage Summary`,
-		`<h4>E2E Triage Summary</h4>`,
-		`<table class="kpi-table kpi-triage-md-table">`,
-		`<strong>flaky</strong>`,
-		`Real prod label flaky triaged during CI.`,
-		`<span class="kpi-chip mono">flaky</span>`,
-	} {
-		if !strings.Contains(triageSummaryHTML, want) {
-			t.Fatalf("SSR /kpi/triage/{gidSummary} missing %q", want)
-		}
+	triageSummaryRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage/"+gidSummary.String())
+	assertNoSecretOrContextLeak(t, "API /api/v1/kpi/triage/{gidSummary}", triageSummaryRaw, []string{summarySecret}, false)
+	var triSumDetail kpi.TriageGroupDetail
+	if err := json.Unmarshal([]byte(triageSummaryRaw), &triSumDetail); err != nil {
+		t.Fatalf("decode triage detail summary: %v", err)
+	}
+	if !strings.Contains(triSumDetail.TriageSummary, "## E2E Triage Summary") || len(triSumDetail.Verdicts) != 1 || triSumDetail.Verdicts[0].Label != "flaky" {
+		t.Fatalf("unexpected triage detail summary = %+v", triSumDetail)
 	}
 
-	triageFallbackHTML := getRaw(t, env.ServerURL+"/kpi/triage/"+gidKeep.String())
-	assertNoSecretOrContextLeak(t, "SSR /kpi/triage/{gidKeep}", triageFallbackHTML, []string{triageSecret}, false)
-	for _, want := range []string{
-		`No Markdown workflow summary stored for this run`,
-		`Kept red due to matching PR API regression.`,
-	} {
-		if !strings.Contains(triageFallbackHTML, want) {
-			t.Fatalf("SSR /kpi/triage/{gidKeep} missing %q", want)
-		}
+	triageFallbackRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage/"+gidKeep.String())
+	assertNoSecretOrContextLeak(t, "API /api/v1/kpi/triage/{gidKeep}", triageFallbackRaw, []string{triageSecret}, false)
+	var triKeepDetail kpi.TriageGroupDetail
+	if err := json.Unmarshal([]byte(triageFallbackRaw), &triKeepDetail); err != nil {
+		t.Fatalf("decode triage fallback detail: %v", err)
+	}
+	if triKeepDetail.TriageSummary != "" || len(triKeepDetail.Verdicts) == 0 || triKeepDetail.Verdicts[0].Summary != "Kept red due to matching PR API regression." {
+		t.Fatalf("unexpected triage fallback detail = %+v", triKeepDetail)
 	}
 
-	// 5. DB-backed AI triage verdict pagination + out-of-range SSR handling.
-	triageParams, err := kpi.ParsePRsRedParams(url.Values{"repo": {secMMRepo}, "window": {"30d"}}, now)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams triage: %v", err)
-	}
+	// 5. DB-backed AI triage keyset pagination (forward, 3 pages, backward, invalid cursor fallback) + HTTP pagination.
+	triageQ, _ := kpi.ParseKPIEndpointQuery("repo="+url.QueryEscape(secMMRepo)+"&window=30d&limit=1", now, kpi.AllowlistOptions{
+		DefaultWindow:  kpi.Window30d,
+		WithPagination: true,
+	})
 	store := &kpi.Store{Pool: env.Pool}
-	triP1, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 1, 1)
+	triP1, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, "")
 	if err != nil {
-		t.Fatalf("QueryPRTriageVerdictsPage p1: %v", err)
+		t.Fatalf("QueryTriageIndex p1: %v", err)
 	}
-	triP2, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 2, 1)
+	if len(triP1.Page.Items) != 1 || triP1.Page.TotalCount != 3 || !triP1.Page.HasNext || triP1.Page.NextCursor == nil {
+		t.Fatalf("QueryTriageIndex p1 unexpected: %+v", triP1.Page)
+	}
+	triP2, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, *triP1.Page.NextCursor)
 	if err != nil {
-		t.Fatalf("QueryPRTriageVerdictsPage p2: %v", err)
+		t.Fatalf("QueryTriageIndex p2: %v", err)
 	}
-	triP99, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 99, 1)
+	if len(triP2.Page.Items) != 1 || !triP2.Page.HasNext || triP2.Page.NextCursor == nil || triP2.Page.PrevCursor == nil ||
+		triP2.Page.Items[0].ReportGroupID == triP1.Page.Items[0].ReportGroupID {
+		t.Fatalf("QueryTriageIndex p2 unexpected: %+v", triP2.Page)
+	}
+	triP3, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, *triP2.Page.NextCursor)
 	if err != nil {
-		t.Fatalf("QueryPRTriageVerdictsPage p99: %v", err)
+		t.Fatalf("QueryTriageIndex p3: %v", err)
 	}
-	if len(triP1.Verdicts) != 1 || len(triP2.Verdicts) != 1 || triP1.Verdicts[0].ReportGroupID == triP2.Verdicts[0].ReportGroupID {
-		t.Fatalf("expected distinct single-row pages, got p1=%+v p2=%+v", triP1.Verdicts, triP2.Verdicts)
+	if len(triP3.Page.Items) != 1 || triP3.Page.HasNext || triP3.Page.NextCursor != nil || triP3.Page.PrevCursor == nil ||
+		triP3.Page.Items[0].ReportGroupID == triP2.Page.Items[0].ReportGroupID {
+		t.Fatalf("QueryTriageIndex p3 unexpected: %+v", triP3.Page)
 	}
-	if triP1.Pagination.Total != 3 || triP1.Pagination.TotalPages != 3 || len(triP99.Verdicts) != 0 || triP99.Pagination.Total != 3 {
-		t.Fatalf("unexpected triage DB pagination metadata: p1=%+v p99=%+v len99=%d", triP1.Pagination, triP99.Pagination, len(triP99.Verdicts))
+	triBack, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, *triP3.Page.PrevCursor)
+	if err != nil {
+		t.Fatalf("QueryTriageIndex backtrack p2: %v", err)
+	}
+	if len(triBack.Page.Items) != 1 || triBack.Page.Items[0].ReportGroupID != triP2.Page.Items[0].ReportGroupID {
+		t.Fatalf("QueryTriageIndex backtrack unexpected: %+v, want %s", triBack.Page, triP2.Page.Items[0].ReportGroupID)
+	}
+	triBad, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, "corrupt-cursor!!!")
+	if err != nil {
+		t.Fatalf("QueryTriageIndex corrupt cursor: %v", err)
+	}
+	if len(triBad.Notices) == 0 || len(triBad.Page.Items) != 1 || triBad.Page.Items[0].ReportGroupID != triP1.Page.Items[0].ReportGroupID {
+		t.Fatalf("QueryTriageIndex corrupt cursor fallback unexpected: notices=%v page=%+v", triBad.Notices, triBad.Page)
 	}
 
-	outOfRangeHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage_page=2")
-	for _, want := range []string{
-		`No verdicts on page 2 (1 page total).`,
-		`Page 2 of 1 (3 verdicts)`,
-		`data-kpi-anchor="#ai-triage"`,
-		`>Previous</a>`,
-	} {
-		if !strings.Contains(outOfRangeHTML, want) {
-			t.Fatalf("SSR /kpi/prs?triage_page=2 missing %q", want)
-		}
+	curP1 := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&limit=1")
+	if len(curP1.Page.Items) != 1 || curP1.Page.TotalCount != 3 || !curP1.Page.HasNext || curP1.Page.NextCursor == nil {
+		t.Fatalf("triage keyset p1 = %+v", curP1.Page)
+	}
+	curP2 := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&limit=1&cursor="+url.QueryEscape(*curP1.Page.NextCursor))
+	if len(curP2.Page.Items) != 1 || curP2.Page.Items[0].ReportGroupID == curP1.Page.Items[0].ReportGroupID {
+		t.Fatalf("triage keyset p2 = %+v, p1 = %+v", curP2.Page, curP1.Page)
 	}
 }

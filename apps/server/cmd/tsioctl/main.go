@@ -24,6 +24,7 @@ func main() {
 	root.AddCommand(newOrchestrationCmd())
 	root.AddCommand(newStatusShadowCmd())
 	root.AddCommand(newBackfillCmd())
+	root.AddCommand(newKPICmd())
 
 	// Cancel on Ctrl-C / SIGTERM so long-running commands (backfill) roll back
 	// the in-flight batch and still print their summary.

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -25,10 +26,16 @@ type Store struct {
 	E2ELanes []string
 	// CacheTTL enables singleflight + bounded TTL caching for KPI read queries when > 0.
 	CacheTTL time.Duration
+	// CacheDisabled explicitly disables both in-memory caching and HTTP response caching
+	// (Cache-Control: no-store, no ETag), distinguishing explicit TSIO_KPI_CACHE_TTL <= 0
+	// from an unset test Store.
+	CacheDisabled bool
 	// CacheMaxEntries caps cached KPI entries (default 512 when CacheTTL > 0).
 	CacheMaxEntries int
 	// QueryTimeout bounds shared singleflight SQL execution (default 10s when <= 0).
 	QueryTimeout time.Duration
+	// PanelTimeout bounds per-panel queries in multi-panel endpoints (default 3s when <= 0).
+	PanelTimeout time.Duration
 	// MaxConcurrentQueries caps uncached concurrent DB flights on the shared pool when > 0.
 	MaxConcurrentQueries int
 
@@ -56,6 +63,7 @@ const (
 	Window14d = "14d"
 	Window30d = "30d"
 	Window90d = "90d"
+	Window6m  = "6m"
 )
 
 // Supported sort literals for /kpi/summary.
@@ -69,6 +77,7 @@ const (
 
 // Supported sort literals for /kpi/flaky.
 const (
+	SortImpactDesc       = "impact_desc"
 	SortFlakyCommitsDesc = "flaky_commits_desc"
 	SortFlakeRateDesc    = "flake_rate_desc"
 	SortTotalRunsDesc    = "total_runs_desc"
@@ -89,6 +98,10 @@ const (
 	ReasonWentGreenOnRerun = "went_green_on_rerun"
 	ReasonFailingElsewhere = "failing_elsewhere"
 	ReasonOther            = "other"
+
+	CauseFlakyRerun   = "flaky_rerun"
+	CauseSharedOrMain = "shared_or_main"
+	CausePRSpecific   = "pr_specific"
 )
 
 // Supported sort literals for /kpi/failures.
@@ -117,6 +130,7 @@ const (
 	TestStateFlaky = "flaky"
 	TestStateNew   = "new"
 	TestStateKnown = "known"
+	TestStateFixed = "fixed"
 )
 
 // FilterParams holds validated query filters shared across KPI endpoints.
@@ -278,6 +292,8 @@ type WeeklyPoint struct {
 
 // SummaryResponse is the wire shape for GET /api/v1/kpi/summary.
 type SummaryResponse struct {
+	ComputedAt        *time.Time                `json:"computed_at,omitempty"`
+	Notices           []string                  `json:"notices,omitempty"`
 	Filters           FilterParams              `json:"filters"`
 	LaneCoverage      LaneCoverage              `json:"lane_coverage"`
 	MainPassRate      MainPassRate              `json:"main_pass_rate"`
@@ -330,6 +346,7 @@ type TriageSummary struct {
 // TestStateResponse is the wire shape for GET /api/v1/tests/{id}/state.
 // error_context is deliberately excluded and never queried.
 type TestStateResponse struct {
+	Notices             []string  `json:"notices,omitempty"`
 	TestID              string    `json:"test_id"`
 	TestKey             string    `json:"test_key"`
 	ZephyrKey           *string   `json:"zephyr_key"`
@@ -358,36 +375,27 @@ type Pagination struct {
 
 // FlakyTestRow describes one flaky (test_id, project, platform) identity.
 type FlakyTestRow struct {
-	TestID           string    `json:"test_id"`
-	TestKey          string    `json:"test_key"`
-	ZephyrKey        *string   `json:"zephyr_key"`
-	File             string    `json:"file"`
-	FullTitle        string    `json:"full_title"`
-	Repository       string    `json:"repository"`
-	App              *string   `json:"app"`
-	Framework        string    `json:"framework"`
-	Project          *string   `json:"project"`
-	Platform         *string   `json:"platform"`
-	FlakyCommitCount int       `json:"flaky_commit_count"`
-	TotalCommitCount int       `json:"total_commit_count"`
-	TotalRuns        int       `json:"total_runs"`
-	FlakeRate        float64   `json:"flake_rate"`
-	LastFlakyAt      time.Time `json:"last_flaky_at"`
-	LastCommitSHA    string    `json:"last_commit_sha"`
-	LastRunURL       string    `json:"-"`
-	Lanes            []string  `json:"lanes"`
-}
-
-// FlakyResponse is the wire shape for GET /api/v1/kpi/flaky.
-type FlakyResponse struct {
-	Filters         FilterParams    `json:"filters"`
-	WindowDays      int             `json:"window_days"`
-	MinFlakyCommits int             `json:"min_flaky_commits"`
-	TotalFlakyTests int             `json:"total_flaky_tests"`
-	ByApp           []AppFlakyCount `json:"by_app"`
-	LaneCoverage    LaneCoverage    `json:"lane_coverage"`
-	Pagination      Pagination      `json:"pagination"`
-	Tests           []FlakyTestRow  `json:"tests"`
+	TestID             string    `json:"test_id"`
+	TestKey            string    `json:"test_key"`
+	ZephyrKey          *string   `json:"zephyr_key"`
+	File               string    `json:"file"`
+	FullTitle          string    `json:"full_title"`
+	Repository         string    `json:"repository"`
+	App                *string   `json:"app"`
+	Framework          string    `json:"framework"`
+	Project            *string   `json:"project"`
+	Platform           *string   `json:"platform"`
+	FlakyCommitCount   int       `json:"flaky_commit_count"`
+	TotalCommitCount   int       `json:"total_commit_count"`
+	TotalRuns          int       `json:"total_runs"`
+	FlakeRate          float64   `json:"flake_rate"`
+	ImpactScore        int       `json:"impact_score,omitempty"`
+	State              string    `json:"state,omitempty"`
+	RunsAfterLastFlaky int       `json:"runs_after_last_flaky,omitempty"`
+	LastFlakyAt        time.Time `json:"last_flaky_at"`
+	LastCommitSHA      string    `json:"last_commit_sha"`
+	LastRunURL         string    `json:"last_run_url,omitempty"`
+	Lanes              []string  `json:"lanes"`
 }
 
 // PRFalseRedReasonMix breaks down settled (>24h) red PR E2E lanes by primary attribution reason.
@@ -438,38 +446,49 @@ type ConfiguredE2ELane struct {
 	Lane       string `json:"lane"`
 }
 
-// RedPRLaneRow represents one red PR E2E lane execution returned by GET /api/v1/kpi/prs/red.
+// FalseRedTestRef links a failing test inside a red PR lane to /kpi/tests/{id}.
+type FalseRedTestRef struct {
+	TestID    string `json:"test_id"`
+	FullTitle string `json:"full_title"`
+	File      string `json:"file"`
+}
+
+// RedPRLaneRow represents one red PR E2E lane execution returned by GET /api/v1/kpi/prs/red and /false-red.
 // Author names are intentionally omitted.
 type RedPRLaneRow struct {
-	ReportGroupID                 string    `json:"report_group_id"`
-	Repository                    string    `json:"repository"`
-	App                           string    `json:"app"`
-	Lane                          string    `json:"lane"`
-	Branch                        string    `json:"branch"`
-	GHPRNumber                    int       `json:"gh_pr_number"`
-	CommitSHA                     string    `json:"commit_sha"`
-	GHRunID                       string    `json:"gh_run_id"`
-	GHRunAttempt                  string    `json:"gh_run_attempt"`
-	Platform                      *string   `json:"platform"`
-	Framework                     string    `json:"framework"`
-	HasOrchestration              bool      `json:"has_orchestration"`
-	OrchStatus                    *string   `json:"orch_status"`
-	CreatedAt                     time.Time `json:"created_at"`
-	AgeSeconds                    int64     `json:"age_seconds"`
-	Settled                       bool      `json:"settled"`
-	StillRed                      bool      `json:"still_red"`
-	WentGreenOnRerun              bool      `json:"went_green_on_rerun"`
-	FailingOnMain                 bool      `json:"failing_on_main"`
-	OtherPRsCount                 int       `json:"other_prs_count"`
-	AllSignaturesFailingElsewhere bool      `json:"all_signatures_failing_elsewhere"`
-	FailedSignatureCount          int       `json:"failed_signature_count"`
-	TestsFailed                   int       `json:"tests_failed"`
-	Reason                        string    `json:"reason"`
-	RunURL                        string    `json:"run_url"`
+	ReportGroupID                 string            `json:"report_group_id"`
+	Repository                    string            `json:"repository"`
+	App                           string            `json:"app"`
+	Lane                          string            `json:"lane"`
+	Branch                        string            `json:"branch"`
+	GHPRNumber                    int               `json:"gh_pr_number"`
+	CommitSHA                     string            `json:"commit_sha"`
+	GHRunID                       string            `json:"gh_run_id"`
+	GHRunAttempt                  string            `json:"gh_run_attempt"`
+	Platform                      *string           `json:"platform"`
+	Framework                     string            `json:"framework"`
+	HasOrchestration              bool              `json:"has_orchestration"`
+	OrchStatus                    *string           `json:"orch_status"`
+	CreatedAt                     time.Time         `json:"created_at"`
+	AgeSeconds                    int64             `json:"age_seconds"`
+	Settled                       bool              `json:"settled"`
+	StillRed                      bool              `json:"still_red"`
+	WentGreenOnRerun              bool              `json:"went_green_on_rerun"`
+	FailingOnMain                 bool              `json:"failing_on_main"`
+	OtherPRsCount                 int               `json:"other_prs_count"`
+	AllSignaturesFailingElsewhere bool              `json:"all_signatures_failing_elsewhere"`
+	FailedSignatureCount          int               `json:"failed_signature_count"`
+	TestsFailed                   int               `json:"tests_failed"`
+	Reason                        string            `json:"reason"`
+	Cause                         string            `json:"cause,omitempty"`
+	RunURL                        string            `json:"run_url"`
+	FlakyTests                    []FalseRedTestRef `json:"flaky_tests,omitempty"`
 }
 
 // PRRedResponse is the wire shape for GET /api/v1/kpi/prs/red.
 type PRRedResponse struct {
+	ComputedAt                *time.Time          `json:"computed_at,omitempty"`
+	Notices                   []string            `json:"notices,omitempty"`
 	Filters                   FilterParams        `json:"filters"`
 	WindowDays                int                 `json:"window_days"`
 	SettledAfterHours         int                 `json:"settled_after_hours"`
@@ -504,47 +523,44 @@ type RecurringFailuresSummary struct {
 
 // RecurringFailureRow represents one canonical failure signature in GET /api/v1/kpi/failures.
 type RecurringFailureRow struct {
-	SignatureID          string    `json:"signature_id"`
-	Fingerprint          string    `json:"fingerprint"`
-	AlgoVersion          int       `json:"algo_version"`
-	ErrorClass           *string   `json:"error_class"`
-	NormalizedMessage    string    `json:"normalized_message"`
-	TopFrame             *string   `json:"top_frame"`
-	MergedSignatureIDs   []string  `json:"merged_signature_ids"`
-	State                string    `json:"state"`
-	QuietDays            *int      `json:"quiet_days"`
-	OccurrenceCount      int       `json:"occurrence_count"`
-	RawAttemptCount      int       `json:"raw_attempt_count"`
-	GroupCount           int       `json:"group_count"`
-	AffectedTestCount    int       `json:"affected_test_count"`
-	AffectedTestRuns     int       `json:"affected_test_runs"`
-	RatePer1k            *float64  `json:"rate_per_1k"`
-	Occurrences14d       int       `json:"occurrences_14d"`
-	AffectedRuns14d      int       `json:"affected_runs_14d"`
-	RatePer1k14d         *float64  `json:"rate_per_1k_14d"`
-	PriorOccurrences14d  int       `json:"prior_occurrences_14d"`
-	PriorAffectedRuns14d int       `json:"prior_affected_runs_14d"`
-	PriorRatePer1k14d    *float64  `json:"prior_rate_per_1k_14d"`
-	DeltaRatePer1k       *float64  `json:"delta_rate_per_1k"`
-	Occurrences7d        int       `json:"occurrences_7d"`
-	AffectedRuns7d       int       `json:"affected_runs_7d"`
-	FirstSeenAt          time.Time `json:"first_seen_at"`
-	LastSeenAt           time.Time `json:"last_seen_at"`
-	Repositories         []string  `json:"repositories"`
-	Apps                 []string  `json:"apps"`
-	Lanes                []string  `json:"lanes"`
-	PRNumbers            []int     `json:"pr_numbers"`
-	LatestVerdictLabel   *string   `json:"latest_verdict_label"`
-}
-
-// FailuresResponse is the wire shape for GET /api/v1/kpi/failures.
-type FailuresResponse struct {
-	Filters      FilterParams             `json:"filters"`
-	WindowDays   int                      `json:"window_days"`
-	Summary      RecurringFailuresSummary `json:"summary"`
-	LaneCoverage LaneCoverage             `json:"lane_coverage"`
-	Pagination   Pagination               `json:"pagination"`
-	Failures     []RecurringFailureRow    `json:"failures"`
+	SignatureID          string      `json:"signature_id"`
+	Fingerprint          string      `json:"fingerprint"`
+	AlgoVersion          int         `json:"algo_version"`
+	ErrorClass           *string     `json:"error_class"`
+	NormalizedMessage    string      `json:"normalized_message"`
+	TopFrame             *string     `json:"top_frame"`
+	Category             string      `json:"category,omitempty"`
+	CategoryClass        string      `json:"category_class,omitempty"`
+	ShortSummary         string      `json:"short_summary,omitempty"`
+	MergedSignatureIDs   []string    `json:"merged_signature_ids"`
+	State                string      `json:"state"`
+	QuietDays            *int        `json:"quiet_days"`
+	OccurrenceCount      int         `json:"occurrence_count"`
+	RawAttemptCount      int         `json:"raw_attempt_count"`
+	GroupCount           int         `json:"group_count"`
+	AffectedTestCount    int         `json:"affected_test_count"`
+	AffectedTestRuns     int         `json:"affected_test_runs"`
+	RatePer1k            *float64    `json:"rate_per_1k"`
+	AffectedRunPct       *float64    `json:"affected_run_pct,omitempty"`
+	Occurrences14d       int         `json:"occurrences_14d"`
+	AffectedRuns14d      int         `json:"affected_runs_14d"`
+	RatePer1k14d         *float64    `json:"rate_per_1k_14d"`
+	PriorOccurrences14d  int         `json:"prior_occurrences_14d"`
+	PriorAffectedRuns14d int         `json:"prior_affected_runs_14d"`
+	PriorRatePer1k14d    *float64    `json:"prior_rate_per_1k_14d"`
+	DeltaRatePer1k       *float64    `json:"delta_rate_per_1k"`
+	Occurrences7d        int         `json:"occurrences_7d"`
+	AffectedRuns7d       int         `json:"affected_runs_7d"`
+	Trend14d             []int       `json:"trend_14d,omitempty"`
+	TrendDirection       string      `json:"trend_direction,omitempty"`
+	FirstSeenAt          time.Time   `json:"first_seen_at"`
+	LastSeenAt           time.Time   `json:"last_seen_at"`
+	Repositories         []string    `json:"repositories"`
+	Apps                 []string    `json:"apps"`
+	Lanes                []string    `json:"lanes"`
+	PRNumbers            []int       `json:"pr_numbers"`
+	LatestVerdictLabel   *string     `json:"latest_verdict_label"`
+	affectedTestIDs      []uuid.UUID `json:"-"`
 }
 
 // FailureVerdict holds non-sensitive latest triage metadata for a failure signature.
@@ -570,7 +586,7 @@ type FailureFirstSeen struct {
 	Branch        *string   `json:"branch"`
 	CommitSHA     *string   `json:"commit_sha"`
 	GHPRNumber    *int      `json:"gh_pr_number"`
-	RunURL        string    `json:"-"`
+	RunURL        string    `json:"run_url,omitempty"`
 }
 
 // FailureDailyPoint is one UTC day in the failure's daily occurrence & rate series.
@@ -606,45 +622,55 @@ type FailureAffectedRepo struct {
 	GroupCount      int      `json:"group_count"`
 	AffectedRuns    int      `json:"affected_runs"`
 	RatePer1k       *float64 `json:"rate_per_1k"`
+	AffectedRunPct  *float64 `json:"affected_run_pct,omitempty"`
 	Lanes           []string `json:"lanes"`
 }
 
 // FailureDetailResponse is the wire shape for GET /api/v1/kpi/failures/{id}.
 type FailureDetailResponse struct {
-	Filters              FilterParams          `json:"filters"`
-	RequestedSignatureID string                `json:"requested_signature_id"`
-	CanonicalSignatureID string                `json:"canonical_signature_id"`
-	MergedIntoID         *string               `json:"merged_into_id"`
-	MergedSignatureIDs   []string              `json:"merged_signature_ids"`
-	Fingerprint          string                `json:"fingerprint"`
-	AlgoVersion          int                   `json:"algo_version"`
-	ErrorClass           *string               `json:"error_class"`
-	NormalizedMessage    string                `json:"normalized_message"`
-	TopFrame             *string               `json:"top_frame"`
-	SampleMessage        *string               `json:"sample_message"`
-	State                string                `json:"state"`
-	QuietDays            *int                  `json:"quiet_days"`
-	OccurrenceCount      int                   `json:"occurrence_count"`
-	RawAttemptCount      int                   `json:"raw_attempt_count"`
-	GroupCount           int                   `json:"group_count"`
-	AffectedTestCount    int                   `json:"affected_test_count"`
-	AffectedTestRuns     int                   `json:"affected_test_runs"`
-	RatePer1k            *float64              `json:"rate_per_1k"`
-	Occurrences14d       int                   `json:"occurrences_14d"`
-	AffectedRuns14d      int                   `json:"affected_runs_14d"`
-	RatePer1k14d         *float64              `json:"rate_per_1k_14d"`
-	PriorOccurrences14d  int                   `json:"prior_occurrences_14d"`
-	PriorAffectedRuns14d int                   `json:"prior_affected_runs_14d"`
-	PriorRatePer1k14d    *float64              `json:"prior_rate_per_1k_14d"`
-	DeltaRatePer1k       *float64              `json:"delta_rate_per_1k"`
-	Occurrences7d        int                   `json:"occurrences_7d"`
-	AffectedRuns7d       int                   `json:"affected_runs_7d"`
-	LastSeenAt           *time.Time            `json:"last_seen_at"`
-	FirstSeen            FailureFirstSeen      `json:"first_seen"`
-	LatestRunURL         string                `json:"-"`
-	LatestVerdict        *FailureVerdict       `json:"latest_verdict"`
-	DailySeries          []FailureDailyPoint   `json:"daily_series"`
-	AffectedTests        []FailureAffectedTest `json:"affected_tests"`
-	AffectedRepos        []FailureAffectedRepo `json:"affected_repos"`
-	PRNumbers            []int                 `json:"pr_numbers"`
+	ComputedAt             time.Time             `json:"computed_at,omitempty"`
+	Notices                []string              `json:"notices,omitempty"`
+	Filters                FilterParams          `json:"filters"`
+	RequestedSignatureID   string                `json:"requested_signature_id"`
+	CanonicalSignatureID   string                `json:"canonical_signature_id"`
+	MergedIntoID           *string               `json:"merged_into_id"`
+	MergedSignatureIDs     []string              `json:"merged_signature_ids"`
+	Fingerprint            string                `json:"fingerprint"`
+	AlgoVersion            int                   `json:"algo_version"`
+	ErrorClass             *string               `json:"error_class"`
+	NormalizedMessage      string                `json:"normalized_message"`
+	TopFrame               *string               `json:"top_frame"`
+	Category               string                `json:"category,omitempty"`
+	CategoryClass          string                `json:"category_class,omitempty"`
+	ShortSummary           string                `json:"short_summary,omitempty"`
+	SampleMessage          *string               `json:"sample_message"`
+	State                  string                `json:"state"`
+	QuietDays              *int                  `json:"quiet_days"`
+	OccurrenceCount        int                   `json:"occurrence_count"`
+	RawAttemptCount        int                   `json:"raw_attempt_count"`
+	GroupCount             int                   `json:"group_count"`
+	GroupCount7d           int                   `json:"group_count_7d"`
+	AffectedTestCount      int                   `json:"affected_test_count"`
+	AffectedTestRuns       int                   `json:"affected_test_runs"`
+	RatePer1k              *float64              `json:"rate_per_1k"`
+	AffectedRunPct         *float64              `json:"affected_run_pct,omitempty"`
+	Occurrences14d         int                   `json:"occurrences_14d"`
+	AffectedRuns14d        int                   `json:"affected_runs_14d"`
+	RatePer1k14d           *float64              `json:"rate_per_1k_14d"`
+	PriorOccurrences14d    int                   `json:"prior_occurrences_14d"`
+	PriorAffectedRuns14d   int                   `json:"prior_affected_runs_14d"`
+	PriorRatePer1k14d      *float64              `json:"prior_rate_per_1k_14d"`
+	DeltaRatePer1k         *float64              `json:"delta_rate_per_1k"`
+	Occurrences7d          int                   `json:"occurrences_7d"`
+	AffectedRuns7d         int                   `json:"affected_runs_7d"`
+	LastSeenAt             *time.Time            `json:"last_seen_at"`
+	FirstSeen              FailureFirstSeen      `json:"first_seen"`
+	LatestRunURL           string                `json:"latest_run_url,omitempty"`
+	LatestVerdict          *FailureVerdict       `json:"latest_verdict"`
+	DailySeries            []FailureDailyPoint   `json:"daily_series"`
+	AffectedTests          []FailureAffectedTest `json:"affected_tests"`
+	AffectedTestsTruncated bool                  `json:"affected_tests_truncated"`
+	AffectedTestsLimit     int                   `json:"affected_tests_limit"`
+	AffectedRepos          []FailureAffectedRepo `json:"affected_repos"`
+	PRNumbers              []int                 `json:"pr_numbers"`
 }

@@ -83,6 +83,11 @@ func LoadHomePageData(ctx context.Context, pool *pgxpool.Pool, limit, offset int
 
 // LoadHomePageDataWithRule loads the home page from report_groups projections using rule.
 func LoadHomePageDataWithRule(ctx context.Context, pool *pgxpool.Pool, limit, offset int, repository, branchFilter string, rule teststatus.Rule) (HomePageData, error) {
+	return LoadHomePageDataWithRuleFiltered(ctx, pool, limit, offset, repository, branchFilter, RunFilterParams{}, rule)
+}
+
+// LoadHomePageDataWithRuleFiltered loads the home page from report_groups projections with run filters.
+func LoadHomePageDataWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, limit, offset int, repository, branchFilter string, runFilters RunFilterParams, rule teststatus.Rule) (HomePageData, error) {
 	if pool == nil {
 		return HomePageData{}, errors.New("reports: nil pool")
 	}
@@ -96,7 +101,7 @@ func LoadHomePageDataWithRule(ctx context.Context, pool *pgxpool.Pool, limit, of
 		offset = 0
 	}
 
-	live, err := LoadHomeLiveRunsWithRule(ctx, pool, repository, branchFilter, rule)
+	live, err := LoadHomeLiveRunsWithRuleFiltered(ctx, pool, repository, branchFilter, runFilters, rule)
 	if err != nil {
 		return HomePageData{}, err
 	}
@@ -108,6 +113,7 @@ func LoadHomePageDataWithRule(ctx context.Context, pool *pgxpool.Pool, limit, of
 	countArgs := []any{}
 	repoFilter.appendSQL(&staticWhere, &countArgs, "repository")
 	branchF.appendSQL(&staticWhere, &countArgs)
+	runFilters.AppendSQL(&staticWhere, &countArgs, "report_groups")
 
 	// Page over runs, not groups, so one run's groups never split across pages.
 	runsCTE := `
@@ -184,13 +190,8 @@ func LoadHomePageDataWithRule(ctx context.Context, pool *pgxpool.Pool, limit, of
 	}, nil
 }
 
-// LoadHomeLiveRuns loads live home rows using legacy rules.
-func LoadHomeLiveRuns(ctx context.Context, pool *pgxpool.Pool, repository, branchFilter string) ([]HomeLiveRun, error) {
-	return LoadHomeLiveRunsWithRule(ctx, pool, repository, branchFilter, teststatus.RuleLegacy)
-}
-
-// LoadHomeLiveRunsWithRule loads live home rows using rule.
-func LoadHomeLiveRunsWithRule(ctx context.Context, pool *pgxpool.Pool, repository, branchFilter string, rule teststatus.Rule) ([]HomeLiveRun, error) {
+// LoadHomeLiveRunsWithRuleFiltered loads live home rows using rule and run filters.
+func LoadHomeLiveRunsWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, repository, branchFilter string, runFilters RunFilterParams, rule teststatus.Rule) ([]HomeLiveRun, error) {
 	if pool == nil {
 		return nil, errors.New("reports: nil pool")
 	}
@@ -201,6 +202,7 @@ func LoadHomeLiveRunsWithRule(ctx context.Context, pool *pgxpool.Pool, repositor
 	args := []any{}
 	repoFilter.appendSQL(&where, &args, "repository")
 	branchF.appendSQL(&where, &args)
+	runFilters.AppendSQL(&where, &args, "report_groups")
 	args = append(args, homeLiveRunLimit)
 	limitPH := fmt.Sprintf("$%d", len(args))
 

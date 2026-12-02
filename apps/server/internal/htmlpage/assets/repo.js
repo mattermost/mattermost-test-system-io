@@ -41,9 +41,14 @@
 
   function liveFragmentURL() {
     var params = new URLSearchParams();
+    var current = new URLSearchParams(location.search);
     if (repoSlug) params.set('repository', repoSlug);
     var branch = selectedBranchFilter();
     if (branch) params.set('branch_filter', branch);
+    ['event', 'status', 'cause', 'lane'].forEach(function (k) {
+      var val = current.get(k);
+      if (val) params.set(k, val);
+    });
     var q = params.toString();
     return q ? '/reports/fragment/home-live?' + q : '/reports/fragment/home-live';
   }

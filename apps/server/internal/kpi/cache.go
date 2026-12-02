@@ -2,6 +2,7 @@ package kpi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -13,12 +14,18 @@ const (
 	defaultKPIFlightTimeout   = 10 * time.Second
 )
 
+// CacheInvalidator invalidates cached KPI read responses after rollup mutations.
+type CacheInvalidator interface {
+	InvalidateCache()
+}
+
 type kpiCache struct {
 	ttl          time.Duration
 	queryTimeout time.Duration
 	maxEntries   int
 
 	mu      sync.Mutex
+	gen     uint64
 	entries map[string]*kpiCacheEntry
 }
 
@@ -28,6 +35,7 @@ type kpiCacheEntry struct {
 	active      int
 	completed   bool
 	shouldCache bool
+	gen         uint64
 	cancel      context.CancelFunc
 	expiresAt   time.Time
 	timer       *time.Timer
@@ -50,125 +58,164 @@ func newKPICache(ttl, queryTimeout time.Duration, maxEntries int) *kpiCache {
 	}
 }
 
+func (c *kpiCache) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	for k, e := range c.entries {
+		c.deleteEntryLocked(k, e)
+	}
+}
+
+func (c *kpiCache) getCached(key string) (any, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok || !e.completed || e.err != nil || !e.shouldCache || e.gen != c.gen || !time.Now().Before(e.expiresAt) {
+		return nil, false
+	}
+	return e.val, true
+}
+
 func (c *kpiCache) getConditional(
 	ctx context.Context,
 	key string,
 	compute func(context.Context) (any, bool, error),
 ) (any, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 
-	c.mu.Lock()
-	if e, ok := c.entries[key]; ok {
-		if e.completed {
-			if e.err == nil && e.shouldCache && time.Now().Before(e.expiresAt) {
-				val := e.val
+		c.mu.Lock()
+		if e, ok := c.entries[key]; ok {
+			if e.completed {
+				if e.err == nil && e.shouldCache && e.gen == c.gen && time.Now().Before(e.expiresAt) {
+					val := e.val
+					c.mu.Unlock()
+					return val, nil
+				}
+				c.deleteEntryLocked(key, e)
+			} else {
+				e.active++
+				e.waiters.Add(1)
 				c.mu.Unlock()
-				return val, nil
+				val, retry, err := c.waitEntry(ctx, key, e, true)
+				if retry {
+					continue
+				}
+				return val, err
 			}
-			c.deleteEntryLocked(key, e)
-		} else {
-			e.active++
-			e.waiters.Add(1)
-			c.mu.Unlock()
-			return c.waitEntry(ctx, key, e, compute, true)
 		}
-	}
 
-	if len(c.entries) >= c.maxEntries {
-		c.evictLocked(time.Now())
 		if len(c.entries) >= c.maxEntries {
-			// All slots are occupied by in-flight queries; compute directly without exceeding maxEntries.
-			c.mu.Unlock()
-			directCtx, directCancel := context.WithTimeout(ctx, c.queryTimeout)
-			defer directCancel()
-			val, _, err := compute(directCtx)
-			return val, err
+			c.evictLocked(time.Now())
+			if len(c.entries) >= c.maxEntries {
+				// All slots are occupied by in-flight queries; compute directly without exceeding maxEntries.
+				c.mu.Unlock()
+				directCtx, directCancel := context.WithTimeout(ctx, c.queryTimeout)
+				defer directCancel()
+				val, _, err := compute(directCtx)
+				return val, err
+			}
 		}
-	}
 
-	// Bound shared singleflight SQL work to queryTimeout independently of cache TTL,
-	// canceling the flight automatically only when all active callers leave.
-	flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.queryTimeout)
-	e := &kpiCacheEntry{
-		done:   make(chan struct{}),
-		active: 1,
-		cancel: cancel,
-	}
-	c.entries[key] = e
-	c.mu.Unlock()
+		// Bound shared singleflight SQL work to queryTimeout independently of cache TTL,
+		// canceling the flight automatically only when all active callers leave.
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.queryTimeout)
+		e := &kpiCacheEntry{
+			done:   make(chan struct{}),
+			active: 1,
+			gen:    c.gen,
+			cancel: cancel,
+		}
+		c.entries[key] = e
+		c.mu.Unlock()
 
-	go func() {
-		defer cancel()
-		defer func() {
-			if r := recover(); r != nil {
-				c.mu.Lock()
-				e.completed = true
-				e.err = fmt.Errorf("kpi cache compute panic: %v", r)
+		go func() {
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					c.mu.Lock()
+					e.completed = true
+					e.err = fmt.Errorf("kpi cache compute panic: %v", r)
+					if c.entries[key] == e {
+						c.deleteEntryLocked(key, e)
+					}
+					close(e.done)
+					c.mu.Unlock()
+				}
+			}()
+
+			val, shouldCache, err := compute(flightCtx)
+
+			c.mu.Lock()
+			e.completed = true
+			e.val = val
+			e.err = err
+			e.shouldCache = err == nil && shouldCache
+			e.expiresAt = time.Now().Add(c.ttl)
+			if err != nil || !shouldCache || e.gen != c.gen {
 				if c.entries[key] == e {
 					c.deleteEntryLocked(key, e)
 				}
-				close(e.done)
-				c.mu.Unlock()
+			} else if c.entries[key] == e {
+				e.timer = time.AfterFunc(c.ttl, func() {
+					c.mu.Lock()
+					if cur, ok := c.entries[key]; ok && cur == e {
+						c.deleteEntryLocked(key, e)
+					}
+					c.mu.Unlock()
+				})
 			}
+			close(e.done)
+			c.mu.Unlock()
 		}()
 
-		val, shouldCache, err := compute(flightCtx)
-
-		c.mu.Lock()
-		e.completed = true
-		e.shouldCache = shouldCache && err == nil
-		e.val = val
-		e.err = err
-		e.expiresAt = time.Now().Add(c.ttl)
-		if err != nil || !e.shouldCache {
-			if c.entries[key] == e {
-				c.deleteEntryLocked(key, e)
-			}
-		} else if c.entries[key] == e {
-			e.timer = time.AfterFunc(c.ttl, func() {
-				c.mu.Lock()
-				if cur, ok := c.entries[key]; ok && cur == e {
-					c.deleteEntryLocked(key, e)
-				}
-				c.mu.Unlock()
-			})
+		val, retry, err := c.waitEntry(ctx, key, e, false)
+		if retry {
+			continue
 		}
-		close(e.done)
-		c.mu.Unlock()
-	}()
-
-	return c.waitEntry(ctx, key, e, compute, false)
+		return val, err
+	}
 }
 
 func (c *kpiCache) waitEntry(
 	ctx context.Context,
 	key string,
 	e *kpiCacheEntry,
-	compute func(context.Context) (any, bool, error),
 	isFollower bool,
-) (any, error) {
+) (any, bool, error) {
 	select {
 	case <-e.done:
 		if isFollower {
 			e.waiters.Add(-1)
 		}
-		if e.err != nil {
-			return nil, e.err
-		}
-		if e.shouldCache && time.Now().Before(e.expiresAt) {
-			return e.val, nil
-		}
-		if !e.shouldCache {
-			return e.val, nil
-		}
 		c.mu.Lock()
-		if cur, ok := c.entries[key]; ok && cur == e {
-			c.deleteEntryLocked(key, e)
+		curGen := c.gen
+		if e.gen != curGen {
+			// Cache was invalidated while this flight was running; retry iteratively for fresh data.
+			if cur, ok := c.entries[key]; ok && cur == e {
+				c.deleteEntryLocked(key, e)
+			}
+			c.mu.Unlock()
+			return nil, true, nil
 		}
+		if e.err != nil {
+			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil {
+				if cur, ok := c.entries[key]; ok && cur == e {
+					c.deleteEntryLocked(key, e)
+				}
+				c.mu.Unlock()
+				return nil, true, nil
+			}
+			err := e.err
+			c.mu.Unlock()
+			return nil, false, err
+		}
+		val := e.val
 		c.mu.Unlock()
-		return c.getConditional(ctx, key, compute)
+		return val, false, nil
 	case <-ctx.Done():
 		c.mu.Lock()
 		if isFollower {
@@ -184,7 +231,7 @@ func (c *kpiCache) waitEntry(
 			}
 		}
 		c.mu.Unlock()
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 }
 
@@ -222,8 +269,18 @@ func (c *kpiCache) evictLocked(now time.Time) {
 	}
 }
 
+// InvalidateCache clears all cached KPI entries and prevents in-flight stale
+// queries from repopulating the cache. Safe to call on a nil Store or disabled cache.
+func (s *Store) InvalidateCache() {
+	c := s.getCache()
+	if c == nil {
+		return
+	}
+	c.invalidate()
+}
+
 func (s *Store) getCache() *kpiCache {
-	if s == nil || s.CacheTTL <= 0 {
+	if s == nil || s.CacheDisabled || s.CacheTTL <= 0 {
 		return nil
 	}
 	s.cacheOnce.Do(func() {
@@ -242,6 +299,10 @@ func (s *Store) getSem() chan struct{} {
 	return s.sem
 }
 
+type bulkheadHeldKey struct {
+	store *Store
+}
+
 func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
@@ -250,13 +311,16 @@ func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any,
 	if sem == nil {
 		return fn(ctx)
 	}
+	if held, _ := ctx.Value(bulkheadHeldKey{store: s}).(bool); held {
+		return fn(ctx)
+	}
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
 		}
-		return fn(ctx)
+		return fn(context.WithValue(ctx, bulkheadHeldKey{store: s}, true))
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, ctx.Err())
 	}
@@ -269,9 +333,36 @@ func cachedQuery[T any](
 	compute func(context.Context) (T, error),
 ) (T, error) {
 	return cachedQueryConditional(ctx, s, key, func(ctx context.Context) (T, bool, error) {
-		v, err := compute(ctx)
-		return v, err == nil, err
+		val, err := compute(ctx)
+		return val, err == nil, err
 	})
+}
+
+// cachedQueryNoBulkhead caches compute via singleflight + TTL without acquiring a
+// bulkhead slot, for internal helpers already executing inside an outer bulkhead flight.
+func cachedQueryNoBulkhead[T any](
+	ctx context.Context,
+	s *Store,
+	key string,
+	compute func(context.Context) (T, error),
+) (T, error) {
+	cache := s.getCache()
+	if cache == nil {
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, fmt.Errorf("%w: %w", ErrOverloaded, err)
+		}
+		return compute(ctx)
+	}
+	raw, err := cache.getConditional(ctx, key, func(ctx context.Context) (any, bool, error) {
+		val, err := compute(ctx)
+		return val, err == nil, err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return raw.(T), nil
 }
 
 func cachedQueryConditional[T any](
@@ -283,8 +374,8 @@ func cachedQueryConditional[T any](
 	cache := s.getCache()
 	if cache == nil {
 		raw, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
-			v, _, err := compute(ctx)
-			return v, err
+			val, _, err := compute(ctx)
+			return val, err
 		})
 		if err != nil {
 			var zero T

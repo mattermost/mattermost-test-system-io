@@ -11,16 +11,6 @@ import (
 
 // QuerySummary computes GET /api/v1/kpi/summary strictly from pre-aggregated rollup tables.
 func (s *Store) QuerySummary(ctx context.Context, f FilterParams) (SummaryResponse, error) {
-	return s.QuerySummaryWithRecurring(ctx, f, nil)
-}
-
-// QuerySummaryWithRecurring computes GET /api/v1/kpi/summary, reusing a precomputed
-// RecurringFailuresSummary when provided so callers like /kpi SSR avoid scanning signatures twice.
-func (s *Store) QuerySummaryWithRecurring(
-	ctx context.Context,
-	f FilterParams,
-	precomputed *RecurringFailuresSummary,
-) (SummaryResponse, error) {
 	if s == nil || s.Pool == nil {
 		return SummaryResponse{}, errors.New("kpi store pool is nil")
 	}
@@ -29,11 +19,6 @@ func (s *Store) QuerySummaryWithRecurring(
 	})
 	if err != nil {
 		return SummaryResponse{}, err
-	}
-	if precomputed != nil {
-		cp := *precomputed
-		resp.RecurringFailures = &cp
-		return resp, nil
 	}
 	recurring, err := cachedQuery(ctx, s, filterCacheKey("summary-recurring", f, ""), func(ctx context.Context) (*RecurringFailuresSummary, error) {
 		return s.queryRecurringFailuresSummary(ctx, f)
@@ -949,6 +934,7 @@ func (s *Store) queryWeeklyFlakyCounts(ctx context.Context, f FilterParams, week
 }
 
 func truncateToUTCWeekMonday(d time.Time) time.Time {
+	d = d.UTC()
 	u := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
 	offset := (int(u.Weekday()) + 6) % 7 // Monday = 0, Sunday = 6
 	return u.AddDate(0, 0, -offset)

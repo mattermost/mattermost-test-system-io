@@ -91,6 +91,11 @@ tsioctl backfill \
   only when NULL, to the first report (by id, i.e. chronological) that the
   backfill touches. Signatures already attributed to a newer live group are not
   corrected.
+- **In-flight uploads during rollout:** the cases phase advances
+  `last_report_id` past reports whose JSON cases have not yet committed. If
+  running across pre-`000033` reports that are still ingesting, either pause
+  ingestion or run a follow-up `--skip-stage` pass with a fresh
+  `--checkpoint-file` after live uploads finish.
 
 ## 3. Monitoring (CloudWatch, 1-min)
 

@@ -303,7 +303,7 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 			beginBody := merge(id, map[string]any{
 				"playwright_project":     defaultPlaywrightPrj,
 				"total_reports_expected": 1,
-				"lease_timeout_ms":       300,
+				"lease_timeout_ms":       10_000,
 				"idle_timeout_ms":        60_000,
 				"dispatch_units":         []map[string]any{{"spec_path": "tests/race.spec.ts"}},
 			})
@@ -316,7 +316,10 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 				merge(id, map[string]any{"gh_job_name": "shard-A", "gh_job_id": jobA, "batch_size": 1})), http.StatusOK)
 			unitID := unitIDOf(t, checkA["units"].([]any)[0].(map[string]any))
 
-			time.Sleep(450 * time.Millisecond)
+			if _, err := env.Pool.Exec(context.Background(),
+				`UPDATE leases SET deadline = now() - interval '1 second' WHERE gh_job_id = $1`, jobA); err != nil {
+				t.Fatalf("iter %d: expire A lease: %v", i, err)
+			}
 
 			checkB := expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 				merge(id, map[string]any{"gh_job_name": "shard-B", "gh_job_id": jobB, "batch_size": 1})), http.StatusOK)
@@ -413,7 +416,7 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 			beginBody := merge(id, map[string]any{
 				"playwright_project":     defaultPlaywrightPrj,
 				"total_reports_expected": 1,
-				"lease_timeout_ms":       250,
+				"lease_timeout_ms":       10_000,
 				"idle_timeout_ms":        60_000,
 				"dispatch_units":         []map[string]any{{"spec_path": "tests/reap-race.spec.ts"}},
 			})
@@ -424,7 +427,11 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 			expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 				merge(id, map[string]any{"gh_job_name": "shard-A", "gh_job_id": jobA, "batch_size": 1})), http.StatusOK)
 
-			time.Sleep(350 * time.Millisecond)
+			// Expire A's lease directly instead of sleeping past a short timeout.
+			if _, err := env.Pool.Exec(context.Background(),
+				`UPDATE leases SET deadline = now() - interval '1 second' WHERE gh_job_id = $1`, jobA); err != nil {
+				t.Fatalf("iter %d: expire A lease: %v", i, err)
+			}
 
 			start := make(chan struct{})
 			var wg sync.WaitGroup
@@ -477,6 +484,37 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 
 			if errComplete != nil || errCheckout != nil {
 				t.Fatalf("iter %d: race failed: errComplete=%v errCheckout=%v", i, errComplete, errCheckout)
+			}
+
+			// B's checkout can reclaim A's unit and then skip it in its own SKIP LOCKED pick while A's
+			// complete holds the row lock. The server answers queue_empty with retry_after_ms and real
+			// workers poll again, so B does the same here before the run is judged.
+			for poll := 0; checkoutBMap != nil && len(checkoutBMap["units"].([]any)) == 0; poll++ {
+				if _, retry := checkoutBMap["retry_after_ms"]; !retry {
+					break
+				}
+				if poll == 20 {
+					t.Fatalf("iter %d: B still told to retry after %d polls: %v", i, poll, checkoutBMap)
+				}
+				time.Sleep(25 * time.Millisecond)
+				resp, body, err := doPostHTTP(env.ServerURL+"/api/v1/orchestration/checkout", tok, merge(id, map[string]any{
+					"gh_job_name": "shard-B",
+					"gh_job_id":   jobB,
+					"batch_size":  1,
+				}))
+				if err != nil {
+					t.Fatalf("iter %d: B re-checkout: %v", i, err)
+				}
+				if resp.StatusCode == http.StatusConflict {
+					break // A finished the run between polls.
+				}
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("iter %d: B re-checkout status=%d body=%s", i, resp.StatusCode, body)
+				}
+				checkoutBMap = nil
+				if err := decodeMapBytes(body, &checkoutBMap); err != nil {
+					t.Fatalf("iter %d: decode B re-checkout: %v", i, err)
+				}
 			}
 
 			// If B acquired the reclaimed unit, A must have seen superseded_unit_ids and B must be able to finish it.

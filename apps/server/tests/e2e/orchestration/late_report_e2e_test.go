@@ -435,7 +435,7 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 			if len(unitsA) != 1 {
 				t.Fatalf("iter %d: worker A got %v units, want 1", i, unitsA)
 			}
-			unitID := unitsA[0].(map[string]any)["id"].(string)
+			unitID := unitIDOf(t, unitsA[0].(map[string]any))
 
 			// Expire A's lease directly instead of sleeping past a short timeout.
 			if _, err := env.Pool.Exec(context.Background(),

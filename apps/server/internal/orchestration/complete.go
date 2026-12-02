@@ -171,16 +171,17 @@ func (s *Store) RecordCompletion(
 		updatedCounts = counts
 
 		if status == RunStatusInProgress && counts.Pending == 0 && counts.Leased == 0 && counts.RetestEligible == 0 {
-			if _, err := tx.Exec(ctx, `
+			tag, err := tx.Exec(ctx, `
 				UPDATE orchestration_runs
 				   SET status = 'completed',
 				       terminal_at = $2,
 				       updated_at = now()
 				 WHERE id = $1 AND status = 'in_progress'
-			`, run.ID, now); err != nil {
+			`, run.ID, now)
+			if err != nil {
 				return fmt.Errorf("transition run completed: %w", err)
 			}
-			runNowCompleted = true
+			runNowCompleted = tag.RowsAffected() > 0
 		}
 		return nil
 	})

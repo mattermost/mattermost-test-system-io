@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+var errWorkerRecordedNoWork = errors.New("orchestration: worker already recorded no-work")
+
 // AtomicCheckout performs the work-queue dispatch: SELECT ... FOR UPDATE
 // SKIP LOCKED on dispatch_units WHERE state='pending', INSERT one leases row
 // for the calling worker, INSERT one attempts row per spec in each picked
@@ -137,15 +139,19 @@ func (s *Store) AtomicCheckout(
 
 		// Update run counters: pending -= len, leased += len. Bump
 		// last_activity_at so the reaper's idle window starts from now.
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET pending_count = pending_count - $2,
 			       leased_count = leased_count + $2,
 			       last_activity_at = now(),
 			       updated_at = now()
-			 WHERE id = $1
-		`, run.ID, len(dispatched)); err != nil {
+			 WHERE id = $1 AND status = 'in_progress'
+		`, run.ID, len(dispatched))
+		if err != nil {
 			return fmt.Errorf("update run counters: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRunNotInProgress
 		}
 
 		lease = l
@@ -153,6 +159,9 @@ func (s *Store) AtomicCheckout(
 		return nil
 	})
 	if txErr != nil {
+		if errors.Is(txErr, errWorkerRecordedNoWork) {
+			return nil, nil, false, nil
+		}
 		// Map the partial-unique-index conflict to a clear sentinel.
 		var pgErr *pgconn.PgError
 		if errors.As(txErr, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "leases_active_worker_uq" {
@@ -284,16 +293,20 @@ func (s *Store) AtomicRetestCheckout(
 		// The CHECK invariant counters-sum-to-total is preserved because
 		// retest_eligible_count is a derived subset of completed_fail_count and
 		// is NOT included in the sum.
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET completed_fail_count = completed_fail_count - $2,
 			       leased_count = leased_count + $2,
 			       retest_eligible_count = retest_eligible_count - $2,
 			       last_activity_at = now(),
 			       updated_at = now()
-			 WHERE id = $1
-		`, run.ID, len(dispatched)); err != nil {
+			 WHERE id = $1 AND status = 'in_progress'
+		`, run.ID, len(dispatched))
+		if err != nil {
 			return fmt.Errorf("update run counters on retest dispatch: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRunNotInProgress
 		}
 
 		lease = l
@@ -301,6 +314,9 @@ func (s *Store) AtomicRetestCheckout(
 		return nil
 	})
 	if txErr != nil {
+		if errors.Is(txErr, errWorkerRecordedNoWork) {
+			return nil, nil, false, nil
+		}
 		var pgErr *pgconn.PgError
 		if errors.As(txErr, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "leases_active_worker_uq" {
 			return nil, nil, false, ErrWorkerHasActiveLease
@@ -456,6 +472,23 @@ func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdenti
 	// pre-generate a placeholder lease id of the lease itself (idempotent
 	// from cardinality's perspective; the column is rewritten with the
 	// real unit ids before commit).
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('orch_worker:' || $1 || ':' || $2, 0))`,
+		run.ID.String(), worker.GHJobID,
+	); err != nil {
+		return nil, fmt.Errorf("lock worker state: %w", err)
+	}
+	var recordedNoWork bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orchestration_no_work_workers WHERE run_id = $1 AND gh_job_id = $2)`,
+		run.ID, worker.GHJobID,
+	).Scan(&recordedNoWork); err != nil {
+		return nil, fmt.Errorf("check worker no-work: %w", err)
+	}
+	if recordedNoWork {
+		return nil, errWorkerRecordedNoWork
+	}
+
 	leaseID := uuid.Must(uuid.NewV7())
 	placeholder := []uuid.UUID{leaseID}
 

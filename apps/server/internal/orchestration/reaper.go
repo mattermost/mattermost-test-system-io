@@ -42,35 +42,44 @@ type Reaper struct {
 	// Refresh projection after lease expiry or run timeout.
 	OnActivity func(ctx context.Context, identity CompositeIdentity)
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	done         chan struct{}
+	stoppingDone chan struct{}
 }
 
 // Start launches the reaper goroutine. It returns immediately; the goroutine
 // runs until the supplied ctx is canceled or Stop is called. Calling Start
 // twice is a no-op (the existing goroutine continues).
 func (r *Reaper) Start(ctx context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	for {
+		r.mu.Lock()
+		if r.cancel != nil {
+			r.mu.Unlock()
+			return nil
+		}
+		if prevDone := r.stoppingDone; prevDone != nil {
+			r.mu.Unlock()
+			<-prevDone
+			continue
+		}
 
-	if r.cancel != nil {
+		if r.Interval <= 0 {
+			r.Interval = resolveInterval()
+		}
+		if r.Logger == nil {
+			r.Logger = slog.Default()
+		}
+
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		r.cancel = cancel
+		r.done = done
+		r.mu.Unlock()
+
+		go r.loop(runCtx, done)
 		return nil
 	}
-
-	if r.Interval <= 0 {
-		r.Interval = resolveInterval()
-	}
-	if r.Logger == nil {
-		r.Logger = slog.Default()
-	}
-
-	runCtx, cancel := context.WithCancel(ctx)
-	r.cancel = cancel
-	r.done = make(chan struct{})
-
-	go r.loop(runCtx)
-	return nil
 }
 
 // Stop cancels the reaper goroutine and blocks until it exits. Safe to call
@@ -79,21 +88,33 @@ func (r *Reaper) Stop() {
 	r.mu.Lock()
 	cancel := r.cancel
 	done := r.done
-	r.cancel = nil
-	r.done = nil
-	r.mu.Unlock()
-
 	if cancel == nil {
+		prevDone := r.stoppingDone
+		r.mu.Unlock()
+		if prevDone != nil {
+			<-prevDone
+		}
 		return
 	}
+	r.cancel = nil
+	r.done = nil
+	r.stoppingDone = done
+	r.mu.Unlock()
+
 	cancel()
 	if done != nil {
 		<-done
 	}
+
+	r.mu.Lock()
+	if r.stoppingDone == done {
+		r.stoppingDone = nil
+	}
+	r.mu.Unlock()
 }
 
-func (r *Reaper) loop(ctx context.Context) {
-	defer close(r.done)
+func (r *Reaper) loop(ctx context.Context, done chan struct{}) {
+	defer close(done)
 
 	ticker := time.NewTicker(r.Interval)
 	defer ticker.Stop()

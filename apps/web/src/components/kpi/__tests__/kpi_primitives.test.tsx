@@ -434,6 +434,34 @@ describe('KPI primitives', () => {
       result.current.goPrevious();
     });
     expect(onCursorChange).toHaveBeenCalledWith('prev-from-api');
+
+    // Browser Back/Forward resyncs history stack so pageIndex stays aligned.
+    rerender({ resetKey: 'k2', currentCursor: undefined, prevCursor: null });
+    act(() => {
+      result.current.goNext('c-1');
+    });
+    rerender({ resetKey: 'k2', currentCursor: 'c-1', prevCursor: null });
+    act(() => {
+      result.current.goNext('c-2');
+    });
+    rerender({ resetKey: 'k2', currentCursor: 'c-2', prevCursor: 'c-1' });
+    expect(result.current.pageIndex).toBe(2);
+
+    // Browser Back to c-1 shrinks history from [undefined, c-1] -> [undefined].
+    rerender({ resetKey: 'k2', currentCursor: 'c-1', prevCursor: null });
+    expect(result.current.pageIndex).toBe(1);
+
+    // Next from c-1 pushes c-1 cleanly (pageIndex -> 2 instead of 3).
+    act(() => {
+      result.current.goNext('c-2b');
+    });
+    rerender({ resetKey: 'k2', currentCursor: 'c-2b', prevCursor: 'c-1' });
+    expect(result.current.pageIndex).toBe(2);
+
+    // External navigation to an unknown cursor resets stale stack to [].
+    rerender({ resetKey: 'k2', currentCursor: 'c-jump', prevCursor: 'c-prev' });
+    expect(result.current.pageIndex).toBe(0);
+    expect(result.current.hasPrevious).toBe(true);
   });
 
   it('CursorPaginationBar respects disabled states for Previous and Next buttons', () => {

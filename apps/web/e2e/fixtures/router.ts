@@ -820,23 +820,53 @@ function buildRepoDrilldownResponse(
   };
 }
 
+function safeDecodeURIComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 function buildFalseRedResponse(ds: ProfileDataset, pq: ParsedQuery): FalseRedResponse {
+  const byRepo = ds.falseRedByRepo.filter((r) => !pq.repo || r.repository === pq.repo);
   let runs = [...ds.falseRedRuns];
   if (pq.repo) runs = runs.filter((r) => r.repository === pq.repo);
   if (pq.platform) runs = runs.filter((r) => (r.platform ?? 'web') === pq.platform);
   if (pq.cause) runs = runs.filter((r) => r.reason === pq.cause || r.cause === pq.cause);
 
   const settled = runs.filter((r) => r.settled);
-  const falseRedCount = settled.filter((r) => r.reason !== 'other').length;
+  const useRepoPopulation = !pq.platform && !pq.cause && byRepo.length > 0;
+  const settledRedLanes = useRepoPopulation
+    ? byRepo.reduce((sum, r) => sum + r.settled_red_lanes, 0)
+    : settled.length;
+  const falseRedCount = useRepoPopulation
+    ? byRepo.reduce((sum, r) => sum + r.settled_false_red_lanes, 0)
+    : settled.filter((r) => r.reason !== 'other').length;
+  const unsettledRedLanes = useRepoPopulation
+    ? byRepo.reduce((sum, r) => sum + r.unsettled_red_lanes, 0)
+    : ds.unsettledRedLanes;
+  const wentGreen = useRepoPopulation
+    ? byRepo.reduce((sum, r) => sum + r.went_green_on_rerun, 0)
+    : settled.filter((r) => r.reason === 'went_green_on_rerun').length;
+  const failingElsewhere = useRepoPopulation
+    ? byRepo.reduce((sum, r) => sum + r.failing_elsewhere, 0)
+    : settled.filter((r) => r.reason === 'failing_elsewhere').length;
+  const other = useRepoPopulation
+    ? byRepo.reduce((sum, r) => sum + r.other, 0)
+    : settled.filter((r) => r.reason === 'other').length;
+  const stillRedLanes = useRepoPopulation
+    ? failingElsewhere + other
+    : runs.filter((r) => r.still_red).length;
   const falseRedRate =
-    settled.length > 0 ? Math.round((falseRedCount / settled.length) * 1000) / 10 : null;
+    settledRedLanes > 0 ? Math.round((falseRedCount / settledRedLanes) * 1000) / 10 : null;
   const target = PROPOSED_TARGETS.pr_false_red_rate!;
 
   const reasonMix = {
-    went_green_on_rerun: settled.filter((r) => r.reason === 'went_green_on_rerun').length,
-    failing_elsewhere: settled.filter((r) => r.reason === 'failing_elsewhere').length,
-    other: settled.filter((r) => r.reason === 'other').length,
-    total: settled.length,
+    went_green_on_rerun: wentGreen,
+    failing_elsewhere: failingElsewhere,
+    other,
+    total: settledRedLanes,
   };
 
   return {
@@ -852,7 +882,7 @@ function buildFalseRedResponse(ds: ProfileDataset, pq: ParsedQuery): FalseRedRes
     settled_after_hours: 24,
     is_lower_bound: true,
     rate_qualifier: 'lower bound',
-    sample_size: runs.length,
+    sample_size: useRepoPopulation ? settledRedLanes + unsettledRedLanes : runs.length,
     notices: pq.notices,
     hero: {
       grade:
@@ -884,14 +914,14 @@ function buildFalseRedResponse(ds: ProfileDataset, pq: ParsedQuery): FalseRedRes
           : 'Insufficient prior data',
       direction_label: 'Lower is better',
       target_label: 'Proposed target: <= 5%',
-      settled_red_lanes: settled.length,
+      settled_red_lanes: settledRedLanes,
       settled_false_red_lanes: falseRedCount,
-      unsettled_red_lanes: ds.unsettledRedLanes,
-      still_red_lanes: runs.filter((r) => r.still_red).length,
+      unsettled_red_lanes: unsettledRedLanes,
+      still_red_lanes: stillRedLanes,
       definition:
         'Share of settled (>24h) red PR E2E lanes that went green on rerun of the same commit (lower bound).',
     },
-    by_repo: ds.falseRedByRepo.filter((r) => !pq.repo || r.repository === pq.repo),
+    by_repo: byRepo,
     attribution: ds.falseRedAttribution,
     reason_mix: reasonMix,
     false_reds: paginateKeyset(runs, pq.offset, pq.limit),
@@ -1518,33 +1548,41 @@ export function dispatchMockRequest(input: MockDispatchInput): MockDispatchResul
   if (urlPath.startsWith('/api/v1/reports/')) {
     const rest = urlPath.slice('/api/v1/reports/'.length);
     const parts = rest.split('/');
-    const groupId = decodeURIComponent(parts[0] ?? '');
+    const groupId = safeDecodeURIComponent(parts[0] ?? '');
+    if (groupId === null) {
+      return jsonResponse(
+        { error: 'BAD_REQUEST', message: 'Invalid report group ID' },
+        headers,
+        400,
+      );
+    }
     if (parts[1] === 'suites' || parts[1] === 'cases') {
       return jsonResponse({ suites: [], reports: [] }, headers);
     }
     if (parts.length === 1 && groupId) {
-      const matched = ds.reports.find((r) => r.entry.report_id === groupId) ?? ds.reports[0];
+      const matched = ds.reports.find((r) => r.entry.report_id === groupId);
+      if (!matched) {
+        return jsonResponse(
+          { error: 'NOT_FOUND', message: 'Report group not found' },
+          headers,
+          404,
+        );
+      }
       return jsonResponse(
         {
-          id: matched?.entry.report_id ?? groupId,
-          name: matched?.entry.name ?? 'playwright-full',
-          framework: matched?.entry.framework ?? 'playwright',
-          status: matched?.entry.status ?? 'completed',
-          repository: matched?.repository ?? REPOS.WEB_SERVER,
-          branch: matched?.entry.branch ?? 'main',
-          commit: matched?.entry.commit ?? 'deadbeef0001',
-          gh_run_id: matched?.entry.gh_run_id ?? 'run-mock-1',
-          gh_pr_number: matched?.entry.gh_pr_number ?? null,
-          gh_run_attempt: matched?.entry.gh_run_attempt ?? '1',
-          test_stats: matched?.entry.test_stats ?? {
-            total: 10,
-            passed: 9,
-            failed: 1,
-            skipped: 0,
-            flaky: 0,
-          },
-          created_at: matched?.entry.created_at ?? NOW_ISO,
-          updated_at: matched?.entry.created_at ?? NOW_ISO,
+          id: matched.entry.report_id,
+          name: matched.entry.name,
+          framework: matched.entry.framework,
+          status: matched.entry.status,
+          repository: matched.repository,
+          branch: matched.entry.branch,
+          commit: matched.entry.commit,
+          gh_run_id: matched.entry.gh_run_id,
+          gh_pr_number: matched.entry.gh_pr_number ?? null,
+          gh_run_attempt: matched.entry.gh_run_attempt ?? '1',
+          test_stats: matched.entry.test_stats,
+          created_at: matched.entry.created_at,
+          updated_at: matched.entry.created_at,
           reports: [],
         },
         headers,
@@ -1557,7 +1595,10 @@ export function dispatchMockRequest(input: MockDispatchInput): MockDispatchResul
   }
 
   if (urlPath.startsWith('/api/v1/kpi/repos/')) {
-    const rawRepo = decodeURIComponent(urlPath.slice('/api/v1/kpi/repos/'.length));
+    const rawRepo = safeDecodeURIComponent(urlPath.slice('/api/v1/kpi/repos/'.length));
+    if (rawRepo === null) {
+      return jsonResponse({ error: 'BAD_REQUEST', message: 'Invalid repository path' }, headers, 400);
+    }
     return jsonResponse(buildRepoDrilldownResponse(ds, rawRepo, pq, profile), headers);
   }
 
@@ -1594,8 +1635,8 @@ export function dispatchMockRequest(input: MockDispatchInput): MockDispatchResul
   }
 
   if (urlPath.startsWith('/api/v1/kpi/tests/')) {
-    const testId = decodeURIComponent(urlPath.slice('/api/v1/kpi/tests/'.length));
-    if (!UUID_RE.test(testId)) {
+    const testId = safeDecodeURIComponent(urlPath.slice('/api/v1/kpi/tests/'.length));
+    if (testId === null || !UUID_RE.test(testId)) {
       return jsonResponse({ error: 'BAD_REQUEST', message: 'Invalid test ID' }, headers, 400);
     }
     const detail = ds.testDetails[testId];
@@ -1622,8 +1663,8 @@ export function dispatchMockRequest(input: MockDispatchInput): MockDispatchResul
   }
 
   if (urlPath.startsWith('/api/v1/kpi/triage/')) {
-    const groupId = decodeURIComponent(urlPath.slice('/api/v1/kpi/triage/'.length));
-    if (!UUID_RE.test(groupId)) {
+    const groupId = safeDecodeURIComponent(urlPath.slice('/api/v1/kpi/triage/'.length));
+    if (groupId === null || !UUID_RE.test(groupId)) {
       return jsonResponse(
         { error: 'BAD_REQUEST', message: 'Invalid report group ID' },
         headers,
@@ -1673,8 +1714,8 @@ export function dispatchMockRequest(input: MockDispatchInput): MockDispatchResul
   }
 
   if (urlPath.startsWith('/api/v1/kpi/failures/')) {
-    const sigId = decodeURIComponent(urlPath.slice('/api/v1/kpi/failures/'.length));
-    if (!UUID_RE.test(sigId)) {
+    const sigId = safeDecodeURIComponent(urlPath.slice('/api/v1/kpi/failures/'.length));
+    if (sigId === null || !UUID_RE.test(sigId)) {
       return jsonResponse({ error: 'BAD_REQUEST', message: 'Invalid signature ID' }, headers, 400);
     }
     const detail = ds.signatureDetails[sigId];

@@ -138,7 +138,9 @@ dev-web-watch: ## Run Vite in watch-build mode; refreshes the embedded bundle on
 
 ##@ Build
 
-build: build-web build-server ## Build web production bundle + server binaries
+build: ## Build web production bundle + server binaries
+	@$(MAKE) build-web
+	@$(MAKE) build-server
 
 build-server: ## Build tsio + tsioctl binaries (stripped, trimpath)
 	@echo "$(CYAN)Building Go binaries ($(VERSION))...$(RESET)"
@@ -158,7 +160,7 @@ test-server: ## Run Go unit tests (race)
 	@echo "$(CYAN)Running Go tests with -race...$(RESET)"
 	@ulimit -n $(ULIMIT_N); cd $(SERVER_DIR) && $(GO) test -race -count=1 ./...
 
-test-server-e2e: ensure-docker ## Run every -tags=e2e package (admin_cli, oidc, contract); Docker required
+test-server-e2e: ensure-docker build-web ## Run every -tags=e2e package (admin_cli, oidc, contract); Docker required
 	@echo "$(CYAN)Running all -tags=e2e tests (DOCKER_HOST=$(DOCKER_HOST_AUTO))...$(RESET)"
 	@ulimit -n $(ULIMIT_N); cd $(SERVER_DIR) && $(E2E_ENV) $(GO) test -race -tags=e2e -count=1 ./tests/...
 

@@ -191,7 +191,7 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       commit_sha: commit || '',
       gh_run_id: gh_run_id_param || report?.gh_run_id || auto_resolved_run_id || '',
       name: name || '',
-      gh_run_attempt: gh_run_attempt_param ?? '1',
+      gh_run_attempt: run_attempt ? String(run_attempt) : (gh_run_attempt_param ?? '1'),
       branch: branch || undefined,
     }),
     [
@@ -201,6 +201,7 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       report?.gh_run_id,
       auto_resolved_run_id,
       name,
+      run_attempt,
       gh_run_attempt_param,
       branch,
     ],

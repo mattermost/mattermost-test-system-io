@@ -345,11 +345,29 @@ func Build(d Deps) chi.Router {
 		webHandler = webH
 	}
 
+	redirectPRs := func(w http.ResponseWriter, r *http.Request) {
+		target := "/kpi/false-red"
+		if r.URL != nil && r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.SetCookie(w, &http.Cookie{
+			Name:     "tsio_kpi_from",
+			Value:    "prs",
+			Path:     "/",
+			MaxAge:   60,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   r.TLS != nil,
+		})
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+	}
+	r.Get("/kpi/prs", redirectPRs)
+	r.Get("/kpi/prs/", redirectPRs)
+
 	if d.HTMLViewEnabled && d.Pool != nil {
 		htmlH := &htmlpage.Handler{
 			Pool: d.Pool,
 			Orch: d.OrchestrationStore,
-			KPI:  kpiStore,
 			Site: htmlpage.SiteInfo{
 				ServerVersion:      d.Version,
 				CommitSHA:          d.CommitSHA,
@@ -365,14 +383,6 @@ func Build(d Deps) chi.Router {
 		}
 		r.Get("/", htmlH.ServeHome)
 		r.Get("/reports", htmlH.ServeHome)
-		r.Group(func(r chi.Router) {
-			r.Use(kpiLimiter.Middleware)
-			r.Get("/kpi", htmlH.ServeKPIOverview)
-			r.Get("/kpi/prs", htmlH.ServeKPIPRs)
-			r.Get("/kpi/flaky", htmlH.ServeKPIFlaky)
-			r.Get("/kpi/failures/{id}", htmlH.ServeKPIFailureDetail)
-			r.Get("/kpi/triage/{id}", htmlH.ServeKPITriageDetail)
-		})
 		r.Get("/reports/fragment/home-live", htmlH.ServeHomeLiveFragment)
 		r.Get("/reports/fragment/run-dispatch-live", htmlH.ServeRunDispatchLiveFragment)
 		r.Get("/reports/{repo}/{branch}/{sha}/{name}", htmlH.ServeRun)

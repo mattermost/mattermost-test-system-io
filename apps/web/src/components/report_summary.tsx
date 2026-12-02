@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import {
   CheckCircle,
   XCircle,
@@ -612,22 +613,24 @@ export function ReportSummary(props: ReportSummaryProps) {
             </a>
           )}
           {htmlViewEnabled && (
-            <a
-              href={`/kpi?repo=${encodeURIComponent(repository)}`}
+            <Link
+              to="/kpi"
+              search={{ repo: repository }}
               className="inline-flex items-center gap-1.5 px-2 py-1 bg-gray-100 rounded-md text-xs text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors"
             >
               <BarChart3 className="h-3 w-3" />
               Repo KPIs
-            </a>
+            </Link>
           )}
           {htmlViewEnabled && name && (
-            <a
-              href={`/kpi?lane=${encodeURIComponent(name)}&repo=${encodeURIComponent(repository)}`}
+            <Link
+              to="/kpi"
+              search={{ lane: name, repo: repository }}
               className="inline-flex items-center gap-1.5 px-2 py-1 bg-gray-100 rounded-md text-xs text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors"
             >
               <BarChart3 className="h-3 w-3" />
               Lane KPIs
-            </a>
+            </Link>
           )}
         </div>
       )}

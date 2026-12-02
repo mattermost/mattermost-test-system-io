@@ -1,5 +1,5 @@
 import { Folder, GitBranch, GitCommit, GitPullRequest, Clock, Play, RotateCcw } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link } from '@tanstack/react-router';
 import type { RepositoryGroup, RunEntry } from '@/types';
 import {
   formatDuration,
@@ -8,8 +8,10 @@ import {
   resolveDisplayStats,
 } from '@/components/report_card_parts';
 import { resolveEffectiveReportStatus } from '@/components/report_summary';
-import { ensureRunQueryParams } from '@/lib/report_urls';
+import { ensureRunQueryParams, splitPathAndSearch } from '@/lib/report_urls';
 import { LivePulseDot } from '@/components/live_pulse_dot';
+import { PaginationBar } from '@/components/ui/pagination_bar';
+import { cn } from '@/lib/utils';
 
 function status_icon(entry: RunEntry) {
   const effective = resolveEffectiveReportStatus(
@@ -160,11 +162,13 @@ function run_entry_row({
   // orchestration server-side rollup) are at test-case granularity, so
   // the unit label is unconditionally "tests".
   const unit = 'tests';
+  const target = splitPathAndSearch(entry.url_path);
 
   return (
     <Link
       key={entry.report_id}
-      to={entry.url_path}
+      to={target.pathname}
+      search={target.search}
       className="flex cursor-pointer items-center gap-x-2 px-3 py-2 text-sm max-lg:grid max-lg:items-center max-lg:gap-y-1.5 max-sm:grid-cols-[1.5rem_3.25rem_minmax(0,1fr)] max-sm:grid-rows-[repeat(5,auto)] sm:max-lg:grid-cols-[1.5rem_3.25rem_minmax(0,1fr)_auto] sm:max-lg:grid-rows-[repeat(3,auto)]"
     >
       {rowNumber != null && (
@@ -489,6 +493,75 @@ export function RepoGroupCard({ group, startNumber = 1, bare = false }: RepoGrou
   return (
     <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800/50">
       {list}
+    </div>
+  );
+}
+
+export interface GroupedRunsListProps {
+  liveRuns: RunEntry[];
+  staticRuns: RunEntry[];
+  page: number;
+  limit: number;
+  total: number;
+  onPageChange: (next: number) => void;
+  className?: string;
+}
+
+function makeSyntheticGroup(runs: RunEntry[]): RepositoryGroup {
+  return { repository: '', repository_name: '', latest_run_at: '', runs };
+}
+
+export function GroupedRunsList({
+  liveRuns,
+  staticRuns,
+  page,
+  limit,
+  total,
+  onPageChange,
+  className,
+}: GroupedRunsListProps) {
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  return (
+    <div className={cn('space-y-4', className)}>
+      {liveRuns.length > 0 && (
+        <div className="rounded-lg border border-blue-200 bg-white dark:border-blue-900/60 dark:bg-gray-800/50">
+          <div className="flex items-center gap-2 border-b border-blue-100 px-3 py-2 dark:border-blue-900/40">
+            <span
+              className="h-2 w-2 flex-shrink-0 rounded-full bg-blue-500 shadow-[0_0_0_3px_rgba(59,130,246,0.2)]"
+              aria-hidden="true"
+            />
+            <span className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+              In progress
+            </span>
+            <span className="tabular-nums text-xs text-gray-400 dark:text-gray-500">
+              {liveRuns.length}
+            </span>
+          </div>
+          <RepoGroupCard group={makeSyntheticGroup(liveRuns)} startNumber={1} bare />
+        </div>
+      )}
+      {staticRuns.length > 0 && (
+        <RepoGroupCard
+          group={makeSyntheticGroup(staticRuns)}
+          startNumber={(page - 1) * limit + 1}
+        />
+      )}
+      {liveRuns.length > 0 && staticRuns.length === 0 && (
+        <div className="rounded-lg border border-gray-200 bg-white px-3 py-4 text-center text-sm text-gray-400 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-500">
+          No completed runs on this page
+        </div>
+      )}
+      {totalPages > 1 && (
+        <PaginationBar
+          currentPage={page}
+          totalPages={totalPages}
+          totalItems={total}
+          pageSize={limit}
+          onPageChange={onPageChange}
+          itemLabel="report group"
+          position="bottom"
+        />
+      )}
     </div>
   );
 }

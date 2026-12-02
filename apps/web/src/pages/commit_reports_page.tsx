@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link } from '@tanstack/react-router';
 import { AlertCircle, Loader2, Inbox, GitCommit } from 'lucide-react';
 import { Breadcrumb } from '@/components/breadcrumb';
 import { useGroupedReports } from '@/services/api';
@@ -119,9 +119,12 @@ function aggregateRunStats(groups: RepositoryGroup[]): AggregatedStats {
   };
 }
 
-export function CommitReportsPage() {
-  const { sha: shaParam, param } = useParams<{ sha: string; param: string }>();
-  const sha = shaParam || param || '';
+export function CommitReportsPage({ sha: shaProp }: { sha?: string } = {}) {
+  const { sha: shaParam, param } = useParams({ strict: false }) as {
+    sha?: string;
+    param?: string;
+  };
+  const sha = shaProp || shaParam || param || '';
 
   const { data, isLoading, error } = useGroupedReports();
 
@@ -159,9 +162,9 @@ export function CommitReportsPage() {
   // Extract git context from filtered groups for badges
   const gitContext = useMemo(() => {
     if (filteredGroups.length === 0 || isAmbiguous) return null;
-    const group = filteredGroups[0]!;
-    const firstRun = group.runs[0];
-    if (!firstRun) return null;
+    const group = filteredGroups[0];
+    const firstRun = group?.runs[0];
+    if (!group || !firstRun) return null;
 
     const repository = group.repository;
     const fullCommit = firstRun.commit;
@@ -176,6 +179,7 @@ export function CommitReportsPage() {
 
   return (
     <div>
+      <h1 className="visually-hidden">Commit Reports — {sha}</h1>
       <div className="mb-6">
         <Breadcrumb items={[{ label: 'Reports', to: '/reports' }, { label: sha }]} />
 
@@ -192,7 +196,8 @@ export function CommitReportsPage() {
                   {[...distinctCommits].map((fullSha) => (
                     <Link
                       key={fullSha}
-                      to={`/reports/c/${fullSha}`}
+                      to="/reports/c/$sha"
+                      params={{ sha: fullSha }}
                       className="inline-flex items-center gap-1 px-2 py-1 bg-amber-100 rounded-md text-xs font-mono text-amber-800 hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-300 dark:hover:bg-amber-900/70 transition-colors"
                     >
                       <GitCommit className="h-3 w-3" />

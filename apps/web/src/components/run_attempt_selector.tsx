@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate } from '@tanstack/react-router';
 
 interface RunAttemptSelectorProps {
   available_attempts: number[];
@@ -9,23 +9,24 @@ export function RunAttemptSelector({
   available_attempts,
   current_attempt,
 }: RunAttemptSelectorProps) {
-  const [, set_search_params] = useSearchParams();
+  const navigate = useNavigate();
 
   if (available_attempts.length <= 1) {
     return null;
   }
 
   function handle_select(attempt: number | undefined) {
-    set_search_params((prev) => {
-      const next = new URLSearchParams(prev);
-      if (attempt === undefined) {
-        next.delete('run_attempt');
-        next.delete('gh_run_attempt');
-      } else {
-        next.set('run_attempt', String(attempt));
-        next.delete('gh_run_attempt');
-      }
-      return next;
+    void navigate({
+      search: ((prev: Record<string, unknown>) => {
+        const next: Record<string, unknown> = { ...prev };
+        if (attempt === undefined) {
+          delete next.run_attempt;
+          delete next.gh_run_attempt;
+        } else {
+          next.run_attempt = String(attempt);
+        }
+        return next;
+      }) as never,
     });
   }
 

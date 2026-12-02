@@ -3,13 +3,151 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --foreground: #171717;
+  color-scheme: light dark;
+  --foreground: #111827;
   --background: #f9fafb;
+
+  /* KPI & Design System Light Tokens (WCAG AA >= 4.5:1 text, >= 3:1 UI borders) */
+  --kpi-bg-page: #f9fafb;
+  --kpi-bg-card: #ffffff;
+  --kpi-bg-subtle: #f3f4f6;
+  --kpi-bg-inset: #f9fafb;
+  --kpi-bg-hover: #f3f4f6;
+  --kpi-border: #d1d5db;
+  --kpi-divider: #e5e7eb;
+  --kpi-control-border: #6b7280;
+
+  --kpi-text-primary: #111827;
+  --kpi-text-secondary: #374151;
+  --kpi-text-muted: #4b5563;
+  --kpi-link: #1d4ed8;
+  --kpi-link-hover: #1e40af;
+  --kpi-focus-ring: #1d4ed8;
+
+  /* Navigation & Segmented Controls */
+  --kpi-nav-active-bg: #dbeafe;
+  --kpi-nav-active-fg: #1e40af;
+  --kpi-seg-active-bg: #ffffff;
+  --kpi-seg-active-fg: #111827;
+  --kpi-repo-active-bg: #1d4ed8;
+  --kpi-repo-active-fg: #ffffff;
+
+  /* Status Pills (word + icon + semantic color, >= 5.28:1 contrast) */
+  --kpi-ok-bg: #dcfce7;
+  --kpi-ok-fg: #166534;
+  --kpi-ok-bar: #16a34a;
+
+  --kpi-rk-bg: #fef3c7;
+  --kpi-rk-fg: #78350f;
+  --kpi-rk-bar: #d97706;
+
+  --kpi-of-bg: #fee2e2;
+  --kpi-of-fg: #991b1b;
+  --kpi-of-bar: #dc2626;
+
+  --kpi-nw-bg: #dbeafe;
+  --kpi-nw-fg: #1e40af;
+
+  --kpi-na-bg: #e5e7eb;
+  --kpi-na-fg: #374151;
+
+  /* Banners & Callouts */
+  --kpi-banner-info-bg: #eff6ff;
+  --kpi-banner-info-border: #93c5fd;
+  --kpi-banner-info-fg: #1e3a8a;
+
+  --kpi-callout-warn-bg: #fffbeb;
+  --kpi-callout-warn-border: #d97706;
+  --kpi-callout-warn-fg: #78350f;
+
+  --kpi-callout-err-bg: #fef2f2;
+  --kpi-callout-err-border: #dc2626;
+  --kpi-callout-err-fg: #991b1b;
+
+  /* Chart Series Tokens (>= 5.02:1 on --kpi-bg-card) */
+  --kpi-chart-desktop: #1d4ed8;
+  --kpi-chart-web: #b45309;
+  --kpi-chart-mobile: #be185d;
+  --kpi-chart-target: #15803d;
+  --kpi-chart-grid: #e5e7eb;
+  --kpi-chart-axis: #4b5563;
+  --kpi-target-marker: #111827;
+  --kpi-stripe-a: #64748b;
+  --kpi-stripe-b: #94a3b8;
+}
+
+.light {
+  color-scheme: light;
 }
 
 .dark {
-  --foreground: #ededed;
+  color-scheme: dark;
+  --foreground: #f3f4f6;
   --background: #111827;
+
+  /* KPI & Design System Dark Tokens (Prototype HTML palette) */
+  --kpi-bg-page: #111827;
+  --kpi-bg-card: #182131;
+  --kpi-bg-subtle: #1f2937;
+  --kpi-bg-inset: #111827;
+  --kpi-bg-hover: #263041;
+  --kpi-border: #374151;
+  --kpi-divider: #263041;
+  --kpi-control-border: #6b7280;
+
+  --kpi-text-primary: #f9fafb;
+  --kpi-text-secondary: #d1d5db;
+  --kpi-text-muted: #9ca3af;
+  --kpi-link: #60a5fa;
+  --kpi-link-hover: #93c5fd;
+  --kpi-focus-ring: #60a5fa;
+
+  --kpi-nav-active-bg: #1e3a8a;
+  --kpi-nav-active-fg: #bfdbfe;
+  --kpi-seg-active-bg: #374151;
+  --kpi-seg-active-fg: #f3f4f6;
+  --kpi-repo-active-bg: #2563eb;
+  --kpi-repo-active-fg: #ffffff;
+
+  --kpi-ok-bg: #14532d;
+  --kpi-ok-fg: #86efac;
+  --kpi-ok-bar: #22c55e;
+
+  --kpi-rk-bg: #422006;
+  --kpi-rk-fg: #fcd34d;
+  --kpi-rk-bar: #f59e0b;
+
+  --kpi-of-bg: #7f1d1d;
+  --kpi-of-fg: #fca5a5;
+  --kpi-of-bar: #ef4444;
+
+  --kpi-nw-bg: #1e3a8a;
+  --kpi-nw-fg: #bfdbfe;
+
+  --kpi-na-bg: #374151;
+  --kpi-na-fg: #d1d5db;
+
+  --kpi-banner-info-bg: #172554;
+  --kpi-banner-info-border: #1e3a8a;
+  --kpi-banner-info-fg: #bfdbfe;
+
+  --kpi-callout-warn-bg: #2a1d07;
+  --kpi-callout-warn-border: #854d0e;
+  --kpi-callout-warn-fg: #fcd34d;
+
+  --kpi-callout-err-bg: #450a0a;
+  --kpi-callout-err-border: #b91c1c;
+  --kpi-callout-err-fg: #fca5a5;
+
+  --kpi-chart-desktop: #60a5fa;
+  --kpi-chart-web: #fbbf24;
+  --kpi-chart-mobile: #f472b6;
+  --kpi-chart-target: #86efac;
+  --kpi-chart-grid: #263041;
+  --kpi-chart-axis: #9ca3af;
+  --kpi-target-marker: #f9fafb;
+  --kpi-stripe-a: #64748b;
+  --kpi-stripe-b: #475569;
 }
 
 body {
@@ -24,6 +162,99 @@ body {
     'Helvetica Neue',
     Arial,
     sans-serif;
+}
+
+/* Tabular figures for metrics, counts, and durations */
+.kpi-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Diagonal-striped slate fill for shared/main attribution bar & legend swatch */
+.kpi-bar-striped {
+  background-color: var(--kpi-stripe-a);
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--kpi-stripe-a) 0 4px,
+    var(--kpi-stripe-b) 4px 8px
+  );
+}
+
+/* Visually hidden utility (accessible skip links & screen reader labels) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Keyboard focus indicator (>= 3:1 contrast) */
+:where(
+  a:any-link,
+  button,
+  summary,
+  select,
+  input,
+  textarea,
+  [role='tab'],
+  [tabindex]
+):focus-visible {
+  outline: 3px solid var(--kpi-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Selected tab underline driven by aria-selected (WCAG 1.4.1 non-color indicator) */
+[role='tab'] {
+  position: relative;
+}
+
+[role='tab'][aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid currentColor;
+}
+
+/* Native <dialog> modal scroll containment (modern-web-guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Forced Colors Mode (Windows High Contrast) */
+@media (forced-colors: active) {
+  .kpi-card,
+  .kpi-pill,
+  .kpi-banner,
+  .kpi-bar-striped {
+    border: 1px solid CanvasText !important;
+  }
+
+  :where(
+    a:any-link,
+    button,
+    summary,
+    select,
+    input,
+    textarea,
+    [role='tab'],
+    [tabindex]
+  ):focus-visible {
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  [role='tab'][aria-selected='true']::after {
+    border-block-end: 3px solid Highlight;
+  }
 }
 
 /* Hide scrollbar but keep functionality */

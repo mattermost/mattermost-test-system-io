@@ -82,11 +82,13 @@ var (
 
 	// Selector patterns protected before replacing numbers/hex so stable test IDs,
 	// roles, CSS IDs/classes, and nth selectors remain intact.
-	attrSelectorRE  = regexp.MustCompile(`\[[A-Za-z_:][A-Za-z0-9_.:-]*(?:[~|^$*]?=(?:"[^"]*"|'[^']*'|[^\]]*))?\]`)
-	dataAttrRE      = regexp.MustCompile(`\b(?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*')`)
-	locatorCallRE   = regexp.MustCompile(`\b(?:getByTestId|getByRole|getByText|getByLabel|getByPlaceholder|locator|by\.id|by\.text|by\.label)\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\))*\)`)
-	nthSelectorRE   = regexp.MustCompile(`(?::nth-(?:child|of-type)|\.nth)\(\d+\)`)
-	cssIdentTokenRE = regexp.MustCompile(`(^|[\s(,:'">\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
+	attrSelectorRE          = regexp.MustCompile(`\[[A-Za-z_:][A-Za-z0-9_.:-]*(?:[~|^$*]?=(?:"[^"]*"|'[^']*'|[^\]]*))?\]`)
+	dataAttrRE              = regexp.MustCompile(`\b(?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*')`)
+	locatorCallRE           = regexp.MustCompile(`\b(?:getByTestId|getByRole|getByText|getByLabel|getByPlaceholder|locator|by\.id|by\.text|by\.label)\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\))*\)`)
+	nthSelectorRE           = regexp.MustCompile(`(?::nth-(?:child|of-type)|\.nth)\(\d+\)`)
+	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
+	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
+	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
 
 	frameSuffixRE     = regexp.MustCompile(`\.(?:[cm]?[jt]sx?|cy\.[jt]s|ya?ml|kt|java|go):\d+(?::\d+)?$`)
 	bareSimpleFrameRE = regexp.MustCompile(`^(?:webpack://[^/\s]*/|https?://[^\s/]+/)?[^/\\\s(:*][^\s(:]*$`)
@@ -106,6 +108,9 @@ var runtimeFrameSubstrings = []string{
 	"playwright-core/",
 	"@playwright/test/",
 	"__cypress/runner/",
+}
+
+var runtimeCalleePrefixes = []string{
 	"maestro.orchestra.",
 	"maestro.cli.",
 	"java.lang.",
@@ -126,7 +131,7 @@ func Compute(in Input) Signature {
 // TopFrame inside the SHA-256 fingerprint for split/merge evaluation.
 func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 	topFrame := ExtractTopFrame(in.ErrorStack, in.ErrorMessage)
-	firstLine := firstMeaningfulLine(in.ErrorMessage, false)
+	firstLine := firstMeaningfulLine(in.ErrorMessage, true)
 	if firstLine == "" {
 		firstLine = firstMeaningfulLine(in.ErrorStack, true)
 	}
@@ -181,14 +186,6 @@ func NormalizeMessage(raw string) string {
 		return fallbackSpecDidNotRun
 	}
 
-	s := uuidRE.ReplaceAllString(line, phUUID)
-	s = isoTSRE.ReplaceAllString(s, phTS)
-	s = urlRE.ReplaceAllString(s, phURL)
-	s = winTmpRE.ReplaceAllString(s, phTmp)
-	s = unixTmpRE.ReplaceAllString(s, phTmp)
-	s = ghWorkRE.ReplaceAllString(s, phRepo)
-	s = winWorkRE.ReplaceAllString(s, phRepo)
-
 	var selectors []string
 	protect := func(match string) string {
 		idx := len(selectors)
@@ -196,7 +193,7 @@ func NormalizeMessage(raw string) string {
 		return "\x00SEL" + strconv.Itoa(idx) + "\x00"
 	}
 
-	s = locatorCallRE.ReplaceAllStringFunc(s, protect)
+	s := locatorCallRE.ReplaceAllStringFunc(line, protect)
 	s = attrSelectorRE.ReplaceAllStringFunc(s, protect)
 	s = dataAttrRE.ReplaceAllStringFunc(s, protect)
 	s = nthSelectorRE.ReplaceAllStringFunc(s, protect)
@@ -208,6 +205,13 @@ func NormalizeMessage(raw string) string {
 		return parts[1] + protect(parts[2])
 	})
 
+	s = uuidRE.ReplaceAllString(s, phUUID)
+	s = isoTSRE.ReplaceAllString(s, phTS)
+	s = urlRE.ReplaceAllString(s, phURL)
+	s = winTmpRE.ReplaceAllString(s, phTmp)
+	s = unixTmpRE.ReplaceAllString(s, phTmp)
+	s = ghWorkRE.ReplaceAllString(s, phRepo)
+	s = winWorkRE.ReplaceAllString(s, phRepo)
 	s = prefixedHex.ReplaceAllString(s, phHex)
 	s = longHexRE.ReplaceAllString(s, phHex)
 	s = mmIDRE.ReplaceAllStringFunc(s, func(tok string) string {
@@ -219,8 +223,25 @@ func NormalizeMessage(raw string) string {
 	s = durRE.ReplaceAllString(s, phDur)
 	s = numRE.ReplaceAllString(s, phNum)
 
-	for i, sel := range selectors {
-		s = strings.ReplaceAll(s, "\x00SEL"+strconv.Itoa(i)+"\x00", sel)
+	if len(selectors) > 0 {
+		expand := func(limit int) func(string) string {
+			return func(marker string) string {
+				idxStr := marker[4 : len(marker)-1]
+				idx, err := strconv.Atoi(idxStr)
+				if err != nil || idx < 0 || idx >= limit {
+					return marker
+				}
+				return selectors[idx]
+			}
+		}
+		// Resolve nested markers bottom-up (selectors[i] can only reference < i),
+		// then restore all markers in s in a single scan.
+		for i := range selectors {
+			if strings.Contains(selectors[i], "\x00SEL") {
+				selectors[i] = selectorMarkerRE.ReplaceAllStringFunc(selectors[i], expand(i))
+			}
+		}
+		s = selectorMarkerRE.ReplaceAllStringFunc(s, expand(len(selectors)))
 	}
 
 	s = strings.TrimSpace(wsRE.ReplaceAllString(s, " "))
@@ -252,7 +273,28 @@ func ExtractTopFrame(stack, msg string) string {
 	if frame := scanLinesForFrame(stack, false); frame != "" {
 		return frame
 	}
-	return scanLinesForFrame(msg, true)
+	if frame := scanLinesForFrame(msg, true); frame != "" {
+		return frame
+	}
+	if first := firstMeaningfulRawLine(msg); first != "" && isFrameLine(first) {
+		return scanLinesForFrame(msg, false)
+	}
+	return ""
+}
+
+func firstMeaningfulRawLine(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	cleaned := strings.ReplaceAll(stripANSI(raw), "\r\n", "\n")
+	for _, line := range strings.Split(cleaned, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || decorLineRE.MatchString(trimmed) {
+			continue
+		}
+		return trimmed
+	}
+	return ""
 }
 
 func scanLinesForFrame(raw string, skipFirst bool) string {
@@ -321,7 +363,7 @@ func isBareOSPath(p string) bool {
 	hasSpace := strings.IndexByte(rest, ' ') >= 0
 	parts := strings.Split(rest, string(sep))
 	base := parts[len(parts)-1]
-	if base == "" || (strings.ContainsAny(base, " ()") && !copyNumberBaseRE.MatchString(base)) {
+	if !isValidBareBase(base) {
 		return false
 	}
 	for _, seg := range parts[:len(parts)-1] {
@@ -330,6 +372,20 @@ func isBareOSPath(p string) bool {
 		}
 	}
 	return true
+}
+
+func isValidBareBase(base string) bool {
+	if base == "" {
+		return false
+	}
+	if strings.ContainsAny(base, "()") {
+		return copyNumberBaseRE.MatchString(base)
+	}
+	if strings.IndexByte(base, ' ') < 0 {
+		return true
+	}
+	return base[0] != ' ' && base[len(base)-1] != ' ' &&
+		!strings.Contains(base, "  ") && strings.Count(base, " ") == 1
 }
 
 func isValidDirSegment(seg string, pathHasSpace bool) bool {
@@ -372,12 +428,21 @@ func isASCIIAlpha(b byte) bool {
 }
 
 func isRuntimeFrame(line string) bool {
+	if syntheticPromiseFrameRE.MatchString(line) {
+		return true
+	}
 	trimmed := strings.TrimSpace(strings.TrimPrefix(line, "at "))
 	if strings.HasPrefix(trimmed, "internal/") || strings.HasPrefix(trimmed, `internal\`) {
 		return true
 	}
 	for _, sub := range runtimeFrameSubstrings {
 		if strings.Contains(line, sub) {
+			return true
+		}
+	}
+	callee := strings.TrimSpace(strings.TrimPrefix(trimmed, "async "))
+	for _, pref := range runtimeCalleePrefixes {
+		if strings.HasPrefix(callee, pref) {
 			return true
 		}
 	}
@@ -465,9 +530,15 @@ func fallbackForEmpty(status, framework string) string {
 }
 
 func hashSignature(sig Signature, includeTopFrame bool) string {
-	payload := strconv.Itoa(int(sig.AlgoVersion)) + "|" + sig.ErrorClass + "|" + sig.NormalizedMessage
+	var payload string
 	if includeTopFrame {
-		payload += "|" + sig.TopFrame
+		ver := strconv.Itoa(int(sig.AlgoVersion))
+		payload = strconv.Itoa(len(ver)) + ":" + ver + "|" +
+			strconv.Itoa(len(sig.ErrorClass)) + ":" + sig.ErrorClass + "|" +
+			strconv.Itoa(len(sig.NormalizedMessage)) + ":" + sig.NormalizedMessage + "|" +
+			strconv.Itoa(len(sig.TopFrame)) + ":" + sig.TopFrame
+	} else {
+		payload = strconv.Itoa(int(sig.AlgoVersion)) + "|" + sig.ErrorClass + "|" + sig.NormalizedMessage
 	}
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
@@ -502,7 +573,7 @@ func firstMeaningfulLine(raw string, skipFrames bool) string {
 				if next == "" || decorLineRE.MatchString(next) {
 					continue
 				}
-				if isFrameLine(next) || isRuntimeFrame(next) {
+				if isFrameLine(next) {
 					break
 				}
 				return strings.TrimSuffix(trimmed, ":") + ": " + next

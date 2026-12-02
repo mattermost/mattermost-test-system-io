@@ -641,3 +641,72 @@ func TestEdgeCaseRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestCodeRabbitRound1Regressions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("protect_selectors_before_dynamic_tokens_and_nested_markers", func(t *testing.T) {
+		gotA := NormalizeMessage("Error: getByTestId('row-550e8400-e29b-41d4-a716-446655440000') missing for 11111111-1111-1111-1111-111111111111")
+		gotB := NormalizeMessage("Error: getByTestId('row-660e8400-e29b-41d4-a716-446655440000') missing for 22222222-2222-2222-2222-222222222222")
+		if gotA == gotB || !strings.Contains(gotA, "row-550e8400-") || !strings.Contains(gotA, "missing for <uuid>") {
+			t.Fatalf("selector UUID not protected cleanly: A=%q B=%q", gotA, gotB)
+		}
+
+		nested := NormalizeMessage(`Error: [data-testid="getByText('Save 1')"] timed out after 3000ms`)
+		wantNested := `Error: [data-testid="getByText('Save 1')"] timed out after <dur>`
+		if nested != wantNested || strings.ContainsRune(nested, 0) {
+			t.Fatalf("nested selector got %q, want %q", nested, wantNested)
+		}
+	})
+
+	t.Run("frame_only_message_matches_stack_only", func(t *testing.T) {
+		sig := Compute(Input{
+			Framework:    "playwright",
+			Status:       "timedOut",
+			ErrorMessage: "at specs/a.spec.ts:10:2",
+		})
+		if sig.Fallback != fallbackTimeout || sig.NormalizedMessage != fallbackTimeout || sig.TopFrame != "specs/a.spec.ts:10:2" {
+			t.Fatalf("got %+v, want timeout fallback with TopFrame", sig)
+		}
+	})
+
+	t.Run("skip_synthetic_promise_all_and_keep_app_kotlin_namespace", func(t *testing.T) {
+		gotPromise := ExtractTopFrame("    at async Promise.all (index 0)\n    at async run (specs/login.spec.ts:10:2)", "")
+		if gotPromise != "async run (specs/login.spec.ts:10:2)" {
+			t.Fatalf("promise frame got %q", gotPromise)
+		}
+
+		gotKotlin := ExtractTopFrame("    at kotlin.ResultKt.throwOnFailure(Result.kt:1)\n    at com.example.kotlin.LoginTest.run(LoginTest.kt:42)", "")
+		if gotKotlin != "com.example.kotlin.LoginTest.run(LoginTest.kt:42)" {
+			t.Fatalf("kotlin frame got %q", gotKotlin)
+		}
+	})
+
+	t.Run("accept_spaced_basename_in_bare_os_path", func(t *testing.T) {
+		sig := Compute(Input{
+			Framework:  "playwright",
+			Status:     "timedOut",
+			ErrorStack: "/work/org/org/specs/login copy.spec.ts:10:2",
+		})
+		if sig.Fallback != fallbackTimeout || sig.TopFrame != "<repo>/specs/login copy.spec.ts:10:2" {
+			t.Fatalf("got %+v", sig)
+		}
+	})
+
+	t.Run("comparison_mode_length_prefixed_and_bare_header_runtime_detail", func(t *testing.T) {
+		s1 := ComputeWithOptions(Input{Framework: "playwright", Status: "failed", ErrorMessage: "Error: A|B", ErrorStack: "    at specs/c.ts:10:2"}, true)
+		s2 := ComputeWithOptions(Input{Framework: "playwright", Status: "failed", ErrorMessage: "Error: A", ErrorStack: "    at B|specs/c.ts:10:2"}, true)
+		if s1.Fingerprint == s2.Fingerprint {
+			t.Fatalf("pipe-delimited comparison hash collision: %s", s1.Fingerprint)
+		}
+
+		grpc := Compute(Input{
+			Framework:    "playwright",
+			Status:       "failed",
+			ErrorMessage: "Error:\nio.grpc.StatusRuntimeException: UNAVAILABLE",
+		})
+		if grpc.NormalizedMessage != "Error: io.grpc.StatusRuntimeException: UNAVAILABLE" {
+			t.Fatalf("bare header detail dropped: %q", grpc.NormalizedMessage)
+		}
+	})
+}

@@ -91,5 +91,14 @@ Measured by `TestTop50ValidationComparison` (`go test -race -v ./internal/errors
    - Durations (`ms`, `us`, `ns`, `s`, `m`) -> `<dur>`
    - Standalone numbers -> `<num>`
 3. **Stable selector preservation:** Protects Playwright locators (`getByTestId(...)`, `getByRole(...)`, `getByText(...)`, `getByLabel(...)`, `getByPlaceholder(...)`, `locator(...)`), Detox matchers (`by.id(...)`, `by.text(...)`, `by.label(...)`), bracketed attribute selectors (`[data-testid="..."]`), `data-testid`/`data-cy`/`data-test`/`data-qa`/`id` attributes, `:nth-child(N)` / `.nth(N)`, and CSS `#id`/`.class` identifiers before numeric/hex normalization.
-4. **Whitespace & UTF-8 cap:** Collapses internal whitespace to single spaces, trims ends, and truncates safely on a UTF-8 rune boundary to at most `500` runes (`SampleMessage` retains the unnormalized stripped first line up to `1000` runes and is never hashed).
-5. **Fallbacks:** Emits `spec-did-not-run`, `interrupted`, `timeout`, or `no-error:<class>:<framework>` when no usable error text exists.
+4. **Whitespace & UTF-8 cap:** Collapses internal whitespace to single spaces, trims ends, and truncates safely on a UTF-8 rune boundary to at most `500` runes (`SampleMessage` retains the unnormalized stripped first line up to `1000` runes and is never hashed). When no usable non-frame text exists, `NormalizeMessage` returns `spec-did-not-run` (for `spec-did-not-run` inputs) or `""`.
+
+---
+
+## 6. Signature Fallbacks (`errorsig.Compute`)
+
+When `NormalizeMessage` produces no usable message text (empty/whitespace, ANSI-only, or stack-frame-only input), `Compute` selects a deterministic fallback in `NormalizedMessage` and `Fallback`:
+- `spec-did-not-run` when the first non-decorative line matches `spec-did-not-run` (case-insensitive)
+- `interrupted` when `Status` is `interrupted`
+- `timeout` when `Status` is `timedOut` / `timeout`
+- `no-error:unknown:<framework>` otherwise (defaulting empty framework to `unknown`)

@@ -651,25 +651,37 @@ func upsertReportGroup(
 	runCtx.Normalize()
 	explicitStage := runCtx.Stage != ""
 	resolvedStage := ResolveRunStage(runCtx.Stage, runCtx.EventName, branch, prNumber)
-	// Reconcile pre-normalization `<repo>.git` groups created before repository trimming
-	// so in-flight uploads keep landing on the original row instead of splitting the group.
+	// Reconcile pre-normalization `<repo>.git` / whitespace groups created before
+	// repository trimming so in-flight uploads keep landing on the original row
+	// instead of splitting the group.
 	targetRepo := repository
-	var existingRepo string
-	if lookupErr := tx.QueryRow(ctx, `
+	rows, lookupErr := tx.Query(ctx, `
 		SELECT repository
 		  FROM report_groups
-		 WHERE repository IN ($1, $1 || '.git')
-		   AND commit_sha = $2
-		   AND gh_run_id = $3
-		   AND name = $4
-		   AND gh_run_attempt = $5
-		 ORDER BY (repository = $1) DESC
-		 LIMIT 1
+		 WHERE commit_sha = $1
+		   AND gh_run_id = $2
+		   AND name = $3
+		   AND gh_run_attempt = $4
+		 ORDER BY (repository = $5) DESC, created_at ASC
 		 FOR UPDATE
-	`, repository, commit, runID, name, runAttempt).Scan(&existingRepo); lookupErr == nil {
-		targetRepo = existingRepo
-	} else if !errors.Is(lookupErr, pgx.ErrNoRows) {
+	`, commit, runID, name, runAttempt, repository)
+	if lookupErr != nil {
 		return reportGroupUpsert{}, fmt.Errorf("lookup report_group: %w", lookupErr)
+	}
+	for rows.Next() {
+		var existingRepo string
+		if scanErr := rows.Scan(&existingRepo); scanErr != nil {
+			rows.Close()
+			return reportGroupUpsert{}, fmt.Errorf("scan report_group repository: %w", scanErr)
+		}
+		if existingRepo == repository || authapi.NormalizeRepository(existingRepo) == repository {
+			targetRepo = existingRepo
+			break
+		}
+	}
+	rows.Close()
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return reportGroupUpsert{}, fmt.Errorf("iterate report_group repositories: %w", rowsErr)
 	}
 	err := tx.QueryRow(ctx, `
 		INSERT INTO report_groups (

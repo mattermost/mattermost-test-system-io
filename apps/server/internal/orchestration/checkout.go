@@ -85,6 +85,13 @@ func (s *Store) AtomicCheckout(
 		if hasActive {
 			return nil, nil, false, ErrWorkerHasActiveLease
 		}
+		recordedNoWork, err := s.workerRecordedNoWork(ctx, run.ID, worker.GHJobID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if recordedNoWork {
+			return nil, nil, false, ErrWorkerRecordedNoWork
+		}
 		logEvent(ctx, s.Logger, "orchestration.checkout.empty", "orchestration checkout empty", run,
 			slog.String("gh_job_id", worker.GHJobID),
 			slog.String("gh_job_name", worker.GHJobName),
@@ -236,13 +243,14 @@ func (s *Store) AtomicRetestCheckout(
 	// last fresh-pass spec — that's intentional: as soon as the fresh queue
 	// is dry, every surviving worker can pull from the retest pool, so the
 	// retests run in parallel rather than serialized on the slowest finisher.
-	if !run.RetestOnFail {
-		return nil, nil, false, nil
-	}
-	if run.Counts.Pending != 0 {
-		return nil, nil, false, nil
-	}
-	if run.Counts.RetestEligible <= 0 {
+	if !run.RetestOnFail || run.Counts.Pending != 0 || run.Counts.RetestEligible <= 0 {
+		recordedNoWork, err := s.workerRecordedNoWork(ctx, run.ID, worker.GHJobID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if recordedNoWork {
+			return nil, nil, false, ErrWorkerRecordedNoWork
+		}
 		return nil, nil, false, nil
 	}
 
@@ -427,6 +435,18 @@ func (s *Store) workerHasActiveLease(ctx context.Context, runID uuid.UUID, ghJob
 	`, runID, ghJobID).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("check active lease: %w", err)
+	}
+	return exists, nil
+}
+
+func (s *Store) workerRecordedNoWork(ctx context.Context, runID uuid.UUID, ghJobID string) (bool, error) {
+	var exists bool
+	err := s.Pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orchestration_no_work_workers WHERE run_id = $1 AND gh_job_id = $2)`,
+		runID, ghJobID,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check worker no-work: %w", err)
 	}
 	return exists, nil
 }

@@ -68,7 +68,7 @@ var (
 
 	uuidRE      = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	isoTSRE     = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
-	urlRE       = regexp.MustCompile(`(?:https?|wss?)://[^\s"'<>)\]]+`)
+	urlRE       = regexp.MustCompile(`(?:https?|wss?)://(?:\[[0-9a-fA-F:]+\][^\s"'<>)\]]*|[^\s"'<>)\]]+)`)
 	winTmpRE    = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp\\[^\s"')]+`)
 	unixTmpRE   = regexp.MustCompile(`(?:/private)?/tmp/[^\s"')]+|/var/folders/[^\s"')]+`)
 	ghWorkRE    = regexp.MustCompile(`(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/github/workspace/`)
@@ -89,7 +89,9 @@ var (
 	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
 	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
 	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
-	atFrameLocRE            = regexp.MustCompile(`(?::\d+(?::\d+)?\)*$|\((?:Unknown Source|Native Method|native|index \d+)\)$|<anonymous>\)*$)`)
+	atParenLocRE            = regexp.MustCompile(`(?::\d+(?::\d+)?$|^(?:Unknown Source|Native Method|native|index \d+|<anonymous>)$)`)
+	calleeAliasRE           = regexp.MustCompile(`\s+\[as [^\]]+\]$`)
+	nodeModulesPathRE       = regexp.MustCompile(`(?:^|[/\\(\s])node_modules[/\\]`)
 
 	frameSuffixRE     = regexp.MustCompile(`\.(?:[cm]?[jt]sx?|cy\.[jt]s|ya?ml|kt|java|go):\d+(?::\d+)?$`)
 	bareSimpleFrameRE = regexp.MustCompile(`^(?:webpack://[^/\s]*/|https?://[^\s/]+/)?[^/\\\s(:*][^\s(:]*$`)
@@ -101,8 +103,6 @@ var (
 )
 
 var runtimeFrameSubstrings = []string{
-	"node_modules/",
-	`node_modules\`,
 	"node:internal/",
 	"(internal/",
 	"webpack/bootstrap",
@@ -224,6 +224,7 @@ func NormalizeMessage(raw string) string {
 	s = durRE.ReplaceAllString(s, phDur)
 	s = numRE.ReplaceAllString(s, phNum)
 
+	s = strings.TrimSpace(wsRE.ReplaceAllString(s, " "))
 	if len(selectors) > 0 {
 		expand := func(limit int) func(string) string {
 			return func(marker string) string {
@@ -245,7 +246,6 @@ func NormalizeMessage(raw string) string {
 		s = selectorMarkerRE.ReplaceAllStringFunc(s, expand(len(selectors)))
 	}
 
-	s = strings.TrimSpace(wsRE.ReplaceAllString(s, " "))
 	return truncateRunes(s, maxNormalizedRunes)
 }
 
@@ -296,7 +296,34 @@ func scanLinesForFrame(raw string) string {
 }
 
 func isFrameLine(line string) bool {
-	return (strings.HasPrefix(line, "at ") && atFrameLocRE.MatchString(line)) || isBareFrame(line)
+	if strings.HasPrefix(line, "at ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "at "))
+		if isBareFrame(rest) {
+			return true
+		}
+		prefix, loc, suffix := splitFrame(rest)
+		normLoc := strings.ReplaceAll(loc, `\`, "/")
+		if suffix == ")" {
+			callee := strings.TrimSpace(strings.TrimSuffix(prefix, "("))
+			return isValidAtCallee(callee) && (isBareFrame(loc) || isBareFrame(normLoc) || atParenLocRE.MatchString(loc))
+		}
+		if prefix != "" {
+			return isValidAtCallee(strings.TrimSpace(prefix)) && (isBareFrame(loc) || isBareFrame(normLoc))
+		}
+		return loc != rest && (isBareFrame(loc) || isBareFrame(normLoc))
+	}
+	return isBareFrame(line)
+}
+
+func isValidAtCallee(callee string) bool {
+	callee = strings.TrimSpace(callee)
+	if callee == "" {
+		return false
+	}
+	callee = strings.TrimSpace(strings.TrimPrefix(callee, "async "))
+	callee = strings.TrimSpace(strings.TrimPrefix(callee, "new "))
+	callee = calleeAliasRE.ReplaceAllString(callee, "")
+	return callee != "" && !strings.ContainsAny(callee, " \t")
 }
 
 func isBareFrame(line string) bool {
@@ -409,6 +436,9 @@ func isRuntimeFrame(line string) bool {
 	}
 	trimmed := strings.TrimSpace(strings.TrimPrefix(line, "at "))
 	if strings.HasPrefix(trimmed, "internal/") || strings.HasPrefix(trimmed, `internal\`) {
+		return true
+	}
+	if nodeModulesPathRE.MatchString(line) {
 		return true
 	}
 	for _, sub := range runtimeFrameSubstrings {

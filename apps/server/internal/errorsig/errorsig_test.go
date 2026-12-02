@@ -732,4 +732,27 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 			t.Fatalf("extra trailing paren resplit got %q", got)
 		}
 	})
+
+	t.Run("coderabbit_round3_ipv6_ws_nodemodules_strict_at_frame", func(t *testing.T) {
+		if got := NormalizeMessage("Error: connect http://[::1]:8065/login failed"); got != "Error: connect <url> failed" {
+			t.Fatalf("ipv6 url with path got %q", got)
+		}
+		if got := NormalizeMessage("http://[::1]"); got != "<url>" {
+			t.Fatalf("bare ipv6 url got %q", got)
+		}
+		if got := NormalizeMessage(`Error: [data-testid="row  1"]   missing`); got != `Error: [data-testid="row  1"] missing` {
+			t.Fatalf("selector inner whitespace collapsed: %q", got)
+		}
+		if got := ExtractTopFrame("    at /src/not_node_modules/specs/login.ts:42:7\n    at specs/other.ts:1:1", ""); got != "/src/not_node_modules/specs/login.ts:42:7" {
+			t.Fatalf("not_node_modules misclassified as runtime: %q", got)
+		}
+		proseLine := Compute(Input{
+			Framework:    "playwright",
+			Status:       "failed",
+			ErrorMessage: "at least one rule must be defined in config.ts:12",
+		})
+		if proseLine.Fallback != "" || proseLine.TopFrame != "" || proseLine.NormalizedMessage != "at least one rule must be defined in config.ts:<num>" {
+			t.Fatalf("at-prefixed prose with trailing line misclassified: %+v", proseLine)
+		}
+	})
 }

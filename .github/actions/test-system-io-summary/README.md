@@ -6,7 +6,7 @@ This is the controller-after-workers step in an orchestrated CI matrix. The repo
 
 1. `GET /api/v1/orchestration/status` — read counts (pass/fail/skipped/pending/leased) plus the run's terminal status.
 2. Write a Markdown table + dashboard deep-link to `$GITHUB_STEP_SUMMARY`.
-3. Exit non-zero if any unit ended in `completed_fail` or the run did not reach `completed`, unless `fail-on-test-failures: false` is set.
+3. Exit non-zero if any unit ended in `completed_fail` or the run did not reach `completed` (or, with `fail-if-no-passed: true`, no unit passed), unless `fail-on-test-failures: false` is set.
 
 The calling workflow MUST grant `permissions: id-token: write`. When `update-commit-status: 'true'` is set, the calling job MUST also grant `permissions: statuses: write`.
 
@@ -22,6 +22,7 @@ Optionally flips the `pending` GitHub commit status the begin action pushed to `
 | `framework` | yes | — | Label rendered in the summary header (e.g. `playwright`, `cypress`). |
 | `commit-status-context` | yes | — | Slash-separated context label used as the commit-status `context` and in rendered summaries/webhooks. Must match the begin action value. |
 | `fail-on-test-failures` | no | `true` | When `true`, exit non-zero if any unit ended in `completed_fail` or the run did not reach `completed`. |
+| `fail-if-no-passed` | no | `false` | When `true`, a completed run with no failed unit but no passed unit either (every unit skipped) fails too, and its commit status is `failure`. |
 | `update-commit-status` | no | `true` | When `true` (default), flip the begin action's `pending` commit status to terminal state (`success`/`failure`/`error`). Requires `commit-status-context` + `github-token` and `permissions: statuses: write` on the job. Set `false` to opt out. |
 | `github-token` | no | `""` | GitHub token with `statuses: write` scope. Required only when `update-commit-status` is `true`. |
 

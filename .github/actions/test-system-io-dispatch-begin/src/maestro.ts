@@ -10,40 +10,93 @@ const MAESTRO_HELPER_RE = /^_/;
 const MAESTRO_PICKER_RE = /_picker\.ya?ml$/;
 
 export interface MaestroDiscoveryOptions {
-  /** Relative to maestroDir. May point at a directory (walked recursively) or a single flow file. */
-  searchPath: string;
+  /**
+   * Relative to maestroDir. Each may point at a directory (walked recursively) or a single flow
+   * file; the flows of every path are queued once each.
+   */
+  searchPath: string | string[];
   /** Flow dropped if its `tags:` list shares any tag with this list. Empty array = no filter. */
   excludeTags: string[];
+  /** Flow dropped if its path relative to maestroDir matches any of these globs (see globToRegExp). */
+  excludePaths?: string[];
 }
 
-/** Returns sorted flow paths relative to maestroDir. A file searchPath returns just that file. */
+/**
+ * Returns sorted, de-duplicated flow paths relative to maestroDir from every searchPath. A file
+ * searchPath contributes just that file.
+ */
 export function discoverMaestroSpecs(maestroDir: string, opts: MaestroDiscoveryOptions): string[] {
-  const target = path.join(maestroDir, opts.searchPath);
+  const searchPaths = Array.isArray(opts.searchPath) ? opts.searchPath : [opts.searchPath];
+  if (searchPaths.length === 0) {
+    throw new Error("maestro flow discovery needs at least one maestro-flow-path");
+  }
+  const excluded = (opts.excludePaths ?? []).map(globToRegExp);
+  const out = new Set<string>();
+  for (const searchPath of searchPaths) {
+    for (const spec of discoverFromPath(maestroDir, searchPath, opts.excludeTags)) {
+      if (!excluded.some((re) => re.test(spec))) out.add(spec);
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * Converts a path glob to an anchored RegExp over forward-slash paths: `**` matches any number of
+ * path segments (`**\/` also matches none), `*` anything but `/`, `?` one character but `/`.
+ */
+export function globToRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]!;
+    if (ch === "*" && glob[i + 1] === "*") {
+      if (glob[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i += 1;
+      }
+    } else if (ch === "*") {
+      re += "[^/]*";
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else {
+      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+
+function discoverFromPath(maestroDir: string, searchPath: string, excludeTags: string[]): string[] {
+  const target = path.join(maestroDir, searchPath);
   let stat: fs.Stats;
   try {
     stat = fs.statSync(target);
   } catch (e) {
     throw new Error(
       `maestro flow discovery could not find "${target}" — check maestro-dir/maestro-flow-path ` +
-        `(maestro-dir="${maestroDir}", maestro-flow-path="${opts.searchPath}"): ${(e as Error).message}`,
+        `(maestro-dir="${maestroDir}", maestro-flow-path="${searchPath}"): ${(e as Error).message}`,
     );
   }
 
   if (stat.isFile()) {
     if (!MAESTRO_FLOW_RE.test(target)) {
-      throw new Error(
-        `maestro-flow-path "${opts.searchPath}" is a file but doesn't match *.yml/*.yaml`,
-      );
+      throw new Error(`maestro-flow-path "${searchPath}" is a file but doesn't match *.yml/*.yaml`);
     }
-    if (!isEligibleFlowFile(target, path.basename(target), opts.excludeTags)) {
+    if (!isEligibleFlowFile(target, path.basename(target), excludeTags)) {
       return [];
     }
     return [toRelative(maestroDir, target)];
   }
 
   const out: string[] = [];
-  walk(target, maestroDir, opts.excludeTags, out);
-  return out.sort();
+  walk(target, maestroDir, excludeTags, out);
+  return out;
+}
+
+/** Splits a whitespace-separated path or glob list input. */
+export function parseMaestroPathList(raw: string): string[] {
+  return raw.split(/\s+/).filter(Boolean);
 }
 
 function isEligibleFlowFile(absPath: string, baseName: string, excludeTags: string[]): boolean {

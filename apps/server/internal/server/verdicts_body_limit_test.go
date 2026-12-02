@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -20,8 +21,9 @@ func TestVerdictsPostBodyLimitWiring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOpenAPIValidator: %v", err)
 	}
+	var logBuf bytes.Buffer
 	r := Build(Deps{
-		Logger:           slog.New(slog.DiscardHandler),
+		Logger:           slog.New(slog.NewJSONHandler(&logBuf, nil)),
 		OpenAPIValidator: v,
 		MaxJSONBodyBytes: 10 << 20,
 	})
@@ -42,23 +44,50 @@ func TestVerdictsPostBodyLimitWiring(t *testing.T) {
 		}
 	})
 
-	// Locate the post-auth validator middleware wired onto specific routes.
-	routeValidator := func(targetMethod, targetPattern string) func(http.Handler) http.Handler {
+	// Locate and chain all route-level post-auth middlewares (after RequireAuth + RequireAuthz).
+	// On routes with extra route middlewares after validate/validateUpload (such as timingMiddleware
+	// on /api/v1/orchestration/screenshots), chaining all post-auth middlewares ensures both
+	// OpenAPI validation/streaming and timingMiddleware execute.
+	routePostAuthMiddlewares := func(targetMethod, targetPattern string) []func(http.Handler) http.Handler {
 		t.Helper()
-		var found func(http.Handler) http.Handler
+		var routeMws []func(http.Handler) http.Handler
 		err := chi.Walk(r, func(method, route string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
-			if method == targetMethod && route == targetPattern && len(mws) > 0 {
-				found = mws[len(mws)-1]
+			if method == targetMethod && route == targetPattern {
+				routeMws = mws
 			}
 			return nil
 		})
 		if err != nil {
 			t.Fatalf("chi.Walk: %v", err)
 		}
-		if found == nil {
-			t.Fatalf("missing middleware on %s %s", targetMethod, targetPattern)
+		authIdx := -1
+		for i, mw := range routeMws {
+			probe := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(targetMethod, "http://localhost:8080"+targetPattern, nil)
+			probe.ServeHTTP(rec, req)
+			if rec.Code == http.StatusUnauthorized {
+				authIdx = i
+				break
+			}
 		}
-		return found
+		if authIdx < 0 || authIdx+2 >= len(routeMws) {
+			t.Fatalf("missing post-auth middleware on %s %s (authIdx=%d len=%d)", targetMethod, targetPattern, authIdx, len(routeMws))
+		}
+		return routeMws[authIdx+2:]
+	}
+	routeValidator := func(targetMethod, targetPattern string) func(http.Handler) http.Handler {
+		t.Helper()
+		postAuth := routePostAuthMiddlewares(targetMethod, targetPattern)
+		return func(next http.Handler) http.Handler {
+			h := next
+			for i := len(postAuth) - 1; i >= 0; i-- {
+				h = postAuth[i](h)
+			}
+			return h
+		}
 	}
 
 	t.Run("POST /api/v1/verdicts validator enforces MaxCreateBodyBytes (413 PAYLOAD_TOO_LARGE)", func(t *testing.T) {
@@ -146,6 +175,33 @@ func TestVerdictsPostBodyLimitWiring(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("%s: status = %d, want 200; body=%s", tc.path, rec.Code, rec.Body.String())
 			}
+		}
+		if !strings.Contains(logBuf.String(), `"endpoint":"screenshots"`) {
+			t.Fatalf("expected timingMiddleware log for orchestration screenshots, got %q", logBuf.String())
+		}
+	})
+
+	t.Run("orchestration screenshots routeValidator enforces validateUpload StreamingMiddleware", func(t *testing.T) {
+		postAuth := routePostAuthMiddlewares(http.MethodPost, "/api/v1/orchestration/screenshots")
+		if len(postAuth) != 2 {
+			t.Fatalf("expected 2 post-auth middlewares (validateUpload + timingMiddleware) on /api/v1/orchestration/screenshots, got %d", len(postAuth))
+		}
+		mw := routeValidator(http.MethodPost, "/api/v1/orchestration/screenshots")
+		calledNext := false
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calledNext = true
+			w.WriteHeader(http.StatusNoContent)
+		}))
+
+		// OpenAPIValidator.StreamingMiddleware resolves routes via OpenAPI router; probing with a
+		// spec operation missing a required query parameter proves StreamingMiddleware (not just
+		// timingMiddleware) is wired and actively validates requests before passing to next.
+		req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/v1/reports/branch-filters", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || calledNext {
+			t.Fatalf("expected 400 BAD_REQUEST from validateUpload StreamingMiddleware, got status=%d calledNext=%v body=%s",
+				rec.Code, calledNext, rec.Body.String())
 		}
 	})
 }

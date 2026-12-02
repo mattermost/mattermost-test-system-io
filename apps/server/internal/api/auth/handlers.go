@@ -281,28 +281,32 @@ func clientIPFromRequest(r *http.Request) string {
 	return ""
 }
 
-// Logout clears the current session and revokes both session and refresh chains.
+// Logout clears cookies for successfully revoked credentials and revokes both session and refresh chains.
 func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) {
-	var revokeErr error
+	var sessErr, refErr error
 	if c, err := r.Cookie(session.CookieName); err == nil && c.Value != "" {
 		switch {
 		case h.revokeSessionFn != nil:
-			revokeErr = errors.Join(revokeErr, h.revokeSessionFn(r.Context(), c.Value))
+			sessErr = h.revokeSessionFn(r.Context(), c.Value)
 		case h.Sessions != nil && h.Sessions.Pool != nil:
-			revokeErr = errors.Join(revokeErr, h.Sessions.RevokeByToken(r.Context(), c.Value))
+			sessErr = h.Sessions.RevokeByToken(r.Context(), c.Value)
 		}
 	}
 	if rc, err := r.Cookie(refreshCookie); err == nil && rc.Value != "" {
 		switch {
 		case h.revokeRefreshFn != nil:
-			revokeErr = errors.Join(revokeErr, h.revokeRefreshFn(r.Context(), rc.Value))
+			refErr = h.revokeRefreshFn(r.Context(), rc.Value)
 		case h.Refresher != nil && h.Refresher.Pool != nil:
-			revokeErr = errors.Join(revokeErr, h.Refresher.RevokeSessionByToken(r.Context(), rc.Value))
+			refErr = h.Refresher.RevokeSessionByToken(r.Context(), rc.Value)
 		}
 	}
-	expireSessionCookie(w, r)
-	expireRefreshCookie(w, r)
-	if revokeErr != nil {
+	if sessErr == nil {
+		expireSessionCookie(w, r)
+	}
+	if refErr == nil {
+		expireRefreshCookie(w, r)
+	}
+	if revokeErr := errors.Join(sessErr, refErr); revokeErr != nil {
 		slog.Default().Warn("logout revocation failed", slog.String("error", revokeErr.Error()))
 		apiroot.WriteErrorCode(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to revoke session")
 		return

@@ -308,7 +308,7 @@ func TestHandlers_Logout(t *testing.T) {
 		}
 	})
 
-	t.Run("fails_closed_with_500_after_expiring_cookies_when_revocation_errors", func(t *testing.T) {
+	t.Run("fails_closed_with_500_retaining_failed_cookie_and_clearing_revoked_cookie", func(t *testing.T) {
 		h := &Handlers{
 			revokeSessionFn: func(context.Context, string) error {
 				return errors.New("db unavailable")
@@ -329,8 +329,35 @@ func TestHandlers_Logout(t *testing.T) {
 			t.Fatalf("status = %d, want 500", rec.Code)
 		}
 		cookies := rec.Result().Cookies()
-		if sc := findCookie(cookies, session.CookieName); sc == nil || sc.MaxAge != -1 {
-			t.Fatalf("expected expired session cookie on 500, got %+v", sc)
+		if sc := findCookie(cookies, session.CookieName); sc != nil {
+			t.Fatalf("expected failed session cookie to stay retained for retry on 500, got %+v", sc)
+		}
+		if rc := findCookie(cookies, refreshCookie); rc == nil || rc.MaxAge != -1 {
+			t.Fatalf("expected revoked refresh cookie to expire on 500, got %+v", rc)
+		}
+	})
+
+	t.Run("retains_both_cookies_on_500_when_both_revocations_fail", func(t *testing.T) {
+		h := &Handlers{
+			revokeSessionFn: func(context.Context, string) error {
+				return errors.New("db unavailable")
+			},
+			revokeRefreshFn: func(context.Context, string) error {
+				return errors.New("db unavailable")
+			},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+		req.AddCookie(&http.Cookie{Name: session.CookieName, Value: "sess-tok"})
+		req.AddCookie(&http.Cookie{Name: refreshCookie, Value: "ref-tok"})
+
+		rec := httptest.NewRecorder()
+		h.Logout(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		if cookies := rec.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("expected no cookies expired when both revocations fail, got %+v", cookies)
 		}
 	})
 }

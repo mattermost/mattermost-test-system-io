@@ -71,17 +71,43 @@ func (m *RefreshManager) Rotate(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var id, sessionID uuid.UUID
-	var usedAt, sessionRevokedAt *time.Time
+	// Lock the parent sessions row BEFORE any refresh_tokens row so Rotate and
+	// RevokeSessionByToken always acquire (sessions -> refresh_tokens) in the
+	// same order and cannot deadlock against each other.
+	var sessionID uuid.UUID
+	err = tx.QueryRow(ctx,
+		`SELECT session_id FROM refresh_tokens WHERE token_hash = $1 LIMIT 1`,
+		hash,
+	).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RotateResult{}, ErrNotFound
+	}
+	if err != nil {
+		return RotateResult{}, err
+	}
+
+	var sessionRevokedAt *time.Time
+	err = tx.QueryRow(ctx,
+		`SELECT revoked_at FROM sessions WHERE id = $1 FOR UPDATE`,
+		sessionID,
+	).Scan(&sessionRevokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RotateResult{}, ErrNotFound
+	}
+	if err != nil {
+		return RotateResult{}, err
+	}
+
+	var id uuid.UUID
+	var usedAt *time.Time
 	var expiresAt time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT rt.id, rt.session_id, rt.used_at, rt.expires_at, s.revoked_at
-		FROM refresh_tokens rt
-		JOIN sessions s ON s.id = rt.session_id
-		WHERE rt.token_hash = $1
+		SELECT id, used_at, expires_at
+		FROM refresh_tokens
+		WHERE token_hash = $1 AND session_id = $2
 		LIMIT 1
-		FOR UPDATE OF rt, s
-	`, hash).Scan(&id, &sessionID, &usedAt, &expiresAt, &sessionRevokedAt)
+		FOR UPDATE
+	`, hash, sessionID).Scan(&id, &usedAt, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RotateResult{}, ErrNotFound
 	}
@@ -89,16 +115,7 @@ func (m *RefreshManager) Rotate(
 		return RotateResult{}, err
 	}
 	if usedAt != nil {
-		// Revoke the whole session chain inside tx to avoid deadlocking on the
-		// FOR UPDATE row locks held above.
-		if _, err := tx.Exec(ctx,
-			`UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1`,
-			sessionID); err != nil {
-			return RotateResult{}, err
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE refresh_tokens SET expires_at = LEAST(expires_at, now()) WHERE session_id = $1 AND used_at IS NULL`,
-			sessionID); err != nil {
+		if err := revokeSessionChainTx(ctx, tx, sessionID); err != nil {
 			return RotateResult{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -174,22 +191,35 @@ func (m *RefreshManager) RevokeSessionByToken(ctx context.Context, presented str
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var sessionID uuid.UUID
-	// Lock both rt and s in the same order as Rotate (rt, s -> unused refresh_tokens)
-	// so concurrent Rotate reuse-revocation and Logout cannot deadlock.
-	err = tx.QueryRow(ctx, `
-		SELECT rt.session_id
-		FROM refresh_tokens rt
-		JOIN sessions s ON s.id = rt.session_id
-		WHERE rt.token_hash = $1
-		LIMIT 1
-		FOR UPDATE OF rt, s
-	`, hash).Scan(&sessionID)
+	err = tx.QueryRow(ctx,
+		`SELECT session_id FROM refresh_tokens WHERE token_hash = $1 LIMIT 1`,
+		hash,
+	).Scan(&sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	// Lock sessions before updating refresh_tokens, matching Rotate's lock order.
+	var revokedAt *time.Time
+	err = tx.QueryRow(ctx,
+		`SELECT revoked_at FROM sessions WHERE id = $1 FOR UPDATE`,
+		sessionID,
+	).Scan(&revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := revokeSessionChainTx(ctx, tx, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func revokeSessionChainTx(ctx context.Context, tx pgx.Tx, sessionID uuid.UUID) error {
 	if _, err := tx.Exec(ctx,
 		`UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1`,
 		sessionID); err != nil {
@@ -200,7 +230,7 @@ func (m *RefreshManager) RevokeSessionByToken(ctx context.Context, presented str
 		sessionID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func newRefreshToken() (string, string, error) {

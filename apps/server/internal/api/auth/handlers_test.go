@@ -179,9 +179,10 @@ func TestHandlers_Refresh(t *testing.T) {
 	})
 
 	expiredCases := []struct {
-		name      string
-		cookieVal string
-		handlers  func() *Handlers
+		name              string
+		cookieVal         string
+		wantExpireSession bool
+		handlers          func() *Handlers
 	}{
 		{
 			name: "missing_managers",
@@ -200,8 +201,9 @@ func TestHandlers_Refresh(t *testing.T) {
 			},
 		},
 		{
-			name:      "rotate_not_found",
-			cookieVal: "missing-or-revoked",
+			name:              "rotate_not_found",
+			cookieVal:         "missing-or-revoked",
+			wantExpireSession: true,
 			handlers: func() *Handlers {
 				return &Handlers{
 					Sessions:  &session.Manager{TTL: time.Hour},
@@ -213,8 +215,9 @@ func TestHandlers_Refresh(t *testing.T) {
 			},
 		},
 		{
-			name:      "rotate_reuse_detected",
-			cookieVal: "spent-tok",
+			name:              "rotate_reuse_detected",
+			cookieVal:         "spent-tok",
+			wantExpireSession: true,
 			handlers: func() *Handlers {
 				return &Handlers{
 					Sessions:  &session.Manager{TTL: time.Hour},
@@ -240,7 +243,12 @@ func TestHandlers_Refresh(t *testing.T) {
 				t.Fatalf("status = %d, want 401", rec.Code)
 			}
 			cookies := rec.Result().Cookies()
-			if sc := findCookie(cookies, session.CookieName); sc != nil {
+			sc := findCookie(cookies, session.CookieName)
+			if tc.wantExpireSession {
+				if sc == nil || sc.MaxAge != -1 || sc.Path != "/" || !sc.HttpOnly || sc.SameSite != http.SameSiteLaxMode {
+					t.Fatalf("expected expired %s cookie on 401, got %+v", session.CookieName, sc)
+				}
+			} else if sc != nil {
 				t.Fatalf("did not expect session cookie on 401, got %+v", sc)
 			}
 			rc := findCookie(cookies, refreshCookie)

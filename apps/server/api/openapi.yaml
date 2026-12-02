@@ -167,7 +167,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [user]
+                required: [user, can_refresh]
                 properties:
                   user:
                     $ref: '#/components/schemas/AuthUser'

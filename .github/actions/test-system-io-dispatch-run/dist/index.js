@@ -30736,6 +30736,8 @@ async function drain(cfg) {
     }
     const unitInvocationsFrom = cfg.invocations.length;
     let results;
+    let attachScreenshots = async () => {
+    };
     if (preFailure) {
       const lease = preHookFailedLease({
         framework: cfg.framework,
@@ -30749,10 +30751,10 @@ async function drain(cfg) {
       if (lease.invocation) cfg.invocations.push(lease.invocation);
       results = lease.results;
     } else {
-      results = await runLease(cfg, iterationSeq, specPaths, {
+      ({ results, attachScreenshots } = await runLease(cfg, iterationSeq, specPaths, {
         leaseEnd,
         reserveMs: postReserveMs
-      });
+      }));
     }
     if (cfg.postUnitCommand) {
       fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
@@ -30763,6 +30765,13 @@ async function drain(cfg) {
         TSIO_UNIT_PRE_FAILED: String(preFailure !== null)
       });
       if (postFailure) applyPostHookFailure(results, postFailure);
+    }
+    try {
+      await attachScreenshots();
+    } catch (err) {
+      warning(
+        redactText(`screenshot attach failed: ${err.message}`, cfg.redactNeedles)
+      );
     }
     if (cfg.redactNeedles.length > 0) {
       redactUnit({
@@ -30803,6 +30812,8 @@ async function drain(cfg) {
 }
 async function runLease(cfg, iterationSeq, specPaths, lease) {
   let results;
+  let attachScreenshots = async () => {
+  };
   const now = Date.now();
   const killTimer = withinLease(
     specTimeoutMs(cfg.deadlineAt, now) ?? Infinity,
@@ -30815,7 +30826,11 @@ async function runLease(cfg, iterationSeq, specPaths, lease) {
     timeoutMessage: killTimer.byLease ? LEASE_DEADLINE_MESSAGE : void 0
   };
   const maestroKill = withinLease(cfg.maestroTimeoutMs, lease.leaseEnd, now, lease.reserveMs);
-  const shotCfg = { ...cfg, screenshotNames: /* @__PURE__ */ new Map() };
+  const shotCfg = {
+    ...cfg,
+    screenshotNames: /* @__PURE__ */ new Map(),
+    uploadsEndAt: lease.leaseEnd
+  };
   try {
     if (cfg.framework === "cypress") {
       const out = await runUnit2(
@@ -30830,7 +30845,7 @@ async function runLease(cfg, iterationSeq, specPaths, lease) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachCypressScreenshots(shotCfg, results, out.screenshotsBySpec);
+      attachScreenshots = () => attachCypressScreenshots(shotCfg, out.results, out.screenshotsBySpec);
     } else if (cfg.framework === "detox") {
       const out = runUnit3(
         {
@@ -30844,7 +30859,7 @@ async function runLease(cfg, iterationSeq, specPaths, lease) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachDetoxScreenshots(shotCfg, results, out.screenshotsBySpec);
+      attachScreenshots = () => attachDetoxScreenshots(shotCfg, out.results, out.screenshotsBySpec);
     } else if (cfg.framework === "maestro") {
       const out = await runUnit4(
         {
@@ -30861,7 +30876,7 @@ async function runLease(cfg, iterationSeq, specPaths, lease) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachMaestroScreenshots(shotCfg, results, out.screenshotsBySpec);
+      attachScreenshots = () => attachMaestroScreenshots(shotCfg, out.results, out.screenshotsBySpec);
     } else {
       const out = await runUnit(
         {
@@ -30877,7 +30892,7 @@ async function runLease(cfg, iterationSeq, specPaths, lease) {
       );
       cfg.invocations.push(out.invocation);
       results = out.results;
-      await attachPlaywrightScreenshots(shotCfg, results, out.screenshots);
+      attachScreenshots = () => attachPlaywrightScreenshots(shotCfg, out.results, out.screenshots);
     }
   } catch (err) {
     const e = err instanceof Error ? err : new Error(String(err));
@@ -30889,8 +30904,10 @@ async function runLease(cfg, iterationSeq, specPaths, lease) {
       test_cases: [],
       error_message: `worker dispatch failure: ${e.message}`
     }));
+    attachScreenshots = async () => {
+    };
   }
-  return results;
+  return { results, attachScreenshots };
 }
 function hookTimeout(budget) {
   return budget.byLease ? { timeoutMs: budget.timeoutMs, timeoutLabel: LEASE_TIMEOUT_LABEL } : { timeoutMs: budget.timeoutMs };
@@ -31054,6 +31071,11 @@ async function attachMaestroScreenshots(cfg, results, screenshotsBySpec) {
   }
 }
 async function uploadOrchScreenshot(cfg, specPath, absPath) {
+  const { uploadsEndAt } = cfg;
+  if (uploadsEndAt !== null && uploadsEndAt <= Date.now()) {
+    warning(`screenshot ${path10.basename(absPath)} not uploaded: the unit's lease is ending`);
+    return null;
+  }
   let buf;
   try {
     buf = fs11.readFileSync(absPath);
@@ -31085,7 +31107,8 @@ async function uploadOrchScreenshot(cfg, specPath, absPath) {
       return fetch(`${cfg.baseURL}/api/v1/orchestration/screenshots`, {
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}` },
-        body: form
+        body: form,
+        ...uploadsEndAt === null ? {} : { signal: AbortSignal.timeout(Math.max(1, uploadsEndAt - Date.now())) }
       });
     });
   } catch (err) {

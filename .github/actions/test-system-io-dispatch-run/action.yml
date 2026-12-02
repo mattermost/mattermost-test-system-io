@@ -119,7 +119,8 @@ inputs:
       Playwright, Cypress; not Detox) are killed early enough to leave
       this much for the post hook and 30s for reporting, and the post
       hook gets what is left of that. A spec cut that way is reported
-      `interrupted` and retested.
+      `interrupted` and retested. The unit's screenshots upload after the
+      post hook, and none is still uploading when those 30s begin.
     required: false
     default: "120000"
 

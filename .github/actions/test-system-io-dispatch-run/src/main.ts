@@ -433,6 +433,7 @@ async function drain(cfg: DrainConfig): Promise<number> {
     }
     const unitInvocationsFrom = cfg.invocations.length;
     let results: SpecResult[];
+    let attachScreenshots = async () => {};
     if (preFailure) {
       const lease = preHookFailedLease({
         framework: cfg.framework,
@@ -447,10 +448,10 @@ async function drain(cfg: DrainConfig): Promise<number> {
       if (lease.invocation) cfg.invocations.push(lease.invocation);
       results = lease.results;
     } else {
-      results = await runLease(cfg, iterationSeq, specPaths, {
+      ({ results, attachScreenshots } = await runLease(cfg, iterationSeq, specPaths, {
         leaseEnd,
         reserveMs: postReserveMs,
-      });
+      }));
     }
     // Runs even when the pre hook failed, so it can undo whatever that got partway through.
     if (cfg.postUnitCommand) {
@@ -462,6 +463,13 @@ async function drain(cfg: DrainConfig): Promise<number> {
         TSIO_UNIT_PRE_FAILED: String(preFailure !== null),
       });
       if (postFailure) applyPostHookFailure(results, postFailure);
+    }
+    try {
+      await attachScreenshots();
+    } catch (err) {
+      core.warning(
+        redactText(`screenshot attach failed: ${(err as Error).message}`, cfg.redactNeedles),
+      );
     }
     if (cfg.redactNeedles.length > 0) {
       redactUnit({
@@ -515,16 +523,19 @@ async function drain(cfg: DrainConfig): Promise<number> {
 }
 
 /**
- * Runs one lease's specs with the framework's runner, archives the invocation and attaches its
- * screenshots. A runner that throws makes every spec of the lease failed with the error.
+ * Runs one lease's specs with the framework's runner and archives the invocation. Its screenshots are
+ * matched to test cases but not uploaded: attachScreenshots does that, after post-unit-command, so
+ * upload time never comes out of the post hook's reserve. A runner that throws makes every spec of
+ * the lease failed with the error.
  */
 async function runLease(
   cfg: DrainConfig,
   iterationSeq: number,
   specPaths: string[],
   lease: { leaseEnd: number | null; reserveMs: number },
-): Promise<SpecResult[]> {
+): Promise<{ results: SpecResult[]; attachScreenshots: () => Promise<void> }> {
   let results: SpecResult[];
+  let attachScreenshots = async () => {};
   const now = Date.now();
   // Playwright and Cypress already stop at the worker deadline; the lease can only bring that forward.
   const killTimer = withinLease(
@@ -539,7 +550,11 @@ async function runLease(
   };
   const maestroKill = withinLease(cfg.maestroTimeoutMs, lease.leaseEnd, now, lease.reserveMs);
   // The lease's upload names per spec: Test System IO keys its screenshots by lease, spec and name.
-  const shotCfg = { ...cfg, screenshotNames: new Map<string, Set<string>>() };
+  const shotCfg: ScreenshotUploadConfig = {
+    ...cfg,
+    screenshotNames: new Map<string, Set<string>>(),
+    uploadsEndAt: lease.leaseEnd,
+  };
   try {
     if (cfg.framework === "cypress") {
       const out = await runCypressUnit(
@@ -558,7 +573,8 @@ async function runLease(
       // no link back to the test that produced it, so failure screenshots
       // have to be matched by filename and uploaded out-of-band before
       // /complete sees them.
-      await attachCypressScreenshots(shotCfg, results, out.screenshotsBySpec);
+      attachScreenshots = () =>
+        attachCypressScreenshots(shotCfg, out.results, out.screenshotsBySpec);
     } else if (cfg.framework === "detox") {
       const out = runDetoxUnit(
         {
@@ -574,7 +590,7 @@ async function runLease(
       results = out.results;
       // Detox screenshots live under a folder named after the test's
       // fullName, so match on that instead of a filename substring.
-      await attachDetoxScreenshots(shotCfg, results, out.screenshotsBySpec);
+      attachScreenshots = () => attachDetoxScreenshots(shotCfg, out.results, out.screenshotsBySpec);
     } else if (cfg.framework === "maestro") {
       const out = await runMaestroUnit(
         {
@@ -593,7 +609,8 @@ async function runLease(
       results = out.results;
       // batch_size is always 1 for Maestro, so every screenshot belongs to
       // the single spec/test_case this invocation ran — no matching needed.
-      await attachMaestroScreenshots(shotCfg, results, out.screenshotsBySpec);
+      attachScreenshots = () =>
+        attachMaestroScreenshots(shotCfg, out.results, out.screenshotsBySpec);
     } else {
       const out = await runPlaywrightUnit(
         {
@@ -612,7 +629,7 @@ async function runLease(
       // Playwright's JSON reporter links each screenshot directly to the
       // test result that produced it, so no filename matching is needed —
       // just upload and attach to the (spec_path, ordinal) it names.
-      await attachPlaywrightScreenshots(shotCfg, results, out.screenshots);
+      attachScreenshots = () => attachPlaywrightScreenshots(shotCfg, out.results, out.screenshots);
     }
   } catch (err) {
     const e = err instanceof Error ? err : new Error(String(err));
@@ -624,8 +641,9 @@ async function runLease(
       test_cases: [],
       error_message: `worker dispatch failure: ${e.message}`,
     }));
+    attachScreenshots = async () => {};
   }
-  return results;
+  return { results, attachScreenshots };
 }
 
 /** A hook's kill timer from its lease budget. */
@@ -940,6 +958,11 @@ interface ScreenshotUploadConfig {
   redactNeedles: string[];
   /** The names already uploaded in this lease, per spec. */
   screenshotNames: Map<string, Set<string>>;
+  /**
+   * The lease end (see lease.ts) of a unit with hooks, or null. No upload starts after it, and one
+   * still running then is aborted, so uploads leave the lease's margin to redaction and /complete.
+   */
+  uploadsEndAt: number | null;
 }
 
 /**
@@ -951,6 +974,11 @@ async function uploadOrchScreenshot(
   specPath: string,
   absPath: string,
 ): Promise<{ key: string; relative_path: string } | null> {
+  const { uploadsEndAt } = cfg;
+  if (uploadsEndAt !== null && uploadsEndAt <= Date.now()) {
+    core.warning(`screenshot ${path.basename(absPath)} not uploaded: the unit's lease is ending`);
+    return null;
+  }
   let buf: Buffer;
   try {
     buf = fs.readFileSync(absPath);
@@ -986,6 +1014,9 @@ async function uploadOrchScreenshot(
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}` },
         body: form,
+        ...(uploadsEndAt === null
+          ? {}
+          : { signal: AbortSignal.timeout(Math.max(1, uploadsEndAt - Date.now())) }),
       });
     });
   } catch (err) {

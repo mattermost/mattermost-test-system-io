@@ -113,6 +113,7 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, time.UTC)
 
 	curDay := today.AddDate(0, 0, -2)
+	curDayPrevWeek := today.AddDate(0, 0, -9)
 	priorDay := today.AddDate(0, 0, -35)
 
 	// Seed tests across Playwright, Cypress, Detox (mobile).
@@ -173,19 +174,19 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 	insertCase(t, ctx, env.Pool, sMainPW2, pwFail, "always fail", "passed", 0, "", 2)
 	mustRefresh(t, ctx, env.Pool, gMainPWAtt2)
 
-	// 3. Current main Cypress orchestrated lane (attempt 1, 0 retried units, completed green).
+	// 3. Current main Cypress orchestrated lane (placed in prior UTC week within current 14d/30d windows).
 	// Tests: cyPass (passed, retry 0 -> first_attempt_passed=true), cyFlaky (single row status='flaky', retry_count=1 -> NOT first_attempt_passed!).
 	// Attempt 1 tests run = 2, first_attempt_passed = 1.
 	gMainCY := insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "cypress", Name: "e2e-cy-main", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "main-sha-2",
-		RunID: "main-2", Attempt: "1", Stage: "main", CreatedAt: curDay,
+		RunID: "main-2", Attempt: "1", Stage: "main", CreatedAt: curDayPrevWeek,
 		DurMs: int64Ptr(40000),
 	})
 	insertOrchRun(t, ctx, env.Pool, orchSeed{
 		Repo: "mattermost/mattermost", Commit: "main-sha-2", RunID: "main-2",
 		Name: "e2e-cy-main", Attempt: "1", Status: "completed",
-		FailCount: 0, HasRetriedUnit: false, StartedAt: curDay,
+		FailCount: 0, HasRetriedUnit: false, StartedAt: curDayPrevWeek,
 	})
 	rMainCY := insertReport(t, ctx, env.Pool, gMainCY, "e2e-cy-main", "")
 	sMainCY := insertSuite(t, ctx, env.Pool, rMainCY, "Cypress")
@@ -403,9 +404,33 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 		t.Fatalf("KPI 5 upload-only coverage = %+v", summary.E2EDuration.LaneCoverage)
 	}
 
-	if len(summary.WeeklySeries) == 0 {
-		t.Fatal("expected non-empty weekly_series")
+	utcWeekStart := func(ts time.Time) string {
+		u := ts.UTC()
+		d := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+		offset := (int(d.Weekday()) + 6) % 7
+		return d.AddDate(0, 0, -offset).Format("2006-01-02")
 	}
+	weeklyByStart := make(map[string]kpi.WeeklyPoint, len(summary.WeeklySeries))
+	for _, pt := range summary.WeeklySeries {
+		weeklyByStart[pt.WeekStart] = pt
+	}
+	w1Key, w2Key := utcWeekStart(curDayPrevWeek), utcWeekStart(curDay)
+	w1, ok := weeklyByStart[w1Key]
+	if !ok {
+		t.Fatalf("weekly_series missing prior current-window week %s (got=%+v)", w1Key, summary.WeeklySeries)
+	}
+	if w1.MainTestsTotal != 2 || w1.MainLanesTotal != 1 || w1.E2ESampleCount != 0 {
+		t.Fatalf("weekly_series[%s] = %+v, want MainTestsTotal=2 MainLanesTotal=1 E2ESampleCount=0", w1Key, w1)
+	}
+	assertNearPtr(t, "weekly_series w1 main_test_pass_rate", w1.MainTestPassRate, 50.0, 1e-6)
+	w2, ok := weeklyByStart[w2Key]
+	if !ok {
+		t.Fatalf("weekly_series missing latest current-window week %s (got=%+v)", w2Key, summary.WeeklySeries)
+	}
+	if w2.MainTestsTotal != 5 || w2.MainLanesTotal != 2 || w2.E2ESampleCount != 4 {
+		t.Fatalf("weekly_series[%s] = %+v, want MainTestsTotal=5 MainLanesTotal=2 E2ESampleCount=4", w2Key, w2)
+	}
+	assertNearPtr(t, "weekly_series w2 main_test_pass_rate", w2.MainTestPassRate, 60.0, 1e-6)
 
 	// ---- Assert platform slicing & mobile non-flaky behavior ----
 	mobSummary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?app=mobile&window=30d")
@@ -472,6 +497,31 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	insertCase(t, ctx, env.Pool, sid, tPass, "pass", "passed", 0, "", 0)
 	insertCaseWithSig(t, ctx, env.Pool, sid, tFail, sigID, "fail", "failed", 0, 1)
 
+	assertDailyExecCounts := func(stage string) {
+		t.Helper()
+		for _, want := range []struct {
+			testID uuid.UUID
+			pass   int
+			fail   int
+		}{
+			{testID: tPass, pass: 1, fail: 0},
+			{testID: tFail, pass: 0, fail: 1},
+		} {
+			var passCnt, failCnt, runCnt int
+			if err := env.Pool.QueryRow(ctx, `
+				SELECT pass_count, fail_count, run_count
+				  FROM kpi_daily_test_executions
+				 WHERE test_id = $1 AND platform = ''
+			`, want.testID).Scan(&passCnt, &failCnt, &runCnt); err != nil {
+				t.Fatalf("%s query kpi_daily_test_executions(%s): %v", stage, want.testID, err)
+			}
+			if passCnt != want.pass || failCnt != want.fail || runCnt != 1 {
+				t.Fatalf("%s kpi_daily_test_executions(%s) = pass=%d fail=%d run=%d, want %d/%d/1",
+					stage, want.testID, passCnt, failCnt, runCnt, want.pass, want.fail)
+			}
+		}
+	}
+
 	// 1. Catch-up sweep (kpi_rollups_refreshed_at is NULL).
 	if err := kpi.RefreshStaleGroupRollups(ctx, env.Pool, nil, 10); err != nil {
 		t.Fatalf("RefreshStaleGroupRollups: %v", err)
@@ -487,6 +537,7 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	if sweptSampleLen != 1 {
 		t.Fatalf("after catch-up sweep: duration_samples_ms cardinality = %d, want 1", sweptSampleLen)
 	}
+	assertDailyExecCounts("after sweep")
 
 	// 2. Idempotency + -race concurrent refresh stress test.
 	var wg sync.WaitGroup
@@ -517,6 +568,9 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	if sampleLen != 1 {
 		t.Fatalf("duration_samples_ms cardinality = %d, want 1 (idempotency violated)", sampleLen)
 	}
+	assertDailyExecCounts("after concurrent refreshes")
+
+	httpClient := &http.Client{Timeout: 10 * time.Second}
 
 	// 3. POST /api/v1/verdicts triggers KPI rollup refresh (verdicts_total, triaged_test_occurrences).
 	// Also confirm secret error_context is never exposed via /kpi/*.
@@ -534,10 +588,15 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 			},
 		},
 	})
-	req, _ := http.NewRequest(http.MethodPost, env.ServerURL+"/api/v1/verdicts", bytes.NewReader(verdictBody))
+	reqCtx, cancelReq := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelReq()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, env.ServerURL+"/api/v1/verdicts", bytes.NewReader(verdictBody))
+	if err != nil {
+		t.Fatalf("new post verdict req: %v", err)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-API-Key", apiKey)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		t.Fatalf("post verdict: %v", err)
 	}
@@ -603,9 +662,14 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 
 	// 5. DELETE /api/v1/reports/{id} recomputes daily and commit rollups cleanly.
-	delReq, _ := http.NewRequest(http.MethodDelete, env.ServerURL+"/api/v1/reports/"+gid.String(), nil)
+	delCtx, cancelDel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelDel()
+	delReq, err := http.NewRequestWithContext(delCtx, http.MethodDelete, env.ServerURL+"/api/v1/reports/"+gid.String(), nil)
+	if err != nil {
+		t.Fatalf("new delete req: %v", err)
+	}
 	delReq.Header.Set("X-API-Key", apiKey)
-	delResp, err := http.DefaultClient.Do(delReq)
+	delResp, err := httpClient.Do(delReq)
 	if err != nil {
 		t.Fatalf("delete report group: %v", err)
 	}
@@ -629,9 +693,14 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 
 	// Deleting a missing group returns 404.
-	missingReq, _ := http.NewRequest(http.MethodDelete, env.ServerURL+"/api/v1/reports/"+uuid.NewString(), nil)
+	missingCtx, cancelMissing := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelMissing()
+	missingReq, err := http.NewRequestWithContext(missingCtx, http.MethodDelete, env.ServerURL+"/api/v1/reports/"+uuid.NewString(), nil)
+	if err != nil {
+		t.Fatalf("new delete missing req: %v", err)
+	}
 	missingReq.Header.Set("X-API-Key", apiKey)
-	missingResp, err := http.DefaultClient.Do(missingReq)
+	missingResp, err := httpClient.Do(missingReq)
 	if err != nil {
 		t.Fatalf("delete missing report group: %v", err)
 	}
@@ -1429,12 +1498,22 @@ func mustRefresh(t *testing.T, ctx context.Context, pool *pgxpool.Pool, groupID 
 
 func getRaw(t *testing.T, url string) string {
 	t.Helper()
-	resp, err := http.Get(url) //nolint:gosec
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatalf("new GET %s: %v", url, err)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read GET %s body: %v", url, err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET %s status = %d (body=%s)", url, resp.StatusCode, string(body))
 	}

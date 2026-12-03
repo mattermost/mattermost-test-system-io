@@ -2,6 +2,7 @@ package htmlpage
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -83,7 +84,11 @@ func BuildHomePageWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, site
 	if data.Limit > 0 {
 		currentPage = data.Offset/data.Limit + 1
 	}
-	totalPages, _ := computeTotalPages(data.Total, data.Limit)
+	totalPages, capped := computeTotalPages(data.Total, data.Limit)
+	var notices []string
+	if capped {
+		notices = append(notices, fmt.Sprintf("Pagination is capped at %d pages; refine filters to browse older runs.", maxHTMLPage))
+	}
 	showEnd := data.Offset + len(staticRuns)
 	rowStart := data.Offset + 1
 	if len(staticRuns) == 0 {
@@ -106,6 +111,7 @@ func BuildHomePageWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, site
 		SelectedWindow:       runFilters.Window,
 		SelectedSettled:      runFilters.Settled,
 		HasActiveFilters:     hasActiveFilters,
+		Notices:              notices,
 		Total:                data.Total,
 		Limit:                data.Limit,
 		Offset:               data.Offset,

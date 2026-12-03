@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -206,21 +207,40 @@ func (s *Store) populateFlakyLastRunURLs(
 	if len(rows) == 0 {
 		return nil
 	}
-	type repoSHA struct{ repo, sha string }
-	seen := make(map[repoSHA]struct{}, len(rows))
+	type flakyURLKey struct {
+		testID, project, platform, repo, sha string
+	}
+	seen := make(map[flakyURLKey]struct{}, len(rows))
 	repos := make([]string, 0, len(rows))
 	shas := make([]string, 0, len(rows))
+	testIDs := make([]uuid.UUID, 0, len(rows))
+	projects := make([]string, 0, len(rows))
+	platforms := make([]string, 0, len(rows))
 	for _, r := range rows {
-		if r.Repository == "" || r.LastCommitSHA == "" {
+		if r.Repository == "" || r.LastCommitSHA == "" || r.TestID == "" {
 			continue
 		}
-		k := repoSHA{repo: r.Repository, sha: r.LastCommitSHA}
+		tid, err := uuid.Parse(r.TestID)
+		if err != nil {
+			continue
+		}
+		proj, plat := "", ""
+		if r.Project != nil {
+			proj = *r.Project
+		}
+		if r.Platform != nil {
+			plat = *r.Platform
+		}
+		k := flakyURLKey{testID: tid.String(), project: proj, platform: plat, repo: r.Repository, sha: r.LastCommitSHA}
 		if _, ok := seen[k]; ok {
 			continue
 		}
 		seen[k] = struct{}{}
 		repos = append(repos, r.Repository)
 		shas = append(shas, r.LastCommitSHA)
+		testIDs = append(testIDs, tid)
+		projects = append(projects, proj)
+		platforms = append(platforms, plat)
 	}
 	if len(repos) == 0 {
 		return nil
@@ -229,26 +249,51 @@ func (s *Store) populateFlakyLastRunURLs(
 	b := &sqlFilterBuilder{}
 	reposPH := b.add(repos)
 	shasPH := b.add(shas)
+	testIDsPH := b.add(testIDs)
+	projectsPH := b.add(projects)
+	platformsPH := b.add(platforms)
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
 	stageFilter := ""
 	if f.Stage != "" {
 		stageFilter = " AND rg.stage = " + b.add(f.Stage)
 	}
+	// Restrict to groups where this exact (test_id, project, platform) failed or flaked
+	// so later passing reruns on the same commit/lane never overwrite LastRunURL.
 	dbRows, err := q.Query(ctx, `
-		SELECT DISTINCT ON (rg.repository, rg.commit_sha, rg.name, gr.platform)
-		       rg.repository, rg.commit_sha, COALESCE(rg.branch, ''), rg.name, gr.platform,
+		SELECT DISTINCT ON (u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name)
+		       u.test_id::text, u.project, u.platform,
+		       rg.repository, rg.commit_sha, COALESCE(rg.branch, ''), rg.name,
 		       COALESCE(rg.run_group, ''), COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, '')
-		  FROM UNNEST(`+reposPH+`::text[], `+shasPH+`::text[]) AS u(repo, sha)
+		  FROM UNNEST(`+reposPH+`::text[], `+shasPH+`::text[], `+testIDsPH+`::uuid[], `+projectsPH+`::text[], `+platformsPH+`::text[])
+		    AS u(repo, sha, test_id, project, platform)
 		  JOIN report_groups rg
 		    ON rg.repository = u.repo AND rg.commit_sha = u.sha
 		  JOIN kpi_group_rollups gr
 		    ON gr.report_group_id = rg.id
+		   AND gr.is_all_platforms = false
+		   AND gr.platform = u.platform
 		 WHERE (rg.created_at AT TIME ZONE 'UTC')::date >= `+fromPH+`
 		   AND (rg.created_at AT TIME ZONE 'UTC')::date <= `+toPH+stageFilter+`
-		 ORDER BY rg.repository, rg.commit_sha, rg.name, gr.platform,
-		          (gr.tests_failed > 0 OR gr.tests_flaky > 0 OR gr.is_red) DESC,
-		          rg.created_at DESC, gr.is_all_platforms ASC
+		   AND (gr.tests_failed > 0 OR gr.tests_flaky > 0)
+		   AND gr.test_counts ? u.test_id::text
+		   AND (
+		         COALESCE((gr.test_counts -> u.test_id::text ->> 'fail')::int, 0) > 0
+		      OR COALESCE((gr.test_counts -> u.test_id::text ->> 'flaky')::int, 0) > 0
+		   )
+		   AND EXISTS (
+		         SELECT 1
+		           FROM reports rp
+		           JOIN suites s ON s.report_id = rp.id
+		           JOIN test_cases tc ON tc.suite_id = s.id
+		          WHERE rp.report_group_id = rg.id
+		            AND COALESCE(NULLIF(rp.platform, ''), NULLIF(rg.platform, ''), '') = u.platform
+		            AND tc.test_id = u.test_id
+		            AND COALESCE(tc.project, '') = u.project
+		            AND COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending')
+		   )
+		 ORDER BY u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name,
+		          rg.created_at DESC
 	`, b.args...)
 	if err != nil {
 		return fmt.Errorf("query flaky last run urls: %w", err)
@@ -256,27 +301,26 @@ func (s *Store) populateFlakyLastRunURLs(
 	defer dbRows.Close()
 
 	type runEntry struct {
-		lane     string
-		platform string
-		url      string
+		lane string
+		url  string
 	}
-	byKey := map[repoSHA][]runEntry{}
+	byKey := map[flakyURLKey][]runEntry{}
 	for dbRows.Next() {
-		var repo, sha, branch, name, platform, runGroup, ghRunID, ghRunAttempt string
-		if err := dbRows.Scan(&repo, &sha, &branch, &name, &platform, &runGroup, &ghRunID, &ghRunAttempt); err != nil {
+		var testID, project, platform, repo, sha, branch, name, runGroup, ghRunID, ghRunAttempt string
+		if err := dbRows.Scan(&testID, &project, &platform, &repo, &sha, &branch, &name, &runGroup, &ghRunID, &ghRunAttempt); err != nil {
 			return fmt.Errorf("scan flaky last run url: %w", err)
 		}
 		u := buildRunURL(repo, branch, sha, name, runGroup, ghRunID, ghRunAttempt)
 		if u != "/" {
-			k := repoSHA{repo: repo, sha: sha}
-			byKey[k] = append(byKey[k], runEntry{lane: name, platform: platform, url: u})
+			k := flakyURLKey{testID: testID, project: project, platform: platform, repo: repo, sha: sha}
+			byKey[k] = append(byKey[k], runEntry{lane: name, url: u})
 		}
 	}
 	if err := dbRows.Err(); err != nil {
 		return fmt.Errorf("iterate flaky last run urls: %w", err)
 	}
 
-	pickEntry := func(entries []runEntry, matchLanes []string, targetPlatform string) string {
+	pickEntry := func(entries []runEntry, matchLanes []string) string {
 		if len(matchLanes) == 0 {
 			return ""
 		}
@@ -285,7 +329,7 @@ func (s *Store) populateFlakyLastRunURLs(
 			laneSet[ln] = struct{}{}
 		}
 		for _, e := range entries {
-			if _, ok := laneSet[e.lane]; ok && e.platform == targetPlatform {
+			if _, ok := laneSet[e.lane]; ok {
 				return e.url
 			}
 		}
@@ -293,19 +337,28 @@ func (s *Store) populateFlakyLastRunURLs(
 	}
 
 	for i := range rows {
-		entries := byKey[repoSHA{repo: rows[i].Repository, sha: rows[i].LastCommitSHA}]
+		proj, plat := "", ""
+		if rows[i].Project != nil {
+			proj = *rows[i].Project
+		}
+		if rows[i].Platform != nil {
+			plat = *rows[i].Platform
+		}
+		entries := byKey[flakyURLKey{
+			testID:   rows[i].TestID,
+			project:  proj,
+			platform: plat,
+			repo:     rows[i].Repository,
+			sha:      rows[i].LastCommitSHA,
+		}]
 		if len(entries) == 0 {
 			continue
 		}
-		targetPlatform := ""
-		if rows[i].Platform != nil {
-			targetPlatform = *rows[i].Platform
-		}
 		if i < len(lastFlakyLanes) && len(lastFlakyLanes[i]) > 0 {
-			rows[i].LastRunURL = pickEntry(entries, lastFlakyLanes[i], targetPlatform)
+			rows[i].LastRunURL = pickEntry(entries, lastFlakyLanes[i])
 		}
 		if rows[i].LastRunURL == "" {
-			rows[i].LastRunURL = pickEntry(entries, rows[i].Lanes, targetPlatform)
+			rows[i].LastRunURL = pickEntry(entries, rows[i].Lanes)
 		}
 	}
 	return nil
@@ -404,7 +457,7 @@ func (s *Store) QueryFlakyIndex(
 		cursorKey = rawCursor
 	}
 
-	res, err := cachedQuery(ctx, s, filterCacheKey("flaky-index", f, stateFilter+":"+searchQ+":"+cursorKey), func(ctx context.Context) (FlakyIndexResponse, error) {
+	res, err := cachedQueryConditional(ctx, s, filterCacheKey("flaky-index", f, stateFilter+":"+searchQ+":"+cursorKey), func(ctx context.Context) (FlakyIndexResponse, bool, error) {
 		return s.queryFlakyIndexUncached(ctx, f, stateFilter, searchQ, cur, hasCur)
 	})
 	if err != nil {
@@ -429,11 +482,11 @@ func (s *Store) queryFlakyIndexUncached(
 	searchQ string,
 	cur flakyCursor,
 	hasCur bool,
-) (FlakyIndexResponse, error) {
+) (FlakyIndexResponse, bool, error) {
 	refNow := s.effectiveRefNow(f)
 	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
@@ -441,22 +494,22 @@ func (s *Store) queryFlakyIndexUncached(
 		AccessMode: pgx.ReadOnly,
 	})
 	if err != nil {
-		return FlakyIndexResponse{}, fmt.Errorf("begin flaky index read tx: %w", err)
+		return FlakyIndexResponse{}, false, fmt.Errorf("begin flaky index read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	cov, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 
 	curFlakyCnt, curTotalTested, curRate, err := s.queryFlakyRateAgg(ctx, tx, f, f.CurFromDate, f.CurToDate)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 	_, priorTotalTested, priorRate, err := s.queryFlakyRateAgg(ctx, tx, f, f.PriorFromDate, f.PriorToDate)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 	if priorTotalTested == 0 {
 		priorRate = nil
@@ -464,11 +517,11 @@ func (s *Store) queryFlakyIndexUncached(
 
 	_, curByApp, err := s.queryFlakyCountsByAppQ(ctx, tx, f, f.CurFromDate, f.CurToDate)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 	priorHasData, _, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByAppQ(ctx, tx, f, f.PriorFromDate, f.PriorToDate)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 	byApp := buildFlakyByAppCounts(curByApp, priorHasData, priorByApp, priorHasDataByApp)
 
@@ -480,11 +533,11 @@ func (s *Store) queryFlakyIndexUncached(
 	}
 	activity, err := s.queryWeeklyActivity(ctx, tx, f)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 	weeklyFlaky, err := s.queryWeeklyFlakyRates(ctx, tx, f, weeks)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 	weeklySeries := buildWeeklyTrendPoints(metas, weeklyTrendInputs{
 		activityByWeek: activity,
@@ -494,7 +547,7 @@ func (s *Store) queryFlakyIndexUncached(
 	// Load candidate flaky rows across current window + fixed lookback.
 	allCandidates, lastFlakyLanesMap, err := s.queryFlakyIndexCandidates(ctx, tx, f)
 	if err != nil {
-		return FlakyIndexResponse{}, err
+		return FlakyIndexResponse{}, false, err
 	}
 
 	filtered, newCount, ongoingCount, fixedCount := filterFlakyIndexCandidates(allCandidates, stateFilter, searchQ)
@@ -505,7 +558,11 @@ func (s *Store) queryFlakyIndexUncached(
 		func(r FlakyTestRow) bool { return flakyRowAfterCursor(r, cur, f.Sort) },
 		func(r FlakyTestRow, dir string) flakyCursor { return makeFlakyCursor(f.Sort, r, dir) },
 	)
-	s.populateFlakyPageRunURLs(ctx, tx, f, page.Items, lastFlakyLanesMap)
+	shouldCache := true
+	if err := s.populateFlakyPageRunURLs(ctx, tx, f, page.Items, lastFlakyLanesMap); err != nil {
+		shouldCache = false
+		slog.Default().Warn("kpi flaky last run url enrichment failed", slog.String("error", err.Error()))
+	}
 
 	target := targets[MetricFlakyTestRate]
 	grade := GradeWithCounts(MetricFlakyTestRate, curRate, target, curFlakyCnt, curTotalTested, curTotalTested, priorRate, priorTotalTested, 0, "")
@@ -544,7 +601,7 @@ func (s *Store) queryFlakyIndexUncached(
 		LaneCoverage: cov,
 		WeeklySeries: weeklySeries,
 		Page:         page,
-	}, nil
+	}, shouldCache, nil
 }
 
 func flakyIdentityKey(r FlakyTestRow) string {
@@ -931,9 +988,9 @@ func (s *Store) populateFlakyPageRunURLs(
 	f FilterParams,
 	pageItems []FlakyTestRow,
 	lastFlakyLanesMap map[string][]string,
-) {
+) error {
 	if len(pageItems) == 0 {
-		return
+		return nil
 	}
 	matchLanes := make([][]string, len(pageItems))
 	urlFilter := f
@@ -944,7 +1001,7 @@ func (s *Store) populateFlakyPageRunURLs(
 			urlFilter.CurFromDate = d
 		}
 	}
-	_ = s.populateFlakyLastRunURLs(ctx, tx, urlFilter, pageItems, matchLanes)
+	return s.populateFlakyLastRunURLs(ctx, tx, urlFilter, pageItems, matchLanes)
 }
 
 func sortFlakyIndexRows(rows []FlakyTestRow, sortBy string) {

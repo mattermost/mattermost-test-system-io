@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strconv"
@@ -40,24 +41,24 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	if s == nil || s.Pool == nil {
 		return FailureDetailResponse{}, errors.New("kpi store pool is nil")
 	}
-	return cachedQuery(ctx, s, filterCacheKey("faildetail", f, sigID.String()), func(ctx context.Context) (FailureDetailResponse, error) {
+	return cachedQueryConditional(ctx, s, filterCacheKey("faildetail", f, sigID.String()), func(ctx context.Context) (FailureDetailResponse, bool, error) {
 		return s.queryFailureDetailUncached(ctx, sigID, f)
 	})
 }
 
-func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, error) {
+func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, bool, error) {
 
 	fam, found, err := s.loadSignatureFamilyByID(ctx, sigID)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 	if !found {
-		return FailureDetailResponse{}, ErrNotFound
+		return FailureDetailResponse{}, false, ErrNotFound
 	}
 
 	firstSeen, err := s.loadFailureFirstSeen(ctx, fam.FirstSeenAt, fam.FirstSeenGroupID)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 
 	curToDay := utcDayNum(f.CurToDate)
@@ -66,7 +67,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 
 	metrics, err := s.loadDailySignatureMetrics(ctx, fam.MemberIDs, historyFrom, f.CurToDate, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 
 	acc := newSigAccum(nil)
@@ -93,7 +94,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	testList := mapKeysUUID(acc.historyTestIDs)
 	execRows, err := s.loadDailyTestExecutions(ctx, testList, historyFrom, f.CurToDate, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 
 	runsByDay, testWinRuns, testWinFails, repoTestWinRuns := aggregateDetailExecs(execRows, curFromDay, curToDay)
@@ -122,7 +123,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		}
 		scopedFirst, err := s.loadScopedFirstSeenDays(ctx, memberToCanon, f.CurToDate, f)
 		if err != nil {
-			return FailureDetailResponse{}, err
+			return FailureDetailResponse{}, false, err
 		}
 		if d, ok := scopedFirst[fam.CanonicalID]; ok {
 			firstSeenBoundDay = &d
@@ -136,13 +137,13 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	windowTestList := mapKeysUUID(acc.windowTestIDs)
 	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, testLastSeen)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 	latestVerdict, err := s.loadLatestFailureVerdict(ctx, fam.MemberIDs, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
-	latestRunURL, _ := s.loadFailureLatestRunURL(ctx, fam.MemberIDs, f)
+	latestRunURL, shouldCache := s.resolveFailureLatestRunURL(ctx, s.Pool, sigID, fam.MemberIDs, f)
 
 	var lastSeenPtr *time.Time
 	if acc.hasLastSeen {
@@ -197,7 +198,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		AffectedTestsLimit:     maxFailureDetailAffectedTests,
 		AffectedRepos:          buildAffectedRepos(repoAccums, repoTestWinRuns),
 		PRNumbers:              sortedSetInts(acc.prs),
-	}, nil
+	}, shouldCache, nil
 }
 
 func (s *Store) queryRecurringFailuresSummary(ctx context.Context, f FilterParams) (*RecurringFailuresSummary, error) {
@@ -1124,7 +1125,25 @@ func (s *Store) loadFailureFirstSeen(ctx context.Context, firstSeenAt time.Time,
 	return fs, nil
 }
 
-func (s *Store) loadFailureLatestRunURL(ctx context.Context, memberIDs []uuid.UUID, f FilterParams) (string, error) {
+func (s *Store) resolveFailureLatestRunURL(
+	ctx context.Context,
+	q dbQuerier,
+	sigID uuid.UUID,
+	memberIDs []uuid.UUID,
+	f FilterParams,
+) (string, bool) {
+	u, err := s.loadFailureLatestRunURL(ctx, q, memberIDs, f)
+	if err != nil {
+		slog.Default().Warn("kpi failure detail latest run url lookup failed",
+			slog.String("signature_id", sigID.String()),
+			slog.String("error", err.Error()),
+		)
+		return "", false
+	}
+	return u, true
+}
+
+func (s *Store) loadFailureLatestRunURL(ctx context.Context, q dbQuerier, memberIDs []uuid.UUID, f FilterParams) (string, error) {
 	if len(memberIDs) == 0 {
 		return "", nil
 	}
@@ -1138,7 +1157,7 @@ func (s *Store) loadFailureLatestRunURL(ctx context.Context, memberIDs []uuid.UU
 	)
 
 	var repo, lane, rawBranch, runGroup, commitSHA, ghRunID, ghRunAttempt string
-	err := s.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT rg.repository, rg.name, COALESCE(rg.branch, ''), COALESCE(rg.run_group, ''),
 		       rg.commit_sha, COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, '')
 		  FROM kpi_group_signature_rollups gs

@@ -146,21 +146,10 @@ func (s *Store) AtomicCheckout(
 			return err
 		}
 
-		// Update run counters: pending -= len, leased += len. Bump
-		// last_activity_at so the reaper's idle window starts from now.
-		tag, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs
-			   SET pending_count = pending_count - $2,
-			       leased_count = leased_count + $2,
-			       last_activity_at = now(),
-			       updated_at = now()
-			 WHERE id = $1 AND status = 'in_progress'
-		`, run.ID, len(dispatched))
-		if err != nil {
-			return fmt.Errorf("update run counters: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return ErrRunNotInProgress
+		// Recompute run counters from dispatch_units under FOR UPDATE on the
+		// run row and bump last_activity_at so the reaper's idle window starts from now.
+		if err := recountInProgressRunActivityTx(ctx, tx, run.ID); err != nil {
+			return err
 		}
 
 		lease = l
@@ -295,28 +284,10 @@ func (s *Store) AtomicRetestCheckout(
 			return err
 		}
 
-		// Counter math for the retest state transition (completed_fail -> leased):
-		//   completed_fail_count -= len(dispatched)   (units leaving the terminal-ish bucket)
-		//   leased_count        += len(dispatched)   (units entering the leased bucket)
-		//   retest_eligible_count -= len(dispatched) (no longer waiting for retest)
-		//
-		// The CHECK invariant counters-sum-to-total is preserved because
-		// retest_eligible_count is a derived subset of completed_fail_count and
-		// is NOT included in the sum.
-		tag, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs
-			   SET completed_fail_count = completed_fail_count - $2,
-			       leased_count = leased_count + $2,
-			       retest_eligible_count = retest_eligible_count - $2,
-			       last_activity_at = now(),
-			       updated_at = now()
-			 WHERE id = $1 AND status = 'in_progress'
-		`, run.ID, len(dispatched))
-		if err != nil {
-			return fmt.Errorf("update run counters on retest dispatch: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return ErrRunNotInProgress
+		// Recompute run counters from dispatch_units under FOR UPDATE on the
+		// run row and bump last_activity_at.
+		if err := recountInProgressRunActivityTx(ctx, tx, run.ID); err != nil {
+			return err
 		}
 
 		lease = l
@@ -683,4 +654,30 @@ func (s *Store) expireOverdueLeasesForRun(ctx context.Context, runID uuid.UUID) 
 		}
 	}
 	return reclaimed, nil
+}
+
+// recountInProgressRunActivityTx locks the run row FOR UPDATE, verifies it is
+// still in_progress, recomputes its materialized counters from dispatch_units,
+// and bumps last_activity_at. Used by AtomicCheckout and AtomicRetestCheckout.
+func recountInProgressRunActivityTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) error {
+	var status string
+	if err := tx.QueryRow(ctx, `
+		SELECT status FROM orchestration_runs WHERE id = $1 FOR UPDATE
+	`, runID).Scan(&status); err != nil {
+		return fmt.Errorf("lock run: %w", err)
+	}
+	if status != RunStatusInProgress {
+		return ErrRunNotInProgress
+	}
+	if err := recountRunCountersTx(ctx, tx, runID, false); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET last_activity_at = now()
+		 WHERE id = $1
+	`, runID); err != nil {
+		return fmt.Errorf("update run activity: %w", err)
+	}
+	return nil
 }

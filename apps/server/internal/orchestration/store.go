@@ -166,3 +166,50 @@ func scanLeaseRow(row pgx.Row) (*Lease, error) {
 	l.AuthAPIKeyID = authAPIKeyID
 	return &l, nil
 }
+
+// recountRunCountersTx locks the orchestration_runs row FOR UPDATE and
+// recomputes all materialized unit counters (forcing retest_eligible_count to
+// 0 when terminal is true) directly from dispatch_units. Locking the run row
+// before the aggregate query serializes concurrent READ COMMITTED
+// transactions so each recount sees all previously committed unit mutations in
+// a fresh statement snapshot.
+func recountRunCountersTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, terminal bool) error {
+	var exists int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM orchestration_runs WHERE id = $1 FOR UPDATE
+	`, runID).Scan(&exists); err != nil {
+		return fmt.Errorf("lock run for recount: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE orchestration_runs r
+		   SET pending_count           = c.pending_count,
+		       leased_count            = c.leased_count,
+		       completed_pass_count    = c.completed_pass_count,
+		       completed_fail_count    = c.completed_fail_count,
+		       completed_skipped_count = c.completed_skipped_count,
+		       abandoned_count         = c.abandoned_count,
+		       retest_eligible_count   = CASE WHEN $2 THEN 0 ELSE c.retest_eligible_count END,
+		       updated_at              = clock_timestamp()
+		  FROM (
+		      SELECT COUNT(*) FILTER (WHERE du.state = 'pending')::int AS pending_count,
+		             COUNT(*) FILTER (WHERE du.state = 'leased')::int AS leased_count,
+		             COUNT(*) FILTER (WHERE du.state = 'completed_pass')::int AS completed_pass_count,
+		             COUNT(*) FILTER (WHERE du.state = 'completed_fail')::int AS completed_fail_count,
+		             COUNT(*) FILTER (WHERE du.state = 'completed_skipped')::int AS completed_skipped_count,
+		             COUNT(*) FILTER (WHERE du.state = 'abandoned')::int AS abandoned_count,
+		             COUNT(*) FILTER (
+		                 WHERE du.state = 'completed_fail'
+		                   AND r2.retest_on_fail
+		                   AND du.fail_count <= r2.retest_budget
+		             )::int AS retest_eligible_count
+		        FROM dispatch_units du
+		        JOIN orchestration_runs r2 ON r2.id = du.run_id
+		       WHERE du.run_id = $1
+		  ) c
+		 WHERE r.id = $1
+	`, runID, terminal); err != nil {
+		return fmt.Errorf("recount run counters: %w", err)
+	}
+	return nil
+}

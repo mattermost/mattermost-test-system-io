@@ -307,89 +307,54 @@ func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireL
 			return fmt.Errorf("mark attempts expired: %w", err)
 		}
 
-		// Reset only units still pointing at THIS lease — a previously-
-		// re-leased unit must not be disturbed. Retest leases restore
-		// completed_fail (and retest_eligible_count if still within budget)
-		// rather than returning the unit to the fresh pending pool.
-		var reclaimed []uuid.UUID
+		// Reset only units still pointing at THIS lease and still in 'leased'
+		// state — a previously-re-leased or finalized unit must not be
+		// disturbed. Retest leases restore completed_fail; fresh/reclaim leases
+		// return units to pending. Run counters are recounted from dispatch_units.
+		var (
+			resetRows pgx.Rows
+		)
 		if lease.Kind == LeaseKindRetest {
-			resetRows, err := tx.Query(ctx, `
-				UPDATE dispatch_units du
+			resetRows, err = tx.Query(ctx, `
+				UPDATE dispatch_units
 				   SET state = 'completed_fail',
 				       outcome_set_at = $2,
 				       current_lease_id = NULL,
 				       updated_at = now()
-				 WHERE du.current_lease_id = $1
-				RETURNING du.id,
-				          (SELECT r.retest_on_fail AND du.fail_count <= r.retest_budget
-				             FROM orchestration_runs r WHERE r.id = du.run_id)
+				 WHERE current_lease_id = $1
+				   AND state = 'leased'
+				RETURNING id
 			`, leaseID, now)
-			if err != nil {
-				return fmt.Errorf("restore retest units: %w", err)
-			}
-			var eligibleN int
-			for resetRows.Next() {
-				var id uuid.UUID
-				var eligible bool
-				if err := resetRows.Scan(&id, &eligible); err != nil {
-					resetRows.Close()
-					return err
-				}
-				reclaimed = append(reclaimed, id)
-				if eligible {
-					eligibleN++
-				}
-			}
-			resetRows.Close()
-			if err := resetRows.Err(); err != nil {
-				return err
-			}
-			if n := len(reclaimed); n > 0 {
-				if _, err := tx.Exec(ctx, `
-					UPDATE orchestration_runs
-					   SET completed_fail_count = completed_fail_count + $2,
-					       leased_count = leased_count - $2,
-					       retest_eligible_count = retest_eligible_count + $3,
-					       updated_at = now()
-					 WHERE id = $1
-				`, lease.RunID, n, eligibleN); err != nil {
-					return fmt.Errorf("update run counters on retest lease expire: %w", err)
-				}
-			}
 		} else {
-			resetRows, err := tx.Query(ctx, `
+			resetRows, err = tx.Query(ctx, `
 				UPDATE dispatch_units
 				   SET state = 'pending',
 				       current_lease_id = NULL,
 				       updated_at = now()
 				 WHERE current_lease_id = $1
+				   AND state = 'leased'
 				RETURNING id
 			`, leaseID)
-			if err != nil {
-				return fmt.Errorf("reset reclaimed units: %w", err)
-			}
-			for resetRows.Next() {
-				var id uuid.UUID
-				if err := resetRows.Scan(&id); err != nil {
-					resetRows.Close()
-					return err
-				}
-				reclaimed = append(reclaimed, id)
-			}
-			resetRows.Close()
-			if err := resetRows.Err(); err != nil {
+		}
+		if err != nil {
+			return fmt.Errorf("reclaim leased units: %w", err)
+		}
+		var reclaimed []uuid.UUID
+		for resetRows.Next() {
+			var id uuid.UUID
+			if err := resetRows.Scan(&id); err != nil {
+				resetRows.Close()
 				return err
 			}
-			if n := len(reclaimed); n > 0 {
-				if _, err := tx.Exec(ctx, `
-					UPDATE orchestration_runs
-					   SET pending_count = pending_count + $2,
-					       leased_count = leased_count - $2,
-					       updated_at = now()
-					 WHERE id = $1
-				`, lease.RunID, n); err != nil {
-					return fmt.Errorf("update run counters on lease expire: %w", err)
-				}
+			reclaimed = append(reclaimed, id)
+		}
+		resetRows.Close()
+		if err := resetRows.Err(); err != nil {
+			return err
+		}
+		if len(reclaimed) > 0 {
+			if err := recountRunCountersTx(ctx, tx, lease.RunID, false); err != nil {
+				return err
 			}
 		}
 
@@ -567,16 +532,17 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 			return fmt.Errorf("abandon active units: %w", err)
 		}
 
+		if err := recountRunCountersTx(ctx, tx, runID, true); err != nil {
+			return err
+		}
+
 		if _, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET status = 'timed_out',
 			       terminal_at = $2,
-			       pending_count = 0,
-			       leased_count = 0,
-			       abandoned_count = abandoned_count + $3,
-			       updated_at = now()
+			       updated_at = clock_timestamp()
 			 WHERE id = $1 AND status = 'in_progress'
-		`, runID, now, abandoned); err != nil {
+		`, runID, now); err != nil {
 			return fmt.Errorf("transition run timed_out: %w", err)
 		}
 

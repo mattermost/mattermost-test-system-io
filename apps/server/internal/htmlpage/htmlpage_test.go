@@ -316,6 +316,36 @@ func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
 	}
 }
 
+func TestRenderHomePrimaryNavAndNoRetiredKPISSRAssets(t *testing.T) {
+	html, err := RenderHome(HomePage{
+		Title: "Test System IO",
+		Site:  SiteInfo{ServerVersion: "0.1.0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(html)
+	for _, want := range []string{
+		`<a href="/reports" class="site-nav-link is-active">Reports</a>`,
+		`<a href="/kpi" class="site-nav-link">KPIs</a>`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing nav link %q", want)
+		}
+	}
+	for _, forbid := range []string{
+		`PR E2E`,
+		`kpi.js`,
+		`page-kpi`,
+		`kpi-cards-grid`,
+		`tsio-kpi-pjax`,
+	} {
+		if strings.Contains(s, forbid) {
+			t.Fatalf("retired KPI SSR marker %q unexpectedly present in rendered HTML", forbid)
+		}
+	}
+}
+
 func TestServeHomeAndRepoRejectOverflowingPage(t *testing.T) {
 	h := &Handler{
 		Pool: new(pgxpool.Pool),

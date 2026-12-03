@@ -21,24 +21,6 @@ var repoHTML string
 //go:embed templates/run.html
 var runHTML string
 
-//go:embed templates/kpi_partials.html
-var kpiPartialsHTML string
-
-//go:embed templates/kpi_overview.html
-var kpiOverviewHTML string
-
-//go:embed templates/kpi_prs.html
-var kpiPRsHTML string
-
-//go:embed templates/kpi_flaky.html
-var kpiFlakyHTML string
-
-//go:embed templates/kpi_failure.html
-var kpiFailureHTML string
-
-//go:embed templates/kpi_triage.html
-var kpiTriageHTML string
-
 //go:embed assets/style.css
 var styleCSS string
 
@@ -54,9 +36,6 @@ var repoJS string
 //go:embed assets/run.js
 var runJS string
 
-//go:embed assets/kpi.js
-var kpiJS string
-
 // Build-time embedded assets; trusted, so safe to mark as CSS/JS.
 var (
 	styleAsset = template.CSS(styleCSS) //nolint:gosec // G203: embedded at build time
@@ -64,7 +43,6 @@ var (
 	homeAsset  = template.JS(homeJS)    //nolint:gosec // G203: embedded at build time
 	repoAsset  = template.JS(repoJS)    //nolint:gosec // G203: embedded at build time
 	runAsset   = template.JS(runJS)     //nolint:gosec // G203: embedded at build time
-	kpiAsset   = template.JS(kpiJS)     //nolint:gosec // G203: embedded at build time
 )
 
 // queryURL returns "?"+encoded query; html/template normalizes it in href.
@@ -83,7 +61,6 @@ var pageTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 		}
 		return a / b
 	},
-	"kpiQuery": kpiPageQuery,
 	"homeQuery": func(page int, repository, branchFilter, event, status, cause, lane, window string, settled bool) string {
 		v := url.Values{}
 		if page > 1 {
@@ -138,20 +115,14 @@ var pageTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 		}
 		return queryURL(v)
 	},
-}).Parse(layoutHTML + homeHTML + repoHTML + runHTML + kpiPartialsHTML + kpiOverviewHTML + kpiPRsHTML + kpiFlakyHTML + kpiFailureHTML + kpiTriageHTML))
+}).Parse(layoutHTML + homeHTML + repoHTML + runHTML))
 
 type layoutData struct {
 	Site           SiteInfo
-	IsKPI          bool
 	ShowLiveStatus bool
 	Home           *HomePage
 	Repo           *RepoPage
 	Run            *RunPage
-	KPIOverview    *KPIOverviewPage
-	KPIPRs         *KPIPRsPage
-	KPIFlaky       *KPIFlakyPage
-	KPIFailure     *KPIFailureDetailPage
-	KPITriage      *KPITriageDetailPage
 	CSS            template.CSS
 	ThemeJS        template.JS
 	PageJS         template.JS
@@ -218,91 +189,6 @@ func RenderRun(page RunPage) ([]byte, error) {
 		CSS:            styleAsset,
 		ThemeJS:        themeAsset,
 		PageJS:         runAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIOverview renders the KPI overview page HTML.
-func RenderKPIOverview(page KPIOverviewPage) ([]byte, error) {
-	data := layoutData{
-		Site:        page.Site,
-		IsKPI:       true,
-		KPIOverview: &page,
-		CSS:         styleAsset,
-		ThemeJS:     themeAsset,
-		PageJS:      kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIPRs renders the KPI PR E2E reliability page HTML.
-func RenderKPIPRs(page KPIPRsPage) ([]byte, error) {
-	data := layoutData{
-		Site:    page.Site,
-		IsKPI:   true,
-		KPIPRs:  &page,
-		CSS:     styleAsset,
-		ThemeJS: themeAsset,
-		PageJS:  kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIFlaky renders the minimal KPI flaky tests page HTML.
-func RenderKPIFlaky(page KPIFlakyPage) ([]byte, error) {
-	data := layoutData{
-		Site:     page.Site,
-		IsKPI:    true,
-		KPIFlaky: &page,
-		CSS:      styleAsset,
-		ThemeJS:  themeAsset,
-		PageJS:   kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIFailureDetail renders the KPI failure signature detail page HTML.
-func RenderKPIFailureDetail(page KPIFailureDetailPage) ([]byte, error) {
-	data := layoutData{
-		Site:       page.Site,
-		IsKPI:      true,
-		KPIFailure: &page,
-		CSS:        styleAsset,
-		ThemeJS:    themeAsset,
-		PageJS:     kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPITriageDetail renders the native workflow triage summary detail page HTML.
-func RenderKPITriageDetail(page KPITriageDetailPage) ([]byte, error) {
-	data := layoutData{
-		Site:      page.Site,
-		IsKPI:     true,
-		KPITriage: &page,
-		CSS:       styleAsset,
-		ThemeJS:   themeAsset,
-		PageJS:    kpiAsset,
 	}
 	var buf bytes.Buffer
 	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {

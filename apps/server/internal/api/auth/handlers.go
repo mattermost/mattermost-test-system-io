@@ -6,9 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"log/slog"
@@ -109,7 +107,7 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cookieVal, sess, err := h.Sessions.Issue(r.Context(), u.ID, clientIPFromRequest(r), r.UserAgent())
+	cookieVal, sess, err := h.Sessions.Issue(r.Context(), u.ID, r.RemoteAddr, r.UserAgent())
 	if err != nil {
 		apiroot.WriteError(w, r, apiroot.ErrInternal)
 		return
@@ -193,7 +191,7 @@ func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 		return
 	}
-	res, err := h.rotateSession(r.Context(), c.Value, h.Sessions.TTL, clientIPFromRequest(r), r.UserAgent())
+	res, err := h.rotateSession(r.Context(), c.Value, h.Sessions.TTL, r.RemoteAddr, r.UserAgent())
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) || errors.Is(err, session.ErrReuseDetected) {
 			expireSessionCookie(w, r)
@@ -263,22 +261,6 @@ func expireRefreshCookie(w http.ResponseWriter, r *http.Request) {
 		Secure:   r.TLS != nil,
 		SameSite: http.SameSiteLaxMode,
 	})
-}
-
-// clientIPFromRequest extracts a valid IP string (stripping any :port from
-// direct TCP RemoteAddr values) so Postgres inet columns never receive host:port.
-func clientIPFromRequest(r *http.Request) string {
-	s := strings.TrimSpace(r.RemoteAddr)
-	if s == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(s); err == nil {
-		s = host
-	}
-	if ip := net.ParseIP(s); ip != nil {
-		return ip.String()
-	}
-	return ""
 }
 
 // Logout clears cookies for successfully revoked credentials and revokes both session and refresh chains.

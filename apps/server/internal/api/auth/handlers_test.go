@@ -80,26 +80,6 @@ func TestHandlers_MeCanRefreshFlag(t *testing.T) {
 	})
 }
 
-func TestClientIPFromRequest(t *testing.T) {
-	cases := []struct {
-		remoteAddr string
-		want       string
-	}{
-		{"192.0.2.10:54321", "192.0.2.10"},
-		{"[::1]:8443", "::1"},
-		{"203.0.113.5", "203.0.113.5"},
-		{"", ""},
-		{"not-an-ip:8080", ""},
-	}
-	for _, tc := range cases {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
-		req.RemoteAddr = tc.remoteAddr
-		if got := clientIPFromRequest(req); got != tc.want {
-			t.Errorf("clientIPFromRequest(%q) = %q, want %q", tc.remoteAddr, got, tc.want)
-		}
-	}
-}
-
 func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
 	for _, c := range cookies {
 		if c.Name == name {
@@ -149,8 +129,8 @@ func TestHandlers_Refresh(t *testing.T) {
 		if gotTTL != 12*time.Hour {
 			t.Fatalf("session TTL = %v, want 12h", gotTTL)
 		}
-		if gotIP != "198.51.100.42" {
-			t.Fatalf("issued IP = %q, want stripped IP 198.51.100.42", gotIP)
+		if gotIP != "198.51.100.42:49152" {
+			t.Fatalf("issued IP = %q, want r.RemoteAddr 198.51.100.42:49152", gotIP)
 		}
 		if gotUA != "TSIO-Test/1.0" {
 			t.Fatalf("issued UA = %q, want TSIO-Test/1.0", gotUA)

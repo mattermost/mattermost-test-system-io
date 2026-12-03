@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -76,5 +77,30 @@ func TestIPRateLimiter_BurstRefillAndBoundedMap(t *testing.T) {
 	okH.ServeHTTP(rDeny, qDeny)
 	if rDeny.Code != http.StatusTooManyRequests {
 		t.Fatalf("other IP 4th status = %d, want 429", rDeny.Code)
+	}
+}
+
+func TestIPRateLimiter_DefaultMaxBucketsEviction(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	lim := NewIPRateLimiter(60, 3)
+	lim.now = func() time.Time { return now }
+
+	const totalIPs = rateLimitMaxBuckets + 250
+	for i := range totalIPs {
+		if i == rateLimitMaxBuckets {
+			now = now.Add(6 * time.Minute)
+		}
+		ip := fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255)
+		if allowed, _, _ := lim.allow(ip); !allowed {
+			t.Fatalf("first request for distinct ip %d (%s) denied unexpectedly", i, ip)
+		}
+	}
+
+	lim.mu.Lock()
+	gotBuckets := len(lim.buckets)
+	lim.mu.Unlock()
+
+	if gotBuckets > rateLimitMaxBuckets {
+		t.Fatalf("len(buckets) = %d, want <= %d", gotBuckets, rateLimitMaxBuckets)
 	}
 }

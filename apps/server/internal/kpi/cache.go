@@ -23,15 +23,16 @@ type kpiCache struct {
 }
 
 type kpiCacheEntry struct {
-	done      chan struct{}
-	waiters   atomic.Int32
-	active    int
-	completed bool
-	cancel    context.CancelFunc
-	expiresAt time.Time
-	timer     *time.Timer
-	val       any
-	err       error
+	done        chan struct{}
+	waiters     atomic.Int32
+	active      int
+	completed   bool
+	shouldCache bool
+	cancel      context.CancelFunc
+	expiresAt   time.Time
+	timer       *time.Timer
+	val         any
+	err         error
 }
 
 func newKPICache(ttl, queryTimeout time.Duration, maxEntries int) *kpiCache {
@@ -49,10 +50,10 @@ func newKPICache(ttl, queryTimeout time.Duration, maxEntries int) *kpiCache {
 	}
 }
 
-func (c *kpiCache) get(
+func (c *kpiCache) getConditional(
 	ctx context.Context,
 	key string,
-	compute func(context.Context) (any, error),
+	compute func(context.Context) (any, bool, error),
 ) (any, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -61,7 +62,7 @@ func (c *kpiCache) get(
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok {
 		if e.completed {
-			if e.err == nil && time.Now().Before(e.expiresAt) {
+			if e.err == nil && e.shouldCache && time.Now().Before(e.expiresAt) {
 				val := e.val
 				c.mu.Unlock()
 				return val, nil
@@ -82,7 +83,8 @@ func (c *kpiCache) get(
 			c.mu.Unlock()
 			directCtx, directCancel := context.WithTimeout(ctx, c.queryTimeout)
 			defer directCancel()
-			return compute(directCtx)
+			val, _, err := compute(directCtx)
+			return val, err
 		}
 	}
 
@@ -112,14 +114,15 @@ func (c *kpiCache) get(
 			}
 		}()
 
-		val, err := compute(flightCtx)
+		val, shouldCache, err := compute(flightCtx)
 
 		c.mu.Lock()
 		e.completed = true
+		e.shouldCache = shouldCache && err == nil
 		e.val = val
 		e.err = err
 		e.expiresAt = time.Now().Add(c.ttl)
-		if err != nil {
+		if err != nil || !e.shouldCache {
 			if c.entries[key] == e {
 				c.deleteEntryLocked(key, e)
 			}
@@ -143,7 +146,7 @@ func (c *kpiCache) waitEntry(
 	ctx context.Context,
 	key string,
 	e *kpiCacheEntry,
-	compute func(context.Context) (any, error),
+	compute func(context.Context) (any, bool, error),
 	isFollower bool,
 ) (any, error) {
 	select {
@@ -154,7 +157,10 @@ func (c *kpiCache) waitEntry(
 		if e.err != nil {
 			return nil, e.err
 		}
-		if time.Now().Before(e.expiresAt) {
+		if e.shouldCache && time.Now().Before(e.expiresAt) {
+			return e.val, nil
+		}
+		if !e.shouldCache {
 			return e.val, nil
 		}
 		c.mu.Lock()
@@ -162,7 +168,7 @@ func (c *kpiCache) waitEntry(
 			c.deleteEntryLocked(key, e)
 		}
 		c.mu.Unlock()
-		return c.get(ctx, key, compute)
+		return c.getConditional(ctx, key, compute)
 	case <-ctx.Done():
 		c.mu.Lock()
 		if isFollower {
@@ -262,10 +268,23 @@ func cachedQuery[T any](
 	key string,
 	compute func(context.Context) (T, error),
 ) (T, error) {
+	return cachedQueryConditional(ctx, s, key, func(ctx context.Context) (T, bool, error) {
+		v, err := compute(ctx)
+		return v, err == nil, err
+	})
+}
+
+func cachedQueryConditional[T any](
+	ctx context.Context,
+	s *Store,
+	key string,
+	compute func(context.Context) (T, bool, error),
+) (T, error) {
 	cache := s.getCache()
 	if cache == nil {
 		raw, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
-			return compute(ctx)
+			v, _, err := compute(ctx)
+			return v, err
 		})
 		if err != nil {
 			var zero T
@@ -274,10 +293,14 @@ func cachedQuery[T any](
 		return raw.(T), nil
 	}
 
-	raw, err := cache.get(ctx, key, func(ctx context.Context) (any, error) {
-		return s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
-			return compute(ctx)
+	raw, err := cache.getConditional(ctx, key, func(ctx context.Context) (any, bool, error) {
+		var shouldCache bool
+		val, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
+			v, sc, e := compute(ctx)
+			shouldCache = sc
+			return v, e
 		})
+		return val, shouldCache, err
 	})
 	if err != nil {
 		var zero T

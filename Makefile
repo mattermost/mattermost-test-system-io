@@ -12,6 +12,7 @@
         vet vet-server \
         fmt fmt-server fmt-check-server fmt-web fmt-check-web \
         typecheck typecheck-web \
+        codegen-web-types \
         ci ensure-docker actions-dist-check \
         db-migrate db-status db-reset seed \
         docker-up docker-down docker-logs docker-build \
@@ -137,7 +138,9 @@ dev-web-watch: ## Run Vite in watch-build mode; refreshes the embedded bundle on
 
 ##@ Build
 
-build: build-server build-web ## Build server binaries + web production bundle
+build: ## Build web production bundle + server binaries
+	@$(MAKE) build-web
+	@$(MAKE) build-server
 
 build-server: ## Build tsio + tsioctl binaries (stripped, trimpath)
 	@echo "$(CYAN)Building Go binaries ($(VERSION))...$(RESET)"
@@ -157,7 +160,7 @@ test-server: ## Run Go unit tests (race)
 	@echo "$(CYAN)Running Go tests with -race...$(RESET)"
 	@ulimit -n $(ULIMIT_N); cd $(SERVER_DIR) && $(GO) test -race -count=1 ./...
 
-test-server-e2e: ensure-docker ## Run every -tags=e2e package (admin_cli, oidc, contract); Docker required
+test-server-e2e: ensure-docker build-web ## Run every -tags=e2e package (admin_cli, oidc, contract); Docker required
 	@echo "$(CYAN)Running all -tags=e2e tests (DOCKER_HOST=$(DOCKER_HOST_AUTO))...$(RESET)"
 	@ulimit -n $(ULIMIT_N); cd $(SERVER_DIR) && $(E2E_ENV) $(GO) test -race -tags=e2e -count=1 ./tests/...
 
@@ -223,9 +226,14 @@ typecheck-web: ## Type-check TypeScript (tsc --noEmit)
 typecheck-infra: ## Type-check CDK infra TypeScript (tsc --noEmit)
 	cd $(INFRA_DIR) && npm run typecheck
 
+codegen-web-types: ## Generate strict TypeScript types from OpenAPI spec
+	@echo "$(CYAN)Generating TypeScript types from OpenAPI spec...$(RESET)"
+	npx -y openapi-typescript@7.13.0 $(SERVER_DIR)/api/openapi.yaml -o $(WEB_DIR)/src/types/kpi.generated.ts
+	cd $(WEB_DIR) && npx oxfmt src/types/kpi.generated.ts --write
+
 ##@ CI
 
-ci: vet fmt-check lint typecheck test test-server-e2e build actions-dist-check ## Full CI gate (vet, fmt-check, lint, typecheck, test, e2e, build, actions dist check). Mirrors `.github/workflows/ci.yml`; needs Docker for e2e.
+ci: vet fmt-check lint typecheck build-web test test-server-e2e build actions-dist-check ## Full CI gate (vet, fmt-check, lint, typecheck, build-web, test, e2e, build, actions dist check). Mirrors `.github/workflows/ci.yml`; needs Docker for e2e.
 
 actions-dist-check: ## Rebuild each GH Action's dist/ bundle and fail if it drifts from the committed output (mirrors CI's actions-checks job)
 	@for a in $(ACTIONS_DIRS); do \

@@ -36,25 +36,22 @@ async function tryRefresh(): Promise<boolean> {
   }
 }
 
-/** Fetch user info, auto-refreshing if the access token is expired. */
+/** Fetch user info, auto-refreshing only when a refresh cookie is present. */
 async function fetchUserWithRefresh(): Promise<AuthUser | null> {
   try {
     let response = await fetch(`${API_URL}/auth/me`, {
       credentials: 'include',
     });
 
-    // If access token expired, try refreshing
-    if (response.status === 401 || (response.ok && !(await response.clone().json()).user)) {
-      // Only try refresh if we got a non-error response with null user
-      // (expired access token) — not on hard 401s from other causes
-    }
-
     if (response.ok) {
-      const data = await response.json();
+      const data = (await response.json()) as { user?: AuthUser | null; can_refresh?: boolean };
       if (data.user) return data.user;
+      if (data.can_refresh !== true) return null;
+    } else if (response.status !== 401) {
+      return null;
     }
 
-    // Access token might be expired — try refresh
+    // Access token might be expired while refresh cookie exists — try refresh
     const refreshed = await tryRefresh();
     if (!refreshed) return null;
 
@@ -63,7 +60,7 @@ async function fetchUserWithRefresh(): Promise<AuthUser | null> {
       credentials: 'include',
     });
     if (response.ok) {
-      const data = await response.json();
+      const data = (await response.json()) as { user?: AuthUser | null };
       return data.user || null;
     }
 

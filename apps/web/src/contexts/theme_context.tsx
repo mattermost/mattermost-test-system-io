@@ -13,13 +13,15 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 const STORAGE_KEY = 'theme';
 
 function getSystemTheme(): 'light' | 'dark' {
-  if (typeof window === 'undefined') return 'light';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'light';
+  return window.matchMedia('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
-    if (typeof window === 'undefined') return 'system';
+    if (typeof window === 'undefined' || typeof localStorage?.getItem !== 'function') {
+      return 'system';
+    }
     const stored = localStorage.getItem(STORAGE_KEY) as Theme | null;
     return stored || 'system';
   });
@@ -28,7 +30,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = (newTheme: Theme) => {
     setThemeState(newTheme);
-    localStorage.setItem(STORAGE_KEY, newTheme);
+    if (typeof localStorage?.setItem === 'function') {
+      localStorage.setItem(STORAGE_KEY, newTheme);
+    }
   };
 
   // Compute resolved theme from current state (no setState in effect)

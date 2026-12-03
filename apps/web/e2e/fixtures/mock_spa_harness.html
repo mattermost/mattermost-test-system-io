@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en" class="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Test System IO · KPI Mock Harness</title>
+    <style>
+      :root {
+        --bg: #f9fafb;
+        --card: #ffffff;
+        --border: #e5e7eb;
+        --text: #111827;
+        --muted: #4b5563;
+        --accent: #2563eb;
+      }
+      html.dark {
+        --bg: #111827;
+        --card: #182131;
+        --border: #374151;
+        --text: #f9fafb;
+        --muted: #9ca3af;
+        --accent: #60a5fa;
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family:
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          sans-serif;
+        font-size: 14px;
+      }
+      .shell {
+        max-width: 1280px;
+        margin: 0 auto;
+        padding: 16px;
+      }
+      @media (min-width: 640px) {
+        .shell {
+          padding: 24px;
+        }
+      }
+      @media (min-width: 1024px) {
+        .shell {
+          padding: 32px;
+        }
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--border);
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .nav-link,
+      .theme-btn {
+        padding: 6px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        text-decoration: none;
+        cursor: pointer;
+        font-size: 13px;
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(1, minmax(0, 1fr));
+        gap: 12px;
+        margin-top: 16px;
+      }
+      @media (min-width: 640px) {
+        .cards {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      @media (min-width: 1024px) {
+        .cards {
+          grid-template-columns: repeat(5, minmax(0, 1fr));
+        }
+      }
+      .panel {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px;
+        min-width: 0;
+      }
+      .banner {
+        margin-top: 12px;
+        padding: 12px 16px;
+        border-radius: 10px;
+        border: 1px solid var(--accent);
+        background: var(--card);
+      }
+      .muted {
+        color: var(--muted);
+      }
+    </style>
+    <script>
+      (function () {
+        var saved = localStorage.getItem('theme') || 'light';
+        document.documentElement.classList.remove('light', 'dark');
+        document.documentElement.classList.add(saved === 'dark' ? 'dark' : 'light');
+      })();
+    </script>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+          <strong>Test System IO</strong>
+          <nav aria-label="Primary">
+            <a class="nav-link" href="/reports">Reports</a>
+            <a class="nav-link" href="/kpi">KPIs</a>
+          </nav>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <button type="button" class="theme-btn" aria-label="Switch to Light theme">Light</button>
+          <button type="button" class="theme-btn" aria-label="Switch to Dark theme">Dark</button>
+        </div>
+      </header>
+      <main id="app" style="margin-top: 16px">
+        <nav aria-label="Breadcrumb" id="breadcrumb" class="muted"></nav>
+        <h1 id="page-title" style="margin: 8px 0 4px">Test Health KPIs</h1>
+        <p id="freshness" class="muted" style="margin: 0 0 12px">Loading...</p>
+        <div id="notices"></div>
+        <div id="banner"></div>
+        <section id="cards" class="cards" aria-label="KPI summary cards"></section>
+        <section id="panels" style="margin-top: 16px; display: grid; gap: 12px"></section>
+      </main>
+    </div>
+    <script>
+      (function () {
+        function setTheme(next) {
+          localStorage.setItem('theme', next);
+          document.documentElement.classList.remove('light', 'dark');
+          document.documentElement.classList.add(next);
+        }
+        document
+          .querySelector('[aria-label="Switch to Light theme"]')
+          .addEventListener('click', function () {
+            setTheme('light');
+          });
+        document
+          .querySelector('[aria-label="Switch to Dark theme"]')
+          .addEventListener('click', function () {
+            setTheme('dark');
+          });
+
+        var pathname = window.location.pathname;
+        var search = window.location.search;
+        var searchParams = new URLSearchParams(search);
+        var profile = searchParams.get('__profile') || '';
+        var breadcrumbEl = document.getElementById('breadcrumb');
+        var apiUrl = '/api/v1/kpi/overview' + search;
+        if (pathname === '/kpi/false-red') {
+          apiUrl = '/api/v1/kpi/false-red' + search;
+          document.getElementById('page-title').textContent = 'PR false-red rate';
+          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+          document.getElementById('banner').innerHTML =
+            '<div class="banner" role="status">Looking for PR E2E? It is now split three ways: this page, AI triage, and the red PR runs list in Reports.</div>';
+        } else if (pathname === '/kpi/flaky') {
+          apiUrl = '/api/v1/kpi/flaky' + search;
+          document.getElementById('page-title').textContent = 'Flaky tests';
+          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+        } else if (pathname === '/kpi/triage') {
+          apiUrl = '/api/v1/kpi/triage' + search;
+          document.getElementById('page-title').textContent = 'AI triage';
+          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+        } else if (pathname === '/kpi/failures') {
+          apiUrl = '/api/v1/kpi/failures' + search;
+          document.getElementById('page-title').textContent = 'Failure patterns';
+          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+        } else if (searchParams.get('repo')) {
+          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+        } else {
+          breadcrumbEl.remove();
+        }
+
+        var headers = {};
+        if (profile) {
+          headers['x-tsio-fixture-profile'] = profile;
+        }
+        fetch(apiUrl, { headers: headers })
+          .then(function (r) {
+            return r.json();
+          })
+          .then(function (data) {
+            var sampleUnit = 'runs';
+            if (pathname.indexOf('/kpi/flaky') === 0) sampleUnit = 'tests';
+            else if (pathname.indexOf('/kpi/triage') === 0) sampleUnit = 'verdicts';
+            else if (pathname.indexOf('/kpi/failures') === 0) sampleUnit = 'patterns';
+            else if (pathname.indexOf('/kpi/false-red') === 0) sampleUnit = 'red PR runs';
+            var win = (data.filters && data.filters.window) || '30d';
+            document.getElementById('freshness').textContent =
+              'Data as of ' +
+              (data.computed_at || '') +
+              ' · ' +
+              (data.sample_size ?? 0) +
+              ' ' +
+              sampleUnit +
+              ' · last ' +
+              win;
+
+            if (Array.isArray(data.notices) && data.notices.length > 0) {
+              document.getElementById('notices').innerHTML =
+                '<div class="banner" role="status">' + data.notices.join(' ') + '</div>';
+            }
+
+            var cardsEl = document.getElementById('cards');
+            var overviewCards =
+              data.cards && data.cards.data && Array.isArray(data.cards.data.cards)
+                ? data.cards.data.cards
+                : null;
+            if (overviewCards) {
+              cardsEl.innerHTML = overviewCards
+                .map(function (c) {
+                  return (
+                    '<a class="panel" href="' +
+                    (c.href || '/kpi') +
+                    '" style="text-decoration:none;color:inherit">' +
+                    '<div class="muted">' +
+                    c.title +
+                    '</div>' +
+                    '<div style="font-size:24px;font-weight:700;margin:6px 0">' +
+                    c.display_value +
+                    '</div>' +
+                    '<div>' +
+                    ((c.grade && c.grade.label) || '') +
+                    '</div>' +
+                    '</a>'
+                  );
+                })
+                .join('');
+            }
+
+            var panelsEl = document.getElementById('panels');
+            if (data.weekly_trends && data.weekly_trends.error) {
+              panelsEl.innerHTML +=
+                '<div class="panel" data-panel="weekly_trends" role="alert">Panel timeout: ' +
+                data.weekly_trends.error.message +
+                '</div>';
+            } else if (data.weekly_trends && data.weekly_trends.data) {
+              panelsEl.innerHTML +=
+                '<div class="panel" data-panel="weekly_trends">Weekly trend loaded</div>';
+            }
+          })
+          .catch(function (err) {
+            document.getElementById('freshness').textContent = 'Error: ' + String(err);
+          });
+      })();
+    </script>
+  </body>
+</html>

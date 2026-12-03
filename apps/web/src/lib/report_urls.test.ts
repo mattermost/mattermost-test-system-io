@@ -5,6 +5,7 @@ import {
   decodeBranchPathSegment,
   parseReportPathSplat,
   repositoryDisplayName,
+  formatRepoDisplayName,
   stripRefPrefix,
   buildConsolidatedReportPath,
   ensureRunQueryParams,
@@ -84,6 +85,21 @@ describe('repositoryDisplayName', () => {
   it('uses the repository path tail', () => {
     expect(repositoryDisplayName('mattermost/desktop')).toBe('desktop');
     expect(repositoryDisplayName('mattermost/mattermost-mobile')).toBe('mattermost-mobile');
+  });
+});
+
+describe('formatRepoDisplayName', () => {
+  it('formats known Mattermost repositories into human KPI labels', () => {
+    expect(formatRepoDisplayName('mattermost/desktop')).toBe('Desktop');
+    expect(formatRepoDisplayName('desktop')).toBe('Desktop');
+    expect(formatRepoDisplayName('mattermost-desktop')).toBe('Desktop');
+    expect(formatRepoDisplayName('mattermost/mattermost-desktop')).toBe('Desktop');
+    expect(formatRepoDisplayName('mattermost/mattermost')).toBe('Web & Server');
+    expect(formatRepoDisplayName('mattermost')).toBe('Web & Server');
+    expect(formatRepoDisplayName('mattermost/mattermost-mobile')).toBe('Mobile');
+    expect(formatRepoDisplayName('mattermost-mobile')).toBe('Mobile');
+    expect(formatRepoDisplayName('mobile')).toBe('Mobile');
+    expect(formatRepoDisplayName('org/custom-repo')).toBe('custom-repo');
   });
 });
 

@@ -1,19 +1,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { App } from '@/app';
 import { AuthProvider } from '@/contexts/auth_context';
 import { WebSocketProvider } from '@/contexts/websocket_context';
+import { createAppQueryClient } from '@/lib/query_client';
 import './index.css';
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60, // 1 minute
-      retry: 1,
-    },
-  },
-});
+const queryClient = createAppQueryClient();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

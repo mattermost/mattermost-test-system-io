@@ -19,11 +19,13 @@ import {
   type TestCaseStatus,
 } from '@/types/orchestration';
 import { isLiveHomeRun } from '@/components/report_summary';
+import { parseApiResponse } from '@/schemas/parse';
+import { groupedReportsResponseSchema } from '@/schemas/reports';
 
 export const API_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
 // Error handling
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
@@ -121,13 +123,41 @@ export function useBranchFilters(repository: string, options: { enabled?: boolea
 export function useGroupedReports(
   page = 1,
   limit = 50,
-  options: { enabled?: boolean; repository?: string; branchFilter?: string } = {},
+  options: {
+    enabled?: boolean;
+    repository?: string;
+    branchFilter?: string;
+    event?: string;
+    status?: string;
+    cause?: string;
+    lane?: string;
+    window?: string;
+    settled?: string;
+  } = {},
 ) {
   const offset = (page - 1) * limit;
   const repository = options.repository?.trim() || '';
   const branchFilter = options.branchFilter?.trim() || '';
+  const event = options.event?.trim() || '';
+  const status = options.status?.trim() || '';
+  const cause = options.cause?.trim() || '';
+  const lane = options.lane?.trim() || '';
+  const windowParam = options.window?.trim() || '';
+  const settled = options.settled?.trim() || '';
   return useQuery({
-    queryKey: ['reports-grouped', page, limit, repository, branchFilter],
+    queryKey: [
+      'reports-grouped',
+      page,
+      limit,
+      repository,
+      branchFilter,
+      event,
+      status,
+      cause,
+      lane,
+      windowParam,
+      settled,
+    ],
     queryFn: async () => {
       const params = new URLSearchParams({
         limit: String(limit),
@@ -139,8 +169,31 @@ export function useGroupedReports(
       if (branchFilter) {
         params.set('branch_filter', branchFilter);
       }
+      if (event) {
+        params.set('event', event);
+      }
+      if (status) {
+        params.set('status', status);
+      }
+      if (cause) {
+        params.set('cause', cause);
+      }
+      if (lane) {
+        params.set('lane', lane);
+      }
+      if (windowParam) {
+        params.set('window', windowParam);
+      }
+      if (settled) {
+        params.set('settled', settled);
+      }
       const response = await fetch(`${API_URL}/reports/grouped?${params}`, { cache: 'no-cache' });
-      return handleResponse<GroupedReportsResponse>(response);
+      const raw: unknown = await handleResponse<unknown>(response);
+      return parseApiResponse(
+        groupedReportsResponseSchema,
+        raw,
+        '/reports/grouped',
+      ) as GroupedReportsResponse;
     },
     enabled: options.enabled ?? true,
     refetchInterval: (query) => {
@@ -377,10 +430,11 @@ export function useSearchTestCases(
     })),
   });
 
+  const singleId = ids[0] ?? '';
   const single = useQuery({
-    queryKey: ['search-test-cases', ids[0], query, limit],
-    queryFn: () => searchTestCases(ids[0]!, query, limit),
-    enabled: enabled && ids.length === 1,
+    queryKey: ['search-test-cases', singleId, query, limit],
+    queryFn: () => searchTestCases(singleId, query, limit),
+    enabled: enabled && ids.length === 1 && singleId.length > 0,
     staleTime: 60 * 1000,
   });
 
@@ -453,15 +507,25 @@ export async function fetchOrchestrationRun(
  * seconds without forcing the user to reload. The interval is disabled
  * once the run reaches a terminal state.
  */
-export function useOrchestrationRun(identity: CompositeIdentity) {
+export function useOrchestrationRun(
+  identity: CompositeIdentity,
+  options: { enabled?: boolean } = {},
+) {
   return useQuery<RunSnapshot | null>({
     queryKey: ['orchestration', 'run', compositeIdentityKey(identity)],
     queryFn: () => fetchOrchestrationRun(identity),
     enabled:
-      !!identity.repository && !!identity.commit_sha && !!identity.gh_run_id && !!identity.name,
+      (options.enabled ?? true) &&
+      !!identity.repository &&
+      !!identity.commit_sha &&
+      !!identity.gh_run_id &&
+      !!identity.name,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!data) return 5000; // first-fetch retry until the run is found
+      if (data === null) {
+        return query.state.dataUpdateCount < 12 ? 5000 : false;
+      }
+      if (!data) return false;
       return data.status === 'in_progress' ? 5000 : false;
     },
   });

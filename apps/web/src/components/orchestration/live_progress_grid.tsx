@@ -166,7 +166,10 @@ export function LiveProgressGrid({ identity, run, units }: LiveProgressGridProps
               const existing = next.get(unitId);
               if (!existing) continue;
               next.set(unitId, {
-                unit: { ...existing.unit, state: 'pending' },
+                unit: {
+                  ...existing.unit,
+                  state: existing.unit.fail_count > 0 ? 'completed_fail' : 'pending',
+                },
                 latestWorker: existing.latestWorker,
                 latestEventAt: stamp,
               });

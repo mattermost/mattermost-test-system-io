@@ -17,11 +17,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
-// RefreshGroupSummary recomputes the denormalized projection columns using legacy rules.
-func RefreshGroupSummary(ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) error {
-	return RefreshGroupSummaryWithRule(ctx, pool, groupID, teststatus.RuleLegacy)
-}
-
 // RefreshGroupSummaryWithRule recomputes the denormalized projection columns on
 // report_groups for the given group using rule, using the existing per-group
 // aggregation helpers as the single source of truth. Called from every
@@ -173,11 +168,6 @@ func GroupIDForOrchestrationIdentity(
 	return id, nil
 }
 
-// RefreshGroupSummaryBestEffort refreshes a group projection using legacy rules, logging failures.
-func RefreshGroupSummaryBestEffort(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, groupID uuid.UUID) {
-	RefreshGroupSummaryBestEffortWithRule(ctx, pool, logger, groupID, teststatus.RuleLegacy)
-}
-
 // RefreshGroupSummaryBestEffortWithRule refreshes a group projection using rule, logging failures.
 func RefreshGroupSummaryBestEffortWithRule(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, groupID uuid.UUID, rule teststatus.Rule) {
 	if groupID == uuid.Nil {
@@ -192,13 +182,15 @@ func RefreshGroupSummaryBestEffortWithRule(ctx context.Context, pool *pgxpool.Po
 
 // RefreshStaleGroupSummaries backfills stale projection rows using legacy rules.
 func RefreshStaleGroupSummaries(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) error {
-	return RefreshStaleGroupSummariesWithRule(ctx, pool, logger, limit, teststatus.RuleLegacy)
+	_, err := RefreshStaleGroupSummariesCountWithRule(ctx, pool, logger, limit, teststatus.RuleLegacy)
+	return err
 }
 
-// RefreshStaleGroupSummariesWithRule backfills stale projection rows using rule.
-func RefreshStaleGroupSummariesWithRule(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int, rule teststatus.Rule) error {
+// RefreshStaleGroupSummariesCountWithRule backfills stale projection rows using rule
+// and returns the number of groups whose summaries were refreshed.
+func RefreshStaleGroupSummariesCountWithRule(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int, rule teststatus.Rule) (int, error) {
 	if pool == nil || limit <= 0 {
-		return nil
+		return 0, nil
 	}
 	rows, err := pool.Query(ctx, `
 		SELECT g.id
@@ -224,17 +216,31 @@ func RefreshStaleGroupSummariesWithRule(ctx context.Context, pool *pgxpool.Pool,
 		 LIMIT $1
 	`, limit)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return err
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, err
+	}
+	refreshed := 0
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return refreshed, err
 		}
-		RefreshGroupSummaryBestEffortWithRule(ctx, pool, logger, id, rule)
+		if id == uuid.Nil {
+			continue
+		}
+		if err := RefreshGroupSummaryWithRule(ctx, pool, id, rule); err != nil {
+			if logger != nil {
+				logger.Warn("refresh_group_summary failed",
+					"group_id", id.String(),
+					"error", err.Error())
+			}
+			continue
+		}
+		refreshed++
 	}
-	return rows.Err()
+	return refreshed, nil
 }
 
 // refreshGroupSummaryBestEffort is the handler-side wrapper: calls
@@ -242,5 +248,11 @@ func RefreshStaleGroupSummariesWithRule(ctx context.Context, pool *pgxpool.Pool,
 // to the caller. Use from write paths where the projection update is
 // secondary to the primary work.
 func (h *Handlers) refreshGroupSummaryBestEffort(ctx context.Context, groupID uuid.UUID) {
+	if h == nil {
+		return
+	}
 	RefreshGroupSummaryBestEffortWithRule(ctx, h.Pool, h.Logger, groupID, h.StatusRule)
+	if h.KPIInvalidator != nil && groupID != uuid.Nil {
+		h.KPIInvalidator.InvalidateCache()
+	}
 }

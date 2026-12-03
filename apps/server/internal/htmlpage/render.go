@@ -84,7 +84,7 @@ var pageTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 		return a / b
 	},
 	"kpiQuery": kpiPageQuery,
-	"homeQuery": func(page int, repository, branchFilter string) string {
+	"homeQuery": func(page int, repository, branchFilter, event, status, cause, lane, window string, settled bool) string {
 		v := url.Values{}
 		if page > 1 {
 			v.Set("page", strconv.Itoa(page))
@@ -94,6 +94,24 @@ var pageTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 		}
 		if branchFilter != "" {
 			v.Set("branch_filter", branchFilter)
+		}
+		if event != "" {
+			v.Set("event", event)
+		}
+		if status != "" {
+			v.Set("status", status)
+		}
+		if cause != "" {
+			v.Set("cause", cause)
+		}
+		if lane != "" {
+			v.Set("lane", lane)
+		}
+		if window != "" {
+			v.Set("window", window)
+		}
+		if settled {
+			v.Set("settled", "1")
 		}
 		return queryURL(v)
 	},

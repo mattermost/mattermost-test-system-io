@@ -36,88 +36,6 @@ const canonicalRootExprSQL = `CASE
 	ELSE cur_id
 END`
 
-// QueryFailures computes GET /api/v1/kpi/failures strictly from pre-aggregated rollup tables.
-func (s *Store) QueryFailures(ctx context.Context, f FilterParams) (FailuresResponse, error) {
-	return s.QueryFailuresFiltered(ctx, f, false)
-}
-
-// QueryFailuresFiltered computes recurring failures, optionally restricting paginated rows to
-// Active and Resurfaced patterns while keeping Summary counts unfiltered.
-func (s *Store) QueryFailuresFiltered(ctx context.Context, f FilterParams, activeOnly bool) (FailuresResponse, error) {
-	if s == nil || s.Pool == nil {
-		return FailuresResponse{}, errors.New("kpi store pool is nil")
-	}
-	if err := validatePaginationParams(f); err != nil {
-		return FailuresResponse{}, err
-	}
-	extra := "all"
-	if activeOnly {
-		extra = "active"
-	}
-	return cachedQuery(ctx, s, filterCacheKey("failures", f, extra), func(ctx context.Context) (FailuresResponse, error) {
-		return s.queryFailuresFilteredUncached(ctx, f, activeOnly)
-	})
-}
-
-func (s *Store) queryFailuresFilteredUncached(ctx context.Context, f FilterParams, activeOnly bool) (FailuresResponse, error) {
-
-	cov, err := s.queryLaneCoverage(ctx, f, "", true, nil)
-	if err != nil {
-		return FailuresResponse{}, err
-	}
-
-	rows, summary, err := s.computeRecurringFailures(ctx, f)
-	if err != nil {
-		return FailuresResponse{}, err
-	}
-
-	if activeOnly {
-		filtered := make([]RecurringFailureRow, 0, len(rows))
-		for _, r := range rows {
-			if r.State == FailureStateActive || r.State == FailureStateResurfaced {
-				filtered = append(filtered, r)
-			}
-		}
-		rows = filtered
-	}
-
-	sortRecurringFailures(rows, f.Sort)
-
-	total := len(rows)
-	totalPages := 0
-	if total > 0 && f.Limit > 0 {
-		totalPages = int(math.Ceil(float64(total) / float64(f.Limit)))
-	}
-
-	pageRows := paginateRecurringFailures(rows, f.Page, f.Limit)
-
-	return FailuresResponse{
-		Filters:      f,
-		WindowDays:   f.WindowDays,
-		Summary:      summary,
-		LaneCoverage: cov,
-		Pagination: Pagination{
-			Page:       f.Page,
-			Limit:      f.Limit,
-			Total:      total,
-			TotalPages: totalPages,
-		},
-		Failures: pageRows,
-	}, nil
-}
-
-func paginateRecurringFailures(rows []RecurringFailureRow, page, limit int) []RecurringFailureRow {
-	start, ok := safePageOffset(page, limit)
-	if !ok || start >= len(rows) {
-		return []RecurringFailureRow{}
-	}
-	end := len(rows)
-	if end-start > limit {
-		end = start + limit
-	}
-	return rows[start:end]
-}
-
 // QueryFailureDetail computes GET /api/v1/kpi/failures/{id} strictly from pre-aggregated rollup tables.
 func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, error) {
 	if s == nil || s.Pool == nil {
@@ -180,6 +98,23 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	}
 
 	runsByDay, testWinRuns, testWinFails, repoTestWinRuns := aggregateDetailExecs(execRows, curFromDay, curToDay)
+	winExecByTestDay := map[uuid.UUID]map[int64]int{}
+	for _, er := range execRows {
+		dNum := utcDayNum(er.MetricDate)
+		if dNum < curFromDay || dNum > curToDay {
+			continue
+		}
+		if _, ok := acc.windowTestIDs[er.TestID]; !ok {
+			continue
+		}
+		dm := winExecByTestDay[er.TestID]
+		if dm == nil {
+			dm = map[int64]int{}
+			winExecByTestDay[er.TestID] = dm
+		}
+		dm[dNum] += er.RunCount
+	}
+	winRunsByDay := collectRunsForTests(acc.windowTestIDs, winExecByTestDay)
 	var firstSeenBoundDay *int64
 	if hasScopeFilters(f) {
 		memberToCanon := make(map[uuid.UUID]uuid.UUID, len(fam.MemberIDs))
@@ -197,7 +132,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		d := utcDayNum(fam.FirstSeenAt)
 		firstSeenBoundDay = &d
 	}
-	rates := computeWindowRates(acc, runsByDay, curFromDay, curToDay, firstSeenBoundDay)
+	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
 	windowTestList := mapKeysUUID(acc.windowTestIDs)
 	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, testLastSeen)
@@ -215,44 +150,54 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		ts := acc.lastSeenAtAny
 		lastSeenPtr = &ts
 	}
+	cat, catCls, shortSum := ClassifyAndSummarizeFailure(fam.ErrorClass, fam.NormalizedMessage)
 
 	return FailureDetailResponse{
-		Filters:              f,
-		RequestedSignatureID: sigID.String(),
-		CanonicalSignatureID: fam.CanonicalID.String(),
-		MergedIntoID:         fam.RequestedMergedIntoID,
-		MergedSignatureIDs:   fam.MergedSignatureIDs,
-		Fingerprint:          fam.Fingerprint,
-		AlgoVersion:          fam.AlgoVersion,
-		ErrorClass:           fam.ErrorClass,
-		NormalizedMessage:    fam.NormalizedMessage,
-		TopFrame:             fam.TopFrame,
-		SampleMessage:        fam.SampleMessage,
-		State:                rates.state,
-		QuietDays:            rates.quietDays,
-		OccurrenceCount:      acc.windowOcc,
-		RawAttemptCount:      acc.windowRaw,
-		GroupCount:           acc.windowGroups,
-		AffectedTestCount:    len(acc.windowTestIDs),
-		AffectedTestRuns:     rates.affectedRunsWin,
-		RatePer1k:            rates.rateWin,
-		Occurrences14d:       acc.occ14d,
-		AffectedRuns14d:      rates.affectedRuns14d,
-		RatePer1k14d:         rates.rate14d,
-		PriorOccurrences14d:  acc.priorOcc14d,
-		PriorAffectedRuns14d: rates.priorAffectedRuns14d,
-		PriorRatePer1k14d:    rates.priorRate14d,
-		DeltaRatePer1k:       rates.deltaRate,
-		Occurrences7d:        acc.occ7d,
-		AffectedRuns7d:       rates.affectedRuns7d,
-		LastSeenAt:           lastSeenPtr,
-		FirstSeen:            firstSeen,
-		LatestRunURL:         latestRunURL,
-		LatestVerdict:        latestVerdict,
-		DailySeries:          buildFailureDailySeries(f, acc, runsByDay),
-		AffectedTests:        affectedTests,
-		AffectedRepos:        buildAffectedRepos(repoAccums, repoTestWinRuns),
-		PRNumbers:            sortedSetInts(acc.prs),
+		ComputedAt:             s.now(),
+		Notices:                []string{},
+		Filters:                f,
+		RequestedSignatureID:   sigID.String(),
+		CanonicalSignatureID:   fam.CanonicalID.String(),
+		MergedIntoID:           fam.RequestedMergedIntoID,
+		MergedSignatureIDs:     fam.MergedSignatureIDs,
+		Fingerprint:            fam.Fingerprint,
+		AlgoVersion:            fam.AlgoVersion,
+		ErrorClass:             fam.ErrorClass,
+		NormalizedMessage:      fam.NormalizedMessage,
+		TopFrame:               fam.TopFrame,
+		Category:               cat,
+		CategoryClass:          catCls,
+		ShortSummary:           shortSum,
+		SampleMessage:          fam.SampleMessage,
+		State:                  rates.state,
+		QuietDays:              rates.quietDays,
+		OccurrenceCount:        acc.windowOcc,
+		RawAttemptCount:        acc.windowRaw,
+		GroupCount:             acc.windowGroups,
+		GroupCount7d:           acc.group7d,
+		AffectedTestCount:      len(acc.windowTestIDs),
+		AffectedTestRuns:       rates.affectedRunsWin,
+		RatePer1k:              rates.rateWin,
+		AffectedRunPct:         affectedRunPctPtr(acc.windowOcc, rates.affectedRunsWin),
+		Occurrences14d:         acc.occ14d,
+		AffectedRuns14d:        rates.affectedRuns14d,
+		RatePer1k14d:           rates.rate14d,
+		PriorOccurrences14d:    acc.priorOcc14d,
+		PriorAffectedRuns14d:   rates.priorAffectedRuns14d,
+		PriorRatePer1k14d:      rates.priorRate14d,
+		DeltaRatePer1k:         rates.deltaRate,
+		Occurrences7d:          acc.occ7d,
+		AffectedRuns7d:         rates.affectedRuns7d,
+		LastSeenAt:             lastSeenPtr,
+		FirstSeen:              firstSeen,
+		LatestRunURL:           latestRunURL,
+		LatestVerdict:          latestVerdict,
+		DailySeries:            buildFailureDailySeries(f, acc, runsByDay),
+		AffectedTests:          affectedTests,
+		AffectedTestsTruncated: len(windowTestList) > maxFailureDetailAffectedTests,
+		AffectedTestsLimit:     maxFailureDetailAffectedTests,
+		AffectedRepos:          buildAffectedRepos(repoAccums, repoTestWinRuns),
+		PRNumbers:              sortedSetInts(acc.prs),
 	}, shouldCache, nil
 }
 
@@ -392,6 +337,7 @@ type sigAccum struct {
 	occ14d         int
 	priorOcc14d    int
 	occ7d          int
+	group7d        int
 	lastSeenAt     time.Time
 	hasLastSeen    bool
 	lastSeenAtAny  time.Time
@@ -441,8 +387,10 @@ func (a *sigAccum) addMetricRow(row dailySigMetricRow, curFromDay, curToDay int6
 	if dNum >= priorStart && dNum <= priorEnd {
 		a.priorOcc14d += row.OccurrenceCount
 	}
-	if dNum >= curToDay-(StateWindowDays-1) && dNum <= curToDay {
+	sub7Start := max(curFromDay, curToDay-(StateWindowDays-1))
+	if dNum >= sub7Start && dNum <= curToDay {
 		a.occ7d += row.OccurrenceCount
+		a.group7d += row.GroupCount
 	}
 }
 
@@ -488,18 +436,19 @@ type windowRates struct {
 func computeWindowRates(
 	acc *sigAccum,
 	runsByDay map[int64]int,
+	winRunsByDay map[int64]int,
 	curFromDay, curToDay int64,
 	firstSeenBoundDay *int64,
 ) windowRates {
-	trailing7dStart := curToDay - (StateWindowDays - 1)
+	trailing7dStart := max(curFromDay, curToDay-(StateWindowDays-1))
 	trailing14dStart := curToDay - (TrendWindowDays - 1)
 	prior14dEnd := trailing14dStart - 1
 	prior14dStart := trailing14dStart - TrendWindowDays
 
-	runsWin := sumDays(runsByDay, curFromDay, curToDay)
+	runsWin := sumDays(winRunsByDay, curFromDay, curToDay)
 	runs14d := sumDays(runsByDay, trailing14dStart, curToDay)
 	priorRuns14d := sumDays(runsByDay, prior14dStart, prior14dEnd)
-	runs7d := sumDays(runsByDay, trailing7dStart, curToDay)
+	runs7d := sumDays(winRunsByDay, trailing7dStart, curToDay)
 
 	rate14d := ratePer1kPtr(acc.occ14d, runs14d)
 	priorRate14d := ratePer1kPtr(acc.priorOcc14d, priorRuns14d)
@@ -584,6 +533,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 			continue
 		}
 		runsByDay := collectRunsForTests(acc.historyTestIDs, execByTestDay)
+		winRunsByDay := collectRunsForTestsWindow(acc.windowTestIDs, execByTestDay, curFromDay, curToDay)
 		var firstSeenBoundDay *int64
 		if hasScopeFilters(f) {
 			if d, ok := scopedFirstDays[cid]; ok {
@@ -593,7 +543,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 			d := utcDayNum(acc.info.FirstSeenAt)
 			firstSeenBoundDay = &d
 		}
-		rates := computeWindowRates(acc, runsByDay, curFromDay, curToDay, firstSeenBoundDay)
+		rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
 		var labelPtr *string
 		if lbl, ok := verdictLabels[cid]; ok {
@@ -601,7 +551,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 			labelPtr = &l
 		}
 		recordSummaryState(&summary, acc.windowOcc, rates.state, labelPtr != nil)
-		rows = append(rows, buildRecurringFailureRow(cid, acc, rates, labelPtr))
+		rows = append(rows, buildRecurringFailureRow(cid, acc, rates, curToDay, labelPtr))
 	}
 	return rows, summary, nil
 }
@@ -638,6 +588,18 @@ func collectRunsForTests(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.
 	return runsByDay
 }
 
+func collectRunsForTestsWindow(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int, fromDay, toDay int64) map[int64]int {
+	runsByDay := map[int64]int{}
+	for tid := range testIDs {
+		for dNum, cnt := range execByTestDay[tid] {
+			if dNum >= fromDay && dNum <= toDay {
+				runsByDay[dNum] += cnt
+			}
+		}
+	}
+	return runsByDay
+}
+
 func recordSummaryState(summary *RecurringFailuresSummary, occ int, state string, triaged bool) {
 	summary.TotalSignatures++
 	summary.TotalOccurrences += occ
@@ -660,15 +622,29 @@ func buildRecurringFailureRow(
 	cid uuid.UUID,
 	acc *sigAccum,
 	rates windowRates,
+	curToDay int64,
 	labelPtr *string,
 ) RecurringFailureRow {
+	cat, catCls, shortSum := ClassifyAndSummarizeFailure(acc.info.ErrorClass, acc.info.NormalizedMessage)
+	trend14d := make([]int, TrendWindowDays)
+	start14d := curToDay - (TrendWindowDays - 1)
+	for i := 0; i < TrendWindowDays; i++ {
+		trend14d[i] = acc.occByDay[start14d+int64(i)]
+	}
+	firstSeenDay := utcDayNum(acc.info.FirstSeenAt)
+	isActive := rates.state == FailureStateActive || rates.state == FailureStateResurfaced
+	trendDir := computeFailureTrendDirection(firstSeenDay, start14d, acc.occ14d, acc.priorOcc14d, rates.deltaRate, isActive)
+
 	return RecurringFailureRow{
 		SignatureID:          cid.String(),
 		Fingerprint:          acc.info.Fingerprint,
 		AlgoVersion:          acc.info.AlgoVersion,
 		ErrorClass:           acc.info.ErrorClass,
-		NormalizedMessage:    acc.info.NormalizedMessage,
+		NormalizedMessage:    StripLastLogLines(acc.info.NormalizedMessage),
 		TopFrame:             acc.info.TopFrame,
+		Category:             cat,
+		CategoryClass:        catCls,
+		ShortSummary:         shortSum,
 		MergedSignatureIDs:   ensureNonNilSlice(acc.info.MergedIDs),
 		State:                rates.state,
 		QuietDays:            rates.quietDays,
@@ -678,6 +654,7 @@ func buildRecurringFailureRow(
 		AffectedTestCount:    len(acc.windowTestIDs),
 		AffectedTestRuns:     rates.affectedRunsWin,
 		RatePer1k:            rates.rateWin,
+		AffectedRunPct:       affectedRunPctPtr(acc.windowOcc, rates.affectedRunsWin),
 		Occurrences14d:       acc.occ14d,
 		AffectedRuns14d:      rates.affectedRuns14d,
 		RatePer1k14d:         rates.rate14d,
@@ -687,6 +664,8 @@ func buildRecurringFailureRow(
 		DeltaRatePer1k:       rates.deltaRate,
 		Occurrences7d:        acc.occ7d,
 		AffectedRuns7d:       rates.affectedRuns7d,
+		Trend14d:             trend14d,
+		TrendDirection:       trendDir,
 		FirstSeenAt:          acc.info.FirstSeenAt,
 		LastSeenAt:           acc.lastSeenAt,
 		Repositories:         sortedSetStrings(acc.repos),
@@ -694,7 +673,45 @@ func buildRecurringFailureRow(
 		Lanes:                sortedSetStrings(acc.lanes),
 		PRNumbers:            sortedSetInts(acc.prs),
 		LatestVerdictLabel:   labelPtr,
+		affectedTestIDs:      mapKeysUUID(acc.windowTestIDs),
 	}
+}
+
+const (
+	trendNew     = "New"
+	trendRising  = "Rising"
+	trendFalling = "Falling"
+	trendSteady  = "Steady"
+)
+
+func computeFailureTrendDirection(firstSeenDay, start14d int64, occ14d, priorOcc14d int, deltaRate *float64, isActive bool) string {
+	if !isActive {
+		if deltaRate != nil && *deltaRate < -0.05 {
+			return trendFalling
+		}
+		if occ14d < priorOcc14d {
+			return trendFalling
+		}
+		return trendSteady
+	}
+	if firstSeenDay >= start14d && priorOcc14d == 0 {
+		return trendNew
+	}
+	if deltaRate != nil {
+		if *deltaRate > 0.05 {
+			return trendRising
+		}
+		if *deltaRate < -0.05 {
+			return trendFalling
+		}
+	}
+	if occ14d > priorOcc14d {
+		return trendRising
+	}
+	if occ14d < priorOcc14d {
+		return trendFalling
+	}
+	return trendSteady
 }
 
 type repoAccum struct {
@@ -794,6 +811,7 @@ func buildAffectedRepos(
 			GroupCount:      ra.groups,
 			AffectedRuns:    runs,
 			RatePer1k:       ratePer1kPtr(ra.occ, runs),
+			AffectedRunPct:  affectedRunPctPtr(ra.occ, runs),
 			Lanes:           sortedSetStrings(ra.lanes),
 		})
 	}
@@ -1040,7 +1058,7 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 				Fingerprint:           fp,
 				AlgoVersion:           algo,
 				ErrorClass:            errCls,
-				NormalizedMessage:     normMsg,
+				NormalizedMessage:     StripLastLogLines(normMsg),
 				TopFrame:              topFrame,
 				SampleMessage:         sampleMsg,
 				FirstSeenAt:           memberFirstSeen,
@@ -1554,59 +1572,94 @@ func computeFailureState(
 	return FailureStateActive, nil
 }
 
-func sortRecurringFailures(rows []RecurringFailureRow, sortBy string) {
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		switch sortBy {
-		case SortRateDesc:
-			if cmp, decided := cmpFloatPtrDescNullsLast(a.RatePer1k, b.RatePer1k); decided {
-				return cmp
-			}
-		case SortTrendDesc:
-			if cmp, decided := cmpFloatPtrDescNullsLast(a.DeltaRatePer1k, b.DeltaRatePer1k); decided {
-				return cmp
-			}
-			if cmp, decided := cmpFloatPtrDescNullsLast(a.RatePer1k14d, b.RatePer1k14d); decided {
-				return cmp
-			}
-		case SortLastSeenDesc:
-			if !a.LastSeenAt.Equal(b.LastSeenAt) {
-				return a.LastSeenAt.After(b.LastSeenAt)
-			}
-		case SortNameAsc:
-			if a.NormalizedMessage != b.NormalizedMessage {
-				return a.NormalizedMessage < b.NormalizedMessage
-			}
-		}
-
-		if a.OccurrenceCount != b.OccurrenceCount {
-			return a.OccurrenceCount > b.OccurrenceCount
-		}
-		if cmp, decided := cmpFloatPtrDescNullsLast(a.RatePer1k, b.RatePer1k); decided {
-			return cmp
-		}
-		if !a.LastSeenAt.Equal(b.LastSeenAt) {
-			return a.LastSeenAt.After(b.LastSeenAt)
-		}
-		return a.SignatureID < b.SignatureID
-	})
-}
-
-func cmpFloatPtrDescNullsLast(a, b *float64) (less bool, decided bool) {
+func cmpFloatPtrDescNullsLastOrdered(a, b *float64) int {
 	if (a == nil) != (b == nil) {
-		return a != nil, true
+		if a != nil {
+			return -1
+		}
+		return 1
 	}
 	if a != nil && *a != *b {
-		return *a > *b, true
+		if *a > *b {
+			return -1
+		}
+		return 1
 	}
-	return false, false
+	return 0
+}
+
+func cmpFailureRow(a, b RecurringFailureRow, sortBy string) int {
+	switch sortBy {
+	case SortRateDesc:
+		if c := cmpFloatPtrDescNullsLastOrdered(a.RatePer1k, b.RatePer1k); c != 0 {
+			return c
+		}
+	case SortTrendDesc:
+		if c := cmpFloatPtrDescNullsLastOrdered(a.DeltaRatePer1k, b.DeltaRatePer1k); c != 0 {
+			return c
+		}
+		if c := cmpFloatPtrDescNullsLastOrdered(a.RatePer1k14d, b.RatePer1k14d); c != 0 {
+			return c
+		}
+	case SortLastSeenDesc:
+		if !a.LastSeenAt.Equal(b.LastSeenAt) {
+			if a.LastSeenAt.After(b.LastSeenAt) {
+				return -1
+			}
+			return 1
+		}
+	case SortNameAsc:
+		if a.NormalizedMessage != b.NormalizedMessage {
+			if a.NormalizedMessage < b.NormalizedMessage {
+				return -1
+			}
+			return 1
+		}
+	}
+
+	if a.OccurrenceCount != b.OccurrenceCount {
+		if a.OccurrenceCount > b.OccurrenceCount {
+			return -1
+		}
+		return 1
+	}
+	if c := cmpFloatPtrDescNullsLastOrdered(a.RatePer1k, b.RatePer1k); c != 0 {
+		return c
+	}
+	if !a.LastSeenAt.Equal(b.LastSeenAt) {
+		if a.LastSeenAt.After(b.LastSeenAt) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.SignatureID, b.SignatureID)
+}
+
+func sortRecurringFailures(rows []RecurringFailureRow, sortBy string) {
+	sort.Slice(rows, func(i, j int) bool {
+		return cmpFailureRow(rows[i], rows[j], sortBy) < 0
+	})
 }
 
 func ratePer1kPtr(occurrences, affectedRuns int) *float64 {
 	if affectedRuns <= 0 {
 		return nil
 	}
-	v := float64(occurrences) * 1000.0 / float64(affectedRuns)
+	v := math.Round(float64(occurrences)*10000.0/float64(affectedRuns)) / 10.0
+	if v > 1000.0 {
+		v = 1000.0
+	}
+	return &v
+}
+
+func affectedRunPctPtr(occurrences, affectedRuns int) *float64 {
+	if affectedRuns <= 0 {
+		return nil
+	}
+	v := math.Round(float64(occurrences)*1000.0/float64(affectedRuns)) / 10.0
+	if v > 100.0 {
+		v = 100.0
+	}
 	return &v
 }
 
@@ -1647,4 +1700,559 @@ func sortedSetInts(m map[int]struct{}) []int {
 	}
 	sort.Ints(out)
 	return out
+}
+
+// Redesigned failures index filter state constants.
+const (
+	FailuresTabActive  = "active"
+	FailuresTabDormant = "dormant"
+	FailuresTabNew     = "new"
+	FailuresTabRising  = "rising"
+	FailuresTabAll     = "all"
+)
+
+// FailuresIndexSummary extends RecurringFailuresSummary with M2b tab counts.
+type FailuresIndexSummary struct {
+	TotalSignatures    int  `json:"total_signatures"`
+	ActiveCount        int  `json:"active_count"`
+	ResurfacedCount    int  `json:"resurfaced_count"`
+	QuietCount         int  `json:"quiet_count"`
+	NotEnoughRunsCount int  `json:"not_enough_runs_count"`
+	DormantCount       int  `json:"dormant_count"`
+	NewCount           int  `json:"new_count"`
+	RisingCount        int  `json:"rising_count"`
+	HistoryTooShort    bool `json:"history_too_short"`
+	TotalOccurrences   int  `json:"total_occurrences"`
+	TriagedCount       int  `json:"triaged_count"`
+}
+
+// SharedRootCauseGroup clusters active failure patterns sharing a domain token.
+type SharedRootCauseGroup struct {
+	Token             string   `json:"token"`
+	Label             string   `json:"label"`
+	SignatureCount    int      `json:"signature_count"`
+	DistinctTestCount int      `json:"distinct_test_count,omitempty"`
+	TotalOccurrences  int      `json:"total_occurrences"`
+	SignatureIDs      []string `json:"signature_ids"`
+	SampleSummary     string   `json:"sample_summary"`
+	MemberSignatures  []string `json:"member_signatures,omitempty"`
+}
+
+// ErrorTypeChip holds per-category pattern counts for filter chips on GET /api/v1/kpi/failures.
+type ErrorTypeChip struct {
+	Category      string `json:"category"`
+	CategoryClass string `json:"category_class"`
+	Count         int    `json:"count"`
+}
+
+// FailuresIndexResponse is the wire shape for redesigned GET /api/v1/kpi/failures.
+type FailuresIndexResponse struct {
+	ComputedAt       time.Time                       `json:"computed_at"`
+	Filters          FilterParams                    `json:"filters"`
+	FilterOptions    FilterOptions                   `json:"filter_options"`
+	StateFilter      string                          `json:"state_filter"`
+	ErrorTypeFilter  string                          `json:"error_type_filter,omitempty"`
+	TokenFilter      string                          `json:"token_filter,omitempty"`
+	SearchQuery      string                          `json:"search_query,omitempty"`
+	WindowDays       int                             `json:"window_days"`
+	SampleSize       int                             `json:"sample_size"`
+	Notices          []string                        `json:"notices"`
+	Summary          FailuresIndexSummary            `json:"summary"`
+	SharedRootCauses []SharedRootCauseGroup          `json:"shared_root_causes"`
+	ErrorTypeChips   []ErrorTypeChip                 `json:"error_type_chips"`
+	LaneCoverage     LaneCoverage                    `json:"lane_coverage"`
+	Page             CursorPage[RecurringFailureRow] `json:"page"`
+}
+
+type failuresCursor struct {
+	Sort        string    `json:"s"`
+	SignatureID string    `json:"id"`
+	Occ         int       `json:"o"`
+	RatePer1k   *float64  `json:"r,omitempty"`
+	DeltaRate   *float64  `json:"d,omitempty"`
+	Rate14d     *float64  `json:"r14,omitempty"`
+	LastSeenAt  time.Time `json:"ls"`
+	NormMsg     string    `json:"m,omitempty"`
+	Dir         string    `json:"dir,omitempty"`
+}
+
+var allowedErrorTypeCategories = []string{
+	"UI Timeout",
+	"API Error",
+	"Element Missing",
+	"Assertion",
+	"Infra",
+	"Hook Timeout",
+	"Browser Closed",
+	"Failure",
+}
+
+// QueryFailuresIndex computes GET /api/v1/kpi/failures with state tabs, error type chips,
+// token-grouped top 3 shared root causes, 14d sparkline trends, and keyset CursorPage pagination.
+func (s *Store) QueryFailuresIndex(
+	ctx context.Context,
+	f FilterParams,
+	stateFilter string,
+	errorType string,
+	tokenFilter string,
+	searchQ string,
+	rawCursor string,
+) (FailuresIndexResponse, error) {
+	if s == nil || s.Pool == nil {
+		return FailuresIndexResponse{}, errors.New("kpi store pool is nil")
+	}
+	if f.Limit <= 0 {
+		f.Limit = DefaultKeysetLimit
+	}
+	if f.Limit > MaxKeysetLimit {
+		f.Limit = MaxKeysetLimit
+	}
+	if f.Sort == "" {
+		f.Sort = SortOccurrencesDesc
+	}
+	var notices []string
+	stateFilter = SanitizeEnumParam("state", stateFilter, FailuresTabActive,
+		[]string{FailuresTabActive, FailuresTabDormant, FailuresTabNew, FailuresTabRising, FailuresTabAll},
+		nil, &notices)
+	errorType = SanitizeEnumParam("error_type", errorType, "", allowedErrorTypeCategories,
+		map[string]string{
+			"ui_timeout":      "UI Timeout",
+			"api_error":       "API Error",
+			"element_missing": "Element Missing",
+			"assertion":       "Assertion",
+			"infra":           "Infra",
+			"hook_timeout":    "Hook Timeout",
+			"browser_closed":  "Browser Closed",
+			"failure":         "Failure",
+		}, &notices)
+	tokenFilter = strings.ToLower(SanitizeSearchQuery(tokenFilter, 64, &notices))
+	searchQ = SanitizeSearchQuery(searchQ, 128, &notices)
+
+	cur, hasCur := DecodeCursorPermissive(rawCursor, func(c failuresCursor) bool {
+		_, err := uuid.Parse(c.SignatureID)
+		return err == nil && c.Sort == f.Sort && isValidCursorDir(c.Dir)
+	}, &notices)
+	cursorKey := ""
+	if hasCur {
+		cursorKey = rawCursor
+	}
+
+	extra := fmt.Sprintf("%s:%q:%q:%q:%s", stateFilter, errorType, tokenFilter, searchQ, cursorKey)
+	res, err := cachedQuery(ctx, s, filterCacheKey("failures-index", f, extra), func(ctx context.Context) (FailuresIndexResponse, error) {
+		return s.queryFailuresIndexUncached(ctx, f, stateFilter, errorType, tokenFilter, searchQ, cur, hasCur)
+	})
+	if err != nil {
+		return FailuresIndexResponse{}, err
+	}
+	res.Notices = notices
+	return res, nil
+}
+
+func (s *Store) queryFailuresIndexUncached(
+	ctx context.Context,
+	f FilterParams,
+	stateFilter, errorType, tokenFilter, searchQ string,
+	cur failuresCursor,
+	hasCur bool,
+) (FailuresIndexResponse, error) {
+	cov, err := s.queryLaneCoverage(ctx, f, "", true, nil)
+	if err != nil {
+		return FailuresIndexResponse{}, err
+	}
+
+	allRows, baseSum, err := s.computeRecurringFailures(ctx, f)
+	if err != nil {
+		return FailuresIndexResponse{}, err
+	}
+
+	historyTooShort := false
+	eb := &sqlFilterBuilder{}
+	eWhere := "m.occurrence_count > 0" + eb.appendSignatureExecFilters("m", f)
+	var minMetricDate *time.Time
+	if err := s.Pool.QueryRow(ctx, `SELECT MIN(m.metric_date) FROM kpi_daily_signature_metrics m WHERE `+eWhere, eb.args...).Scan(&minMetricDate); err != nil {
+		return FailuresIndexResponse{}, fmt.Errorf("failures min metric date: %w", err)
+	}
+	if minMetricDate == nil {
+		historyTooShort = true
+	} else {
+		spanDays := utcDayNum(f.CurToDate) - utcDayNum(*minMetricDate) + 1
+		if spanDays < int64(2*TrendWindowDays) {
+			historyTooShort = true
+		}
+	}
+	if historyTooShort {
+		for i := range allRows {
+			if allRows[i].TrendDirection == trendNew {
+				allRows[i].TrendDirection = trendSteady
+			}
+		}
+	}
+
+	sum := FailuresIndexSummary{
+		TotalSignatures:    baseSum.TotalSignatures,
+		ActiveCount:        baseSum.ActiveCount,
+		ResurfacedCount:    baseSum.ResurfacedCount,
+		QuietCount:         baseSum.QuietCount,
+		NotEnoughRunsCount: baseSum.NotEnoughRunsCount,
+		DormantCount:       baseSum.QuietCount + baseSum.NotEnoughRunsCount,
+		HistoryTooShort:    historyTooShort,
+		TotalOccurrences:   baseSum.TotalOccurrences,
+		TriagedCount:       baseSum.TriagedCount,
+	}
+
+	chips, sharedCauses, filtered := classifyAndClusterFailures(allRows, &sum, stateFilter, errorType, tokenFilter, searchQ)
+	sortRecurringFailures(filtered, f.Sort)
+
+	page := sliceCursorPage(
+		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
+		func(r RecurringFailureRow) bool { return failureRowBeforeCursor(r, cur, f.Sort) },
+		func(r RecurringFailureRow) bool { return failureRowAfterCursor(r, cur, f.Sort) },
+		func(r RecurringFailureRow, dir string) failuresCursor { return makeFailuresCursor(f.Sort, r, dir) },
+	)
+	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeFailures)
+	if optErr != nil {
+		filterOpts = emptyFilterOptions()
+	}
+
+	return FailuresIndexResponse{
+		ComputedAt:       s.now(),
+		Filters:          f,
+		FilterOptions:    filterOpts,
+		StateFilter:      stateFilter,
+		ErrorTypeFilter:  errorType,
+		TokenFilter:      tokenFilter,
+		SearchQuery:      searchQ,
+		WindowDays:       f.WindowDays,
+		SampleSize:       sum.TotalSignatures,
+		Notices:          []string{},
+		Summary:          sum,
+		SharedRootCauses: sharedCauses,
+		ErrorTypeChips:   chips,
+		LaneCoverage:     cov,
+		Page:             page,
+	}, nil
+}
+
+func makeFailuresCursor(sortBy string, r RecurringFailureRow, dir string) failuresCursor {
+	normMsg := ""
+	if sortBy == SortNameAsc {
+		normMsg = r.NormalizedMessage
+	}
+	return failuresCursor{
+		Sort:        sortBy,
+		SignatureID: r.SignatureID,
+		Occ:         r.OccurrenceCount,
+		RatePer1k:   r.RatePer1k,
+		DeltaRate:   r.DeltaRatePer1k,
+		Rate14d:     r.RatePer1k14d,
+		LastSeenAt:  r.LastSeenAt,
+		NormMsg:     normMsg,
+		Dir:         dir,
+	}
+}
+
+func containsToken(tokens []string, target string) bool {
+	for _, t := range tokens {
+		if t == target {
+			return true
+		}
+	}
+	return false
+}
+
+type tokenAccum struct {
+	occ        int
+	sigIDs     map[string]struct{}
+	testIDs    map[uuid.UUID]struct{}
+	summaryOcc map[string]int
+}
+
+func classifyAndClusterFailures(
+	allRows []RecurringFailureRow,
+	sum *FailuresIndexSummary,
+	stateFilter, errorType, tokenFilter, searchQ string,
+) ([]ErrorTypeChip, []SharedRootCauseGroup, []RecurringFailureRow) {
+	chipMap := map[string]ErrorTypeChip{}
+	tokenClusters := map[string]*tokenAccum{}
+	filtered := make([]RecurringFailureRow, 0, len(allRows))
+	qLow := strings.ToLower(searchQ)
+
+	for _, r := range allRows {
+		isActive := r.State == FailureStateActive || r.State == FailureStateResurfaced
+		isNew := isActive && !sum.HistoryTooShort && r.TrendDirection == trendNew
+		isRising := isActive && r.TrendDirection == trendRising
+		if isNew {
+			sum.NewCount++
+		}
+		if isRising {
+			sum.RisingCount++
+		}
+
+		if failureRowMatchesState(stateFilter, isActive, isNew, isRising) {
+			ch := chipMap[r.Category]
+			ch.Category = r.Category
+			ch.CategoryClass = r.CategoryClass
+			ch.Count++
+			chipMap[r.Category] = ch
+		}
+
+		var tokens []string
+		if isActive || tokenFilter != "" {
+			tokens = ExtractDomainTokens(r.NormalizedMessage, r.TopFrame)
+		}
+		if isActive {
+			recordTokenClusters(tokenClusters, tokens, r)
+		}
+		if failureRowMatchesFilters(r, stateFilter, errorType, tokenFilter, qLow, tokens, isActive, isNew, isRising) {
+			filtered = append(filtered, r)
+		}
+	}
+
+	return buildSortedErrorChips(chipMap), buildTopSharedRootCauses(tokenClusters), filtered
+}
+
+func squashAlnum(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func recordTokenClusters(clusters map[string]*tokenAccum, tokens []string, r RecurringFailureRow) {
+	summarySquashed := squashAlnum(r.ShortSummary)
+	for _, tok := range tokens {
+		tokSquashed := squashAlnum(tok)
+		if r.ShortSummary != "" && tokSquashed != "" && !strings.Contains(summarySquashed, tokSquashed) {
+			continue
+		}
+		ta := clusters[tok]
+		if ta == nil {
+			ta = &tokenAccum{
+				sigIDs:     map[string]struct{}{},
+				testIDs:    map[uuid.UUID]struct{}{},
+				summaryOcc: map[string]int{},
+			}
+			clusters[tok] = ta
+		}
+		if _, seen := ta.sigIDs[r.SignatureID]; !seen {
+			ta.sigIDs[r.SignatureID] = struct{}{}
+			ta.occ += r.OccurrenceCount
+			for _, tid := range r.affectedTestIDs {
+				ta.testIDs[tid] = struct{}{}
+			}
+			if r.ShortSummary != "" {
+				if prev, ok := ta.summaryOcc[r.ShortSummary]; !ok || r.OccurrenceCount > prev {
+					ta.summaryOcc[r.ShortSummary] = r.OccurrenceCount
+				}
+			}
+		}
+	}
+}
+
+func failureRowMatchesState(stateFilter string, isActive, isNew, isRising bool) bool {
+	switch stateFilter {
+	case FailuresTabActive:
+		return isActive
+	case FailuresTabDormant:
+		return !isActive
+	case FailuresTabNew:
+		return isNew
+	case FailuresTabRising:
+		return isRising
+	default:
+		return true
+	}
+}
+
+func failureRowMatchesFilters(
+	r RecurringFailureRow,
+	stateFilter, errorType, tokenFilter, qLow string,
+	tokens []string,
+	isActive, isNew, isRising bool,
+) bool {
+	if !failureRowMatchesState(stateFilter, isActive, isNew, isRising) {
+		return false
+	}
+	if errorType != "" && !strings.EqualFold(r.Category, errorType) {
+		return false
+	}
+	if tokenFilter != "" {
+		if !containsToken(tokens, tokenFilter) {
+			return false
+		}
+		if r.ShortSummary != "" {
+			if tokSquashed := squashAlnum(tokenFilter); tokSquashed != "" && !strings.Contains(squashAlnum(r.ShortSummary), tokSquashed) {
+				return false
+			}
+		}
+	}
+	if qLow != "" && !failureRowMatchesSearch(r, qLow) {
+		return false
+	}
+	return true
+}
+
+func buildSortedErrorChips(chipMap map[string]ErrorTypeChip) []ErrorTypeChip {
+	chips := make([]ErrorTypeChip, 0, len(chipMap))
+	for _, ch := range chipMap {
+		chips = append(chips, ch)
+	}
+	sort.Slice(chips, func(i, j int) bool {
+		if chips[i].Count != chips[j].Count {
+			return chips[i].Count > chips[j].Count
+		}
+		return chips[i].Category < chips[j].Category
+	})
+	return chips
+}
+
+func topClusterSummaries(summaryOcc map[string]int, limit int) []string {
+	if len(summaryOcc) == 0 || limit <= 0 {
+		return nil
+	}
+	type item struct {
+		summary string
+		occ     int
+	}
+	items := make([]item, 0, len(summaryOcc))
+	for s, occ := range summaryOcc {
+		items = append(items, item{summary: s, occ: occ})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].occ != items[j].occ {
+			return items[i].occ > items[j].occ
+		}
+		return items[i].summary < items[j].summary
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.summary
+	}
+	return out
+}
+
+func buildTopSharedRootCauses(tokenClusters map[string]*tokenAccum) []SharedRootCauseGroup {
+	candidates := make([]SharedRootCauseGroup, 0, len(tokenClusters))
+	for tok, ta := range tokenClusters {
+		if len(ta.sigIDs) < 2 || len(ta.testIDs) < 2 {
+			continue
+		}
+		ids := sortedSetStrings(ta.sigIDs)
+		summaries := topClusterSummaries(ta.summaryOcc, 3)
+		sample := ""
+		if len(summaries) > 0 {
+			sample = summaries[0]
+		}
+		candidates = append(candidates, SharedRootCauseGroup{
+			Token:             tok,
+			Label:             strings.ReplaceAll(tok, "_", " "),
+			SignatureCount:    len(ids),
+			DistinctTestCount: len(ta.testIDs),
+			TotalOccurrences:  ta.occ,
+			SignatureIDs:      ids,
+			SampleSummary:     sample,
+			MemberSignatures:  summaries,
+		})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].SignatureCount != candidates[j].SignatureCount {
+			return candidates[i].SignatureCount > candidates[j].SignatureCount
+		}
+		if candidates[i].TotalOccurrences != candidates[j].TotalOccurrences {
+			return candidates[i].TotalOccurrences > candidates[j].TotalOccurrences
+		}
+		if len(candidates[i].Token) != len(candidates[j].Token) {
+			return len(candidates[i].Token) > len(candidates[j].Token)
+		}
+		return candidates[i].Token < candidates[j].Token
+	})
+
+	sharedCauses := make([]SharedRootCauseGroup, 0, 3)
+	selectedSets := make([]map[string]struct{}, 0, 3)
+	for _, cand := range candidates {
+		if isDuplicateOrSubsumedCause(cand.SignatureIDs, selectedSets) {
+			continue
+		}
+		set := make(map[string]struct{}, len(cand.SignatureIDs))
+		for _, id := range cand.SignatureIDs {
+			set[id] = struct{}{}
+		}
+		selectedSets = append(selectedSets, set)
+		sharedCauses = append(sharedCauses, cand)
+		if len(sharedCauses) >= 3 {
+			break
+		}
+	}
+	return sharedCauses
+}
+
+func isDuplicateOrSubsumedCause(sigIDs []string, selectedSets []map[string]struct{}) bool {
+	if len(sigIDs) == 0 {
+		return true
+	}
+	for _, existing := range selectedSets {
+		overlap := 0
+		for _, id := range sigIDs {
+			if _, ok := existing[id]; ok {
+				overlap++
+			}
+		}
+		// Skip identical sets, subsets, or clusters sharing >= 80% of their signatures with a higher-ranked group.
+		if overlap == len(sigIDs) || (overlap*5 >= len(sigIDs)*4 && overlap*5 >= len(existing)*4) {
+			return true
+		}
+	}
+	return false
+}
+
+func failureRowMatchesSearch(r RecurringFailureRow, qLow string) bool {
+	if strings.Contains(strings.ToLower(r.NormalizedMessage), qLow) ||
+		strings.Contains(strings.ToLower(r.ShortSummary), qLow) ||
+		strings.Contains(strings.ToLower(r.Category), qLow) {
+		return true
+	}
+	if r.ErrorClass != nil && strings.Contains(strings.ToLower(*r.ErrorClass), qLow) {
+		return true
+	}
+	if r.TopFrame != nil && strings.Contains(strings.ToLower(*r.TopFrame), qLow) {
+		return true
+	}
+	for _, repo := range r.Repositories {
+		if strings.Contains(strings.ToLower(repo), qLow) {
+			return true
+		}
+	}
+	for _, ln := range r.Lanes {
+		if strings.Contains(strings.ToLower(ln), qLow) {
+			return true
+		}
+	}
+	return false
+}
+
+func failureRowFromCursor(cur failuresCursor) RecurringFailureRow {
+	return RecurringFailureRow{
+		SignatureID:       cur.SignatureID,
+		OccurrenceCount:   cur.Occ,
+		RatePer1k:         cur.RatePer1k,
+		DeltaRatePer1k:    cur.DeltaRate,
+		RatePer1k14d:      cur.Rate14d,
+		LastSeenAt:        cur.LastSeenAt,
+		NormalizedMessage: cur.NormMsg,
+	}
+}
+
+func failureRowAfterCursor(r RecurringFailureRow, cur failuresCursor, sortBy string) bool {
+	return cmpFailureRow(r, failureRowFromCursor(cur), sortBy) > 0
+}
+
+func failureRowBeforeCursor(r RecurringFailureRow, cur failuresCursor, sortBy string) bool {
+	return cmpFailureRow(r, failureRowFromCursor(cur), sortBy) < 0
 }

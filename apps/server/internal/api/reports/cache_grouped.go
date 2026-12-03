@@ -2,6 +2,7 @@ package reports
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -24,14 +25,18 @@ import (
 // Per-pod, in-memory. Pod restarts cold-start; a single missed cache hit
 // is fine. Cross-pod consistency is not required — the cache merely
 // shapes load, not authoritative state.
-const groupedCacheMaxEntries = 512
+const (
+	groupedCacheMaxEntries      = 512
+	defaultGroupedFlightTimeout = 15 * time.Second
+)
 
 type groupedCache struct {
-	ttl        time.Duration
-	maxEntries int
+	ttl          time.Duration
+	queryTimeout time.Duration
+	maxEntries   int
 
 	mu      sync.Mutex
-	entries map[string]*groupedCacheEntry // key = "limit:offset"
+	entries map[string]*groupedCacheEntry // key = "limit:offset:..."
 }
 
 type groupedCacheEntry struct {
@@ -39,6 +44,9 @@ type groupedCacheEntry struct {
 	// arriving while compute is in-flight wait on done; writers
 	// (post-compute) check expiresAt to decide whether to recompute.
 	done      chan struct{}
+	active    int
+	completed bool
+	cancel    context.CancelFunc
 	expiresAt time.Time
 	timer     *time.Timer
 
@@ -48,9 +56,10 @@ type groupedCacheEntry struct {
 
 func newGroupedCache(ttl time.Duration) *groupedCache {
 	return &groupedCache{
-		ttl:        ttl,
-		maxEntries: groupedCacheMaxEntries,
-		entries:    map[string]*groupedCacheEntry{},
+		ttl:          ttl,
+		queryTimeout: defaultGroupedFlightTimeout,
+		maxEntries:   groupedCacheMaxEntries,
+		entries:      map[string]*groupedCacheEntry{},
 	}
 }
 
@@ -61,88 +70,161 @@ func (c *groupedCache) limit() int {
 	return groupedCacheMaxEntries
 }
 
-// get returns the cached body for (limit, offset), or computes one via
+func (c *groupedCache) timeout() time.Duration {
+	if c.queryTimeout > 0 {
+		return c.queryTimeout
+	}
+	return defaultGroupedFlightTimeout
+}
+
+// get returns the cached body for (limit, offset, filters), or computes one via
 // compute() if no fresh entry exists. Concurrent callers for the same
 // key share one compute(); the others block on its result.
+//
+// In-flight compute() runs under context.WithoutCancel(ctx) bounded by c.timeout(),
+// and is canceled only when every active caller's ctx completes/cancels.
 func (c *groupedCache) get(
 	ctx context.Context,
 	limit, offset int,
 	repository, branchFilter string,
+	runFilters RunFilterParams,
 	compute func(context.Context) ([]byte, error),
 ) ([]byte, error) {
 	// Quote strings so ":" in values cannot collide.
-	key := fmt.Sprintf("%d:%d:%q:%q", limit, offset, repository, branchFilter)
+	key := fmt.Sprintf("%d:%d:%q:%q:%q:%q:%q:%q:%q:%t",
+		limit, offset, repository, branchFilter, runFilters.Event, runFilters.Status, runFilters.Cause, runFilters.Lane, runFilters.Window, runFilters.Settled)
 
-	c.mu.Lock()
-	if e, ok := c.entries[key]; ok {
-		// In-flight or fresh: wait on done, then return.
-		c.mu.Unlock()
-		select {
-		case <-e.done:
-			// Compare against time.Now() after the wait, not the
-			// pre-wait clock — the wait can be arbitrarily long.
-			if time.Now().Before(e.expiresAt) || e.err != nil {
-				return e.body, e.err
-			}
-			// Expired. Evict this stale entry before retrying so the
-			// recursive call sees a clean miss and starts a new
-			// compute; otherwise it would race the time.AfterFunc
-			// eviction and could loop on the same expired entry.
-			c.mu.Lock()
-			if cur, ok := c.entries[key]; ok && cur == e {
-				c.deleteEntryLocked(key, e)
-			}
-			c.mu.Unlock()
-			return c.get(ctx, limit, offset, repository, branchFilter, compute)
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-	}
-	// Cache miss: bound entry map size before inserting so high-cardinality filters
-	// cannot grow memory without limit.
-	if len(c.entries) >= c.limit() {
-		c.evictLocked(time.Now())
+
+		c.mu.Lock()
+		if e, ok := c.entries[key]; ok {
+			if e.completed {
+				if e.err == nil && time.Now().Before(e.expiresAt) {
+					body := e.body
+					c.mu.Unlock()
+					return body, nil
+				}
+				c.deleteEntryLocked(key, e)
+			} else {
+				e.active++
+				c.mu.Unlock()
+				body, retry, err := c.waitEntry(ctx, key, e)
+				if retry {
+					continue
+				}
+				return body, err
+			}
+		}
+
+		// Cache miss: bound entry map size before inserting so high-cardinality filters
+		// cannot grow memory without limit.
 		if len(c.entries) >= c.limit() {
-			// All slots are occupied by in-flight computations; bypass cache insertion.
-			c.mu.Unlock()
-			return compute(ctx)
+			c.evictLocked(time.Now())
+			if len(c.entries) >= c.limit() {
+				// All slots are occupied by in-flight computations; bypass cache insertion.
+				c.mu.Unlock()
+				directCtx, directCancel := context.WithTimeout(ctx, c.timeout())
+				body, err := compute(directCtx)
+				directCancel()
+				return body, err
+			}
 		}
-	}
-	e := &groupedCacheEntry{done: make(chan struct{})}
-	c.entries[key] = e
-	c.mu.Unlock()
 
-	body, err := compute(ctx)
-	e.body = body
-	e.err = err
-	e.expiresAt = time.Now().Add(c.ttl)
-	close(e.done)
-
-	// On error, drop the entry so the next caller retries instead of
-	// caching the failure for 5s.
-	c.mu.Lock()
-	if err != nil {
-		if c.entries[key] == e {
-			c.deleteEntryLocked(key, e)
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout())
+		e := &groupedCacheEntry{
+			done:   make(chan struct{}),
+			active: 1,
+			cancel: cancel,
 		}
+		c.entries[key] = e
 		c.mu.Unlock()
-		return nil, err
-	}
 
-	// Schedule eviction so the map doesn't grow unbounded across many
-	// (limit, offset) keys over time.
-	if c.entries[key] == e {
-		e.timer = time.AfterFunc(c.ttl, func() {
+		go func() {
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					c.mu.Lock()
+					e.completed = true
+					e.err = fmt.Errorf("grouped cache compute panic: %v", r)
+					if cur, ok := c.entries[key]; ok && cur == e {
+						c.deleteEntryLocked(key, e)
+					}
+					close(e.done)
+					c.mu.Unlock()
+				}
+			}()
+
+			body, err := compute(flightCtx)
+
+			c.mu.Lock()
+			e.completed = true
+			e.body = body
+			e.err = err
+			e.expiresAt = time.Now().Add(c.ttl)
+			if err != nil {
+				// On error, drop the entry so the next caller retries instead of
+				// caching the failure for 5s.
+				if cur, ok := c.entries[key]; ok && cur == e {
+					c.deleteEntryLocked(key, e)
+				}
+			} else if cur, ok := c.entries[key]; ok && cur == e {
+				// Schedule eviction so the map doesn't grow unbounded across many
+				// filter keys over time.
+				e.timer = time.AfterFunc(c.ttl, func() {
+					c.mu.Lock()
+					if cur, ok := c.entries[key]; ok && cur == e {
+						c.deleteEntryLocked(key, e)
+					}
+					c.mu.Unlock()
+				})
+			}
+			close(e.done)
+			c.mu.Unlock()
+		}()
+
+		body, retry, err := c.waitEntry(ctx, key, e)
+		if retry {
+			continue
+		}
+		return body, err
+	}
+}
+
+func (c *groupedCache) waitEntry(ctx context.Context, key string, e *groupedCacheEntry) ([]byte, bool, error) {
+	select {
+	case <-e.done:
+		if e.err != nil {
+			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil {
+				return nil, true, nil
+			}
+			return nil, false, e.err
+		}
+		if c.ttl > 0 && !time.Now().Before(e.expiresAt) {
 			c.mu.Lock()
 			if cur, ok := c.entries[key]; ok && cur == e {
 				c.deleteEntryLocked(key, e)
 			}
 			c.mu.Unlock()
-		})
+			return nil, true, nil
+		}
+		return e.body, false, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		e.active--
+		if !e.completed && e.active == 0 {
+			if e.cancel != nil {
+				e.cancel()
+			}
+			if cur, ok := c.entries[key]; ok && cur == e {
+				c.deleteEntryLocked(key, e)
+			}
+		}
+		c.mu.Unlock()
+		return nil, false, ctx.Err()
 	}
-	c.mu.Unlock()
-
-	return body, nil
 }
 
 func (c *groupedCache) deleteEntryLocked(key string, e *groupedCacheEntry) {

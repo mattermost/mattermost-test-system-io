@@ -1,8 +1,10 @@
 package reports
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +76,91 @@ func TestParseLimit(t *testing.T) {
 		if got := parseLimit(c.in, c.dflt, c.max); got != c.want {
 			t.Errorf("parseLimit(%q, %d, %d) = %d, want %d", c.in, c.dflt, c.max, got, c.want)
 		}
+	}
+}
+
+func TestPublicReportHandlersRejectInvalidUTF8AndNullBytesWithoutDB(t *testing.T) {
+	h := &Handlers{Pool: nil}
+	r := chi.NewRouter()
+	r.Get("/api/v1/reports", h.List)
+	r.Get("/api/v1/reports/branch-filters", h.BranchFilters)
+	r.Get("/api/v1/reports/consolidated", h.Consolidated)
+	r.Get("/api/v1/reports/{id}/cases", h.Cases)
+	r.Get("/api/v1/reports/{id}/search", h.Search)
+
+	for _, u := range []string{
+		"/api/v1/reports/branch-filters?repository=bad%00repo",
+		"/api/v1/reports/branch-filters?repository=bad%FFrepo",
+		"/api/v1/reports/branch-filters?repository=" + strings.Repeat("a", maxReportFilterLen+1),
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200 (body=%s)", u, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Options []BranchFilterOption `json:"options"`
+			Notices []string             `json:"notices"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("GET %s decode: %v", u, err)
+		}
+		if len(payload.Options) != 0 || len(payload.Notices) == 0 {
+			t.Fatalf("GET %s payload = %+v, want empty options and non-empty notices", u, payload)
+		}
+	}
+
+	const validID = "019a1234-5678-7abc-8def-0123456789ab"
+	for _, u := range []string{
+		"/api/v1/reports?repository=bad%00repo",
+		"/api/v1/reports?commit=bad%FFsha",
+		"/api/v1/reports?name=bad%00name",
+		"/api/v1/reports/consolidated?repository=bad%00repo&branch=main&commit=abc&name=run",
+		"/api/v1/reports/consolidated?repository=mm&branch=bad%FFbranch&commit=abc&name=run",
+		"/api/v1/reports/consolidated?repository=mm&branch=main&commit=abc&name=run&gid=not-uuid",
+		"/api/v1/reports/" + validID + "/cases?status=bad%00status",
+		"/api/v1/reports/" + validID + "/cases?status=bad%FFstatus",
+		"/api/v1/reports/" + validID + "/search?q=bad%00query",
+		"/api/v1/reports/" + validID + "/search?q=bad%FFquery",
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200 (body=%s)", u, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSpliceGroupedNotices_ValidJSONAndNoCacheMutation(t *testing.T) {
+	cached, err := json.Marshal(groupedResponse{
+		Total:   2,
+		Limit:   50,
+		Offset:  0,
+		Groups:  []repoGroup{{Repository: "mattermost/mattermost", RepositoryName: "mattermost", Runs: []runEntry{}}},
+		Notices: []string{},
+	})
+	if err != nil {
+		t.Fatalf("marshal groupedResponse: %v", err)
+	}
+	orig := string(cached)
+
+	// Empty notices returns cached slice untouched.
+	if same := spliceGroupedNotices(cached, nil); string(same) != orig {
+		t.Fatalf("empty notices mutated body: %s", same)
+	}
+
+	// Non-empty notices splices into a fresh slice and preserves valid JSON without mutating cached bytes.
+	notices := []string{`invalid event "bogus"; cleared`, "limit clamped to 100"}
+	spliced := spliceGroupedNotices(cached, notices)
+	if string(cached) != orig {
+		t.Fatalf("spliceGroupedNotices mutated cached slice: got %s, want %s", cached, orig)
+	}
+	var decoded groupedResponse
+	if err := json.Unmarshal(spliced, &decoded); err != nil {
+		t.Fatalf("spliced output is invalid JSON: %v (body=%s)", err, spliced)
+	}
+	if decoded.Total != 2 || decoded.Limit != 50 || len(decoded.Groups) != 1 ||
+		len(decoded.Notices) != 2 || decoded.Notices[0] != notices[0] || decoded.Notices[1] != notices[1] {
+		t.Fatalf("decoded spliced = %+v, want notices=%v", decoded, notices)
 	}
 }

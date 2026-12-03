@@ -29,9 +29,13 @@ const MaxCreateBodyBytes = 4 << 20 // 4 MiB
 
 // Handlers bundles HTTP handlers for /api/v1/verdicts*.
 type Handlers struct {
-	Store     *verdicts.Store
-	Logger    *slog.Logger
-	AuthzMode authapi.AuthzMode
+	Store          *verdicts.Store
+	Logger         *slog.Logger
+	AuthzMode      authapi.AuthzMode
+	KPIInvalidator kpi.CacheInvalidator
+
+	// Optional test seam; nil in production.
+	createBatch func(ctx context.Context, input verdicts.BatchInput) ([]verdicts.CreatedVerdict, error)
 }
 
 type createBatchBody struct {
@@ -145,7 +149,11 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.Store.CreateBatch(r.Context(), input)
+	createFn := h.createBatch
+	if createFn == nil {
+		createFn = h.Store.CreateBatch
+	}
+	created, err := createFn(r.Context(), input)
 	if err != nil {
 		switch {
 		case errors.Is(err, verdicts.ErrValidation):
@@ -162,6 +170,9 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 		kpiCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
 		kpi.RefreshGroupRollupsBestEffort(kpiCtx, h.Store.Pool, h.Logger, *input.ReportGroupID)
+	}
+	if h.KPIInvalidator != nil {
+		h.KPIInvalidator.InvalidateCache()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -7,6 +7,21 @@ import (
 	"strings"
 )
 
+// FilterOptionsScope identifies which KPI view is requesting dropdown filter options,
+// scoping lanes and platforms strictly to what applies to that KPI.
+type FilterOptionsScope string
+
+// FilterScopeAll and sibling FilterScope* constants scope dropdown options to the active KPI view.
+const (
+	FilterScopeAll      FilterOptionsScope = ""
+	FilterScopeMain     FilterOptionsScope = "main"
+	FilterScopePR       FilterOptionsScope = "pr"
+	FilterScopeRunTime  FilterOptionsScope = "run_time"
+	FilterScopeTriage   FilterOptionsScope = "triage"
+	FilterScopeFlaky    FilterOptionsScope = "flaky"
+	FilterScopeFailures FilterOptionsScope = "failures"
+)
+
 // FilterOptions holds distinct filter dropdown values loaded from pre-aggregated
 // kpi_daily_lane_metrics (and the tiny apps config table).
 type FilterOptions struct {
@@ -17,26 +32,28 @@ type FilterOptions struct {
 	Platforms []string `json:"platforms"`
 }
 
-// LoadFilterOptions returns available filter values for KPI UI dropdowns
-// strictly from pre-aggregated rollup tables within the requested window.
-func (s *Store) LoadFilterOptions(ctx context.Context, f FilterParams) (FilterOptions, error) {
+// LoadFilterOptionsForScope returns KPI-scoped available filter values within the requested window.
+func (s *Store) LoadFilterOptionsForScope(ctx context.Context, f FilterParams, scope FilterOptionsScope) (FilterOptions, error) {
 	if s == nil || s.Pool == nil {
 		return FilterOptions{}, errors.New("kpi store pool is nil")
 	}
-	return cachedQuery(ctx, s, filterCacheKey("filteropts", f, ""), func(ctx context.Context) (FilterOptions, error) {
-		return s.loadFilterOptionsUncached(ctx, f)
+	return cachedQuery(ctx, s, filterCacheKey("filteropts", f, string(scope)), func(ctx context.Context) (FilterOptions, error) {
+		return s.loadFilterOptionsScopedUncached(ctx, f, scope)
 	})
 }
 
-func (s *Store) loadFilterOptionsUncached(ctx context.Context, f FilterParams) (FilterOptions, error) {
-
-	opts := FilterOptions{
+func emptyFilterOptions() FilterOptions {
+	return FilterOptions{
 		Apps:      []string{},
 		Repos:     []string{},
 		Stages:    []string{"pr", "main", "release", "nightly", "manual", "other"},
 		Lanes:     []string{},
 		Platforms: []string{},
 	}
+}
+
+func (s *Store) loadFilterOptionsScopedUncached(ctx context.Context, f FilterParams, scope FilterOptionsScope) (FilterOptions, error) {
+	opts := emptyFilterOptions()
 
 	apps, err := s.queryDistinctStrings(ctx, `
 		SELECT DISTINCT v FROM (
@@ -72,40 +89,13 @@ func (s *Store) loadFilterOptionsUncached(ctx context.Context, f FilterParams) (
 	}
 	opts.Repos = repos
 
-	laneBuilder := &sqlFilterBuilder{}
-	lFrom := laneBuilder.add(f.CurFromDate)
-	lTo := laneBuilder.add(f.CurToDate)
-	laneWhere := fmt.Sprintf("metric_date BETWEEN %s AND %s AND is_all_platforms = true AND lane <> ''", lFrom, lTo)
-	if f.App != "" {
-		laneWhere += " AND app = " + laneBuilder.add(f.App)
-	}
-	if f.Repo != "" {
-		laneWhere += appendRepoClause(laneBuilder, f.Repo)
-	}
-	lanes, err := s.queryDistinctStrings(ctx,
-		`SELECT DISTINCT lane FROM kpi_daily_lane_metrics WHERE `+laneWhere+` ORDER BY lane ASC`,
-		laneBuilder.args...)
+	lanes, err := s.queryScopedLanes(ctx, f, scope)
 	if err != nil {
 		return FilterOptions{}, err
 	}
 	opts.Lanes = lanes
 
-	platBuilder := &sqlFilterBuilder{}
-	pFrom := platBuilder.add(f.CurFromDate)
-	pTo := platBuilder.add(f.CurToDate)
-	platWhere := fmt.Sprintf("metric_date BETWEEN %s AND %s AND is_all_platforms = false AND platform <> ''", pFrom, pTo)
-	if f.App != "" {
-		platWhere += " AND app = " + platBuilder.add(f.App)
-	}
-	if f.Repo != "" {
-		platWhere += appendRepoClause(platBuilder, f.Repo)
-	}
-	if f.Lane != "" {
-		platWhere += " AND lane = " + platBuilder.add(f.Lane)
-	}
-	platforms, err := s.queryDistinctStrings(ctx,
-		`SELECT DISTINCT platform FROM kpi_daily_lane_metrics WHERE `+platWhere+` ORDER BY platform ASC`,
-		platBuilder.args...)
+	platforms, err := s.queryScopedPlatforms(ctx, f, scope)
 	if err != nil {
 		return FilterOptions{}, err
 	}
@@ -114,12 +104,108 @@ func (s *Store) loadFilterOptionsUncached(ctx context.Context, f FilterParams) (
 	return opts, nil
 }
 
-func appendRepoClause(b *sqlFilterBuilder, repo string) string {
+func (s *Store) queryScopedLanes(ctx context.Context, f FilterParams, scope FilterOptionsScope) ([]string, error) {
+	if scope == FilterScopeTriage {
+		b := &sqlFilterBuilder{}
+		fromPH := b.add(f.CurFromDate)
+		toPH := b.add(f.CurToDate)
+		where := fmt.Sprintf(
+			"v.superseded_at IS NULL AND gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.metric_date BETWEEN %s AND %s AND gr.lane <> ''",
+			fromPH, toPH,
+		)
+		noLaneFilter := f
+		noLaneFilter.Lane = ""
+		where += b.appendCommonFilters("gr", noLaneFilter, false)
+		where += appendPlatformScope(b, "gr", f.Platform)
+		return s.queryDistinctStrings(ctx, `
+			SELECT DISTINCT gr.lane
+			  FROM verdicts v
+			  JOIN report_groups rg ON rg.id = v.report_group_id
+			  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
+			 WHERE `+where+`
+			 ORDER BY gr.lane ASC`,
+			b.args...)
+	}
+
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	var where strings.Builder
+	fmt.Fprintf(&where, "m.metric_date BETWEEN %s AND %s AND m.lane <> ''", fromPH, toPH)
+	if f.Platform != "" {
+		platPH := b.add(f.Platform)
+		fmt.Fprintf(&where, " AND m.is_all_platforms = false AND lower(m.platform) = lower(%s)", platPH)
+	} else {
+		where.WriteString(" AND m.is_all_platforms = true")
+	}
+	if f.App != "" {
+		where.WriteString(" AND m.app = " + b.add(f.App))
+	}
+	if f.Repo != "" {
+		where.WriteString(appendRepoClauseAlias(b, "m", f.Repo))
+	}
+	where.WriteString(s.appendLaneScopePredicate(b, "m", f, scope))
+	return s.queryDistinctStrings(ctx,
+		`SELECT DISTINCT m.lane FROM kpi_daily_lane_metrics m WHERE `+where.String()+` ORDER BY m.lane ASC`,
+		b.args...)
+}
+
+func (s *Store) queryScopedPlatforms(ctx context.Context, f FilterParams, scope FilterOptionsScope) ([]string, error) {
+	if scope == FilterScopeTriage {
+		return []string{}, nil
+	}
+	// Only expose platform options when scoped to a repo/app (or when a platform is already active),
+	// and only when that scope actually has multi-platform (>= 2) data.
+	if f.Repo == "" && f.App == "" && f.Platform == "" {
+		return []string{}, nil
+	}
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	var where strings.Builder
+	fmt.Fprintf(&where, "m.metric_date BETWEEN %s AND %s AND m.is_all_platforms = false AND m.platform <> ''", fromPH, toPH)
+	if f.App != "" {
+		where.WriteString(" AND m.app = " + b.add(f.App))
+	}
+	if f.Repo != "" {
+		where.WriteString(appendRepoClauseAlias(b, "m", f.Repo))
+	}
+	where.WriteString(s.appendLaneScopePredicate(b, "m", f, scope))
+	platforms, err := s.queryDistinctStrings(ctx,
+		`SELECT DISTINCT m.platform FROM kpi_daily_lane_metrics m WHERE `+where.String()+` ORDER BY m.platform ASC`,
+		b.args...)
+	if err != nil {
+		return nil, err
+	}
+	if len(platforms) < 2 {
+		return []string{}, nil
+	}
+	return platforms, nil
+}
+
+func (s *Store) appendLaneScopePredicate(b *sqlFilterBuilder, alias string, f FilterParams, scope FilterOptionsScope) string {
+	switch scope {
+	case FilterScopeMain:
+		return fmt.Sprintf(" AND %s.stage = 'main' AND (%s.attempt1_lanes_total > 0 OR %s.total_runs > 0)", alias, alias, alias)
+	case FilterScopePR:
+		override := parseConfiguredE2ELanes(s.E2ELanes)
+		return fmt.Sprintf(" AND %s.stage = 'pr' AND %s.total_runs > 0", alias, alias) + appendE2ELanesFilter(b, alias, override)
+	case FilterScopeRunTime:
+		return fmt.Sprintf(" AND %s.stage = 'pr' AND (%s.orchestrated_runs > 0 OR %s.duration_count > 0)", alias, alias, alias)
+	default:
+		if f.Stage != "" {
+			return fmt.Sprintf(" AND %s.stage = %s", alias, b.add(f.Stage))
+		}
+		return ""
+	}
+}
+
+func appendRepoClauseAlias(b *sqlFilterBuilder, alias, repo string) string {
 	ph := b.add(repo)
 	if strings.Contains(repo, "/") {
-		return " AND repository = " + ph
+		return fmt.Sprintf(" AND %s.repository = %s", alias, ph)
 	}
-	return fmt.Sprintf(" AND (repository = %s OR split_part(repository, '/', 2) = %s)", ph, ph)
+	return fmt.Sprintf(" AND (%s.repository = %s OR split_part(%s.repository, '/', 2) = %s)", alias, ph, alias, ph)
 }
 
 func (s *Store) queryDistinctStrings(ctx context.Context, query string, args ...any) ([]string, error) {

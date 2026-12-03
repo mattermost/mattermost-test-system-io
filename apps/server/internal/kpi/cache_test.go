@@ -44,7 +44,12 @@ func TestKPICache_SingleflightCollapsesConcurrentCalls(t *testing.T) {
 		}()
 	}
 
-	<-leaderStarted
+	select {
+	case <-leaderStarted:
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("timed out waiting for leader to start")
+	}
 	c := s.getCache()
 	joined := false
 	deadline := time.Now().Add(2 * time.Second)
@@ -201,7 +206,12 @@ func TestKPICache_FailedFlightSharedWithWaitersAndBoundsInFlight(t *testing.T) {
 			errs <- err
 		}()
 	}
-	<-leaderStarted
+	select {
+	case <-leaderStarted:
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("timed out waiting for failing leader to start")
+	}
 	cFail := s.getCache()
 	waitDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(waitDeadline) {
@@ -310,7 +320,12 @@ func TestKPICache_LeaderCancelDoesNotPoisonWaiters(t *testing.T) {
 		})
 		errA <- err
 	}()
-	<-leaderStarted
+	select {
+	case <-leaderStarted:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for cancel-test leader to start")
+	}
 
 	type resB struct {
 		val int
@@ -535,5 +550,282 @@ func TestKPIBulkhead_RejectsAlreadyCanceledContext(t *testing.T) {
 	}
 	if entered.Load() != 0 {
 		t.Fatalf("canceled context entered bulkhead callback %d times", entered.Load())
+	}
+}
+
+func TestKPICache_InvalidateCacheClearsAndBlocksStaleInflight(t *testing.T) {
+	s := &Store{CacheTTL: time.Minute, CacheMaxEntries: 8}
+
+	leaderStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	var seq atomic.Int32
+
+	type result struct {
+		val int
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+			n := int(seq.Add(1))
+			if n == 1 {
+				close(leaderStarted)
+				<-releaseOld
+			}
+			return n * 100, nil
+		})
+		resCh <- result{val: v, err: err}
+	}()
+
+	select {
+	case <-leaderStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseOld)
+		t.Fatal("timed out waiting for initial flight")
+	}
+
+	// Invalidate while the first flight is in progress.
+	s.InvalidateCache()
+	close(releaseOld)
+
+	r1 := <-resCh
+	if r1.err != nil {
+		t.Fatalf("r1 err = %v", r1.err)
+	}
+	// Caller that saw invalidation retries iteratively and gets fresh value 200.
+	if r1.val != 200 {
+		t.Fatalf("caller after mid-flight invalidation got %d, want 200", r1.val)
+	}
+
+	// Subsequent lookup must hit cached fresh value 200 (not stale 100).
+	v2, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+		return int(seq.Add(1)) * 100, nil
+	})
+	if err != nil || v2 != 200 {
+		t.Fatalf("post-invalidation lookup = (%d, %v), want (200, nil)", v2, err)
+	}
+
+	// A second invalidation clears completed entries too.
+	s.InvalidateCache()
+	v3, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+		return int(seq.Add(1)) * 100, nil
+	})
+	if err != nil || v3 != 300 {
+		t.Fatalf("after second invalidation = (%d, %v), want (300, nil)", v3, err)
+	}
+}
+
+func TestKPICache_ShortTTLNoStackOverflow(t *testing.T) {
+	// Even with a 1ns TTL where expiresAt is already past when waitEntry wakes up,
+	// concurrent callers complete once without recursive recomputation or stack overflow.
+	s := &Store{CacheTTL: time.Nanosecond, CacheMaxEntries: 8}
+	var calls atomic.Int32
+	v, err := cachedQuery(t.Context(), s, "tiny-ttl", func(context.Context) (int, error) {
+		calls.Add(1)
+		time.Sleep(2 * time.Millisecond)
+		return 55, nil
+	})
+	if err != nil || v != 55 {
+		t.Fatalf("tiny-ttl = (%d, %v), want (55, nil)", v, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1 (no waiter TTL retry loop)", calls.Load())
+	}
+}
+
+func TestKPIBulkhead_ReentrantContextGuardAndNoBulkheadHelper(t *testing.T) {
+	for _, cacheDisabled := range []bool{false, true} {
+		name := "cached"
+		if cacheDisabled {
+			name = "uncached"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := &Store{
+				CacheTTL:             time.Minute,
+				CacheDisabled:        cacheDisabled,
+				CacheMaxEntries:      8,
+				MaxConcurrentQueries: 1,
+			}
+
+			// Simulate outer cachedQueryConditional holding the sole bulkhead slot while nested
+			// RunPanel calls both cachedQuery (via re-entrant ctx guard) and cachedQueryNoBulkhead.
+			res, err := cachedQueryConditional(t.Context(), s, "outer-key", func(outerCtx context.Context) (int, bool, error) {
+				p1 := RunPanel(outerCtx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
+					return cachedQuery(pCtx, s, "inner-targets-key", func(context.Context) (int, error) {
+						return 10, nil
+					})
+				})
+				if p1.Error != nil || p1.Data == nil {
+					return 0, false, fmt.Errorf("nested cachedQuery failed: %+v", p1.Error)
+				}
+				p2 := RunPanel(outerCtx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
+					return cachedQueryNoBulkhead(pCtx, s, "inner-targets-nb-key", func(context.Context) (int, error) {
+						return 32, nil
+					})
+				})
+				if p2.Error != nil || p2.Data == nil {
+					return 0, false, fmt.Errorf("nested cachedQueryNoBulkhead failed: %+v", p2.Error)
+				}
+				return *p1.Data + *p2.Data, true, nil
+			})
+			if err != nil {
+				t.Fatalf("outer cachedQueryConditional err = %v", err)
+			}
+			if res != 42 {
+				t.Fatalf("outer res = %d, want 42", res)
+			}
+		})
+	}
+
+	// Independent top-level requests with distinct contexts must still respect MaxConcurrentQueries=1.
+	for _, cacheDisabled := range []bool{false, true} {
+		s := &Store{CacheTTL: time.Minute, CacheDisabled: cacheDisabled, CacheMaxEntries: 8, MaxConcurrentQueries: 1}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = cachedQuery(t.Context(), s, "top-1", func(context.Context) (int, error) {
+				close(entered)
+				<-release
+				return 1, nil
+			})
+		}()
+		<-entered
+
+		var top2Entered atomic.Bool
+		shortCtx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		_, err := cachedQuery(shortCtx, s, "top-2", func(context.Context) (int, error) {
+			top2Entered.Store(true)
+			return 0, nil
+		})
+		cancel()
+		close(release)
+		<-done
+
+		if top2Entered.Load() {
+			t.Fatalf("cacheDisabled=%v: independent top-level query bypassed MaxConcurrentQueries=1 bulkhead", cacheDisabled)
+		}
+		if cacheDisabled {
+			if !errors.Is(err, ErrOverloaded) {
+				t.Fatalf("cacheDisabled=true: independent top-level err = %v, want ErrOverloaded", err)
+			}
+		} else if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrOverloaded) {
+			t.Fatalf("cacheDisabled=false: independent top-level err = %v, want DeadlineExceeded or ErrOverloaded", err)
+		}
+	}
+}
+
+func TestKPICache_WaitEntryRetriesAfterInvalidateOnErrorAndCanceledFlight(t *testing.T) {
+	t.Run("retries invalidated failing flight", func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute, CacheMaxEntries: 8}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int32
+
+		errCh := make(chan error, 1)
+		valCh := make(chan int, 1)
+		go func() {
+			v, err := cachedQuery(t.Context(), s, "inv-err", func(context.Context) (int, error) {
+				n := calls.Add(1)
+				if n == 1 {
+					close(entered)
+					<-release
+					return 0, errors.New("stale flight err")
+				}
+				return 99, nil
+			})
+			valCh <- v
+			errCh <- err
+		}()
+
+		<-entered
+		s.InvalidateCache()
+		close(release)
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("expected retry to succeed after invalidation, got err=%v", err)
+		}
+		if v := <-valCh; v != 99 {
+			t.Fatalf("val = %d, want 99", v)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("live waiter retries when flight returns context.Canceled", func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute, CacheMaxEntries: 8}
+		var calls atomic.Int32
+		v, err := cachedQuery(t.Context(), s, "cancel-retry", func(context.Context) (int, error) {
+			if calls.Add(1) == 1 {
+				return 0, context.Canceled
+			}
+			return 55, nil
+		})
+		if err != nil {
+			t.Fatalf("expected live waiter to retry canceled flight, got err=%v", err)
+		}
+		if v != 55 || calls.Load() != 2 {
+			t.Fatalf("got (val=%d, calls=%d), want (55, 2)", v, calls.Load())
+		}
+	})
+}
+
+func TestResolveTargets_SharedCacheHitAndNoDeadlock(t *testing.T) {
+	asOf := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	key := fmt.Sprintf("targets:%q:%s", "mattermost/mattermost", asOf.Format("2006-01-02"))
+	s := &Store{
+		Pool:                 new(pgxpool.Pool),
+		CacheTTL:             time.Minute,
+		CacheMaxEntries:      8,
+		MaxConcurrentQueries: 1,
+	}
+
+	var loads atomic.Int32
+	// Simulate an outer KPI flight holding the sole bulkhead slot and populating the unified
+	// "targets:..." cache entry, then verify top-level ResolveTargets hits the exact same entry
+	// without touching Pool or deadlocking under MaxConcurrentQueries=1.
+	_, err := cachedQueryConditional(t.Context(), s, "outer-overview", func(outerCtx context.Context) (int, bool, error) {
+		res, qErr := cachedQueryNoBulkhead(outerCtx, s, key, func(context.Context) (map[string]TargetSpec, error) {
+			loads.Add(1)
+			return DefaultTargets(), nil
+		})
+		if qErr != nil {
+			return 0, false, qErr
+		}
+		nested, nErr := s.ResolveTargets(outerCtx, "mattermost/mattermost", asOf)
+		if nErr != nil {
+			return 0, false, nErr
+		}
+		if len(nested) != len(res) {
+			return 0, false, fmt.Errorf("nested len = %d, want %d", len(nested), len(res))
+		}
+		return len(nested), true, nil
+	})
+	if err != nil {
+		t.Fatalf("outer flight failed: %v", err)
+	}
+
+	// Top-level ResolveTargets (without bulkheadHeldKey) must hit the exact same cached key.
+	top, err := s.ResolveTargets(t.Context(), "mattermost/mattermost", asOf)
+	if err != nil {
+		t.Fatalf("top-level ResolveTargets failed: %v", err)
+	}
+	if len(top) != len(DefaultTargets()) {
+		t.Fatalf("top len = %d, want %d", len(top), len(DefaultTargets()))
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("loads = %d, want 1 (shared cache across nested and top-level ResolveTargets)", loads.Load())
+	}
+
+	// Mutating returned map must not mutate cached entry (maps.Clone preserved).
+	delete(top, MetricMainPassRate)
+	top2, err := s.ResolveTargets(t.Context(), "mattermost/mattermost", asOf)
+	if err != nil {
+		t.Fatalf("second top-level ResolveTargets failed: %v", err)
+	}
+	if _, ok := top2[MetricMainPassRate]; !ok {
+		t.Fatal("mutating ResolveTargets result leaked into shared cache")
 	}
 }

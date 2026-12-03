@@ -626,4 +626,27 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if frag := serveLiveFragment(teststatus.RuleShared); !strings.Contains(frag, "33.3%") {
 		t.Fatalf("shared live fragment missing 33.3%%: %s", frag)
 	}
+
+	// Verify ServeHomeLiveFragment honors runFilters (event/status).
+	serveLiveCount := func(extraQuery string) int {
+		h := &htmlpage.Handler{Pool: env.Pool, Orch: orchStore, StatusRule: teststatus.RuleLegacy}
+		rec := httptest.NewRecorder()
+		h.ServeHomeLiveFragment(rec, httptest.NewRequest(http.MethodGet, "/reports/fragment/home-live?repository="+url.QueryEscape(defaultRepository)+extraQuery, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("ServeHomeLiveFragment(%q) = %d", extraQuery, rec.Code)
+		}
+		var payload struct {
+			Count int `json:"count"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode live fragment count: %v", err)
+		}
+		return payload.Count
+	}
+	if n := serveLiveCount("&event=main&status=in_progress"); n == 0 {
+		t.Fatalf("expected live fragment with event=main&status=in_progress to include live run, got count=0")
+	}
+	if n := serveLiveCount("&event=pr"); n != 0 {
+		t.Fatalf("expected live fragment with event=pr to exclude main live run, got count=%d", n)
+	}
 }

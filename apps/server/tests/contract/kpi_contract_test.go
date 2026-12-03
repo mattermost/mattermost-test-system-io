@@ -25,28 +25,62 @@ func TestKPIContract(t *testing.T) {
 	}
 	c := &specClient{env: env, doc: doc, router: router, opts: opts}
 
-	// Empty DB -> 200 conforming to OpenAPI.
+	// Empty DB -> 200 conforming to OpenAPI (or 404 on missing path resource).
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/overview", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/main-pass", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/first-try", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/run-time", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/main-pass", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/first-try", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/run-time", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/false-red", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/search?q=login", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/prs/red", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/reports/grouped?event=pr&status=failed&cause=flaky_rerun", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures/"+uuid.NewString(), "", nil, nil, http.StatusNotFound, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/tests/"+uuid.NewString(), "", nil, nil, http.StatusNotFound, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage/"+uuid.NewString(), "", nil, nil, http.StatusNotFound, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/unknown-metric", "", nil, nil, http.StatusNotFound, true)
 	exchange(t, c, http.MethodGet, "/api/v1/tests/"+uuid.NewString()+"/state", "", nil, nil, http.StatusNotFound, true)
 
-	// Invalid query params / UUID -> 400 conforming to OpenAPI (validateReq=false since request intentionally violates schema).
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?window=99d", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?stage=invalid", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?sort=bogus", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?window=5d", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?limit=500", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/prs/red?window=5d", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/prs/red?sort=duration_desc", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/prs/red?limit=500", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures?window=2d", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures?sort=bogus", "", nil, nil, http.StatusBadRequest, false)
+	// Invalid query params / unknown repo fall back to 200 + notices; invalid UUID path params stay 400.
+	for _, u := range []string{
+		"/api/v1/kpi/overview?window=99d",
+		"/api/v1/kpi/overview?repo=unknown/org",
+		"/api/v1/kpi/repos/unknown-repo",
+		"/api/v1/kpi/repos/invalid%2Frepo",
+		"/api/v1/kpi/summary?window=99d",
+		"/api/v1/kpi/summary?stage=invalid",
+		"/api/v1/kpi/summary?sort=bogus",
+		"/api/v1/kpi/flaky?window=5d",
+		"/api/v1/kpi/flaky?limit=500",
+		"/api/v1/kpi/triage?verdict=bogus&cursor=bad",
+		"/api/v1/kpi/false-red?cursor=bad",
+		"/api/v1/kpi/prs/red?window=5d",
+		"/api/v1/kpi/prs/red?sort=duration_desc",
+		"/api/v1/kpi/prs/red?limit=500",
+		"/api/v1/kpi/failures?window=2d",
+		"/api/v1/kpi/failures?sort=bogus",
+	} {
+		raw := exchange(t, c, http.MethodGet, u, "", nil, nil, http.StatusOK, true)
+		var noteCheck struct {
+			Notices []string `json:"notices"`
+		}
+		if err := json.Unmarshal(raw, &noteCheck); err != nil {
+			t.Fatalf("%s unmarshal notices: %v", u, err)
+		}
+		if len(noteCheck.Notices) == 0 {
+			t.Fatalf("%s expected non-empty notices for invalid query param, got %s", u, string(raw))
+		}
+	}
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures/not-a-uuid", "", nil, nil, http.StatusBadRequest, false)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/tests/not-a-uuid", "", nil, nil, http.StatusBadRequest, false)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage/not-a-uuid", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/tests/not-a-uuid/state", "", nil, nil, http.StatusBadRequest, false)
-	exchange(t, c, http.MethodGet, "/api/v1/tests/"+uuid.NewString()+"/state?window=99d", "", nil, nil, http.StatusBadRequest, false)
 
 	// Seed a real flaky test across 2 commits + failure signature + verdict + PR duration + main pass rate + configured PR false-red rerun, refresh rollups, and verify 200 contract.
 	ctx := t.Context()
@@ -163,6 +197,37 @@ func TestKPIContract(t *testing.T) {
 	if summary.E2EDuration.P90Ms == nil || *summary.E2EDuration.P90Ms != 12345 {
 		t.Fatalf("e2e_duration.p90_ms = %v, want 12345", summary.E2EDuration.P90Ms)
 	}
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/overview?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/main-pass?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/first-try?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/run-time?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/repos/mattermost/mattermost?window=30d", "", nil, nil, http.StatusOK, true)
+	rawEscapedRepo := exchange(t, c, http.MethodGet, "/api/v1/kpi/repos/mattermost%2Fmattermost?window=30d", "", nil, nil, http.StatusOK, true)
+	var escapedRepoResp kpi.RepoDetailResponse
+	if err := json.Unmarshal(rawEscapedRepo, &escapedRepoResp); err != nil {
+		t.Fatalf("unmarshal escaped repo detail: %v", err)
+	}
+	if escapedRepoResp.Repository != "mattermost/mattermost" || len(escapedRepoResp.Notices) != 0 {
+		t.Fatalf("escaped repo detail = (repo=%q, notices=%v), want mattermost/mattermost with 0 notices",
+			escapedRepoResp.Repository, escapedRepoResp.Notices)
+	}
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/repos/mattermost?window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage/"+gidPR.String(), "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/false-red?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/tests/"+testID.String()+"?window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/search?q=login", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/reports/grouped?event=pr&status=failed&cause=flaky_rerun", "", nil, nil, http.StatusOK, true)
+	rawGrpBogus := exchange(t, c, http.MethodGet, "/api/v1/reports/grouped?event=bogus&status=bogus&cause=bogus", "", nil, nil, http.StatusOK, true)
+	var grpBogusNotes struct {
+		Notices []string `json:"notices"`
+	}
+	if err := json.Unmarshal(rawGrpBogus, &grpBogusNotes); err != nil {
+		t.Fatalf("unmarshal bogus grouped notices: %v", err)
+	}
+	if len(grpBogusNotes.Notices) != 3 {
+		t.Fatalf("grouped bogus notices = %v, want 3 notices", grpBogusNotes.Notices)
+	}
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?app=mattermost&window=7d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?app=mattermost&window=90d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?app=mattermost&window=14d&sort=flake_rate_desc&page=1&limit=10", "", nil, nil, http.StatusOK, true)
@@ -173,4 +238,14 @@ func TestKPIContract(t *testing.T) {
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures/"+mergedOldSigID.String()+"?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/tests/"+testID.String()+"/state?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/tests/"+testID.String()+"/state?app=mattermost&window=7d", "", nil, nil, http.StatusOK, true)
+	rawStateWarn := exchange(t, c, http.MethodGet, "/api/v1/tests/"+testID.String()+"/state?window=99d", "", nil, nil, http.StatusOK, true)
+	var stateNoteCheck struct {
+		Notices []string `json:"notices"`
+	}
+	if err := json.Unmarshal(rawStateWarn, &stateNoteCheck); err != nil {
+		t.Fatalf("unmarshal state notices: %v", err)
+	}
+	if len(stateNoteCheck.Notices) == 0 {
+		t.Fatalf("expected non-empty notices for window=99d on test state")
+	}
 }

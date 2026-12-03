@@ -34,6 +34,9 @@ func (h *Handlers) refreshReportGroupProjection(ctx context.Context, identity or
 		return
 	}
 	reports.RefreshGroupSummaryBestEffortWithRule(ctx, h.Pool, h.Logger, groupID, h.StatusRule)
+	if h.KPIInvalidator != nil {
+		h.KPIInvalidator.InvalidateCache()
+	}
 }
 
 func (h *Handlers) refreshReportGroupProjectionByID(ctx context.Context, groupID uuid.UUID) {
@@ -43,4 +46,7 @@ func (h *Handlers) refreshReportGroupProjectionByID(ctx context.Context, groupID
 	ctx, cancel := detachedCtx(ctx)
 	defer cancel()
 	reports.RefreshGroupSummaryBestEffortWithRule(ctx, h.Pool, h.Logger, groupID, h.StatusRule)
+	if h.KPIInvalidator != nil {
+		h.KPIInvalidator.InvalidateCache()
+	}
 }

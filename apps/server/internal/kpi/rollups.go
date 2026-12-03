@@ -401,8 +401,15 @@ const staleGroupRollupsPredicate = `
 // It splits the batch between newest and oldest stale groups so a burst of new activity cannot
 // starve older pending groups indefinitely.
 func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) error {
+	_, err := RefreshStaleGroupRollupsCount(ctx, pool, logger, limit)
+	return err
+}
+
+// RefreshStaleGroupRollupsCount behaves like RefreshStaleGroupRollups and also returns the number
+// of stale groups successfully refreshed.
+func RefreshStaleGroupRollupsCount(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) (int, error) {
 	if pool == nil || limit <= 0 {
-		return nil
+		return 0, nil
 	}
 	newestLimit := (limit + 1) / 2
 	rows, err := pool.Query(ctx, `
@@ -413,14 +420,14 @@ func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *s
 		 LIMIT $1
 	`, newestLimit)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	if remaining := limit - len(ids); remaining > 0 {
@@ -433,22 +440,32 @@ func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *s
 			 LIMIT $1
 		`, remaining, ids)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		oldestIDs, err := pgx.CollectRows(oldRows, pgx.RowTo[uuid.UUID])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		ids = append(ids, oldestIDs...)
 	}
 
+	refreshed := 0
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
-			return err
+			return refreshed, err
 		}
-		RefreshGroupRollupsBestEffort(ctx, pool, logger, id)
+		if err := RefreshGroupRollups(ctx, pool, id); err != nil {
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("refresh_group_rollups failed",
+				slog.String("group_id", id.String()),
+				slog.String("error", err.Error()))
+			continue
+		}
+		refreshed++
 	}
-	return nil
+	return refreshed, nil
 }
 
 func loadOldGroupRollups(ctx context.Context, tx pgx.Tx, groupID uuid.UUID) ([]oldGroupRollup, error) {
@@ -871,6 +888,16 @@ type groupFlags struct {
 	IsAttempt1StrictPassed bool
 }
 
+func hasUnretriedTestFailures(orch orchState, statsPayload testStatsJSONPayload, sc sliceCounts) bool {
+	if orch.HasRetriedUnit {
+		return false
+	}
+	if sc.TestsTotal > 0 {
+		return sc.TestsFailed > 0
+	}
+	return statsPayload.Failed > 0
+}
+
 func computeGroupFlags(
 	orch orchState,
 	statsPayload testStatsJSONPayload,
@@ -883,7 +910,7 @@ func computeGroupFlags(
 		if orch.OrchStatus != nil {
 			orchStatus = *orch.OrchStatus
 		}
-		isRed := orchStatus == statusTimedOut || orch.FailCount > 0 || orch.AbandonedCount > 0
+		isRed := orchStatus == statusTimedOut || orch.FailCount > 0 || orch.AbandonedCount > 0 || hasUnretriedTestFailures(orch, statsPayload, sc)
 		if orch.PreservedIsRed != nil {
 			isRed = *orch.PreservedIsRed
 		}
@@ -1243,10 +1270,10 @@ func recomputeBucketsAndCommitsTx(
 				COUNT(*) FILTER (WHERE gr.is_attempt1 AND gr.is_completed AND gr.has_orchestration AND gr.orch_status IN ('completed', 'timed_out'))::integer,
 				COUNT(*) FILTER (WHERE gr.is_attempt1 AND gr.is_completed AND gr.is_attempt1_strict_passed)::integer,
 				COALESCE(ARRAY_AGG(gr.total_duration_ms ORDER BY gr.report_group_id)
-					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL), '{}'::bigint[]),
+					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0), '{}'::bigint[]),
 				COALESCE(SUM(gr.total_duration_ms)
-					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL), 0)::bigint,
-				COUNT(*) FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL)::integer,
+					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0), 0)::bigint,
+				COUNT(*) FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0)::integer,
 				COUNT(*) FILTER (WHERE gr.is_red)::integer,
 				COUNT(*) FILTER (WHERE gr.is_red AND gr.has_active_verdict)::integer,
 				COALESCE(SUM(gr.failed_test_occurrences), 0)::integer,

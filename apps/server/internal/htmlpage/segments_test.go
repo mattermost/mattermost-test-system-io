@@ -19,6 +19,10 @@ func TestIsRepoPageSegment(t *testing.T) {
 		{"abc1234", false},
 		{"abcdef0123456789abcdef0123456789abcdef01", false},
 		{"", false},
+		{"bad\x00repo", false},
+		{"bad\xffrepo", false},
+		{"bad\x1frepo", false},
+		{strings.Repeat("a", 257), false},
 	} {
 		if got := IsRepoPageSegment(tc.seg); got != tc.want {
 			t.Fatalf("IsRepoPageSegment(%q) = %v, want %v", tc.seg, got, tc.want)

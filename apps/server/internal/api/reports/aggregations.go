@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -18,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
@@ -416,10 +419,19 @@ func (h *Handlers) Repositories(w http.ResponseWriter, r *http.Request) {
 
 // BranchFilters serves GET /api/v1/reports/branch-filters.
 func (h *Handlers) BranchFilters(w http.ResponseWriter, r *http.Request) {
-	repository := strings.TrimSpace(r.URL.Query().Get("repository"))
+	rawQ := ""
+	if r.URL != nil {
+		rawQ = r.URL.RawQuery
+	}
+	q, notices := kpi.ParseRawQueryPermissive(rawQ)
+	repository := SanitizeRepositoryFilterWithNotice(q.Get("repository"), &notices)
 	if repository == "" {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"options": []BranchFilterOption{}})
+		resp := map[string]any{"options": []BranchFilterOption{}}
+		if len(notices) > 0 {
+			resp["notices"] = notices
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
 	options, err := LoadBranchFilterOptions(r.Context(), h.Pool, repository)
@@ -432,7 +444,11 @@ func (h *Handlers) BranchFilters(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=30, stale-while-revalidate=60")
-	_ = json.NewEncoder(w).Encode(map[string]any{"options": options})
+	resp := map[string]any{"options": options}
+	if len(notices) > 0 {
+		resp["notices"] = notices
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // Grouped serves GET /api/v1/reports/grouped?limit=&offset=&repository=&branch_filter=. Paginated over
@@ -443,18 +459,35 @@ func (h *Handlers) BranchFilters(w http.ResponseWriter, r *http.Request) {
 // query per (limit, offset) window. See cache_grouped.go.
 func (h *Handlers) Grouped(w http.ResponseWriter, r *http.Request) {
 	h.initGroupedCache()
-	limit := parseLimit(r.URL.Query().Get("limit"), 50, 100)
-	offset := parseOffset(r.URL.Query().Get("offset"))
-	repoFilter := RepositoryFilter(r.URL.Query().Get("repository"))
-	branchFilter := BranchFilter(r.URL.Query().Get("branch_filter"))
+	rawQ := ""
+	if r.URL != nil {
+		rawQ = r.URL.RawQuery
+	}
+	q, rawNotices := kpi.ParseRawQueryPermissive(rawQ)
+	limit := parseLimit(q.Get("limit"), 50, 100)
+	offset := parseOffset(q.Get("offset"))
+	repoFilter, branchFilter, repoBranchNotices := ParseRepositoryAndBranchFiltersWithNotices(q)
+	runFilters, filterNotices := ParseRunFilterParamsWithNotices(q)
+	runFilters.E2ELanes = h.KPIE2ELanes
+	notices := make([]string, 0, len(rawNotices)+len(repoBranchNotices)+len(filterNotices))
+	for _, n := range rawNotices {
+		kpi.AppendNoticeUnique(&notices, n)
+	}
+	for _, n := range repoBranchNotices {
+		kpi.AppendNoticeUnique(&notices, n)
+	}
+	for _, n := range filterNotices {
+		kpi.AppendNoticeUnique(&notices, n)
+	}
 
-	body, err := h.groupedCache.get(r.Context(), limit, offset, repoFilter.Value(), branchFilter.Value(), func(ctx context.Context) ([]byte, error) {
-		return h.computeGrouped(ctx, limit, offset, repoFilter, branchFilter)
+	body, err := h.groupedCache.get(r.Context(), limit, offset, repoFilter.Value(), branchFilter.Value(), runFilters, func(ctx context.Context) ([]byte, error) {
+		return h.computeGrouped(ctx, limit, offset, repoFilter, branchFilter, runFilters)
 	})
 	if err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
+	body = spliceGroupedNotices(body, notices)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=5, stale-while-revalidate=10")
 	// body is json.Marshal output served with Content-Type: application/json;
@@ -465,12 +498,13 @@ func (h *Handlers) Grouped(w http.ResponseWriter, r *http.Request) {
 
 // computeGrouped is the cache miss path — runs the actual DB queries and
 // serializes the response body. Returned []byte is what gets cached.
-func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter) ([]byte, error) {
+func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter, runFilters RunFilterParams) ([]byte, error) {
 	where := strings.Builder{}
 	where.WriteString("1=1")
 	countArgs := []any{}
 	repoFilter.appendSQL(&where, &countArgs, "repository")
 	branchFilter.appendSQL(&where, &countArgs)
+	runFilters.AppendSQL(&where, &countArgs, "report_groups")
 
 	var total int
 	countSQL := "SELECT count(*) FROM report_groups WHERE " + where.String()
@@ -545,12 +579,41 @@ func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFi
 	for _, k := range order {
 		groups = append(groups, *byRepo[k])
 	}
-	return json.Marshal(map[string]any{
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
-		"groups": groups,
+	return json.Marshal(groupedResponse{
+		Total:   total,
+		Limit:   limit,
+		Offset:  offset,
+		Groups:  groups,
+		Notices: []string{},
 	})
+}
+
+type groupedResponse struct {
+	Total   int         `json:"total"`
+	Limit   int         `json:"limit"`
+	Offset  int         `json:"offset"`
+	Groups  []repoGroup `json:"groups"`
+	Notices []string    `json:"notices"`
+}
+
+func spliceGroupedNotices(body []byte, notices []string) []byte {
+	if len(notices) == 0 {
+		return body
+	}
+	const emptyNoticesSuffix = `"notices":[]}`
+	if !bytes.HasSuffix(body, []byte(emptyNoticesSuffix)) {
+		return body
+	}
+	enc, err := json.Marshal(notices)
+	if err != nil {
+		return body
+	}
+	prefix := body[:len(body)-len("[]}")]
+	out := make([]byte, 0, len(prefix)+len(enc)+1)
+	out = append(out, prefix...)
+	out = append(out, enc...)
+	out = append(out, '}')
+	return out
 }
 
 func repositoryDisplayName(key string) string {
@@ -665,6 +728,31 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 	var pinnedGHRunID *string
 	if v := q.Get("gh_run_id"); v != "" {
 		pinnedGHRunID = &v
+	}
+	if !isSafeSQLString(repository) || !isSafeSQLString(branch) || !isSafeSQLString(commit) || !isSafeSQLString(name) ||
+		(pinnedAttempt != nil && !isSafeSQLString(*pinnedAttempt)) ||
+		(pinnedGHRunID != nil && !isSafeSQLString(*pinnedGHRunID)) ||
+		(pinnedGroup != nil && (!isSafeSQLString(*pinnedGroup) || uuid.Validate(*pinnedGroup) != nil)) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"filters": map[string]any{
+				"repository":  "",
+				"target_name": "",
+				"commit_sha":  "",
+				"tool_name":   "",
+			},
+			"overall_status":         teststatus.Passed,
+			"total_specs":            0,
+			"passed":                 0,
+			"failed":                 0,
+			"skipped":                0,
+			"flaky":                  0,
+			"contributing_reports":   []string{},
+			"latest_commit_sha":      "",
+			"latest_run_attempt":     1,
+			"available_run_attempts": []int{1},
+			"specs":                  []any{},
+		})
+		return
 	}
 	var prBranchNumber *int
 	if n, ok := parsePRBranch(branch); ok {
@@ -1211,16 +1299,26 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := parseLimit(r.URL.Query().Get("limit"), 100, 500)
+	if !isSafeSQLString(query) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"query":             "",
+			"search_min_length": minLen,
+			"total_matches":     0,
+			"results":           []any{},
+		})
+		return
+	}
 
+	pattern := "%" + kpi.EscapeILIKE(query) + "%"
 	rows, err := h.Pool.Query(r.Context(), `
 		SELECT s.id, s.title, s.file, tc.id, tc.title, tc.status
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
 		JOIN reports r ON r.id = s.report_id
-		WHERE r.report_group_id = $1 AND tc.title ILIKE '%' || $2 || '%'
+		WHERE r.report_group_id = $1 AND tc.title ILIKE $2 ESCAPE '\'
 		ORDER BY s.ordinal, tc.ordinal
 		LIMIT $3
-	`, groupID, query, limit)
+	`, groupID, pattern, limit)
 	if err != nil {
 		api.WriteError(w, r, err)
 		return
@@ -1282,6 +1380,10 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- small helpers ----------
+
+func isSafeSQLString(s string) bool {
+	return utf8.ValidString(s) && !kpi.HasASCIIControlChar(s)
+}
 
 func derefOr(p *string, dflt string) string {
 	if p == nil {

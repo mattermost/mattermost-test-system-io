@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,153 +25,13 @@ const (
 	maxRepoLen     = 256
 	maxLaneLen     = 256
 	maxPlatformLen = 64
-	defaultLimit   = 50
-	maxLimit       = 100
-	maxPage        = 1000
 )
-
-// ParseSummaryParams parses and validates query parameters for GET /api/v1/kpi/summary.
-func ParseSummaryParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window30d, SortLaneAsc, isValidSummarySort, false)
-}
-
-// ParseFlakyParams parses and validates query parameters for GET /api/v1/kpi/flaky.
-func ParseFlakyParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window14d, SortFlakyCommitsDesc, isValidFlakySort, true)
-}
-
-// ParsePRsRedParams parses and validates query parameters for GET /api/v1/kpi/prs/red.
-func ParsePRsRedParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window30d, SortCreatedDesc, isValidPRRedSort, true)
-}
-
-// ParseFailuresParams parses and validates query parameters for GET /api/v1/kpi/failures.
-func ParseFailuresParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window30d, SortOccurrencesDesc, isValidFailuresSort, true)
-}
-
-// ParseFailureDetailParams parses and validates query parameters for GET /api/v1/kpi/failures/{id}.
-func ParseFailureDetailParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window30d, SortOccurrencesDesc, isValidFailuresSort, true)
-}
-
-// ParseTestStateParams parses and validates query parameters for GET /api/v1/tests/{id}/state.
-func ParseTestStateParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window14d, SortLaneAsc, isValidSummarySort, false)
-}
-
-func parseParams(
-	q url.Values,
-	now time.Time,
-	defaultWindow, defaultSort string,
-	validSort func(string) bool,
-	withPagination bool,
-) (FilterParams, error) {
-	app := strings.TrimSpace(q.Get("app"))
-	if err := validateTextFilter("app", app, maxAppLen); err != nil {
-		return FilterParams{}, err
-	}
-
-	repo := authapi.NormalizeRepository(q.Get("repo"))
-	if err := validateTextFilter("repo", repo, maxRepoLen); err != nil {
-		return FilterParams{}, err
-	}
-
-	stage := strings.TrimSpace(q.Get("stage"))
-	if stage != "" && !isValidStage(stage) {
-		return FilterParams{}, fmt.Errorf("%w: stage must be one of pr, main, release, nightly, manual, other", ErrValidation)
-	}
-
-	lane := strings.TrimSpace(q.Get("lane"))
-	if err := validateTextFilter("lane", lane, maxLaneLen); err != nil {
-		return FilterParams{}, err
-	}
-
-	platform := strings.TrimSpace(q.Get("platform"))
-	if err := validateTextFilter("platform", platform, maxPlatformLen); err != nil {
-		return FilterParams{}, err
-	}
-
-	window := strings.TrimSpace(q.Get("window"))
-	if window == "" {
-		window = defaultWindow
-	}
-	days, ok := WindowDays(window)
-	if !ok {
-		return FilterParams{}, fmt.Errorf("%w: window must be one of 7d, 14d, 30d, 90d", ErrValidation)
-	}
-
-	sortBy := strings.TrimSpace(q.Get("sort"))
-	if sortBy == "" {
-		sortBy = defaultSort
-	}
-	if !validSort(sortBy) {
-		return FilterParams{}, fmt.Errorf("%w: invalid sort %q", ErrValidation, sortBy)
-	}
-
-	var page, limit int
-	if withPagination {
-		page = 1
-		if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
-			n, err := strconv.Atoi(rawPage)
-			if err != nil || n < 1 || n > maxPage || n-1 > math.MaxInt/maxLimit {
-				return FilterParams{}, fmt.Errorf("%w: page must be an integer between 1 and %d", ErrValidation, maxPage)
-			}
-			page = n
-		}
-
-		limit = defaultLimit
-		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
-			n, err := strconv.Atoi(rawLimit)
-			if err != nil || n < 1 || n > maxLimit {
-				return FilterParams{}, fmt.Errorf("%w: limit must be an integer between 1 and %d", ErrValidation, maxLimit)
-			}
-			limit = n
-		}
-		if err := validatePaginationParams(FilterParams{Page: page, Limit: limit}); err != nil {
-			return FilterParams{}, err
-		}
-	}
-
-	curFrom, curTo, priorFrom, priorTo := WindowBounds(now, days)
-	return FilterParams{
-		App:           app,
-		Repo:          repo,
-		Stage:         stage,
-		Lane:          lane,
-		Platform:      platform,
-		Window:        window,
-		Sort:          sortBy,
-		Page:          page,
-		Limit:         limit,
-		WindowDays:    days,
-		From:          curFrom,
-		To:            now.UTC(),
-		CurFromDate:   curFrom,
-		CurToDate:     curTo,
-		PriorFromDate: priorFrom,
-		PriorToDate:   priorTo,
-	}, nil
-}
 
 func validatePaginationParams(f FilterParams) error {
 	if f.Page < 1 || f.Limit < 1 || f.Page-1 > math.MaxInt/f.Limit {
 		return fmt.Errorf("%w: invalid pagination page=%d limit=%d", ErrValidation, f.Page, f.Limit)
 	}
 	return nil
-}
-
-// ParseTriagePage parses an optional triage_page query parameter, defaulting to 1.
-func ParseTriagePage(raw string) (int, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return 1, nil
-	}
-	n, err := strconv.Atoi(trimmed)
-	if err != nil || n < 1 || n > maxPage || n-1 > math.MaxInt/maxLimit {
-		return 0, fmt.Errorf("%w: triage_page must be an integer between 1 and %d", ErrValidation, maxPage)
-	}
-	return n, nil
 }
 
 // WindowDays returns the number of UTC days in a window literal.
@@ -187,6 +45,8 @@ func WindowDays(w string) (int, bool) {
 		return 30, true
 	case Window90d:
 		return 90, true
+	case Window6m:
+		return 180, true
 	default:
 		return 0, false
 	}
@@ -205,55 +65,26 @@ func WindowBounds(now time.Time, days int) (curFrom, curTo, priorFrom, priorTo t
 	return curFrom, curTo, priorFrom, priorTo
 }
 
-func validateTextFilter(name, val string, maxLen int) error {
-	if !utf8.ValidString(val) || strings.ContainsRune(val, 0) {
-		return fmt.Errorf("%w: %s contains invalid UTF-8 or NUL byte", ErrValidation, name)
+// HasASCIIControlChar reports whether s contains any ASCII control character (0x00-0x1f or 0x7f).
+func HasASCIIControlChar(s string) bool {
+	for _, r := range s {
+		if r <= 0x1f || r == 0x7f {
+			return true
+		}
 	}
-	if utf8.RuneCountInString(val) > maxLen {
-		return fmt.Errorf("%w: %s exceeds %d characters", ErrValidation, name, maxLen)
-	}
-	return nil
+	return false
+}
+
+// IsValidRepoSlug reports whether raw (after NormalizeRepository) is non-empty,
+// valid UTF-8, free of ASCII control characters (0x00-0x1f, 0x7f), and <= maxRepoLen runes.
+func IsValidRepoSlug(raw string) bool {
+	norm := authapi.NormalizeRepository(raw)
+	return norm != "" && utf8.ValidString(norm) && !HasASCIIControlChar(norm) && utf8.RuneCountInString(norm) <= maxRepoLen
 }
 
 func isValidStage(s string) bool {
 	switch s {
 	case "pr", "main", "release", "nightly", "manual", "other":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidSummarySort(s string) bool {
-	switch s {
-	case SortLaneAsc, SortPassRateAsc, SortPassRateDesc, SortDurationDesc, SortDurationAsc:
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidFlakySort(s string) bool {
-	switch s {
-	case SortFlakyCommitsDesc, SortFlakeRateDesc, SortTotalRunsDesc, SortLastFlakyDesc, SortNameAsc:
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidPRRedSort(s string) bool {
-	switch s {
-	case SortCreatedDesc, SortAgeDesc, SortPRDesc, SortLaneAsc, SortReasonAsc:
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidFailuresSort(s string) bool {
-	switch s {
-	case SortOccurrencesDesc, SortCountDesc, SortRateDesc, SortTrendDesc, SortLastSeenDesc, SortNameAsc:
 		return true
 	default:
 		return false

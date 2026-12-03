@@ -492,7 +492,7 @@ func upsertItemTx(ctx context.Context, tx pgx.Tx, repo string, rgID *uuid.UUID, 
 			existing.SupersededID = nil
 			return existing, nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE verdicts SET superseded_at = now() WHERE id = $1`, existing.ID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE verdicts SET superseded_at = statement_timestamp() WHERE id = $1`, existing.ID); err != nil {
 			return CreatedVerdict{}, fmt.Errorf("supersede verdict: %w", err)
 		}
 		supersededID := existing.ID

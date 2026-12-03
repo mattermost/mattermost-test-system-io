@@ -1019,6 +1019,31 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			in:   `SECRET_KEY=my_opaque_secret object_key=artifacts/run.zip`,
 			want: `SECRET_KEY=[REDACTED] object_key=artifacts/run.zip`,
 		},
+		{
+			name: "adjacent single-quoted URLs redact every query",
+			in:   `'https://ci.example/a?run=1','https://ci.example/b?code=opaque'`,
+			want: `'https://ci.example/a?[REDACTED]','https://ci.example/b?[REDACTED]'`,
+		},
+		{
+			name: "truncated JSON credential container redacts to line end",
+			in:   "err: {\"credentials\":{\"pin\":728194\nnext=safe",
+			want: "err: {\"credentials\":[REDACTED]\nnext=safe",
+		},
+		{
+			name: "truncated JSON credential container with unclosed quote redacts to EOF",
+			in:   `{"credentials":{"pin":"728194`,
+			want: `{"credentials":[REDACTED]`,
+		},
+		{
+			name: "unclosed bracket on sensitive container key inside JSON string preserves sibling",
+			in:   `{"msg":"credentials=[abc","arr":"]"}`,
+			want: `{"msg":"credentials=[REDACTED]","arr":"]"}`,
+		},
+		{
+			name: "Authorization Digest header redacts all parameters and preserves trailing fields",
+			in:   `Authorization: Digest username="Mufasa", realm="test", nonce="dcd98b", uri="/dir", response="6629fa", opaque="fqhe" status=401` + "\n" + `next=ok`,
+			want: `Authorization: [REDACTED] status=401` + "\n" + `next=ok`,
+		},
 	}
 
 	for _, tc := range cases {

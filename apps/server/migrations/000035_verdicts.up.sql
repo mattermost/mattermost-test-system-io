@@ -23,6 +23,10 @@ CREATE UNIQUE INDEX verdicts_current_uq ON verdicts (
     COALESCE(signature_id, '00000000-0000-0000-0000-000000000000'::uuid)
 ) WHERE superseded_at IS NULL;
 
+CREATE INDEX verdicts_report_group_idx
+    ON verdicts (report_group_id)
+    WHERE report_group_id IS NOT NULL;
+
 CREATE INDEX verdicts_signature_current_idx
     ON verdicts (signature_id, created_at DESC)
     WHERE superseded_at IS NULL;

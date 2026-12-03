@@ -417,6 +417,9 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 	if err := json.Unmarshal(raw2, &resp2); err != nil {
 		t.Fatalf("decode resp2: %v", err)
 	}
+	if len(resp2.Verdicts) != 1 {
+		t.Fatalf("resp2 len = %d, want 1: %s", len(resp2.Verdicts), raw2)
+	}
 	if resp2.Verdicts[0].ID != resp1.Verdicts[0].ID || resp2.Verdicts[0].Created || resp2.Verdicts[0].SupersededID != nil {
 		t.Fatalf("expected idempotent replay of %s with created=false, got %s", resp1.Verdicts[0].ID, raw2)
 	}
@@ -434,6 +437,9 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 	if err := json.Unmarshal(raw2Case, &resp2Case); err != nil {
 		t.Fatalf("decode resp2Case: %v", err)
 	}
+	if len(resp2Case.Verdicts) != 1 {
+		t.Fatalf("resp2Case len = %d, want 1: %s", len(resp2Case.Verdicts), raw2Case)
+	}
 	if resp2Case.Verdicts[0].ID != resp1.Verdicts[0].ID || resp2Case.Verdicts[0].Created || resp2Case.Verdicts[0].SupersededID != nil {
 		t.Fatalf("expected case-variant idempotent replay of %s with created=false, got %s", resp1.Verdicts[0].ID, raw2Case)
 	}
@@ -447,6 +453,9 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 	var resp3 createResp
 	if err := json.Unmarshal(raw3, &resp3); err != nil {
 		t.Fatalf("decode resp3: %v", err)
+	}
+	if len(resp3.Verdicts) != 1 {
+		t.Fatalf("resp3 len = %d, want 1: %s", len(resp3.Verdicts), raw3)
 	}
 	if !resp3.Verdicts[0].Created || resp3.Verdicts[0].SupersededID == nil || *resp3.Verdicts[0].SupersededID != resp1.Verdicts[0].ID {
 		t.Fatalf("expected supersede of %s, got %s", resp1.Verdicts[0].ID, raw3)
@@ -787,6 +796,9 @@ func TestVerdicts_LookupMergedLineageWindowAndReuse(t *testing.T) {
 	if err := json.Unmarshal(postRaw, &postResp); err != nil {
 		t.Fatalf("decode postResp: %v", err)
 	}
+	if len(postResp.Verdicts) != 1 {
+		t.Fatalf("postResp len = %d, want 1: %s", len(postResp.Verdicts), postRaw)
+	}
 	firstVerdictID := postResp.Verdicts[0].ID
 
 	for _, lookupFP := range []string{fp1, fp2, fp3, fp4} {
@@ -832,6 +844,9 @@ func TestVerdicts_LookupMergedLineageWindowAndReuse(t *testing.T) {
 	}
 	if err := json.Unmarshal(reuseRaw, &reusePost); err != nil {
 		t.Fatalf("decode reusePost: %v", err)
+	}
+	if len(reusePost.Verdicts) != 1 {
+		t.Fatalf("reusePost len = %d, want 1: %s", len(reusePost.Verdicts), reuseRaw)
 	}
 	reusedVerdictID := reusePost.Verdicts[0].ID
 	if reusePost.Verdicts[0].ReusedFromID == nil || *reusePost.Verdicts[0].ReusedFromID != firstVerdictID {
@@ -956,7 +971,9 @@ func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
 		t.Fatalf("close multipart writer: %v", err)
 	}
 	upURL := fmt.Sprintf("%s/api/v1/reports/upload/%s/%s/json", env.ServerURL, regBody.ReportID, regBody.UploadID)
-	req, err := http.NewRequest(http.MethodPost, upURL, upBuf)
+	upCtx, cancelUp := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelUp()
+	req, err := http.NewRequestWithContext(upCtx, http.MethodPost, upURL, upBuf)
 	if err != nil {
 		t.Fatalf("new upload req: %v", err)
 	}
@@ -971,12 +988,13 @@ func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
 		t.Fatalf("upload json status = %d, want 200", resp.StatusCode)
 	}
 
-	deadline := time.Now().Add(15 * time.Second)
+	pollCtx, cancelPoll := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancelPoll()
 	var lastStatus string
 	var lastErr error
-	for time.Now().Before(deadline) {
+	for pollCtx.Err() == nil {
 		var status string
-		err := env.Pool.QueryRow(t.Context(), `SELECT status FROM reports WHERE id = $1`, regBody.UploadID).Scan(&status)
+		err := env.Pool.QueryRow(pollCtx, `SELECT status FROM reports WHERE id = $1`, regBody.UploadID).Scan(&status)
 		lastErr = err
 		if err == nil {
 			lastStatus = status
@@ -994,12 +1012,21 @@ func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
 	}
 
 	casesPath := fmt.Sprintf("/api/v1/reports/%s/cases", regBody.ReportID)
-	cResp, err := http.Get(env.ServerURL + casesPath)
+	casesCtx, cancelCases := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelCases()
+	casesReq, err := http.NewRequestWithContext(casesCtx, http.MethodGet, env.ServerURL+casesPath, nil)
+	if err != nil {
+		t.Fatalf("new GET cases req: %v", err)
+	}
+	cResp, err := http.DefaultClient.Do(casesReq)
 	if err != nil {
 		t.Fatalf("GET cases: %v", err)
 	}
 	defer func() { _ = cResp.Body.Close() }()
-	casesRaw, _ := io.ReadAll(cResp.Body)
+	casesRaw, err := io.ReadAll(cResp.Body)
+	if err != nil {
+		t.Fatalf("read cases body: %v", err)
+	}
 	if cResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET cases status = %d: %s", cResp.StatusCode, casesRaw)
 	}

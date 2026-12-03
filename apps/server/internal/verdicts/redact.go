@@ -195,15 +195,15 @@ func RedactString(s string) string {
 }
 
 func redactHTTPURLQueries(s string) string {
-	matches := urlQueryRE.FindAllStringSubmatchIndex(s, -1)
-	if len(matches) == 0 {
-		return s
-	}
 	var b strings.Builder
-	last := 0
-	for _, loc := range matches {
-		matchStart, matchEnd := loc[0], loc[1]
-		baseEnd := loc[3]
+	last, pos := 0, 0
+	for pos < len(s) {
+		loc := urlQueryRE.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		matchStart, matchEnd := pos+loc[0], pos+loc[1]
+		baseEnd := pos + loc[3]
 		if matchStart > 0 && s[matchStart-1] == '\'' {
 			if closeQuote := strings.IndexByte(s[baseEnd:matchEnd], '\''); closeQuote >= 0 {
 				matchEnd = baseEnd + closeQuote
@@ -217,6 +217,10 @@ func redactHTTPURLQueries(s string) string {
 		b.WriteByte('?')
 		b.WriteString(redactedPlaceholder)
 		last = matchEnd
+		pos = matchEnd
+	}
+	if last == 0 {
+		return s
 	}
 	b.WriteString(s[last:])
 	return b.String()
@@ -553,7 +557,7 @@ func redactKeyValues(s string) string {
 		if m.start < searchFrom {
 			continue
 		}
-		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key))
+		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key), isSensitiveContainerKey(m.key))
 		if !ok {
 			searchFrom = m.prefixEnd
 			continue
@@ -573,10 +577,10 @@ func redactKeyValues(s string) string {
 	return b.String()
 }
 
-func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon bool) (int, bool) {
-	pos, schemeEnd := start, 0
+func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTruncatedContainer bool) (int, bool) {
+	pos, schemeEnd, isDigest := start, 0, false
 	if allowAuthScheme {
-		pos, schemeEnd = skipAuthSchemePrefix(s, start)
+		pos, schemeEnd, isDigest = skipAuthSchemePrefix(s, start)
 	}
 	if pos < len(s) {
 		if end, isQuoted, ok := scanQuotedCredValue(s, pos); isQuoted {
@@ -585,8 +589,18 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon bool) (i
 			}
 			return scanUnclosedQuotedCredEnd(s, pos), true
 		}
-		if end, ok := scanJSONContainerValue(s, pos); ok {
-			return end, true
+		if end, isContainer, ok := scanJSONContainerValue(s, pos); isContainer {
+			if ok {
+				return end, true
+			}
+			if allowTruncatedContainer && !hasUnclosedLineQuote(s, pos, '"', 0) {
+				return scanLineEnd(s, pos), true
+			}
+		}
+		if isDigest {
+			if end, ok := scanDigestAuthValue(s, pos); ok {
+				return end, true
+			}
 		}
 		if end, ok := scanUnquotedCredValue(s, pos, allowSemicolon); ok {
 			if schemeEnd == 0 || !isKVAssignmentToken(s, start, pos, end) {
@@ -600,20 +614,27 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon bool) (i
 	return 0, false
 }
 
-func scanJSONContainerValue(s string, pos int) (int, bool) {
+func scanLineEnd(s string, pos int) int {
+	if idx := strings.IndexAny(s[pos:], "\r\n"); idx >= 0 {
+		return pos + idx
+	}
+	return len(s)
+}
+
+func scanJSONContainerValue(s string, pos int) (end int, isContainer, ok bool) {
 	if pos >= len(s) || (s[pos] != '{' && s[pos] != '[') || strings.HasPrefix(s[pos:], redactedPlaceholder) {
-		return 0, false
+		return 0, false, false
 	}
 	unclosedDouble := hasUnclosedLineQuote(s, pos, '"', 0)
 	stack := []byte{s[pos]}
 	for i := pos + 1; i < len(s); {
 		if s[i] == '"' && unclosedDouble {
-			return 0, false
+			return 0, true, false
 		}
 		if s[i] == '"' || s[i] == '\'' || s[i] == '\\' {
 			if qEnd, isQuoted, ok := scanQuotedCredValue(s, i); isQuoted {
 				if !ok {
-					return 0, false
+					return 0, true, false
 				}
 				i = qEnd
 				continue
@@ -626,28 +647,28 @@ func scanJSONContainerValue(s string, pos int) (int, bool) {
 			stack = append(stack, s[i])
 		case '}':
 			if stack[len(stack)-1] != '{' {
-				return 0, false
+				return 0, true, false
 			}
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
-				return i + 1, true
+				return i + 1, true, true
 			}
 		case ']':
 			if stack[len(stack)-1] != '[' {
-				return 0, false
+				return 0, true, false
 			}
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
-				return i + 1, true
+				return i + 1, true, true
 			}
 		}
 		i++
 	}
-	return 0, false
+	return 0, true, false
 }
 
-func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int) {
-	for _, scheme := range []string{"bearer", "basic"} {
+func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int, isDigest bool) {
+	for _, scheme := range []string{"bearer", "basic", "digest"} {
 		n := len(scheme)
 		if len(s)-pos >= n+1 && strings.EqualFold(s[pos:pos+n], scheme) && (s[pos+n] == ' ' || s[pos+n] == '\t') {
 			schemeEnd = pos + n
@@ -655,10 +676,62 @@ func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int) {
 			for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
 				pos++
 			}
-			return pos, schemeEnd
+			return pos, schemeEnd, scheme == "digest"
 		}
 	}
-	return pos, 0
+	return pos, 0, false
+}
+
+func scanDigestAuthValue(s string, pos int) (int, bool) {
+	p, lastEnd := pos, 0
+	for p < len(s) {
+		nameStart := p
+		for p < len(s) && strings.IndexByte("= \t\r\n,;\"'{}[]", s[p]) < 0 {
+			p++
+		}
+		if p == nameStart {
+			break
+		}
+		for p < len(s) && (s[p] == ' ' || s[p] == '\t') {
+			p++
+		}
+		if p >= len(s) || s[p] != '=' {
+			break
+		}
+		p++
+		for p < len(s) && (s[p] == ' ' || s[p] == '\t') {
+			p++
+		}
+		if p >= len(s) {
+			break
+		}
+		if qEnd, isQuoted, ok := scanQuotedCredValue(s, p); isQuoted {
+			if !ok {
+				return scanUnclosedQuotedCredEnd(s, p), true
+			}
+			p = qEnd
+		} else if uEnd, ok := scanUnquotedCredValue(s, p, false); ok {
+			p = uEnd
+		} else {
+			break
+		}
+		lastEnd = p
+		for p < len(s) && (s[p] == ' ' || s[p] == '\t') {
+			p++
+		}
+		if p < len(s) && s[p] == ',' {
+			p++
+			for p < len(s) && (s[p] == ' ' || s[p] == '\t') {
+				p++
+			}
+			continue
+		}
+		break
+	}
+	if lastEnd > 0 {
+		return lastEnd, true
+	}
+	return 0, false
 }
 
 func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {

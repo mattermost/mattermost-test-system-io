@@ -1266,6 +1266,7 @@ paths:
         active verdicts for the same `(report_group_id, test_id, signature_id)` target
         are replayed idempotently if identical or superseded otherwise. When
         `report_group_id` is omitted or `null`, each item inserts a new verdict.
+        The total serialized request body is capped at 4 MiB (returns `413` if exceeded).
       requestBody:
         required: true
         content:

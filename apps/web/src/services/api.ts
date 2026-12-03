@@ -522,6 +522,9 @@ export function useOrchestrationRun(
       !!identity.name,
     refetchInterval: (query) => {
       const data = query.state.data;
+      if (data === null) {
+        return query.state.dataUpdateCount < 12 ? 5000 : false;
+      }
       if (!data) return false;
       return data.status === 'in_progress' ? 5000 : false;
     },

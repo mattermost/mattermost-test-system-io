@@ -205,4 +205,58 @@ describe('LiveProgressGrid', () => {
     teamsRow = screen.getByText('spec/teams.spec.ts').closest('tr');
     expect(within(teamsRow as HTMLElement).getByText('Pending')).toBeInTheDocument();
   });
+
+  it('restores a failed unit to completed_fail when a retest lease expires', () => {
+    render(<LiveProgressGrid identity={identity} run={run} units={baseUnits} />);
+    expect(registeredCallback).not.toBeNull();
+
+    // First attempt fails (fail_count becomes 1), then a retest lease is acquired and expires.
+    act(() => {
+      registeredCallback!({
+        type: 'orchestration.unit.completed',
+        identity,
+        timestamp: '2026-04-25T10:02:00Z',
+        payload: {
+          unit_id: 'u-3',
+          outcome: 'completed_fail',
+          late_report: false,
+          attempts_count: 1,
+        },
+      });
+    });
+
+    act(() => {
+      registeredCallback!({
+        type: 'orchestration.unit.leased',
+        identity,
+        timestamp: '2026-04-25T10:03:00Z',
+        payload: {
+          gh_job_name: 'shard-3',
+          gh_job_id: 'job-3',
+          unit_ids: ['u-3'],
+          deadline: '2026-04-25T10:30:00Z',
+        },
+      });
+    });
+
+    let teamsRow = screen.getByText('spec/teams.spec.ts').closest('tr');
+    expect(within(teamsRow as HTMLElement).getByText('Leased')).toBeInTheDocument();
+
+    act(() => {
+      registeredCallback!({
+        type: 'orchestration.lease.expired',
+        identity,
+        timestamp: '2026-04-25T10:31:00Z',
+        payload: {
+          gh_job_name: 'shard-3',
+          gh_job_id: 'job-3',
+          released_at: '2026-04-25T10:31:00Z',
+          reclaimed_unit_ids: ['u-3'],
+        },
+      });
+    });
+
+    teamsRow = screen.getByText('spec/teams.spec.ts').closest('tr');
+    expect(within(teamsRow as HTMLElement).getByText('Failed')).toBeInTheDocument();
+  });
 });

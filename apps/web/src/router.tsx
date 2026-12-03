@@ -17,7 +17,7 @@ import { CommitReportsPage } from '@/pages/commit_reports_page';
 import { ReportDetailPage } from '@/pages/report_detail_page';
 import { KpiLayout } from '@/pages/kpi/kpi_layout';
 import { ThemeProvider } from '@/contexts/theme_context';
-import { HtmlViewEnabledContext, useHtmlViewEnabled } from '@/contexts/html_view_context';
+import { HtmlViewEnabledContext } from '@/contexts/html_view_context';
 import { useClientConfig } from '@/services/api';
 import { ThemeToggle } from '@/components/theme_toggle';
 import { ConnectionStatus } from '@/components/connection_status';
@@ -51,7 +51,6 @@ function RepoOrShaResolver() {
 }
 
 export function PrimaryNav() {
-  const htmlViewEnabled = useHtmlViewEnabled();
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
@@ -72,20 +71,18 @@ export function PrimaryNav() {
       >
         Reports
       </Link>
-      {htmlViewEnabled && (
-        <Link
-          to="/kpi"
-          aria-current={isKpiActive ? 'page' : undefined}
-          className={cn(
-            'inline-flex min-h-8 items-center rounded-md px-2.5 py-1 text-sm font-medium transition-colors',
-            isKpiActive
-              ? 'bg-[var(--kpi-nav-active-bg)] text-[var(--kpi-nav-active-fg)] font-semibold'
-              : 'text-[var(--kpi-text-muted)] hover:bg-[var(--kpi-bg-subtle)] hover:text-[var(--kpi-text-primary)]',
-          )}
-        >
-          KPIs
-        </Link>
-      )}
+      <Link
+        to="/kpi"
+        aria-current={isKpiActive ? 'page' : undefined}
+        className={cn(
+          'inline-flex min-h-8 items-center rounded-md px-2.5 py-1 text-sm font-medium transition-colors',
+          isKpiActive
+            ? 'bg-[var(--kpi-nav-active-bg)] text-[var(--kpi-nav-active-fg)] font-semibold'
+            : 'text-[var(--kpi-text-muted)] hover:bg-[var(--kpi-bg-subtle)] hover:text-[var(--kpi-text-primary)]',
+        )}
+      >
+        KPIs
+      </Link>
     </nav>
   );
 }

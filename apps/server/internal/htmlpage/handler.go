@@ -131,7 +131,7 @@ func (h *Handler) ServeHome(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
 		return
 	}
-	page.Notices = params.notices
+	page.Notices = append(params.notices, page.Notices...)
 	html, err := RenderHome(page)
 	if err != nil {
 		if h.Logger != nil {

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -163,5 +164,37 @@ func TestIPRateLimiter_CapacityEvictionAndUnderfilledPreservation(t *testing.T) 
 	limCap.mu.Unlock()
 	if gotCap > 4 || gotOrder != gotCap {
 		t.Fatalf("bounded capacity failed: map=%d list=%d, want <=4 and equal", gotCap, gotOrder)
+	}
+}
+
+func TestIPRateLimiter_DefaultMaxBucketsEviction(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	lim := NewIPRateLimiter(60, 3)
+	lim.now = func() time.Time { return now }
+
+	// Populate more than rateLimitMaxBuckets (10,000) distinct IPs, advancing past
+	// the 5m idle cutoff after the initial batch so stale refilled buckets evict
+	// and hard capacity fallback bounds the rest.
+	const totalIPs = rateLimitMaxBuckets + 250
+	for i := range totalIPs {
+		if i == rateLimitMaxBuckets {
+			now = now.Add(6 * time.Minute)
+		}
+		ip := fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255)
+		if allowed, _, _ := lim.allow(ip); !allowed {
+			t.Fatalf("first request for distinct ip %d (%s) denied unexpectedly", i, ip)
+		}
+	}
+
+	lim.mu.Lock()
+	gotBuckets := len(lim.buckets)
+	gotOrder := lim.order.Len()
+	lim.mu.Unlock()
+
+	if gotBuckets > rateLimitMaxBuckets || gotBuckets < rateLimitMaxBuckets-rateLimitMaxEvictScan {
+		t.Fatalf("len(buckets) = %d, want in [%d, %d]", gotBuckets, rateLimitMaxBuckets-rateLimitMaxEvictScan, rateLimitMaxBuckets)
+	}
+	if gotOrder != gotBuckets {
+		t.Fatalf("order.Len() = %d != len(buckets) = %d", gotOrder, gotBuckets)
 	}
 }

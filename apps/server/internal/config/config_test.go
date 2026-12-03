@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,10 @@ func TestLoad_readsEnv(t *testing.T) {
 	t.Setenv("TSIO_LOG_LEVEL", "debug")
 	t.Setenv("TSIO_LOG_FORMAT", "text")
 	t.Setenv("TSIO_SESSION_TTL", "48h")
+	t.Setenv("TSIO_KPI_E2E_LANES", "")
+	if err := os.Unsetenv("TSIO_KPI_E2E_LANES"); err != nil {
+		t.Fatalf("Unsetenv TSIO_KPI_E2E_LANES: %v", err)
+	}
 
 	cfg, err := Load()
 	if err != nil {

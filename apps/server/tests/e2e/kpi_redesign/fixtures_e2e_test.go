@@ -89,7 +89,7 @@ func TestKpiRedesignFixtures(t *testing.T) {
 	})
 
 	t.Run("SingleRun", func(t *testing.T) {
-		env := testenv.Start(t, testenv.WithReaperDisabled())
+		env := testenv.Start(t, testenv.WithReaperDisabled(), testenv.WithKPINow(func() time.Time { return refNow }))
 		manifest, err := SeedSingleRun(ctx, env.Pool, refNow)
 		if err != nil {
 			t.Fatalf("SeedSingleRun: %v", err)
@@ -118,7 +118,7 @@ func TestKpiRedesignFixtures(t *testing.T) {
 	})
 
 	t.Run("Seeded90DayMultiRepo", func(t *testing.T) {
-		env := testenv.Start(t, testenv.WithReaperDisabled())
+		env := testenv.Start(t, testenv.WithReaperDisabled(), testenv.WithKPINow(func() time.Time { return refNow }))
 		manifest, err := Seed90DayMultiRepo(ctx, env.Pool, refNow)
 		if err != nil {
 			t.Fatalf("Seed90DayMultiRepo: %v", err)

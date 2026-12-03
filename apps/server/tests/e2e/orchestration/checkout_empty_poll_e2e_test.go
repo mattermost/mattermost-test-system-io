@@ -51,7 +51,7 @@ func TestCheckoutEmptyPollDoesNotWriteLeases(t *testing.T) {
 
 	// pg_stat_user_tables lags the actual write by Postgres's stats-flush
 	// interval; poll for it rather than guessing a fixed duration.
-	pollUntil(t, 5*time.Second, 100*time.Millisecond,
+	pollUntil(t, 15*time.Second, 100*time.Millisecond,
 		"worker A's lease insert to appear in pg_stat_user_tables", func() bool {
 			ins, _ := leasesWriteCounters(t, env)
 			return ins >= 1

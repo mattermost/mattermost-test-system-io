@@ -152,7 +152,13 @@ func acquireRebuildAdvisoryLock(ctx context.Context, pool *pgxpool.Pool) (func()
 	release := func() {
 		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer unlockCancel()
-		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, rebuildAdvisoryLockKey)
+		if _, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, rebuildAdvisoryLockKey); err != nil {
+			// Never return a still-locked session connection back to pgxpool.
+			if rawConn := conn.Hijack(); rawConn != nil {
+				_ = rawConn.Close(unlockCtx)
+			}
+			return
+		}
 		conn.Release()
 	}
 	return release, true, nil

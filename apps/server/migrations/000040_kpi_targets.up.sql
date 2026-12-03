@@ -2,7 +2,7 @@
 -- and per-repository overrides, seeded with Section 2.3 proposed defaults.
 
 CREATE TABLE IF NOT EXISTS kpi_targets (
-    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    id              uuid PRIMARY KEY DEFAULT uuidv7(),
     metric          text NOT NULL CHECK (metric IN (
         'main_pass_rate',
         'first_try_test_rate',

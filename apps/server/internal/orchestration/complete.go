@@ -137,7 +137,7 @@ func (s *Store) RecordCompletion(
 		}
 
 		for _, uo := range unitOutcomes {
-			change, applied, err := finalizeUnitStateTx(ctx, tx, run.ID, lease.ID, uo, now)
+			change, applied, err := finalizeUnitStateTx(ctx, tx, lease.ID, uo, now)
 			if err != nil {
 				return err
 			}
@@ -145,6 +145,19 @@ func (s *Store) RecordCompletion(
 				stateChanges = append(stateChanges, change)
 			} else {
 				supersededUnitIDs = append(supersededUnitIDs, uo.UnitID)
+			}
+		}
+
+		if len(stateChanges) > 0 {
+			if err := recountRunCountersTx(ctx, tx, run.ID, false); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE orchestration_runs
+				   SET last_activity_at = now()
+				 WHERE id = $1
+			`, run.ID); err != nil {
+				return fmt.Errorf("update run activity: %w", err)
 			}
 		}
 
@@ -457,7 +470,6 @@ func canFinalizeUnit(currentState string, currentLeaseID *uuid.UUID, leaseID uui
 func finalizeUnitStateTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	runID uuid.UUID,
 	leaseID uuid.UUID,
 	uo unitOutcome,
 	now time.Time,
@@ -489,17 +501,6 @@ func finalizeUnitStateTx(
 	}
 	if tag.RowsAffected() == 0 {
 		return UnitStateChange{}, false, nil
-	}
-
-	if err := recountRunCountersTx(ctx, tx, runID, false); err != nil {
-		return UnitStateChange{}, false, err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE orchestration_runs
-		   SET last_activity_at = now()
-		 WHERE id = $1
-	`, runID); err != nil {
-		return UnitStateChange{}, false, fmt.Errorf("update run activity: %w", err)
 	}
 
 	return UnitStateChange{

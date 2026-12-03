@@ -656,13 +656,14 @@ func (s *Store) expireOverdueLeasesForRun(ctx context.Context, runID uuid.UUID) 
 	return reclaimed, nil
 }
 
-// recountInProgressRunActivityTx locks the run row FOR UPDATE, verifies it is
-// still in_progress, recomputes its materialized counters from dispatch_units,
+// recountInProgressRunActivityTx locks the run row FOR NO KEY UPDATE (compatible
+// with the FOR KEY SHARE lock acquired by insertLeaseTx's FK on run_id), verifies
+// it is still in_progress, recomputes its materialized counters from dispatch_units,
 // and bumps last_activity_at. Used by AtomicCheckout and AtomicRetestCheckout.
 func recountInProgressRunActivityTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) error {
 	var status string
 	if err := tx.QueryRow(ctx, `
-		SELECT status FROM orchestration_runs WHERE id = $1 FOR UPDATE
+		SELECT status FROM orchestration_runs WHERE id = $1 FOR NO KEY UPDATE
 	`, runID).Scan(&status); err != nil {
 		return fmt.Errorf("lock run: %w", err)
 	}

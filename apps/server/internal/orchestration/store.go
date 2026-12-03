@@ -167,16 +167,16 @@ func scanLeaseRow(row pgx.Row) (*Lease, error) {
 	return &l, nil
 }
 
-// recountRunCountersTx locks the orchestration_runs row FOR UPDATE and
+// recountRunCountersTx locks the orchestration_runs row FOR NO KEY UPDATE and
 // recomputes all materialized unit counters (forcing retest_eligible_count to
-// 0 when terminal is true) directly from dispatch_units. Locking the run row
-// before the aggregate query serializes concurrent READ COMMITTED
-// transactions so each recount sees all previously committed unit mutations in
-// a fresh statement snapshot.
+// 0 when terminal is true) directly from dispatch_units. Using FOR NO KEY UPDATE
+// avoids deadlocking with concurrent INSERT INTO leases (which holds FOR KEY SHARE
+// via the run_id FK) while still serializing READ COMMITTED counter updates so
+// each recount sees all previously committed unit mutations in a fresh snapshot.
 func recountRunCountersTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, terminal bool) error {
 	var exists int
 	if err := tx.QueryRow(ctx, `
-		SELECT 1 FROM orchestration_runs WHERE id = $1 FOR UPDATE
+		SELECT 1 FROM orchestration_runs WHERE id = $1 FOR NO KEY UPDATE
 	`, runID).Scan(&exists); err != nil {
 		return fmt.Errorf("lock run for recount: %w", err)
 	}

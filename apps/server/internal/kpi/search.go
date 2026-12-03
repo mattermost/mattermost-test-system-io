@@ -90,12 +90,13 @@ func (s *Store) QuerySearch(ctx context.Context, rawQ string, limit int) (Search
 		AppendNoticeUnique(&notices, "limit clamped to 10")
 	}
 
-	res, err := cachedQuery(ctx, s, fmt.Sprintf("search:%q:%d", q, limit), func(ctx context.Context) (SearchResponse, error) {
+	raw, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
 		return s.querySearchUncached(ctx, q, limit)
 	})
 	if err != nil {
 		return SearchResponse{}, err
 	}
+	res := raw.(SearchResponse)
 	res.Notices = notices
 	return res, nil
 }

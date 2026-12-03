@@ -18,7 +18,7 @@ describe('HomePage & PrimaryNav', () => {
     expect(screen.getByText('Individual')).toBeInTheDocument();
   });
 
-  it('renders Reports and KPIs links when htmlViewEnabled is true and hides KPIs when false (no PR E2E tab)', async () => {
+  it('renders Reports and KPIs links unconditionally regardless of htmlViewEnabled (no PR E2E tab)', async () => {
     const first = await renderWithTestRouter(
       <HtmlViewEnabledContext.Provider value={true}>
         <PrimaryNav />
@@ -39,6 +39,6 @@ describe('HomePage & PrimaryNav', () => {
     );
     const navDisabled = screen.getByRole('navigation', { name: 'Primary' });
     expect(navDisabled.querySelector('a[href="/reports"]')).toHaveTextContent('Reports');
-    expect(navDisabled.querySelector('a[href="/kpi"]')).toBeNull();
+    expect(navDisabled.querySelector('a[href="/kpi"]')).toHaveTextContent('KPIs');
   });
 });

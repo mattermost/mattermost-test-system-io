@@ -544,8 +544,8 @@ func finalizeUnitStateTx(
 
 // isLateReportOrReleased returns true when the report arrived after the lease
 // deadline or after the lease was already released by the reaper.
-func isLateReportOrReleased(now, deadline time.Time, releasedAt *time.Time) bool {
-	return isLateReport(now, deadline) || releasedAt != nil
+func isLateReportOrReleased(receivedAt, deadline time.Time, releasedAt *time.Time) bool {
+	return isLateReport(receivedAt, deadline) || (releasedAt != nil && receivedAt.After(*releasedAt))
 }
 
 // isLateReport returns true when the report time is strictly after the

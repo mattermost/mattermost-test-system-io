@@ -294,4 +294,8 @@ func TestIsLateReportOrReleased(t *testing.T) {
 	if !isLateReportOrReleased(deadline.Add(-time.Second), deadline, &released) {
 		t.Fatal("already-released lease should be treated as late")
 	}
+	releasedAfterReceipt := deadline.Add(-time.Second)
+	if isLateReportOrReleased(deadline.Add(-5*time.Second), deadline, &releasedAfterReceipt) {
+		t.Fatal("lease released after receipt before deadline should be on-time")
+	}
 }

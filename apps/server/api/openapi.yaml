@@ -2188,8 +2188,10 @@ components:
         unit_states_changed:
           type: array
           description: |
-            Empty when the report was late and unit ownership had moved or unit
-            state was already terminal.
+            Units whose dispatch state was transitioned by this report.
+            Excludes units whose outcomes were skipped (for example because
+            ownership moved to another lease or the unit state was already
+            terminal).
           items:
             type: object
             required: [unit_id, new_state]

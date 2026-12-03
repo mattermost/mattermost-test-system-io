@@ -104,7 +104,8 @@ func (l *IPRateLimiter) evictStaleLocked(now time.Time) {
 	var oldestSeen time.Time
 	hasOldest := false
 	for ip, b := range l.buckets {
-		if b.lastSeen.Before(cutoff) {
+		projected := b.tokens + now.Sub(b.lastSeen).Seconds()*l.ratePerSec
+		if b.lastSeen.Before(cutoff) && projected >= l.burst {
 			delete(l.buckets, ip)
 			continue
 		}

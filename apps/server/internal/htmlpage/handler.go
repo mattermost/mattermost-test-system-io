@@ -149,6 +149,9 @@ func (h *Handler) ServeRepo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
 		return
 	}
+	if page.TotalPages > maxHTMLPage {
+		page.TotalPages = maxHTMLPage
+	}
 	html, err := RenderRepo(page)
 	if err != nil {
 		if h.Logger != nil {

@@ -852,6 +852,7 @@ func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUI
 			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
 			 WHERE a.run_id = $1
 			   AND a.test_cases IS NOT NULL
+			   AND jsonb_typeof(a.test_cases) = 'array'
 			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
 		)
 		SELECT

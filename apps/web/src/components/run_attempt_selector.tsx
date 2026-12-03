@@ -23,6 +23,7 @@ export function RunAttemptSelector({
         next.delete('gh_run_attempt');
       } else {
         next.set('run_attempt', String(attempt));
+        next.delete('gh_run_attempt');
       }
       return next;
     });

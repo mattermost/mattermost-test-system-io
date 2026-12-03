@@ -445,3 +445,36 @@ func TestValidatorMaxBytesError(t *testing.T) {
 		t.Fatalf("error code = %q, want PAYLOAD_TOO_LARGE", errResp.Error)
 	}
 }
+
+func TestValidatorRejectsMalformedRawQueryBeforeDefaults(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	h := v.Middleware(1024)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for _, bad := range []string{
+		"/api/v1/kpi/summary?lane=%ZZ",
+		"/api/v1/kpi/flaky?lane=%ZZ",
+	} {
+		req := httptest.NewRequest(http.MethodGet, testHost+bad, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
+		}
+	}
+	for _, good := range []string{
+		"/api/v1/kpi/summary?lane=desktop-pr",
+		"/api/v1/kpi/flaky?lane=desktop-pr",
+	} {
+		req := httptest.NewRequest(http.MethodGet, testHost+good, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s status = %d, want 204 (body=%s)", good, rec.Code, rec.Body.String())
+		}
+	}
+}

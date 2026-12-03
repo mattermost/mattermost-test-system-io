@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -83,6 +84,12 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 			}
 			next.ServeHTTP(w, r)
 			return
+		}
+		if r.URL != nil && r.URL.RawQuery != "" {
+			if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+				writeValidationError(w, r, fmt.Errorf("malformed query string: %w", err))
+				return
+			}
 		}
 		input := &openapi3filter.RequestValidationInput{
 			Request:    r,

@@ -727,12 +727,29 @@ func TestKPI_ConcurrentDeleteVsVerdictRefreshLeavesZeroOrphans(t *testing.T) {
 	if detDelResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("deterministic delete status = %d, want 204", detDelResp.StatusCode)
 	}
+	assertUnknownGroupBadRequest := func(raw []byte) error {
+		var errEnv struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(raw, &errEnv); err != nil {
+			return fmt.Errorf("decode 400 body %q: %w", string(raw), err)
+		}
+		if errEnv.Error != "BAD_REQUEST" || !strings.Contains(errEnv.Message, "unknown report_group_id") {
+			return fmt.Errorf("unexpected 400 error=%q message=%q (want BAD_REQUEST + unknown report_group_id)", errEnv.Error, errEnv.Message)
+		}
+		return nil
+	}
+
 	afterDelResp, afterDelBody, err := postVerdict(ctx, detGID, "product-bug")
 	if err != nil {
 		t.Fatalf("post-delete verdict: %v", err)
 	}
 	if afterDelResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("post-delete verdict status = %d, want 400 (body=%s)", afterDelResp.StatusCode, string(afterDelBody))
+	}
+	if err := assertUnknownGroupBadRequest(afterDelBody); err != nil {
+		t.Fatalf("post-delete verdict: %v", err)
 	}
 
 	const numGroups = 16
@@ -777,13 +794,19 @@ func TestKPI_ConcurrentDeleteVsVerdictRefreshLeavesZeroOrphans(t *testing.T) {
 				if (idx+labelIdx)%2 == 0 {
 					time.Sleep(time.Duration((idx+labelIdx)%4) * time.Millisecond)
 				}
-				resp, _, err := postVerdict(raceCtx, groupID, lbl)
+				resp, body, err := postVerdict(raceCtx, groupID, lbl)
 				if err != nil {
 					errCh <- fmt.Errorf("post verdict %s (%s): %w", groupID, lbl, err)
 					return
 				}
-				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusBadRequest {
-					errCh <- fmt.Errorf("post verdict %s (%s) status = %d", groupID, lbl, resp.StatusCode)
+				switch resp.StatusCode {
+				case http.StatusOK:
+				case http.StatusBadRequest:
+					if err := assertUnknownGroupBadRequest(body); err != nil {
+						errCh <- fmt.Errorf("post verdict %s (%s): %w", groupID, lbl, err)
+					}
+				default:
+					errCh <- fmt.Errorf("post verdict %s (%s) status = %d (body=%s)", groupID, lbl, resp.StatusCode, string(body))
 				}
 			}(i, lIdx, gid, label)
 		}
@@ -1175,15 +1198,18 @@ func TestKPI_SummaryVersionOutOfWindowFlakyMixedLaneOldestSweepAndForShare(t *te
 		t.Fatalf("update orch in tx: %v", err)
 	}
 
+	refreshCtx, cancelRefresh := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelRefresh()
 	refreshDone := make(chan error, 1)
 	go func() {
-		refreshDone <- kpi.RefreshGroupRollups(ctx, env.Pool, gOrch)
+		refreshDone <- kpi.RefreshGroupRollups(refreshCtx, env.Pool, gOrch)
 	}()
 
-	waitDeadline := time.Now().Add(5 * time.Second)
-	for {
-		var blocked bool
-		if err := env.Pool.QueryRow(ctx, `
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	var blocked bool
+	for waitCtx.Err() == nil {
+		if err := env.Pool.QueryRow(waitCtx, `
 			SELECT EXISTS (
 				SELECT 1
 				  FROM pg_stat_activity
@@ -1205,17 +1231,22 @@ func TestKPI_SummaryVersionOutOfWindowFlakyMixedLaneOldestSweepAndForShare(t *te
 			t.Fatalf("RefreshGroupRollups did not block behind uncommitted orchestration_runs lock (err=%v)", err)
 		default:
 		}
-		if time.Now().After(waitDeadline) {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("timed out waiting for RefreshGroupRollups to block on writer pid %d", writerPID)
-		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if !blocked {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("timed out waiting for RefreshGroupRollups to block on writer pid %d: %v", writerPID, waitCtx.Err())
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit orch writer tx: %v", err)
 	}
-	if err := <-refreshDone; err != nil {
-		t.Fatalf("RefreshGroupRollups after commit: %v", err)
+	select {
+	case err := <-refreshDone:
+		if err != nil {
+			t.Fatalf("RefreshGroupRollups after commit: %v", err)
+		}
+	case <-refreshCtx.Done():
+		t.Fatalf("timed out waiting for RefreshGroupRollups after commit: %v", refreshCtx.Err())
 	}
 	var gotOrchStatus *string
 	if err := env.Pool.QueryRow(ctx, `

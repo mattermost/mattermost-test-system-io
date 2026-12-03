@@ -33,8 +33,12 @@ func TestKPIContract(t *testing.T) {
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?window=99d", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?stage=invalid", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?sort=bogus", "", nil, nil, http.StatusBadRequest, false)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?lane=%ZZ", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?window=5d", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?limit=500", "", nil, nil, http.StatusBadRequest, false)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?lane=%ZZ", "", nil, nil, http.StatusBadRequest, false)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary?lane=desktop-pr", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky?lane=desktop-pr", "", nil, nil, http.StatusOK, true)
 
 	// Seed a real flaky test across 2 commits + PR duration + main pass rate, refresh rollups, and verify 200 contract.
 	ctx := t.Context()

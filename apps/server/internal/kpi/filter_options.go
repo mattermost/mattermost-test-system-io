@@ -2,7 +2,6 @@ package kpi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -30,16 +29,6 @@ type FilterOptions struct {
 	Stages    []string `json:"stages"`
 	Lanes     []string `json:"lanes"`
 	Platforms []string `json:"platforms"`
-}
-
-// LoadFilterOptionsForScope returns KPI-scoped available filter values within the requested window.
-func (s *Store) LoadFilterOptionsForScope(ctx context.Context, f FilterParams, scope FilterOptionsScope) (FilterOptions, error) {
-	if s == nil || s.Pool == nil {
-		return FilterOptions{}, errors.New("kpi store pool is nil")
-	}
-	return cachedQuery(ctx, s, filterCacheKey("filteropts", f, string(scope)), func(ctx context.Context) (FilterOptions, error) {
-		return s.loadFilterOptionsScopedUncached(ctx, f, scope)
-	})
 }
 
 func emptyFilterOptions() FilterOptions {

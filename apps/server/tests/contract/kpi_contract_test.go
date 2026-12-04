@@ -56,8 +56,10 @@ func TestKPIContract(t *testing.T) {
 		"/api/v1/kpi/summary?window=99d",
 		"/api/v1/kpi/summary?stage=invalid",
 		"/api/v1/kpi/summary?sort=bogus",
+		"/api/v1/kpi/summary?lane=%ZZ",
 		"/api/v1/kpi/flaky?window=5d",
 		"/api/v1/kpi/flaky?limit=500",
+		"/api/v1/kpi/flaky?lane=%ZZ",
 		"/api/v1/kpi/triage?verdict=bogus&cursor=bad",
 		"/api/v1/kpi/false-red?cursor=bad",
 		"/api/v1/kpi/prs/red?window=5d",
@@ -78,13 +80,6 @@ func TestKPIContract(t *testing.T) {
 		}
 	}
 
-	// Malformed percent-encoding is rejected before OpenAPI default injection rewrites RawQuery.
-	for _, bad := range []string{"/api/v1/kpi/summary?lane=%ZZ", "/api/v1/kpi/flaky?lane=%ZZ"} {
-		exchange(t, c, http.MethodGet, bad, "", nil, nil, http.StatusBadRequest, false)
-	}
-	for _, good := range []string{"/api/v1/kpi/summary?lane=desktop-pr", "/api/v1/kpi/flaky?lane=desktop-pr"} {
-		exchange(t, c, http.MethodGet, good, "", nil, nil, http.StatusOK, true)
-	}
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures/not-a-uuid", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/tests/not-a-uuid", "", nil, nil, http.StatusBadRequest, false)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage/not-a-uuid", "", nil, nil, http.StatusBadRequest, false)

@@ -4,9 +4,14 @@ import type {
   OverviewResponse,
   TriageIndexResponse,
 } from '../fixtures/contracts.ts';
-import { REPOS, ROUTES, expect, test, type FixtureProfile } from '../fixtures/kpi_harness.ts';
-
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
+import {
+  REPOS,
+  ROUTES,
+  expect,
+  test,
+  type FixtureProfile,
+  HAS_REAL_SPA,
+} from '../fixtures/kpi_harness.ts';
 
 function profileHeaders(
   e2eMode: 'mock' | 'live',

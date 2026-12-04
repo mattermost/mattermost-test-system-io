@@ -9,9 +9,8 @@ import {
   expect,
   test,
   toggleTheme,
+  HAS_REAL_SPA,
 } from '../fixtures/kpi_harness.ts';
-
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
 
 test.describe('E2E-1 Infrastructure Smoke Self-Test', () => {
   test('serves all 5 fixture profiles cleanly without 500s', async ({
@@ -33,7 +32,9 @@ test.describe('E2E-1 Infrastructure Smoke Self-Test', () => {
     for (const profile of profiles) {
       await useProfile(profile);
       await gotoKpi(`${ROUTES.KPI_OVERVIEW}?__profile=${profile}`);
-      await expect(page.locator('#freshness')).not.toHaveText('Loading...');
+      await expect(
+        page.locator(HAS_REAL_SPA ? '[data-testid="data-freshness"]' : '#freshness'),
+      ).not.toHaveText('Loading...');
 
       const res = await request.get('/api/v1/kpi/overview', {
         headers: { 'x-tsio-fixture-profile': profile },
@@ -216,8 +217,15 @@ test.describe('E2E-1 Infrastructure Smoke Self-Test', () => {
     test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
     await useProfile('panel-timeout');
     await gotoKpi(`${ROUTES.KPI_OVERVIEW}?__profile=panel-timeout`);
-    await expect(page.locator('[data-panel="weekly_trends"]')).toContainText('Panel timeout');
-    await expect(page.locator('#cards a.panel')).toHaveCount(5);
+    if (HAS_REAL_SPA) {
+      await expect(
+        page.getByRole('alert').filter({ hasText: 'Weekly KPI Trends: Section query timed out' }),
+      ).toBeVisible();
+      await expect(page.locator('main article.kpi-card')).toHaveCount(5);
+    } else {
+      await expect(page.locator('[data-panel="weekly_trends"]')).toContainText('Panel timeout');
+      await expect(page.locator('#cards a.panel')).toHaveCount(5);
+    }
   });
 
   test('supports seeded-90d keyset pagination, entity details, triage parity, and /reports/grouped filters', async ({

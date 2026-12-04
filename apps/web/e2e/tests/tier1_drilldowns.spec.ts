@@ -11,9 +11,8 @@ import {
   expect,
   test,
   type FixtureProfile,
+  HAS_REAL_SPA,
 } from '../fixtures/kpi_harness.ts';
-
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
 
 function profileHeaders(
   e2eMode: 'mock' | 'live',

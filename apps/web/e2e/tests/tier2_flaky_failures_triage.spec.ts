@@ -5,9 +5,15 @@ import type {
   TestDetailResponse,
   TriageIndexResponse,
 } from '../fixtures/contracts.ts';
-import { ROUTES, SEEDED_IDS, expect, test, type FixtureProfile } from '../fixtures/kpi_harness.ts';
+import {
+  ROUTES,
+  SEEDED_IDS,
+  expect,
+  test,
+  type FixtureProfile,
+  HAS_REAL_SPA,
+} from '../fixtures/kpi_harness.ts';
 
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
 const SENTINEL_MARKER = 'tsio-sentinel-marker-do-not-leak-9f3a';
 
 function profileHeaders(

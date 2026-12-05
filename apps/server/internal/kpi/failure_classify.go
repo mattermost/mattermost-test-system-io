@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
 // FailureCatTimeout and sibling FailureCat* constants match CSS/semantic category identifiers.
@@ -97,7 +99,8 @@ func ClassifyAndSummarizeFailure(errorClass *string, normalizedMsg string) (cate
 	}
 
 	category, categoryClass = ClassifyFailure(errorClass, raw)
-	summary = SummarizeFailureMessage(raw)
+	// Signature text outlives report deletion; redact before truncation so no secret prefix survives.
+	summary = verdicts.RedactString(SummarizeFailureMessage(raw))
 	return category, categoryClass, truncateRunes(summary, maxFailureSummaryRunes)
 }
 

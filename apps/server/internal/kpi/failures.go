@@ -1334,11 +1334,6 @@ func addToSet[K comparable](m map[K]map[uuid.UUID]struct{}, k K, id uuid.UUID) {
 	set[id] = struct{}{}
 }
 
-// loadFailureGroupStats counts each report group once per canonical signature from
-// kpi_group_signature_rollups, which keeps group membership (the daily rollup does not).
-// shortcut: per-test last_seen_at is the latest observation of the groups containing the
-// test, since the rollup stores one timestamp per (group, platform, signature); upgrade
-// when a per-test timestamp is rolled up.
 // distinctGroups7d counts distinct report groups in the trailing 7-day sub-window. Daily
 // rollups are split per platform, so summing their group counts double counts groups.
 func distinctGroups7d(byDay map[int64]map[uuid.UUID]struct{}, curFromDay, curToDay int64) int {
@@ -1351,6 +1346,11 @@ func distinctGroups7d(byDay map[int64]map[uuid.UUID]struct{}, curFromDay, curToD
 	return len(seen)
 }
 
+// loadFailureGroupStats counts each report group once per canonical signature from
+// kpi_group_signature_rollups, which keeps group membership (the daily rollup does not).
+// shortcut: per-test last_seen_at is the latest observation of the groups containing the
+// test, since the rollup stores one timestamp per (group, platform, signature); upgrade
+// when a per-test timestamp is rolled up.
 func (s *Store) loadFailureGroupStats(
 	ctx context.Context,
 	memberToCanon map[uuid.UUID]uuid.UUID,

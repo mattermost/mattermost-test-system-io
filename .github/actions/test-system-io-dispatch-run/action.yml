@@ -56,7 +56,7 @@ inputs:
       - `playwright` (default, for backward compatibility with existing consumers): invokes `npx playwright test --project=<playwright-project> --no-deps [--retries=<playwright-retries>] <leased>` from `<repo-dir>/<playwright-dir>` and reads `<results-dir>/reporter/results.json`.
       - `cypress`: invokes `npx cypress run --reporter cypress-multi-reporters --reporter-options configFile=reporter-config.json --spec <leased>` from `<repo-dir>/<cypress-dir>` and reads each leased spec's Mochawesome JSON from `results/mochawesome-report/json/tests/[name].json` (the path reporter-config.json prescribes via reportDir + reportFilename).
       - `detox`: invokes `npx detox test <leased> -c <detox-config> --record-logs failing --take-screenshots failing --artifacts-location <iter-dir>/artifacts -- --json --outputFile <iter-dir>/jest-results.json` from `<repo-dir>/<detox-dir>` and reads Jest's native `--json` output.
-      - `maestro`: invokes `maestro test [--device <maestro-device>] [--platform <maestro-platform>] --format junit --output <iter-dir>/maestro-batch.xml --test-output-dir <iter-dir>/artifacts --flatten-debug-output <leased>` from `<repo-dir>/<maestro-dir>` (one flow file per invocation) and reads Maestro's native JUnit output.
+      - `maestro`: invokes `maestro test [--device <maestro-device>] [--platform <maestro-platform>] --format junit --output <iter-dir>/maestro-batch.xml --test-output-dir <iter-dir>/artifacts --debug-output <iter-dir>/debug --flatten-debug-output <leased>` from `<repo-dir>/<maestro-dir>` (one flow file per invocation) and reads Maestro's native JUnit output; screenshots come from the artifacts and debug dirs (the debug dir holds Maestro's own failure screenshot). A flow that times out or leaves no readable JUnit is reported `interrupted` with the exit code or signal as its `error_message` and the last 4 KB of Maestro's output as its `error_stack`.
     required: false
     default: "playwright"
   max-idle-polls:
@@ -97,6 +97,54 @@ inputs:
       When empty, falls back to `composite-identity.platform`, `maestro-platform`
       (for `framework: maestro`), or `ios`/`android` derived from `detox-config`
       (for `framework: detox`).
+    required: false
+    default: ""
+
+  pre-unit-command:
+    description: |
+      Bash script run before each leased unit (`bash -eo pipefail`, from `repo-dir`), for setup the unit needs that the runner doesn't do: resetting the app, patching server config a spec depends on. It gets:
+
+      - `TSIO_UNIT_SPEC_PATH`: the unit's first spec path (Maestro and the default `batch-size: 1` lease one); `TSIO_UNIT_SPEC_PATHS`: every spec path, one per line.
+      - `TSIO_UNIT_OUTPUT_DIR`: the unit's iteration dir (created first), where the runner writes its results and which the worker archives and uploads from.
+      - `TSIO_FRAMEWORK` and `TSIO_UNIT_IS_RETEST` (`true`/`false`).
+
+      A non-zero exit, a signal or `unit-hook-timeout-ms` skips the unit's run and reports every spec in it `failed` (retest-eligible) with the reason and the hook's last 4 KB of output. The worker's shard report gets each of those specs as a failed test case, in the framework's own report format: a Maestro flow under the name Maestro reports it by, so a passing retest reads as flaky; for other frameworks a `pre-unit-command failed` case under the spec, which stays failed in that shard. Empty (the default) runs no hook. Every framework.
+    required: false
+    default: ""
+  post-unit-command:
+    description: |
+      Bash script run after each leased unit, as `pre-unit-command`, also when the pre hook failed or the runner was killed at its timeout, so it can undo setup. It gets the same variables plus `TSIO_UNIT_STATUS` (the unit's worst spec status so far) and `TSIO_UNIT_PRE_FAILED` (`true`/`false`). It runs before the unit's results are reported. A failure marks every spec in the unit `failed` (a failed or timed-out spec keeps its status), adding the reason after any error it already had. Empty (the default) runs no hook. Every framework.
+    required: false
+    default: ""
+  unit-hook-timeout-ms:
+    description: >
+      Ceiling (ms) for one `pre-unit-command` or `post-unit-command` run. On
+      expiry the hook's process group is killed and the hook counts as
+      failed. A background process the hook leaves running after it
+      exits is not killed. A unit with a hook is also held to its lease,
+      which the server reclaims at checkout plus `lease-timeout-ms` and
+      gives to another worker: the pre hook and the run (Maestro,
+      Playwright, Cypress; not Detox) are killed early enough to leave
+      this much for the post hook and 30s for reporting, and the post
+      hook gets what is left of that. A spec cut that way is reported
+      `interrupted` and retested. The unit's screenshots upload after the
+      post hook, and none is still uploading when those 30s begin.
+    required: false
+    default: "120000"
+
+  redact-values:
+    description: |
+      Secret values to scrub, one per line, from everything this worker reports or uploads: each unit's reported error text and test titles, and every text file under its iteration dir (the runner's JSON or JUnit report, logs, Maestro's debug output). Each value is also masked in the job log, and its JSON-escaped and URL-encoded forms are scrubbed too, as is any of them with characters written as XML or HTML references (named, decimal or hex, escaped character by character however the writer chose); a `.json` file is parsed and scrubbed string by string, so a value escaped more than once is caught. Scrubbing happens after `post-unit-command` and before the unit's results are reported. Images and other binary files are left alone, but screenshot file names are scrubbed where they are uploaded. A value shorter than 8 characters fails the worker before it leases (too short to redact safely). A text file that can't be rewritten is deleted; if a unit's dir can't be scrubbed at all, its report is withheld and the unit is reported `failed`. Empty (the default) scrubs nothing. Every framework.
+    required: false
+    default: ""
+  redact-env-keys:
+    description: >
+      Whitespace-separated variable names whose values are scrubbed as
+      `redact-values` lines are, for secrets a job writes at run time (e.g.
+      `ADMIN_TOKEN TEST_USER_PASSWORD` from `maestro-env-file`). Each is
+      looked up in the Maestro `--env` values (`maestro-env-file`, then
+      `maestro-env`), then this step's environment. A name with no value
+      fails the worker before it leases. Empty (the default) names none.
     required: false
     default: ""
 
@@ -210,6 +258,19 @@ inputs:
       explicit --env flags, not this action's own process environment, so
       set this to whatever the consumer's flows reference. Empty omits all
       --env flags. Maestro only.
+    required: false
+    default: ""
+  maestro-env-file:
+    description: >
+      Path, relative to `repo-dir` (or absolute), of a file of `KEY=VALUE`
+      lines forwarded as `--env KEY=VALUE` like `maestro-env`, for values a
+      job writes at run time (e.g. a seed step's credentials). Takes dotenv
+      lines and POSIX shell assignments (`export KEY='value'`, with
+      single-quote, double-quote and backslash quoting); blank lines and `#`
+      comments are skipped. An expansion (`$VAR`, a command), a second word
+      or an unterminated quote fails the worker before it leases, since the
+      file is read, not run. Read once when the worker starts; a key also
+      set in `maestro-env` takes that value. Empty disables. Maestro only.
     required: false
     default: ""
   maestro-timeout-ms:

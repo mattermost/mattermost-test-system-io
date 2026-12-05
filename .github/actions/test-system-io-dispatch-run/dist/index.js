@@ -1073,14 +1073,14 @@ var require_util = __commonJS({
         }
         const port = url.port != null ? url.port : url.protocol === "https:" ? 443 : 80;
         let origin = url.origin != null ? url.origin : `${url.protocol || ""}//${url.hostname || ""}:${port}`;
-        let path9 = url.path != null ? url.path : `${url.pathname || ""}${url.search || ""}`;
+        let path11 = url.path != null ? url.path : `${url.pathname || ""}${url.search || ""}`;
         if (origin[origin.length - 1] === "/") {
           origin = origin.slice(0, origin.length - 1);
         }
-        if (path9 && path9[0] !== "/") {
-          path9 = `/${path9}`;
+        if (path11 && path11[0] !== "/") {
+          path11 = `/${path11}`;
         }
-        return new URL(`${origin}${path9}`);
+        return new URL(`${origin}${path11}`);
       }
       if (!isHttpOrHttpsPrefixed(url.origin || url.protocol)) {
         throw new InvalidArgumentError("Invalid URL protocol: the URL must start with `http:` or `https:`.");
@@ -1531,39 +1531,39 @@ var require_diagnostics = __commonJS({
       });
       diagnosticsChannel.channel("undici:client:sendHeaders").subscribe((evt) => {
         const {
-          request: { method, path: path9, origin }
+          request: { method, path: path11, origin }
         } = evt;
-        debuglog("sending request to %s %s/%s", method, origin, path9);
+        debuglog("sending request to %s %s/%s", method, origin, path11);
       });
       diagnosticsChannel.channel("undici:request:headers").subscribe((evt) => {
         const {
-          request: { method, path: path9, origin },
+          request: { method, path: path11, origin },
           response: { statusCode }
         } = evt;
         debuglog(
           "received response to %s %s/%s - HTTP %d",
           method,
           origin,
-          path9,
+          path11,
           statusCode
         );
       });
       diagnosticsChannel.channel("undici:request:trailers").subscribe((evt) => {
         const {
-          request: { method, path: path9, origin }
+          request: { method, path: path11, origin }
         } = evt;
-        debuglog("trailers received from %s %s/%s", method, origin, path9);
+        debuglog("trailers received from %s %s/%s", method, origin, path11);
       });
       diagnosticsChannel.channel("undici:request:error").subscribe((evt) => {
         const {
-          request: { method, path: path9, origin },
+          request: { method, path: path11, origin },
           error: error2
         } = evt;
         debuglog(
           "request to %s %s/%s errored - %s",
           method,
           origin,
-          path9,
+          path11,
           error2.message
         );
       });
@@ -1612,9 +1612,9 @@ var require_diagnostics = __commonJS({
         });
         diagnosticsChannel.channel("undici:client:sendHeaders").subscribe((evt) => {
           const {
-            request: { method, path: path9, origin }
+            request: { method, path: path11, origin }
           } = evt;
-          debuglog("sending request to %s %s/%s", method, origin, path9);
+          debuglog("sending request to %s %s/%s", method, origin, path11);
         });
       }
       diagnosticsChannel.channel("undici:websocket:open").subscribe((evt) => {
@@ -1677,7 +1677,7 @@ var require_request = __commonJS({
     var kHandler = /* @__PURE__ */ Symbol("handler");
     var Request = class {
       constructor(origin, {
-        path: path9,
+        path: path11,
         method,
         body,
         headers,
@@ -1692,11 +1692,11 @@ var require_request = __commonJS({
         expectContinue,
         servername
       }, handler2) {
-        if (typeof path9 !== "string") {
+        if (typeof path11 !== "string") {
           throw new InvalidArgumentError("path must be a string");
-        } else if (path9[0] !== "/" && !(path9.startsWith("http://") || path9.startsWith("https://")) && method !== "CONNECT") {
+        } else if (path11[0] !== "/" && !(path11.startsWith("http://") || path11.startsWith("https://")) && method !== "CONNECT") {
           throw new InvalidArgumentError("path must be an absolute URL or start with a slash");
-        } else if (invalidPathRegex.test(path9)) {
+        } else if (invalidPathRegex.test(path11)) {
           throw new InvalidArgumentError("invalid request path");
         }
         if (typeof method !== "string") {
@@ -1762,7 +1762,7 @@ var require_request = __commonJS({
         this.completed = false;
         this.aborted = false;
         this.upgrade = upgrade || null;
-        this.path = query ? buildURL(path9, query) : path9;
+        this.path = query ? buildURL(path11, query) : path11;
         this.origin = origin;
         this.idempotent = idempotent == null ? method === "HEAD" || method === "GET" : idempotent;
         this.blocking = blocking == null ? false : blocking;
@@ -6288,7 +6288,7 @@ var require_client_h1 = __commonJS({
       return method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && method !== "TRACE" && method !== "CONNECT";
     }
     function writeH1(client, request2) {
-      const { method, path: path9, host, upgrade, blocking, reset } = request2;
+      const { method, path: path11, host, upgrade, blocking, reset } = request2;
       let { body, headers, contentLength } = request2;
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH" || method === "QUERY" || method === "PROPFIND" || method === "PROPPATCH";
       if (util.isFormDataLike(body)) {
@@ -6354,7 +6354,7 @@ var require_client_h1 = __commonJS({
       if (blocking) {
         socket[kBlocking] = true;
       }
-      let header = `${method} ${path9} HTTP/1.1\r
+      let header = `${method} ${path11} HTTP/1.1\r
 `;
       if (typeof host === "string") {
         header += `host: ${host}\r
@@ -6880,7 +6880,7 @@ var require_client_h2 = __commonJS({
     }
     function writeH2(client, request2) {
       const session = client[kHTTP2Session];
-      const { method, path: path9, host, upgrade, expectContinue, signal, headers: reqHeaders } = request2;
+      const { method, path: path11, host, upgrade, expectContinue, signal, headers: reqHeaders } = request2;
       let { body } = request2;
       if (upgrade) {
         util.errorRequest(client, request2, new Error("Upgrade not supported for H2"));
@@ -6947,7 +6947,7 @@ var require_client_h2 = __commonJS({
         });
         return true;
       }
-      headers[HTTP2_HEADER_PATH] = path9;
+      headers[HTTP2_HEADER_PATH] = path11;
       headers[HTTP2_HEADER_SCHEME] = "https";
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH";
       if (body && typeof body.read === "function") {
@@ -7300,9 +7300,9 @@ var require_redirect_handler = __commonJS({
           return this.handler.onHeaders(statusCode, headers, resume, statusText);
         }
         const { origin, pathname, search } = util.parseURL(new URL(this.location, this.opts.origin && new URL(this.opts.path, this.opts.origin)));
-        const path9 = search ? `${pathname}${search}` : pathname;
+        const path11 = search ? `${pathname}${search}` : pathname;
         this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, this.opts.origin !== origin);
-        this.opts.path = path9;
+        this.opts.path = path11;
         this.opts.origin = origin;
         this.opts.maxRedirections = 0;
         this.opts.query = null;
@@ -8538,10 +8538,10 @@ var require_proxy_agent = __commonJS({
         };
         const {
           origin,
-          path: path9 = "/",
+          path: path11 = "/",
           headers = {}
         } = opts;
-        opts.path = origin + path9;
+        opts.path = origin + path11;
         if (!("host" in headers) && !("Host" in headers)) {
           const { host } = new URL2(origin);
           headers.host = host;
@@ -10464,20 +10464,20 @@ var require_mock_utils = __commonJS({
       }
       return true;
     }
-    function safeUrl(path9) {
-      if (typeof path9 !== "string") {
-        return path9;
+    function safeUrl(path11) {
+      if (typeof path11 !== "string") {
+        return path11;
       }
-      const pathSegments = path9.split("?");
+      const pathSegments = path11.split("?");
       if (pathSegments.length !== 2) {
-        return path9;
+        return path11;
       }
       const qp = new URLSearchParams(pathSegments.pop());
       qp.sort();
       return [...pathSegments, qp.toString()].join("?");
     }
-    function matchKey(mockDispatch2, { path: path9, method, body, headers }) {
-      const pathMatch = matchValue(mockDispatch2.path, path9);
+    function matchKey(mockDispatch2, { path: path11, method, body, headers }) {
+      const pathMatch = matchValue(mockDispatch2.path, path11);
       const methodMatch = matchValue(mockDispatch2.method, method);
       const bodyMatch = typeof mockDispatch2.body !== "undefined" ? matchValue(mockDispatch2.body, body) : true;
       const headersMatch = matchHeaders(mockDispatch2, headers);
@@ -10499,7 +10499,7 @@ var require_mock_utils = __commonJS({
     function getMockDispatch(mockDispatches, key) {
       const basePath = key.query ? buildURL(key.path, key.query) : key.path;
       const resolvedPath = typeof basePath === "string" ? safeUrl(basePath) : basePath;
-      let matchedMockDispatches = mockDispatches.filter(({ consumed }) => !consumed).filter(({ path: path9 }) => matchValue(safeUrl(path9), resolvedPath));
+      let matchedMockDispatches = mockDispatches.filter(({ consumed }) => !consumed).filter(({ path: path11 }) => matchValue(safeUrl(path11), resolvedPath));
       if (matchedMockDispatches.length === 0) {
         throw new MockNotMatchedError(`Mock dispatch not matched for path '${resolvedPath}'`);
       }
@@ -10537,9 +10537,9 @@ var require_mock_utils = __commonJS({
       }
     }
     function buildKey(opts) {
-      const { path: path9, method, body, headers, query } = opts;
+      const { path: path11, method, body, headers, query } = opts;
       return {
-        path: path9,
+        path: path11,
         method,
         body,
         headers,
@@ -11002,10 +11002,10 @@ var require_pending_interceptors_formatter = __commonJS({
       }
       format(pendingInterceptors) {
         const withPrettyHeaders = pendingInterceptors.map(
-          ({ method, path: path9, data: { statusCode }, persist, times, timesInvoked, origin }) => ({
+          ({ method, path: path11, data: { statusCode }, persist, times, timesInvoked, origin }) => ({
             Method: method,
             Origin: origin,
-            Path: path9,
+            Path: path11,
             "Status code": statusCode,
             Persistent: persist ? PERSISTENT : NOT_PERSISTENT,
             Invocations: timesInvoked,
@@ -15886,9 +15886,9 @@ var require_util6 = __commonJS({
         }
       }
     }
-    function validateCookiePath(path9) {
-      for (let i = 0; i < path9.length; ++i) {
-        const code = path9.charCodeAt(i);
+    function validateCookiePath(path11) {
+      for (let i = 0; i < path11.length; ++i) {
+        const code = path11.charCodeAt(i);
         if (code < 32 || // exclude CTLs (0-31)
         code === 127 || // DEL
         code === 59) {
@@ -18565,11 +18565,11 @@ var require_undici = __commonJS({
           if (typeof opts.path !== "string") {
             throw new InvalidArgumentError("invalid opts.path");
           }
-          let path9 = opts.path;
+          let path11 = opts.path;
           if (!opts.path.startsWith("/")) {
-            path9 = `/${path9}`;
+            path11 = `/${path11}`;
           }
-          url = new URL(util.parseOrigin(url).origin + path9);
+          url = new URL(util.parseOrigin(url).origin + path11);
         } else {
           if (!opts) {
             opts = typeof url === "object" ? url : {};
@@ -19425,7 +19425,7 @@ var require_fast_content_type_parse = __commonJS({
     var defaultContentType = { type: "", parameters: new NullObject() };
     Object.freeze(defaultContentType.parameters);
     Object.freeze(defaultContentType);
-    function parse2(header) {
+    function parse4(header) {
       if (typeof header !== "string") {
         throw new TypeError("argument header is required and must be a string");
       }
@@ -19501,8 +19501,8 @@ var require_fast_content_type_parse = __commonJS({
       }
       return result;
     }
-    module2.exports.default = { parse: parse2, safeParse: safeParse2 };
-    module2.exports.parse = parse2;
+    module2.exports.default = { parse: parse4, safeParse: safeParse2 };
+    module2.exports.parse = parse4;
     module2.exports.safeParse = safeParse2;
     module2.exports.defaultContentType = defaultContentType;
   }
@@ -19512,6 +19512,8 @@ var require_fast_content_type_parse = __commonJS({
 var spawn_exports = {};
 __export(spawn_exports, {
   DEADLINE_MESSAGE: () => DEADLINE_MESSAGE,
+  LEASE_DEADLINE_MESSAGE: () => LEASE_DEADLINE_MESSAGE,
+  OutputTail: () => OutputTail,
   deadlineInterruptedResults: () => deadlineInterruptedResults,
   deadlineLease: () => deadlineLease,
   spawnWithDeadline: () => spawnWithDeadline,
@@ -19519,19 +19521,52 @@ __export(spawn_exports, {
 });
 function spawnWithDeadline(command, args, opts) {
   return new Promise((resolve3) => {
+    const capture = opts.captureTailBytes !== void 0 && opts.captureTailBytes > 0;
     const child = (0, import_node_child_process.spawn)(command, args, {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: "inherit",
+      stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
       detached: opts.timeoutMs !== void 0 && process.platform !== "win32"
     });
     let settled = false;
     let timedOut = false;
     let timer;
+    let graceTimer;
+    const tail = new OutputTail(opts.captureTailBytes ?? 0);
+    const sinks = opts.outputSinks ?? { stdout: process.stdout, stderr: process.stderr };
+    const pendingDrains = [];
+    const forward = (src, sink) => {
+      if (!src) return;
+      let paused = false;
+      const resume = () => {
+        paused = false;
+        src.resume();
+      };
+      pendingDrains.push(() => sink.removeListener("drain", resume));
+      src.on("data", (chunk) => {
+        tail.push(chunk);
+        if (!sink.write(chunk) && !paused) {
+          paused = true;
+          src.pause();
+          sink.once("drain", resume);
+        }
+      });
+    };
+    if (capture) {
+      forward(child.stdout, sinks.stdout);
+      forward(child.stderr, sinks.stderr);
+    }
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (capture) {
+        for (const remove of pendingDrains) remove();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        outcome.outputTail = tail.toString();
+      }
       resolve3(outcome);
     };
     const killGroup = () => {
@@ -19560,22 +19595,28 @@ function spawnWithDeadline(command, args, opts) {
     }
     child.on("error", (error2) => finish({ status: null, signal: null, error: error2, timedOut }));
     child.on("close", (status, signal) => finish({ status, signal, timedOut }));
+    child.on("exit", (status, signal) => {
+      if (timer) clearTimeout(timer);
+      if (capture) {
+        graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
+      }
+    });
   });
 }
-function deadlineInterruptedResults(specPaths, durationMs) {
+function deadlineInterruptedResults(specPaths, durationMs, message = DEADLINE_MESSAGE) {
   return specPaths.map((spec_path) => ({
     spec_path,
     status: "interrupted",
     actual_duration_ms: durationMs,
     test_cases: [],
-    error_message: DEADLINE_MESSAGE
+    error_message: message
   }));
 }
 function writeDeadlineReport(opts) {
   const start = new Date(opts.startedAt).toISOString();
   const end = new Date(opts.endedAt).toISOString();
   const duration = Math.max(0, opts.endedAt - opts.startedAt);
-  const killedAtDeadline = { reason: DEADLINE_MESSAGE, specs: opts.specPaths };
+  const killedAtDeadline = { reason: opts.message ?? DEADLINE_MESSAGE, specs: opts.specPaths };
   const report = opts.framework === "playwright" ? {
     config: {},
     suites: [],
@@ -19599,17 +19640,46 @@ function deadlineLease(opts) {
       iterDir: opts.iterDir,
       playwrightJsonPath: jsonPath
     },
-    results: deadlineInterruptedResults(opts.specPaths, Math.max(0, opts.endedAt - opts.startedAt))
+    results: deadlineInterruptedResults(
+      opts.specPaths,
+      Math.max(0, opts.endedAt - opts.startedAt),
+      opts.message
+    )
   };
 }
-var import_node_child_process, fs2, path, DEADLINE_MESSAGE;
+var import_node_child_process, fs2, path, PIPE_CLOSE_GRACE_MS, OutputTail, DEADLINE_MESSAGE, LEASE_DEADLINE_MESSAGE;
 var init_spawn = __esm({
   "src/spawn.ts"() {
     "use strict";
     import_node_child_process = require("child_process");
     fs2 = __toESM(require("fs"));
     path = __toESM(require("path"));
+    PIPE_CLOSE_GRACE_MS = 2e3;
+    OutputTail = class {
+      maxBytes;
+      chunks = [];
+      size = 0;
+      constructor(maxBytes) {
+        this.maxBytes = maxBytes;
+      }
+      push(chunk) {
+        if (this.maxBytes <= 0) return;
+        this.chunks.push(chunk);
+        this.size += chunk.length;
+        while (this.size - this.chunks[0].length >= this.maxBytes) {
+          this.size -= this.chunks.shift().length;
+        }
+      }
+      toString() {
+        const all = Buffer.concat(this.chunks);
+        const start = Math.max(0, all.length - this.maxBytes);
+        let i = start;
+        while (i < all.length && i - start < 4 && (all[i] & 192) === 128) i++;
+        return all.subarray(i).toString("utf8");
+      }
+    };
     DEADLINE_MESSAGE = "killed at worker deadline (deadline-minutes); spec did not finish in this worker";
+    LEASE_DEADLINE_MESSAGE = "killed at the unit's lease deadline (lease-timeout-ms); spec did not finish in this worker";
   }
 });
 
@@ -19643,6 +19713,9 @@ function toCommandProperties(annotationProperties) {
 function issueCommand(command, properties, message) {
   const cmd = new Command(command, properties, message);
   process.stdout.write(cmd.toString() + os.EOL);
+}
+function issue(name, message = "") {
+  issueCommand(name, {}, message);
 }
 var CMD_STRING = "::";
 var Command = class {
@@ -20895,6 +20968,12 @@ function warning(message, properties = {}) {
 function info(message) {
   process.stdout.write(message + os3.EOL);
 }
+function startGroup(name) {
+  issue("group", name);
+}
+function endGroup() {
+  issue("endgroup");
+}
 function getIDToken(aud) {
   return __awaiter5(this, void 0, void 0, function* () {
     return yield OidcClient.getIDToken(aud);
@@ -20902,8 +20981,8 @@ function getIDToken(aud) {
 }
 
 // src/main.ts
-var fs9 = __toESM(require("fs"));
-var path8 = __toESM(require("path"));
+var fs11 = __toESM(require("fs"));
+var path10 = __toESM(require("path"));
 
 // node_modules/@actions/github/lib/context.js
 var import_fs2 = require("fs");
@@ -20919,8 +20998,8 @@ var Context = class {
       if ((0, import_fs2.existsSync)(process.env.GITHUB_EVENT_PATH)) {
         this.payload = JSON.parse((0, import_fs2.readFileSync)(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
       } else {
-        const path9 = process.env.GITHUB_EVENT_PATH;
-        process.stdout.write(`GITHUB_EVENT_PATH ${path9} does not exist${import_os3.EOL}`);
+        const path11 = process.env.GITHUB_EVENT_PATH;
+        process.stdout.write(`GITHUB_EVENT_PATH ${path11} does not exist${import_os3.EOL}`);
       }
     }
     this.eventName = process.env.GITHUB_EVENT_NAME;
@@ -24884,7 +24963,7 @@ async function runUnit(cfg, iterationSeq, specPaths) {
   const args = ["playwright", "test", `--project=${cfg.playwrightProject}`, "--no-deps"];
   if (cfg.playwrightRetries > 0) args.push(`--retries=${cfg.playwrightRetries}`);
   args.push(...specPaths);
-  const { deadlineLease: deadlineLease2, spawnWithDeadline: spawnWithDeadline2 } = await Promise.resolve().then(() => (init_spawn(), spawn_exports));
+  const { DEADLINE_MESSAGE: DEADLINE_MESSAGE2, deadlineLease: deadlineLease2, spawnWithDeadline: spawnWithDeadline2 } = await Promise.resolve().then(() => (init_spawn(), spawn_exports));
   const startedAt = Date.now();
   const child = await spawnWithDeadline2("npx", args, {
     cwd: cfg.playwrightDir,
@@ -24892,20 +24971,20 @@ async function runUnit(cfg, iterationSeq, specPaths) {
     timeoutMs: cfg.timeoutMs
   });
   const durationMs = Date.now() - startedAt;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE2;
   info(
-    `playwright exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " (killed at worker deadline)" : "") + (child.error ? ` error=${child.error.message}` : "")
+    `playwright exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? ` (${killMessage})` : "") + (child.error ? ` error=${child.error.message}` : "")
   );
   if (child.timedOut) {
-    warning(
-      `playwright killed at worker deadline; reporting interrupted for ${specPaths.join(", ")}`
-    );
+    warning(`playwright ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
       ...deadlineLease2({
         framework: "playwright",
         iterDir,
         specPaths,
         startedAt,
-        endedAt: startedAt + durationMs
+        endedAt: startedAt + durationMs,
+        message: killMessage
       }),
       screenshots: []
     };
@@ -25091,20 +25170,20 @@ async function runUnit2(cfg, iterationSeq, specPaths) {
     timeoutMs: cfg.timeoutMs
   });
   const durationMs = Date.now() - startedAt;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE;
   info(
-    `cypress exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " (killed at worker deadline)" : "") + (child.error ? ` error=${child.error.message}` : "")
+    `cypress exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? ` (${killMessage})` : "") + (child.error ? ` error=${child.error.message}` : "")
   );
   if (child.timedOut) {
-    warning(
-      `cypress killed at worker deadline; reporting interrupted for ${specPaths.join(", ")}`
-    );
+    warning(`cypress ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
       ...deadlineLease({
         framework: "cypress",
         iterDir,
         specPaths,
         startedAt,
-        endedAt: startedAt + durationMs
+        endedAt: startedAt + durationMs,
+        message: killMessage
       }),
       screenshotsBySpec: {}
     };
@@ -25458,7 +25537,6 @@ function aggregateDetoxFile(file, specPath) {
 // src/maestro.ts
 var fs6 = __toESM(require("fs"));
 var path5 = __toESM(require("path"));
-var import_node_child_process3 = require("child_process");
 
 // node_modules/fast-xml-parser/src/util.js
 var nameStartChar = ":A-Za-z_\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD";
@@ -27512,16 +27590,16 @@ var MatcherView = class {
    * @returns {string|undefined}
    */
   getCurrentTag() {
-    const path9 = this._matcher.path;
-    return path9.length > 0 ? path9[path9.length - 1].tag : void 0;
+    const path11 = this._matcher.path;
+    return path11.length > 0 ? path11[path11.length - 1].tag : void 0;
   }
   /**
    * Get current namespace.
    * @returns {string|undefined}
    */
   getCurrentNamespace() {
-    const path9 = this._matcher.path;
-    return path9.length > 0 ? path9[path9.length - 1].namespace : void 0;
+    const path11 = this._matcher.path;
+    return path11.length > 0 ? path11[path11.length - 1].namespace : void 0;
   }
   /**
    * Get current node's attribute value.
@@ -27529,9 +27607,9 @@ var MatcherView = class {
    * @returns {*}
    */
   getAttrValue(attrName) {
-    const path9 = this._matcher.path;
-    if (path9.length === 0) return void 0;
-    return path9[path9.length - 1].values?.[attrName];
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return void 0;
+    return path11[path11.length - 1].values?.[attrName];
   }
   /**
    * Check if current node has an attribute.
@@ -27539,9 +27617,9 @@ var MatcherView = class {
    * @returns {boolean}
    */
   hasAttr(attrName) {
-    const path9 = this._matcher.path;
-    if (path9.length === 0) return false;
-    const current = path9[path9.length - 1];
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return false;
+    const current = path11[path11.length - 1];
     return current.values !== void 0 && attrName in current.values;
   }
   /**
@@ -27567,18 +27645,18 @@ var MatcherView = class {
    * @returns {number}
    */
   getPosition() {
-    const path9 = this._matcher.path;
-    if (path9.length === 0) return -1;
-    return path9[path9.length - 1].position ?? 0;
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return -1;
+    return path11[path11.length - 1].position ?? 0;
   }
   /**
    * Get current node's repeat counter (occurrence count of this tag name).
    * @returns {number}
    */
   getCounter() {
-    const path9 = this._matcher.path;
-    if (path9.length === 0) return -1;
-    return path9[path9.length - 1].counter ?? 0;
+    const path11 = this._matcher.path;
+    if (path11.length === 0) return -1;
+    return path11[path11.length - 1].counter ?? 0;
   }
   /**
    * Get current node's sibling index (alias for getPosition).
@@ -29492,6 +29570,8 @@ var XMLParser = class {
 };
 
 // src/maestro.ts
+init_spawn();
+var MAESTRO_OUTPUT_TAIL_BYTES = 4096;
 async function runUnit4(cfg, iterationSeq, specPaths) {
   const specPath = specPaths[0];
   if (specPaths.length > 1) {
@@ -29503,6 +29583,34 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
   fs6.mkdirSync(iterDir, { recursive: true });
   const artifactsDir = path5.join(iterDir, "artifacts");
   const junitOutputPath = path5.join(iterDir, "maestro-batch.xml");
+  const debugDir = path5.join(iterDir, "debug");
+  const args = maestroTestArgs(cfg, { junitOutputPath, artifactsDir, debugDir, specPath });
+  const startedAt = Date.now();
+  const child = await spawnWithDeadline("maestro", args, {
+    cwd: cfg.maestroDir,
+    timeoutMs: cfg.maestroTimeoutMs,
+    captureTailBytes: MAESTRO_OUTPUT_TAIL_BYTES
+  });
+  const durationMs = Date.now() - startedAt;
+  info(
+    `maestro exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " timedOut=true" : "") + (child.error ? ` error=${child.error.message}` : "") + (child.signal ? ` signal=${child.signal}` : "")
+  );
+  const result = maestroSpecResult(
+    child,
+    specPath,
+    junitOutputPath,
+    durationMs,
+    cfg.maestroTimeoutMs,
+    cfg.timeoutLabel
+  );
+  const screenshotsBySpec = collectMaestroScreenshots([artifactsDir, debugDir], specPath);
+  return {
+    invocation: { specPath, iterDir, playwrightJsonPath: junitOutputPath },
+    results: [result],
+    screenshotsBySpec
+  };
+}
+function maestroTestArgs(cfg, paths) {
   const args = ["test"];
   if (cfg.maestroDevice) args.push("--device", cfg.maestroDevice);
   if (cfg.maestroPlatform) args.push("--platform", cfg.maestroPlatform);
@@ -29513,31 +29621,19 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
     "--format",
     "junit",
     "--output",
-    junitOutputPath,
+    paths.junitOutputPath,
     "--test-output-dir",
-    artifactsDir,
+    paths.artifactsDir,
+    "--debug-output",
+    paths.debugDir,
     "--flatten-debug-output",
-    specPath
+    paths.specPath
   );
-  const startedAt = Date.now();
-  const child = await spawnMaestro(args, cfg.maestroDir, cfg.maestroTimeoutMs);
-  const durationMs = Date.now() - startedAt;
-  info(
-    `maestro exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? " timedOut=true" : "") + (child.error ? ` error=${child.error.message}` : "") + (child.signal ? ` signal=${child.signal}` : "")
-  );
-  let result;
-  if (child.timedOut) {
-    warning(
-      `maestro timed out after ${cfg.maestroTimeoutMs}ms; returning interrupted for ${specPath}`
-    );
-    result = {
-      spec_path: specPath,
-      status: "interrupted",
-      actual_duration_ms: durationMs,
-      test_cases: []
-    };
-  } else if (child.error) {
-    result = {
+  return args;
+}
+function maestroSpecResult(child, specPath, junitOutputPath, durationMs, timeoutMs, timeoutLabel = "maestro-timeout-ms") {
+  if (child.error) {
+    return {
       spec_path: specPath,
       status: "failed",
       actual_duration_ms: durationMs,
@@ -29545,71 +29641,36 @@ async function runUnit4(cfg, iterationSeq, specPaths) {
       error_message: `maestro failed to start: ${child.error.message}`,
       error_stack: child.error.stack
     };
+  }
+  let reason;
+  if (child.timedOut) {
+    reason = `maestro timed out after ${timeoutMs}ms (${timeoutLabel}) and was killed`;
+    warning(`${reason}; returning interrupted for ${specPath}`);
   } else if (!fs6.existsSync(junitOutputPath)) {
-    warning(`maestro junit xml missing: ${junitOutputPath}`);
-    result = { spec_path: specPath, status: "interrupted", actual_duration_ms: 0, test_cases: [] };
+    reason = `maestro ${exitDescription(child)} without writing its JUnit report`;
+    warning(`maestro junit xml missing: ${junitOutputPath} (${exitDescription(child)})`);
   } else {
     try {
-      result = aggregateMaestroReport(fs6.readFileSync(junitOutputPath, "utf8"), specPath);
+      return aggregateMaestroReport(fs6.readFileSync(junitOutputPath, "utf8"), specPath);
     } catch (e) {
+      reason = `maestro ${exitDescription(child)}; its JUnit report could not be parsed: ${e.message}`;
       warning(`maestro junit xml parse failure: ${e.message}`);
-      result = {
-        spec_path: specPath,
-        status: "interrupted",
-        actual_duration_ms: 0,
-        test_cases: []
-      };
     }
   }
-  const screenshotsBySpec = collectMaestroScreenshots(artifactsDir, specPath);
-  return {
-    invocation: { specPath, iterDir, playwrightJsonPath: junitOutputPath },
-    results: [result],
-    screenshotsBySpec
+  const result = {
+    spec_path: specPath,
+    status: "interrupted",
+    actual_duration_ms: child.timedOut ? durationMs : 0,
+    test_cases: [],
+    error_message: reason
   };
+  const tail = child.outputTail?.trim();
+  if (tail) result.error_stack = tail;
+  return result;
 }
-function spawnMaestro(args, cwd, timeoutMs) {
-  return new Promise((resolve3) => {
-    const child = (0, import_node_child_process3.spawn)("maestro", args, {
-      cwd,
-      stdio: "inherit",
-      // Own process group so timeout can signal Maestro and its descendants.
-      detached: process.platform !== "win32"
-    });
-    let settled = false;
-    let timedOut = false;
-    const finish = (outcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve3(outcome);
-    };
-    const killTree = () => {
-      if (child.pid == null) return;
-      try {
-        if (process.platform === "win32") {
-          child.kill("SIGKILL");
-        } else {
-          process.kill(-child.pid, "SIGKILL");
-        }
-      } catch {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-        }
-      }
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree();
-    }, timeoutMs);
-    child.on("error", (error2) => {
-      finish({ status: null, signal: null, error: error2, timedOut });
-    });
-    child.on("close", (status, signal) => {
-      finish({ status, signal, timedOut });
-    });
-  });
+function exitDescription(child) {
+  if (child.signal) return `was killed by ${child.signal}`;
+  return `exited with code ${child.status}`;
 }
 function parseMaestroEnv(raw) {
   const out = {};
@@ -29622,10 +29683,75 @@ function parseMaestroEnv(raw) {
   }
   return out;
 }
-function collectMaestroScreenshots(artifactsDir, specPath) {
-  if (!fs6.existsSync(artifactsDir)) return {};
+var ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function parseMaestroEnvFile(text) {
+  const out = {};
+  const lines = text.split("\n");
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n].replace(/\r$/, "").trimStart();
+    if (!line || line.startsWith("#")) continue;
+    const assignment = line.startsWith("export ") ? line.slice("export ".length).trimStart() : line;
+    const eq = assignment.indexOf("=");
+    const key = eq === -1 ? "" : assignment.slice(0, eq);
+    if (!ENV_KEY_RE.test(key)) {
+      throw new Error(`maestro-env-file line ${n + 1}: expected KEY=VALUE`);
+    }
+    try {
+      out[key] = parseShellWord(assignment.slice(eq + 1));
+    } catch (e) {
+      throw new Error(`maestro-env-file line ${n + 1} (${key}): ${e.message}`);
+    }
+  }
+  return out;
+}
+function parseShellWord(raw) {
+  let value = "";
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end === -1) throw new Error("unterminated single quote");
+      value += raw.slice(i + 1, end);
+      i = end + 1;
+    } else if (ch === '"') {
+      i++;
+      while (true) {
+        if (i >= raw.length) throw new Error("unterminated double quote");
+        const c = raw[i];
+        if (c === '"') break;
+        if (c === "$" || c === "`") throw new Error("expansions are not supported");
+        if (c === "\\" && i + 1 < raw.length && '"\\$`'.includes(raw[i + 1])) {
+          value += raw[i + 1];
+          i += 2;
+        } else {
+          value += c;
+          i++;
+        }
+      }
+      i++;
+    } else if (ch === "\\") {
+      if (i + 1 >= raw.length) throw new Error("trailing backslash");
+      value += raw[i + 1];
+      i += 2;
+    } else if (ch === " " || ch === "	") {
+      const rest = raw.slice(i).trim();
+      if (rest && !rest.startsWith("#")) throw new Error("expected a single value");
+      break;
+    } else if (ch === "$" || ch === "`" || ch === ";" || ch === "|" || ch === "&") {
+      throw new Error("expansions and commands are not supported");
+    } else {
+      value += ch;
+      i++;
+    }
+  }
+  return value;
+}
+function collectMaestroScreenshots(dirs, specPath) {
   const files = [];
-  walkImages(artifactsDir, files);
+  for (const dir of Array.isArray(dirs) ? dirs : [dirs]) {
+    if (fs6.existsSync(dir)) walkImages(dir, files);
+  }
   return files.length > 0 ? { [specPath]: files } : {};
 }
 function walkImages(dir, out) {
@@ -29730,6 +29856,89 @@ function toArray(x) {
   if (x === void 0 || x === null) return [];
   return Array.isArray(x) ? x : [x];
 }
+function maestroFlowName(flowYaml, specPath) {
+  const fallback = path5.parse(specPath).name;
+  if (flowYaml === null) return fallback;
+  const lines = flowYaml.split(/\r?\n/);
+  const end = lines.findIndex((l) => /^---\s*$/.test(l));
+  for (const line of lines.slice(0, Math.max(0, end))) {
+    const m = /^name:(?:[ \t]+(.*))?$/.exec(line);
+    if (m) return yamlLineScalar(m[1] ?? "") || fallback;
+  }
+  return fallback;
+}
+var YAML_ESCAPES = {
+  "0": "\0",
+  a: "\x07",
+  b: "\b",
+  t: "	",
+  "	": "	",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1B",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\x85",
+  _: "\xA0",
+  L: "\u2028",
+  P: "\u2029"
+};
+var YAML_HEX_ESCAPE_DIGITS = { x: 2, u: 4, U: 8 };
+function yamlLineScalar(raw) {
+  const v = raw.trim();
+  const restIsComment = (rest) => /^(?:[ \t]+#.*)?[ \t]*$/.test(rest);
+  if (v.startsWith('"')) {
+    let out = "";
+    for (let i = 1; i < v.length; i++) {
+      const c = v[i];
+      if (c === '"') return restIsComment(v.slice(i + 1)) ? out : null;
+      if (c !== "\\") {
+        out += c;
+        continue;
+      }
+      const e = v[++i];
+      if (e === void 0) return null;
+      const digits = YAML_HEX_ESCAPE_DIGITS[e];
+      if (digits !== void 0) {
+        const hex = v.slice(i + 1, i + 1 + digits);
+        if (!new RegExp(`^[0-9a-fA-F]{${digits}}$`).test(hex)) return null;
+        const cp = parseInt(hex, 16);
+        if (cp > 1114111) return null;
+        out += String.fromCodePoint(cp);
+        i += digits;
+      } else if (e in YAML_ESCAPES) {
+        out += YAML_ESCAPES[e];
+      } else {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (v.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < v.length; i++) {
+      if (v[i] !== "'") {
+        out += v[i];
+      } else if (v[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else {
+        return restIsComment(v.slice(i + 1)) ? out : null;
+      }
+    }
+    return null;
+  }
+  const plain = v.replace(/[ \t]+#.*$/, "");
+  if (!plain || plain.startsWith("#") || /^(?:[[\]{}&*!|>%@`,]|[-?:](?:[ \t]|$))/.test(plain)) {
+    return null;
+  }
+  if (/^(?:~|null|Null|NULL)$/.test(plain)) return null;
+  return plain;
+}
 
 // src/mime.ts
 var path6 = __toESM(require("path"));
@@ -29767,6 +29976,431 @@ function unitsLeftOf(counts) {
   return counts.pending + counts.retest_eligible;
 }
 
+// src/hooks.ts
+var fs8 = __toESM(require("fs"));
+var path8 = __toESM(require("path"));
+
+// src/redact.ts
+var fs7 = __toESM(require("fs"));
+var path7 = __toESM(require("path"));
+var REDACTED = "[REDACTED]";
+var MIN_REDACT_LENGTH = 8;
+var IMAGE_RE = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
+var BINARY_SNIFF_BYTES = 8e3;
+function resolveRedactValues(valuesInput, keysInput, env) {
+  const values = [];
+  valuesInput.split("\n").forEach((line, i) => {
+    const value = line.replace(/\r$/, "");
+    if (value) values.push({ label: `redact-values line ${i + 1}`, value });
+  });
+  for (const key of keysInput.split(/\s+/).filter(Boolean)) {
+    const value = env[key] ?? process.env[key];
+    if (!value) throw new Error(`redact-env-keys: ${key} has no value to redact`);
+    values.push({ label: `redact-env-keys ${key}`, value });
+  }
+  for (const { label, value } of values) {
+    if (value.length < MIN_REDACT_LENGTH) {
+      throw new Error(
+        `${label} is shorter than ${MIN_REDACT_LENGTH} characters, too short to redact safely`
+      );
+    }
+  }
+  return [...new Set(values.map((v) => v.value))];
+}
+function redactionNeedles(values) {
+  const needles = /* @__PURE__ */ new Set();
+  for (const v of values) {
+    needles.add(v);
+    needles.add(JSON.stringify(v).slice(1, -1));
+    needles.add(encodeURIComponent(v));
+  }
+  return [...needles].sort((a, b) => b.length - a.length);
+}
+var NAMED_REFS = {
+  "	": ["Tab"],
+  "\n": ["NewLine"],
+  "!": ["excl"],
+  '"': ["quot", "QUOT"],
+  "#": ["num"],
+  $: ["dollar"],
+  "%": ["percnt"],
+  "&": ["amp", "AMP"],
+  "'": ["apos"],
+  "(": ["lpar"],
+  ")": ["rpar"],
+  "*": ["ast", "midast"],
+  "+": ["plus"],
+  ",": ["comma"],
+  ".": ["period"],
+  "/": ["sol"],
+  ":": ["colon"],
+  ";": ["semi"],
+  "<": ["lt", "LT"],
+  "=": ["equals"],
+  ">": ["gt", "GT"],
+  "?": ["quest"],
+  "@": ["commat"],
+  "[": ["lsqb", "lbrack"],
+  "\\": ["bsol"],
+  "]": ["rsqb", "rbrack"],
+  "^": ["Hat"],
+  _: ["lowbar", "UnderBar"],
+  "`": ["grave", "DiacriticalGrave"],
+  "{": ["lcub", "lbrace"],
+  "|": ["verbar", "vert", "VerticalLine"],
+  "}": ["rcub", "rbrace"]
+};
+var LEGACY_REFS = /* @__PURE__ */ new Set(["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"]);
+var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+function charPattern(ch) {
+  const cp = ch.codePointAt(0);
+  const hex = [...cp.toString(16)].map((d) => /[a-f]/.test(d) ? `[${d}${d.toUpperCase()}]` : d);
+  const forms = [escapeRegExp(ch), `&#0*${cp};?`, `&#[xX]0*${hex.join("")};?`];
+  for (const name of NAMED_REFS[ch] ?? [])
+    forms.push(`&${name}${LEGACY_REFS.has(name) ? ";?" : ";"}`);
+  return `(?:${forms.join("|")})`;
+}
+var refPatterns = /* @__PURE__ */ new WeakMap();
+function refPattern(needles) {
+  let re = refPatterns.get(needles);
+  if (re === void 0) {
+    const alts = needles.filter(Boolean).map((n) => [...n].map(charPattern).join(""));
+    re = alts.length > 0 ? new RegExp(alts.join("|"), "g") : null;
+    refPatterns.set(needles, re);
+  }
+  return re;
+}
+function redactText(text, needles) {
+  let out = text;
+  for (const n of needles) if (out.includes(n)) out = out.split(n).join(REDACTED);
+  if (!out.includes("&")) return out;
+  const re = refPattern(needles);
+  return re ? out.replace(re, REDACTED) : out;
+}
+function redactResults(results, needles) {
+  const scrub = (s) => s === void 0 ? s : redactText(s, needles);
+  for (const r of results) {
+    r.error_message = scrub(r.error_message);
+    r.error_stack = scrub(r.error_stack);
+    if (r.error_message === void 0) delete r.error_message;
+    if (r.error_stack === void 0) delete r.error_stack;
+    for (const tc of r.test_cases) {
+      tc.title = redactText(tc.title, needles);
+      tc.full_title = redactText(tc.full_title, needles);
+      if (tc.error_message !== void 0) tc.error_message = redactText(tc.error_message, needles);
+      if (tc.error_stack !== void 0) tc.error_stack = redactText(tc.error_stack, needles);
+      for (const shot of tc.attachments?.screenshots ?? []) {
+        if (shot.relative_path !== void 0) {
+          shot.relative_path = redactText(shot.relative_path, needles);
+        }
+      }
+    }
+  }
+}
+function redactUnit(opts) {
+  redactResults(opts.results, opts.needles);
+  try {
+    const changed = redactDir(opts.outputDir, opts.needles);
+    if (changed > 0) info(`redacted ${changed} file(s) under ${opts.outputDir}`);
+  } catch (err) {
+    const message = redactText(
+      `results withheld: ${opts.outputDir} could not be redacted (${err.message})`,
+      opts.needles
+    );
+    error(message);
+    opts.invocations.splice(opts.unitInvocationsFrom);
+    for (const r of opts.results) {
+      r.status = "failed";
+      r.test_cases = [];
+      r.error_message = message;
+      delete r.error_stack;
+    }
+  }
+}
+function redactDir(dir, needles) {
+  if (!fs7.existsSync(dir)) return 0;
+  let changed = 0;
+  for (const ent of fs7.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!ent.isFile() || IMAGE_RE.test(ent.name)) continue;
+    const file = path7.join(ent.parentPath, ent.name);
+    try {
+      const buf = fs7.readFileSync(file);
+      if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) continue;
+      const text = buf.toString("utf8");
+      const scrubbed = /\.json$/i.test(ent.name) ? redactJSONText(text, needles) ?? redactText(text, needles) : redactText(text, needles);
+      if (scrubbed !== text) {
+        fs7.writeFileSync(file, scrubbed);
+        changed++;
+      }
+    } catch (e) {
+      warning(`could not redact ${file}; deleting it: ${e.message}`);
+      fs7.rmSync(file, { force: true });
+    }
+  }
+  return changed;
+}
+function redactJSONText(text, needles) {
+  let changed = false;
+  let doc;
+  try {
+    doc = JSON.parse(text, (_key, value, context3) => {
+      const source = context3?.source;
+      if (typeof value !== "number" || source === void 0) return value;
+      if (redactText(source, needles) === source) return value;
+      changed = true;
+      return REDACTED;
+    });
+  } catch {
+    return null;
+  }
+  const scrub = (s) => {
+    const out = redactText(s, needles);
+    if (out !== s) changed = true;
+    return out;
+  };
+  const walk = (v) => {
+    if (typeof v === "string") return scrub(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object") {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrub(k), walk(x)]));
+    }
+    return v;
+  };
+  const scrubbed = walk(doc);
+  if (!changed) return text;
+  const indent = /^[[{][ \t]*\r?\n([ \t]+)/.exec(text)?.[1] ?? "";
+  return JSON.stringify(scrubbed, null, indent) + (text.endsWith("\n") ? "\n" : "");
+}
+
+// src/hooks.ts
+init_spawn();
+var HOOK_OUTPUT_TAIL_BYTES = 4096;
+async function runUnitHook(kind, command, ctx, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    TSIO_FRAMEWORK: ctx.framework,
+    TSIO_UNIT_SPEC_PATH: ctx.specPaths[0] ?? "",
+    TSIO_UNIT_SPEC_PATHS: ctx.specPaths.join("\n"),
+    TSIO_UNIT_OUTPUT_DIR: ctx.outputDir,
+    TSIO_UNIT_IS_RETEST: String(ctx.isRetest),
+    ...extraEnv
+  };
+  startGroup(`${kind}: ${ctx.specPaths.join(", ")}`);
+  let out;
+  try {
+    out = await spawnWithDeadline(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", command],
+      { cwd: ctx.cwd, env, timeoutMs: ctx.timeoutMs, captureTailBytes: HOOK_OUTPUT_TAIL_BYTES }
+    );
+  } finally {
+    endGroup();
+  }
+  const failure = hookFailure(kind, out, ctx.timeoutMs, ctx.timeoutLabel);
+  if (failure) warning(`${failure.message} (${ctx.specPaths.join(", ")})`);
+  return failure;
+}
+function hookFailure(kind, out, timeoutMs, timeoutLabel = "unit-hook-timeout-ms") {
+  let message;
+  if (out.error) {
+    message = `${kind} failed to start: ${out.error.message}`;
+  } else if (out.timedOut) {
+    message = `${kind} timed out after ${timeoutMs}ms (${timeoutLabel}) and was killed`;
+  } else if (out.signal) {
+    message = `${kind} was killed by ${out.signal}`;
+  } else if (out.status !== 0) {
+    message = `${kind} exited with code ${out.status}`;
+  } else {
+    return null;
+  }
+  const outputTail = out.outputTail?.trim();
+  return outputTail ? { message, outputTail } : { message };
+}
+function preHookFailedResults(specPaths, failure) {
+  return specPaths.map((spec_path) => {
+    const r = {
+      spec_path,
+      status: "failed",
+      actual_duration_ms: 0,
+      test_cases: [],
+      error_message: `${failure.message}; the unit did not run`
+    };
+    if (failure.outputTail) r.error_stack = failure.outputTail;
+    return r;
+  });
+}
+var PRE_HOOK_FAILED_TITLE = "pre-unit-command failed";
+function preHookFailedLease(opts) {
+  const results = preHookFailedResults(opts.specPaths, opts.failure);
+  const message = redactText(results[0]?.error_message ?? opts.failure.message, opts.needles);
+  const stack = opts.failure.outputTail === void 0 ? void 0 : redactText(opts.failure.outputTail, opts.needles);
+  const reportPath = path8.join(
+    opts.iterDir,
+    opts.framework === "maestro" ? "pre-unit-command-failed.xml" : "pre-unit-command-failed.json"
+  );
+  try {
+    fs8.mkdirSync(opts.iterDir, { recursive: true });
+    fs8.writeFileSync(reportPath, preHookFailedReport({ ...opts, message, stack }));
+  } catch (err) {
+    error(
+      redactText(`could not write ${reportPath}: ${err.message}`, opts.needles)
+    );
+    return { results };
+  }
+  return {
+    invocation: {
+      specPath: opts.specPaths[0],
+      iterDir: opts.iterDir,
+      playwrightJsonPath: reportPath
+    },
+    results
+  };
+}
+function preHookFailedReport(opts) {
+  const { specPaths, message, stack } = opts;
+  const at = new Date(opts.at).toISOString();
+  const n = specPaths.length;
+  const caseTitle = (spec) => `${spec} > ${PRE_HOOK_FAILED_TITLE}`;
+  const fullMessage = stack ? `${message}
+${stack}` : message;
+  switch (opts.framework) {
+    case "maestro": {
+      const flowName = opts.maestroFlowName ?? ((spec) => path8.parse(spec).name);
+      const cases = specPaths.map((spec) => {
+        const name = xmlEscape(flowName(spec));
+        return `    <testcase id="${name}" name="${name}" classname="${name}" file="${xmlEscape(spec)}" time="0" status="ERROR"><failure message="${xmlEscape(message)}">${xmlEscape(stack ?? "")}</failure></testcase>
+`;
+      });
+      return `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Test Suite" tests="${n}" failures="${n}" time="0" timestamp="${at}">
+${cases.join("")}  </testsuite>
+</testsuites>
+`;
+    }
+    case "cypress":
+      return JSON.stringify({
+        stats: {
+          suites: n,
+          tests: n,
+          passes: 0,
+          pending: 0,
+          failures: n,
+          start: at,
+          end: at,
+          duration: 0
+        },
+        results: specPaths.map((spec) => ({
+          title: "",
+          file: spec,
+          fullFile: spec,
+          suites: [],
+          tests: [
+            {
+              title: PRE_HOOK_FAILED_TITLE,
+              fullTitle: caseTitle(spec),
+              duration: 0,
+              state: "failed",
+              pass: false,
+              fail: true,
+              pending: false,
+              skipped: false,
+              context: null,
+              err: { message: fullMessage, estack: stack ?? "" }
+            }
+          ]
+        }))
+      });
+    case "detox":
+      return JSON.stringify({
+        testResults: specPaths.map((spec) => ({
+          testFilePath: spec,
+          perfStats: { start: opts.at },
+          testResults: [
+            {
+              ancestorTitles: [],
+              title: PRE_HOOK_FAILED_TITLE,
+              fullName: caseTitle(spec),
+              status: "failed",
+              duration: 0,
+              failureMessages: [fullMessage]
+            }
+          ]
+        }))
+      });
+    default:
+      return JSON.stringify({
+        config: {},
+        suites: specPaths.map((spec) => ({
+          title: spec,
+          file: spec,
+          suites: [],
+          specs: [
+            {
+              title: PRE_HOOK_FAILED_TITLE,
+              ok: false,
+              tests: [
+                {
+                  projectName: "",
+                  status: "unexpected",
+                  results: [
+                    {
+                      status: "failed",
+                      duration: 0,
+                      retry: 0,
+                      startTime: at,
+                      errors: [{ message: fullMessage, stack: stack ?? "" }],
+                      attachments: []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        })),
+        errors: [],
+        stats: { startTime: at, duration: 0, expected: 0, unexpected: n, flaky: 0, skipped: 0 }
+      });
+  }
+}
+function xmlChars(s) {
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (c === 9 || c === 10 || c === 13 || c >= 32 && c !== 65534 && c !== 65535)
+      out += ch;
+  }
+  return out;
+}
+function xmlEscape(s) {
+  return xmlChars(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function applyPostHookFailure(results, failure) {
+  for (const r of results) {
+    if (r.status !== "failed" && r.status !== "timedOut") r.status = "failed";
+    r.error_message = r.error_message ? `${r.error_message}
+${failure.message}` : failure.message;
+    if (failure.outputTail) {
+      r.error_stack = r.error_stack ? `${r.error_stack}
+--- ${failure.message} ---
+${failure.outputTail}` : failure.outputTail;
+    }
+  }
+}
+var STATUS_RANK = {
+  skipped: 0,
+  passed: 1,
+  flaky: 2,
+  interrupted: 3,
+  timedOut: 4,
+  failed: 5
+};
+function worstStatus(results) {
+  let worst = "skipped";
+  for (const r of results) if (STATUS_RANK[r.status] > STATUS_RANK[worst]) worst = r.status;
+  return worst;
+}
+
 // src/no_work.ts
 function ranNoWork(leasesHeld, drainErr) {
   return leasesHeld === 0 && drainErr === void 0;
@@ -29792,45 +30426,104 @@ async function recordNoWork(post, body) {
   warn(`${res.status} ${JSON.stringify(res.body)}`);
 }
 
-// src/upload.ts
-var fs8 = __toESM(require("fs"));
-var path7 = __toESM(require("path"));
-
 // src/shard.ts
-var fs7 = __toESM(require("fs"));
+var fs9 = __toESM(require("fs"));
+var path9 = __toESM(require("path"));
 function shardJsonParts(invocations) {
   const existing = [];
   for (const inv of invocations) {
     for (const jsonPath of [inv.playwrightJsonPath, ...inv.additionalJsonPaths ?? []]) {
-      if (fs7.existsSync(jsonPath)) existing.push(jsonPath);
+      if (fs9.existsSync(jsonPath)) existing.push(jsonPath);
     }
   }
   const multi = existing.length > 1;
   return existing.map((absPath, j) => ({
     absPath,
     relPath: multi ? `playwright-results-${j}.json` : "playwright-results.json",
-    size: fs7.statSync(absPath).size
+    size: fs9.statSync(absPath).size
   }));
 }
+function shardScreenshotParts(invocations, needles) {
+  const parts = [];
+  const used = /* @__PURE__ */ new Set();
+  for (let i = 0; i < invocations.length; i++) {
+    const outputRoot = path9.join(invocations[i].iterDir, "output");
+    if (!fs9.existsSync(outputRoot)) continue;
+    for (const img of listImages(outputRoot)) {
+      const relPath = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
+      parts.push({ ...img, relPath: uniqueName(redactText(relPath, needles), used) });
+    }
+  }
+  return parts;
+}
+function listImages(root) {
+  const out = [];
+  let entries;
+  try {
+    entries = fs9.readdirSync(root, { recursive: true, withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const dir = ent.parentPath || ent.path || root;
+    const abs = path9.join(dir, ent.name);
+    const ct = imageContentType(abs);
+    if (!ct) continue;
+    let stat2;
+    try {
+      stat2 = fs9.statSync(abs);
+    } catch {
+      continue;
+    }
+    out.push({
+      absPath: abs,
+      relPath: path9.relative(root, abs).split(path9.sep).join("/"),
+      size: stat2.size,
+      contentType: ct
+    });
+  }
+  return out;
+}
+function uniqueName(name, used) {
+  let out = name;
+  if (used.has(out)) {
+    const ext = path9.posix.extname(path9.posix.basename(name));
+    const stem = name.slice(0, name.length - ext.length);
+    for (let n = 2; used.has(out); n++) out = `${stem}-${n}${ext}`;
+  }
+  used.add(out);
+  return out;
+}
+
+// src/main.ts
+init_spawn();
+
+// src/lease.ts
+var LEASE_MARGIN_MS = 3e4;
+function leaseEndsAt(deadline, serverDate, sentAt) {
+  const end = deadline ? Date.parse(deadline) : NaN;
+  if (Number.isNaN(end)) return null;
+  const date = serverDate ? Date.parse(serverDate) : NaN;
+  const serverNow = Number.isNaN(date) ? sentAt : date;
+  return sentAt + (end - serverNow) - LEASE_MARGIN_MS;
+}
+function withinLease(ceilingMs, leaseEnd, now, reserveMs = 0) {
+  if (leaseEnd === null) return { timeoutMs: ceilingMs, byLease: false };
+  const left = Math.max(0, leaseEnd - now - reserveMs);
+  return left < ceilingMs ? { timeoutMs: left, byLease: true } : { timeoutMs: ceilingMs, byLease: false };
+}
+var LEASE_TIMEOUT_LABEL = "the unit's lease, lease-timeout-ms";
 
 // src/upload.ts
+var fs10 = __toESM(require("fs"));
 async function uploadShard(cfg, invocations) {
   if (invocations.length === 0) {
     info("no invocations; nothing to upload");
     return;
   }
   const jsonParts = shardJsonParts(invocations);
-  const screenshotParts = [];
-  for (let i = 0; i < invocations.length; i++) {
-    const inv = invocations[i];
-    const outputRoot = path7.join(inv.iterDir, "output");
-    if (fs8.existsSync(outputRoot)) {
-      for (const img of listImages(outputRoot)) {
-        const prefixed = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
-        screenshotParts.push({ ...img, relPath: prefixed });
-      }
-    }
-  }
+  const screenshotParts = shardScreenshotParts(invocations, cfg.redactNeedles);
   if (jsonParts.length === 0) {
     info("no playwright json to upload");
     return;
@@ -29873,7 +30566,7 @@ async function uploadMultipart(cfg, urlPath, parts, defaultType) {
   const res = await fetchWithAuthRetry(async () => {
     const form = new FormData();
     for (const p of parts) {
-      const buf = fs8.readFileSync(p.absPath);
+      const buf = fs10.readFileSync(p.absPath);
       const type = p.contentType || defaultType || "application/octet-stream";
       form.append("files", new Blob([new Uint8Array(buf)], { type }), p.relPath);
     }
@@ -29888,35 +30581,6 @@ async function uploadMultipart(cfg, urlPath, parts, defaultType) {
     const t = await res.text().catch(() => "");
     throw new Error(`POST ${urlPath} failed: ${res.status} ${t}`);
   }
-}
-function listImages(root) {
-  const out = [];
-  let entries;
-  try {
-    entries = fs8.readdirSync(root, { recursive: true, withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    const dir = ent.parentPath || ent.path || root;
-    const abs = path7.join(dir, ent.name);
-    const ct = imageContentType(abs);
-    if (!ct) continue;
-    let stat2;
-    try {
-      stat2 = fs8.statSync(abs);
-    } catch {
-      continue;
-    }
-    out.push({
-      absPath: abs,
-      relPath: path7.relative(root, abs).split(path7.sep).join("/"),
-      size: stat2.size,
-      contentType: ct
-    });
-  }
-  return out;
 }
 function identityFields(c, framework, runContext) {
   const body = {
@@ -29961,7 +30625,7 @@ async function run() {
   const audience = getInput("oidc-audience") || "mattermost-test-system-io";
   const compositeIdentityRaw = getInput("composite-identity", { required: true });
   const repoDir = getInput("repo-dir", { required: true });
-  const artifactsRoot = getInput("artifacts-root", { required: true });
+  const artifactsRoot = path10.resolve(getInput("artifacts-root", { required: true }));
   const githubToken = getInput("github-token", { required: true });
   setSecret(githubToken);
   const ghJobName = getInput("gh-job-name", { required: true });
@@ -29995,10 +30659,27 @@ async function run() {
   const maestroDirInput = getInput("maestro-dir") || "detox/maestro";
   const maestroDevice = getInput("maestro-device");
   const maestroPlatform = getInput("maestro-platform");
-  const maestroEnv = parseMaestroEnv(getInput("maestro-env"));
+  const maestroEnvFile = getInput("maestro-env-file").trim();
+  const maestroEnv = framework === "maestro" ? {
+    ...maestroEnvFile ? readMaestroEnvFile(path10.resolve(repoDir, maestroEnvFile)) : {},
+    ...parseMaestroEnv(getInput("maestro-env"))
+  } : {};
   const maestroTimeoutMs = intInput("maestro-timeout-ms", 54e4);
   if (maestroTimeoutMs <= 0) {
     throw new Error(`maestro-timeout-ms must be > 0, got ${maestroTimeoutMs}`);
+  }
+  const redactValues = resolveRedactValues(
+    getInput("redact-values"),
+    getInput("redact-env-keys"),
+    maestroEnv
+  );
+  for (const v of redactValues) setSecret(v);
+  const redactNeedles = redactionNeedles(redactValues);
+  const preUnitCommand = getInput("pre-unit-command").trim();
+  const postUnitCommand = getInput("post-unit-command").trim();
+  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 12e4);
+  if (unitHookTimeoutMs <= 0) {
+    throw new Error(`unit-hook-timeout-ms must be > 0, got ${unitHookTimeoutMs}`);
   }
   const maxIdlePolls = intInput("max-idle-polls", 5);
   const postFailureDelayMs = intInput("post-failure-delay-ms", 1e4);
@@ -30025,13 +30706,13 @@ async function run() {
   const ghJobId = resolved.id;
   const resolvedJobName = resolved.name;
   info(`resolved gh_job_id=${ghJobId} gh_job_name=${resolvedJobName} (input=${ghJobName})`);
-  const playwrightDir = path8.resolve(repoDir, playwrightDirInput);
-  const resultsDir = path8.resolve(playwrightDir, resultsDirInput);
-  const cypressDir = path8.resolve(repoDir, cypressDirInput);
-  const detoxDir = path8.resolve(repoDir, detoxDirInput);
-  const maestroDir = path8.resolve(repoDir, maestroDirInput);
-  const workerArtifacts = path8.join(artifactsRoot, ghJobId);
-  fs9.mkdirSync(workerArtifacts, { recursive: true });
+  const playwrightDir = path10.resolve(repoDir, playwrightDirInput);
+  const resultsDir = path10.resolve(playwrightDir, resultsDirInput);
+  const cypressDir = path10.resolve(repoDir, cypressDirInput);
+  const detoxDir = path10.resolve(repoDir, detoxDirInput);
+  const maestroDir = path10.resolve(repoDir, maestroDirInput);
+  const workerArtifacts = path10.join(artifactsRoot, ghJobId);
+  fs11.mkdirSync(workerArtifacts, { recursive: true });
   const invocations = [];
   let iterationSeq = 0;
   let drainErr;
@@ -30057,6 +30738,11 @@ async function run() {
       maestroEnv,
       maestroTimeoutMs,
       workerArtifacts,
+      repoDir: path10.resolve(repoDir),
+      preUnitCommand,
+      postUnitCommand,
+      unitHookTimeoutMs,
+      redactNeedles,
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -30078,7 +30764,8 @@ async function run() {
       ghJobName: resolvedJobName,
       framework,
       compositeIdentity,
-      runContext
+      runContext,
+      redactNeedles
     };
     try {
       await uploadShard(uploadCfg, invocations);
@@ -30174,79 +30861,77 @@ async function drain(cfg) {
     const specPaths = (body.units || []).map((u) => u.spec_path);
     const specLabels = (body.units || []).map((u) => `${u.dispatch_seq} ${u.spec_path}`);
     info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
+    const iterationSeq = cfg.nextIterationSeq();
+    const leaseEnd = cfg.preUnitCommand || cfg.postUnitCommand ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.sentAt ?? Date.now()) : null;
+    const postReserveMs = cfg.postUnitCommand ? cfg.unitHookTimeoutMs : 0;
+    const hookCtx = {
+      framework: cfg.framework,
+      specPaths,
+      outputDir: path10.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
+      isRetest,
+      cwd: cfg.repoDir
+    };
+    if (leaseEnd !== null && leaseEnd - Date.now() <= postReserveMs) {
+      warning(
+        `the unit's lease (lease-timeout-ms) ends within unit-hook-timeout-ms of checkout; the post hook gets what is left and the unit does not run (${specPaths.join(", ")})`
+      );
+    }
+    let preFailure = null;
+    if (cfg.preUnitCommand) {
+      fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now(), postReserveMs);
+      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, {
+        ...hookCtx,
+        ...hookTimeout(budget)
+      });
+    }
+    const unitInvocationsFrom = cfg.invocations.length;
     let results;
-    try {
-      if (cfg.framework === "cypress") {
-        const out = await runUnit2(
-          {
-            cypressDir: cfg.cypressDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "detox") {
-        const out = runUnit3(
-          {
-            detoxDir: cfg.detoxDir,
-            detoxConfig: cfg.detoxConfig,
-            workerArtifacts: cfg.workerArtifacts,
-            maxWorkers: cfg.detoxMaxWorkers
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "maestro") {
-        const out = await runUnit4(
-          {
-            maestroDir: cfg.maestroDir,
-            maestroDevice: cfg.maestroDevice,
-            maestroPlatform: cfg.maestroPlatform,
-            maestroEnv: cfg.maestroEnv,
-            maestroTimeoutMs: cfg.maestroTimeoutMs,
-            workerArtifacts: cfg.workerArtifacts
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
-      } else {
-        const out = await runUnit(
-          {
-            playwrightDir: cfg.playwrightDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            playwrightRetries: cfg.playwrightRetries,
-            playwrightProject: cfg.playwrightProject,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now())
-          },
-          cfg.nextIterationSeq(),
-          specPaths
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        await attachPlaywrightScreenshots(cfg, results, out.screenshots);
-      }
-    } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err));
-      error(`dispatch error: ${e.message}`);
-      results = specPaths.map((spec_path) => ({
-        spec_path,
-        status: "failed",
-        actual_duration_ms: 0,
-        test_cases: [],
-        error_message: `worker dispatch failure: ${e.message}`
+    let attachScreenshots = async () => {
+    };
+    if (preFailure) {
+      const lease = preHookFailedLease({
+        framework: cfg.framework,
+        iterDir: hookCtx.outputDir,
+        specPaths,
+        failure: preFailure,
+        at: Date.now(),
+        needles: cfg.redactNeedles,
+        maestroFlowName: (spec) => maestroFlowName(readFileOrNull(path10.join(cfg.maestroDir, spec)), spec)
+      });
+      if (lease.invocation) cfg.invocations.push(lease.invocation);
+      results = lease.results;
+    } else {
+      ({ results, attachScreenshots } = await runLease(cfg, iterationSeq, specPaths, {
+        leaseEnd,
+        reserveMs: postReserveMs
       }));
+    }
+    if (cfg.postUnitCommand) {
+      fs11.mkdirSync(hookCtx.outputDir, { recursive: true });
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now());
+      const postCtx = { ...hookCtx, ...hookTimeout(budget) };
+      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, postCtx, {
+        TSIO_UNIT_STATUS: worstStatus(results),
+        TSIO_UNIT_PRE_FAILED: String(preFailure !== null)
+      });
+      if (postFailure) applyPostHookFailure(results, postFailure);
+    }
+    try {
+      await attachScreenshots();
+    } catch (err) {
+      warning(
+        redactText(`screenshot attach failed: ${err.message}`, cfg.redactNeedles)
+      );
+    }
+    if (cfg.redactNeedles.length > 0) {
+      redactUnit({
+        outputDir: hookCtx.outputDir,
+        results,
+        needles: cfg.redactNeedles,
+        invocations: cfg.invocations,
+        unitInvocationsFrom
+      });
     }
     const completeRes = await postCompletion(
       (body2) => postJSON2(cfg, "/api/v1/orchestration/complete", body2),
@@ -30275,6 +30960,108 @@ async function drain(cfg) {
     }
   }
   return leasesHeld;
+}
+async function runLease(cfg, iterationSeq, specPaths, lease) {
+  let results;
+  let attachScreenshots = async () => {
+  };
+  const now = Date.now();
+  const killTimer = withinLease(
+    specTimeoutMs(cfg.deadlineAt, now) ?? Infinity,
+    lease.leaseEnd,
+    now,
+    lease.reserveMs
+  );
+  const specKill = {
+    timeoutMs: Number.isFinite(killTimer.timeoutMs) ? killTimer.timeoutMs : void 0,
+    timeoutMessage: killTimer.byLease ? LEASE_DEADLINE_MESSAGE : void 0
+  };
+  const maestroKill = withinLease(cfg.maestroTimeoutMs, lease.leaseEnd, now, lease.reserveMs);
+  const shotCfg = {
+    ...cfg,
+    screenshotNames: /* @__PURE__ */ new Map(),
+    uploadsEndAt: lease.leaseEnd
+  };
+  try {
+    if (cfg.framework === "cypress") {
+      const out = await runUnit2(
+        {
+          cypressDir: cfg.cypressDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          ...specKill
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      attachScreenshots = () => attachCypressScreenshots(shotCfg, out.results, out.screenshotsBySpec);
+    } else if (cfg.framework === "detox") {
+      const out = runUnit3(
+        {
+          detoxDir: cfg.detoxDir,
+          detoxConfig: cfg.detoxConfig,
+          workerArtifacts: cfg.workerArtifacts,
+          maxWorkers: cfg.detoxMaxWorkers
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      attachScreenshots = () => attachDetoxScreenshots(shotCfg, out.results, out.screenshotsBySpec);
+    } else if (cfg.framework === "maestro") {
+      const out = await runUnit4(
+        {
+          maestroDir: cfg.maestroDir,
+          maestroDevice: cfg.maestroDevice,
+          maestroPlatform: cfg.maestroPlatform,
+          maestroEnv: cfg.maestroEnv,
+          maestroTimeoutMs: maestroKill.timeoutMs,
+          timeoutLabel: maestroKill.byLease ? LEASE_TIMEOUT_LABEL : void 0,
+          workerArtifacts: cfg.workerArtifacts
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      attachScreenshots = () => attachMaestroScreenshots(shotCfg, out.results, out.screenshotsBySpec);
+    } else {
+      const out = await runUnit(
+        {
+          playwrightDir: cfg.playwrightDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          playwrightRetries: cfg.playwrightRetries,
+          playwrightProject: cfg.playwrightProject,
+          ...specKill
+        },
+        iterationSeq,
+        specPaths
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      attachScreenshots = () => attachPlaywrightScreenshots(shotCfg, out.results, out.screenshots);
+    }
+  } catch (err) {
+    const e = err instanceof Error ? err : new Error(String(err));
+    error(`dispatch error: ${e.message}`);
+    results = specPaths.map((spec_path) => ({
+      spec_path,
+      status: "failed",
+      actual_duration_ms: 0,
+      test_cases: [],
+      error_message: `worker dispatch failure: ${e.message}`
+    }));
+    attachScreenshots = async () => {
+    };
+  }
+  return { results, attachScreenshots };
+}
+function hookTimeout(budget) {
+  return budget.byLease ? { timeoutMs: budget.timeoutMs, timeoutLabel: LEASE_TIMEOUT_LABEL } : { timeoutMs: budget.timeoutMs };
 }
 var RETEST_ELIGIBLE_STATUSES = /* @__PURE__ */ new Set([
   "failed",
@@ -30321,6 +31108,7 @@ async function postJSON2(cfg, urlPath, body) {
   const payload = typeof body === "string" ? body : JSON.stringify(body);
   const delays = [500, 1500, 4e3];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
+    const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
       return fetch(`${cfg.baseURL}${urlPath}`, {
@@ -30345,7 +31133,12 @@ async function postJSON2(cfg, urlPath, body) {
       } catch {
       }
     }
-    return { status: res.status, body: parsed };
+    return {
+      status: res.status,
+      body: parsed,
+      serverDate: res.headers.get("date"),
+      sentAt
+    };
   }
   return { status: 0, body: null };
 }
@@ -30365,7 +31158,7 @@ async function attachCypressScreenshots(cfg, results, screenshotsBySpec) {
     ).map((tc) => ({ tc, sanitizedTitle: stripCypressInvalidFilenameChars(tc.title) })).sort((a, b) => b.sanitizedTitle.length - a.sanitizedTitle.length);
     if (candidates.length === 0) continue;
     for (const absPath of files) {
-      const base = path8.basename(absPath);
+      const base = path10.basename(absPath);
       const match = candidates.find((c) => c.sanitizedTitle && base.includes(c.sanitizedTitle));
       const tc = match?.tc;
       if (!tc) {
@@ -30385,7 +31178,7 @@ async function attachPlaywrightScreenshots(cfg, results, screenshots) {
     const spec = bySpecPath.get(shot.specPath);
     const tc = spec?.test_cases.find((c) => c.ordinal === shot.ordinal);
     if (!tc) {
-      warning(`no test_case match for screenshot ${path8.basename(shot.absPath)}; skipping`);
+      warning(`no test_case match for screenshot ${path10.basename(shot.absPath)}; skipping`);
       continue;
     }
     const uploaded = await uploadOrchScreenshot(cfg, shot.specPath, shot.absPath);
@@ -30399,7 +31192,7 @@ async function attachDetoxScreenshots(cfg, results, screenshotsBySpec) {
     const files = screenshotsBySpec[spec.spec_path];
     if (!files || files.length === 0) continue;
     for (const absPath of files) {
-      const folderName = path8.basename(path8.dirname(absPath));
+      const folderName = path10.basename(path10.dirname(absPath));
       const tc = spec.test_cases.find((c) => c.full_title === folderName) ?? spec.test_cases.find((c) => c.status === "failed");
       if (!tc) {
         warning(`no test_case match for screenshot folder ${folderName}; skipping`);
@@ -30430,14 +31223,21 @@ async function attachMaestroScreenshots(cfg, results, screenshotsBySpec) {
   }
 }
 async function uploadOrchScreenshot(cfg, specPath, absPath) {
+  const { uploadsEndAt } = cfg;
+  if (uploadsEndAt !== null && uploadsEndAt <= Date.now()) {
+    warning(`screenshot ${path10.basename(absPath)} not uploaded: the unit's lease is ending`);
+    return null;
+  }
   let buf;
   try {
-    buf = fs9.readFileSync(absPath);
+    buf = fs11.readFileSync(absPath);
   } catch (err) {
     warning(`read screenshot ${absPath} failed: ${err.message}`);
     return null;
   }
-  const relPath = path8.basename(absPath);
+  let used = cfg.screenshotNames.get(specPath);
+  if (!used) cfg.screenshotNames.set(specPath, used = /* @__PURE__ */ new Set());
+  const relPath = uniqueName(redactText(path10.basename(absPath), cfg.redactNeedles), used);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== void 0 && v !== null) form.append(k, String(v));
@@ -30459,7 +31259,8 @@ async function uploadOrchScreenshot(cfg, specPath, absPath) {
       return fetch(`${cfg.baseURL}/api/v1/orchestration/screenshots`, {
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}` },
-        body: form
+        body: form,
+        ...uploadsEndAt === null ? {} : { signal: AbortSignal.timeout(Math.max(1, uploadsEndAt - Date.now())) }
       });
     });
   } catch (err) {
@@ -30477,6 +31278,24 @@ async function uploadOrchScreenshot(cfg, specPath, absPath) {
     return null;
   }
   return { key: body.key, relative_path: relPath };
+}
+function readFileOrNull(file) {
+  try {
+    return fs11.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+function readMaestroEnvFile(file) {
+  let text;
+  try {
+    text = fs11.readFileSync(file, "utf8");
+  } catch (e) {
+    throw new Error(`maestro-env-file ${file} could not be read: ${e.message}`);
+  }
+  const env = parseMaestroEnvFile(text);
+  info(`maestro-env-file: ${Object.keys(env).length} variable(s) from ${file}`);
+  return env;
 }
 function resolveBaseURL() {
   const useStaging = getInput("use-staging").trim().toLowerCase() === "true";

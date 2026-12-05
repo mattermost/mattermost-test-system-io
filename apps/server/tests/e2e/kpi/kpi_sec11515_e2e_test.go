@@ -2121,3 +2121,161 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("triage keyset p2 = %+v, p1 = %+v", curP2.Page, curP1.Page)
 	}
 }
+
+func TestSEC11647_TestStateFlaky14dRequiresMixedWithinWindow(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-state", "State > fail before window pass inside")
+
+	for i, c := range []struct {
+		status string
+		day    time.Time
+	}{
+		{"failed", midnight.AddDate(0, 0, -20).Add(12 * time.Hour)},
+		{"passed", midnight.AddDate(0, 0, -3).Add(12 * time.Hour)},
+	} {
+		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+			Repo: secMMRepo, Branch: "main", Commit: "sec11647-state-sha",
+			RunID: fmt.Sprintf("sec11647-state-%d", i), Attempt: "1", Stage: "main", CreatedAt: c.day,
+		})
+		r := insertReport(t, ctx, env.Pool, gid, "shard-1", "")
+		s := insertSuite(t, ctx, env.Pool, r, "State")
+		insertCase(t, ctx, env.Pool, s, tid, "fail before window pass inside", c.status, 0, "", 0)
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+
+	st := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tid.String()+"/state")
+	if st.FlakyCommitCount14d != 0 || st.IsFlaky {
+		t.Fatalf("state = %+v, want flaky_commit_count_14d=0 is_flaky=false (fail was before the 14d boundary)", st)
+	}
+}
+
+func TestSEC11647_FlakyFixedIgnoresRunsInOtherProject(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	tOther := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-other-proj", "Fixed > later runs only in other project")
+	tSame := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-same-proj", "Fixed > later runs in same project")
+
+	seed := func(sha string, day time.Time, tid uuid.UUID, project string, statuses ...string) {
+		t.Helper()
+		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+			Repo: secMMRepo, Branch: "main", Commit: sha, RunID: "run-" + sha, Attempt: "1", Stage: "main", CreatedAt: day,
+		})
+		r := insertReport(t, ctx, env.Pool, gid, "shard-1", "")
+		s := insertSuite(t, ctx, env.Pool, r, "Fixed")
+		for i, st := range statuses {
+			insertCase(t, ctx, env.Pool, s, tid, "fixed case", st, i, project, i)
+		}
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+
+	for _, c := range []struct {
+		tid          uuid.UUID
+		key          string
+		laterProject string
+	}{
+		{tOther, "other", "project-b"},
+		{tSame, "same", "project-a"},
+	} {
+		seed("sec11647-"+c.key+"-flaky", midnight.AddDate(0, 0, -40).Add(12*time.Hour), c.tid, "project-a", "failed", "passed")
+		for i := range 6 {
+			seed(fmt.Sprintf("sec11647-%s-later-%d", c.key, i), midnight.AddDate(0, 0, -2-i).Add(12*time.Hour), c.tid, c.laterProject, "passed")
+		}
+	}
+
+	resp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&state=fixed")
+	byTest := map[string]kpi.FlakyTestRow{}
+	for _, row := range resp.Page.Items {
+		byTest[row.TestID] = row
+	}
+	if row, ok := byTest[tSame.String()]; !ok || row.State != kpi.FlakyStateFixed || row.RunsAfterLastFlaky != 6 {
+		t.Fatalf("same-project control = %+v (found=%v), want fixed with runs_after_last_flaky=6", row, ok)
+	}
+	if row, ok := byTest[tOther.String()]; ok {
+		t.Fatalf("test with later runs only in another project reported as %+v, want absent", row)
+	}
+}
+
+func TestSEC11647_MetricTopReasonsGroupCountIsDistinctReportGroups(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	insertSig := func(fp, msg string, mergedInto *uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO failure_signatures (
+				fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message,
+				first_seen_at, merged_into_id
+			) VALUES ($1, $2, 'TimeoutError', $3, 'e2e/reasons.spec.ts:1', $3, $4, $5)
+			RETURNING id
+		`, fp, errorsig.AlgoVersion, msg, now.Add(-48*time.Hour), mergedInto).Scan(&id); err != nil {
+			t.Fatalf("insert signature: %v", err)
+		}
+		return id
+	}
+	sigCanon := insertSig(strings.Repeat("d", 64), "reasons canonical timeout", nil)
+	sigMerged := insertSig(strings.Repeat("e", 64), "reasons merged timeout", &sigCanon)
+
+	t1 := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-reasons-1", "Reasons > one")
+	t2 := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-reasons-2", "Reasons > two")
+
+	gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+		Repo: secMMRepo, Branch: "main", Commit: "sec11647-reasons-sha", RunID: "sec11647-reasons", Attempt: "1",
+		Stage: "main", CreatedAt: now.Add(-6 * time.Hour),
+	})
+	for _, plat := range []string{"linux", "macos"} {
+		r := insertReport(t, ctx, env.Pool, gid, "shard-"+plat, plat)
+		s := insertSuite(t, ctx, env.Pool, r, "Reasons")
+		insertCaseWithSig(t, ctx, env.Pool, s, t1, sigCanon, "one", "failed", 0, 0)
+		insertCaseWithSig(t, ctx, env.Pool, s, t2, sigMerged, "two", "failed", 0, 1)
+	}
+	mustRefresh(t, ctx, env.Pool, gid)
+
+	md := getJSON[kpi.MetricDetailResponse](t, env.ServerURL+"/api/v1/kpi/metrics/main-pass?window=30d")
+	if md.TopReasons.Data == nil || len(*md.TopReasons.Data) != 1 {
+		t.Fatalf("top_reasons = %+v, want exactly one merged reason", md.TopReasons)
+	}
+	if got := (*md.TopReasons.Data)[0].GroupCount; got != 1 {
+		t.Fatalf("top reason group_count = %d, want 1 (single report group across 2 platforms and 2 merged signatures)", got)
+	}
+}
+
+func TestSEC11647_TestDetailRecentRunsScopedToWindow(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-detail", "Detail > window scoped runs")
+
+	var inWindow uuid.UUID
+	for i, age := range []time.Duration{3 * 24 * time.Hour, 60 * 24 * time.Hour} {
+		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+			Repo: secMMRepo, Branch: "main", Commit: "sec11647-detail-sha",
+			RunID: fmt.Sprintf("sec11647-detail-%d", i), Attempt: "1", Stage: "main", CreatedAt: now.Add(-age),
+		})
+		if i == 0 {
+			inWindow = gid
+		}
+		r := insertReport(t, ctx, env.Pool, gid, "shard-1", "")
+		s := insertSuite(t, ctx, env.Pool, r, "Detail")
+		insertCase(t, ctx, env.Pool, s, tid, "window scoped runs", "passed", 0, "", 0)
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+
+	td := getJSON[kpi.TestDetailResponse](t, env.ServerURL+"/api/v1/kpi/tests/"+tid.String()+"?window=14d")
+	if len(td.RecentRuns) != 1 || td.RecentRuns[0].ReportGroupID != inWindow.String() {
+		t.Fatalf("recent_runs = %+v, want only in-window group %s", td.RecentRuns, inWindow)
+	}
+}

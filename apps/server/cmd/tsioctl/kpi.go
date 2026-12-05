@@ -68,7 +68,13 @@ in batches without truncating rollup tables, preserving pruned orchestration met
 			if err != nil {
 				return err
 			}
-			return renderKPIRebuildSummary(cmd.OutOrStdout(), summary, flags.format)
+			if err := renderKPIRebuildSummary(cmd.OutOrStdout(), summary, flags.format); err != nil {
+				return err
+			}
+			if summary.GroupsFailed > 0 {
+				return fmt.Errorf("kpi rebuild: %d group(s) failed to refresh", summary.GroupsFailed)
+			}
+			return nil
 		},
 	}
 

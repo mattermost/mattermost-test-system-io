@@ -262,6 +262,7 @@ describe('FilteredReportPage', () => {
         overall_status: 'failed',
         passed: 4,
         failed: 1,
+        latest_run_attempt: 2,
         available_run_attempts: [1, 2],
       },
       isLoading: false,
@@ -304,6 +305,14 @@ describe('FilteredReportPage', () => {
         '45847818582',
       );
     });
+    // Orchestration follows the attempt the results show, not a hard-coded attempt 1.
+    const lastOrchestrationAttempt = () =>
+      useOrchestrationRunMock.mock.lastCall?.[0]?.gh_run_attempt;
+    await waitFor(() => expect(lastOrchestrationAttempt()).toBe('2'));
+    fireEvent.click(screen.getByRole('button', { name: '#1' }));
+    await waitFor(() => expect(lastOrchestrationAttempt()).toBe('1'));
+    fireEvent.click(screen.getByRole('button', { name: '#2' }));
+    await waitFor(() => expect(lastOrchestrationAttempt()).toBe('2'));
   });
 
   it('preserves orchestration units and failure verdict when completed snapshot omits units array', async () => {

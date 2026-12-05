@@ -77,6 +77,8 @@ export interface CheckoutResponseBody {
   is_retest?: boolean;
   retry_after_ms?: number;
   units?: CheckoutUnit[];
+  /** When the server reclaims the lease (RFC 3339). Absent when queue_empty. */
+  deadline?: string;
   counts?: QueueCounts;
   db_pool?: DbPoolStats;
   workers?: WorkerCounts;

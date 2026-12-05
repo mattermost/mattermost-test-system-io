@@ -339,24 +339,6 @@ func (s *Store) computeRepoLanes(ctx context.Context, f FilterParams, refNow tim
 	where.WriteString(b.appendCommonFilters("m", f, true))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
-		SELECT m.repository, m.lane, m.stage,
-		       COALESCE(SUM(m.total_runs), 0)::integer,
-		       COALESCE(SUM(m.attempt1_lanes_passed), 0)::integer,
-		       COALESCE(SUM(m.attempt1_lanes_total), 0)::integer,
-		       COALESCE(SUM(m.attempt1_first_attempt_passed_count), 0)::integer,
-		       COALESCE(SUM(m.attempt1_tests_run), 0)::integer,
-		       COALESCE(SUM(m.failed_runs_count), 0)::integer,
-		       COALESCE(SUM(m.orchestrated_runs), 0)::integer
-		  FROM kpi_daily_lane_metrics m
-		 WHERE `+where.String()+`
-		 GROUP BY m.repository, m.lane, m.stage
-	`, b.args...)
-	if err != nil {
-		return MetricLanesPanel{}, fmt.Errorf("repo lanes: %w", err)
-	}
-	defer rows.Close()
-
 	// Settled PR false-red counts per (repository, lane) so PR lanes are graded on false-red only.
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
 	override := parseConfiguredE2ELanes(s.E2ELanes)
@@ -403,6 +385,24 @@ func (s *Store) computeRepoLanes(ctx context.Context, f FilterParams, refNow tim
 	if tErr != nil {
 		targets = DefaultTargets()
 	}
+
+	rows, err := s.Pool.Query(ctx, `
+		SELECT m.repository, m.lane, m.stage,
+		       COALESCE(SUM(m.total_runs), 0)::integer,
+		       COALESCE(SUM(m.attempt1_lanes_passed), 0)::integer,
+		       COALESCE(SUM(m.attempt1_lanes_total), 0)::integer,
+		       COALESCE(SUM(m.attempt1_first_attempt_passed_count), 0)::integer,
+		       COALESCE(SUM(m.attempt1_tests_run), 0)::integer,
+		       COALESCE(SUM(m.failed_runs_count), 0)::integer,
+		       COALESCE(SUM(m.orchestrated_runs), 0)::integer
+		  FROM kpi_daily_lane_metrics m
+		 WHERE `+where.String()+`
+		 GROUP BY m.repository, m.lane, m.stage
+	`, b.args...)
+	if err != nil {
+		return MetricLanesPanel{}, fmt.Errorf("repo lanes: %w", err)
+	}
+	defer rows.Close()
 
 	items := []MetricLaneRow{}
 	perfectCount := 0

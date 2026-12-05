@@ -185,6 +185,22 @@
           apiUrl = '/api/v1/kpi/failures' + search;
           document.getElementById('page-title').textContent = 'Failure patterns';
           breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+        } else if (
+          pathname === '/kpi/main-pass' ||
+          pathname === '/kpi/first-try' ||
+          pathname === '/kpi/run-time'
+        ) {
+          apiUrl = '/api/v1' + pathname + search;
+          document.getElementById('page-title').textContent = {
+            '/kpi/main-pass': 'Main pass rate',
+            '/kpi/first-try': 'First-try pass rate',
+            '/kpi/run-time': 'PR run time',
+          }[pathname];
+          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+        } else if (pathname === '/reports' || pathname.indexOf('/reports/') === 0) {
+          apiUrl = '/api/v1/reports/grouped' + search;
+          document.getElementById('page-title').textContent = 'Reports';
+          breadcrumbEl.remove();
         } else if (searchParams.get('repo')) {
           breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
         } else {

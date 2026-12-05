@@ -92,7 +92,9 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 				c.project,
 				c.platform,
 				MAX(c.metric_date) AS max_metric_date,
-				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed
+				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed,
+				(SUM(c.pass_count) FILTER (WHERE c.metric_date >= `+fT14PH+`) > 0
+				 AND SUM(c.fail_count) FILTER (WHERE c.metric_date >= `+fT14PH+`) > 0) AS is_mixed_14d
 			  FROM kpi_test_commit_outcomes c
 			 WHERE c.test_id = `+fTestPH+`
 			   AND c.metric_date >= `+fLookbackPH+`
@@ -103,7 +105,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 			SELECT
 				project,
 				platform,
-				COUNT(*) FILTER (WHERE is_mixed AND max_metric_date >= `+fT14PH+`)::integer AS flaky_commits_14d,
+				COUNT(*) FILTER (WHERE is_mixed_14d)::integer AS flaky_commits_14d,
 				COUNT(*) FILTER (WHERE is_mixed)::integer AS historical_flaky_commits,
 				MAX(max_metric_date) FILTER (WHERE is_mixed) AS last_flaky_date
 			  FROM commit_window

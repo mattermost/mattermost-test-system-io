@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
 // TestDetailSummary holds the 4 summary tiles for GET /api/v1/kpi/tests/{id}.
@@ -295,7 +297,7 @@ func (s *Store) loadTestRecentRunsAndFailures(
 		return []TestDetailRunPoint{}, 0, map[uuid.UUID]int{}, nil
 	}
 
-	groups, err := s.loadTestRecentGroups(ctx, testID, repos, shas, lanes)
+	groups, err := s.loadTestRecentGroups(ctx, testID, repos, shas, lanes, f)
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -369,7 +371,20 @@ func (s *Store) loadTestRecentGroups(
 	ctx context.Context,
 	testID uuid.UUID,
 	repos, shas, lanes []string,
+	f FilterParams,
 ) ([]testGroupMeta, error) {
+	b := &sqlFilterBuilder{}
+	b.add(repos)
+	b.add(shas)
+	b.add(lanes)
+	testPH := b.add(testID)
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	scope := b.appendCommonFilters("gr", f, true)
+	platScope := ""
+	if f.Platform != "" {
+		platScope = " AND (COALESCE(r.platform, '') = '' OR r.platform = " + b.add(f.Platform) + ")"
+	}
 	gRows, err := s.Pool.Query(ctx, `
 		WITH keys AS (
 			SELECT DISTINCT repo, sha, lane
@@ -395,8 +410,16 @@ func (s *Store) loadTestRecentGroups(
 		   AND gr.lane = k.lane
 		   AND gr.is_all_platforms = true
 		  JOIN report_groups rg ON rg.id = gr.report_group_id
+		 WHERE gr.metric_date >= `+fromPH+` AND gr.metric_date <= `+toPH+scope+`
+		   AND EXISTS (
+			SELECT 1
+			  FROM reports r
+			  JOIN suites s ON s.report_id = r.id
+			  JOIN test_cases tc ON tc.suite_id = s.id
+			 WHERE r.report_group_id = rg.id
+			   AND tc.test_id = `+testPH+platScope+`)
 		 ORDER BY rg.id, rg.created_at DESC
-	`, repos, shas, lanes)
+	`, b.args...)
 	if err != nil {
 		return nil, fmt.Errorf("load test report groups %s: %w", testID, err)
 	}
@@ -631,7 +654,7 @@ func (s *Store) loadTestHowItFails(
 			CategoryClass:      catCls,
 			ShortSummary:       shortSum,
 			ErrorClass:         sm.errClass,
-			NormalizedMessage:  sm.normMsg,
+			NormalizedMessage:  verdicts.RedactString(sm.normMsg),
 			TopFrame:           sm.topFrame,
 			OccurrenceCount:    sm.occ,
 			LatestVerdictLabel: lblPtr,

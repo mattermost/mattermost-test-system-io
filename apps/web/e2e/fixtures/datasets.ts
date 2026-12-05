@@ -54,7 +54,6 @@ export interface SeededReportRecord {
 export interface ProfileDataset {
   profile: FixtureProfile;
   overview: OverviewResponse;
-  weeklyTrendsByMetric: Record<string, KPIOverviewWeeklyTrendsPanel>;
   lanes: KPIMetricLaneRow[];
   flakyTests: KPIFlakyTestRow[];
   testDetails: Record<string, TestDetailResponse>;
@@ -1877,13 +1876,6 @@ function buildSeeded90d(): ProfileDataset {
   return {
     profile: 'seeded-90d',
     overview,
-    weeklyTrendsByMetric: {
-      main_pass_rate: weeklyTrends,
-      first_try_test_rate: weeklyTrends,
-      pr_false_red_rate: weeklyTrends,
-      flaky_test_rate: weeklyTrends,
-      pr_run_time_p50_ms: weeklyTrends,
-    },
     lanes,
     flakyTests,
     testDetails,
@@ -2001,13 +1993,6 @@ function buildEmptyDb(): ProfileDataset {
   return {
     profile: 'empty-db',
     overview,
-    weeklyTrendsByMetric: {
-      main_pass_rate: emptyTrends,
-      first_try_test_rate: emptyTrends,
-      pr_false_red_rate: emptyTrends,
-      flaky_test_rate: emptyTrends,
-      pr_run_time_p50_ms: emptyTrends,
-    },
     lanes: [],
     flakyTests: [],
     testDetails: {},
@@ -2426,13 +2411,6 @@ function buildSingleRun(): ProfileDataset {
   return {
     profile: 'single-run',
     overview,
-    weeklyTrendsByMetric: {
-      main_pass_rate: singleTrends,
-      first_try_test_rate: singleTrends,
-      pr_false_red_rate: singleTrends,
-      flaky_test_rate: singleTrends,
-      pr_run_time_p50_ms: singleTrends,
-    },
     lanes,
     flakyTests: [],
     testDetails: {},

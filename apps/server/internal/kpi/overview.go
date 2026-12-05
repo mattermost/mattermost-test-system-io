@@ -231,8 +231,8 @@ func (s *Store) queryOverviewUncached(
 	refNow := s.effectiveRefNow(f)
 	timeout := s.panelTimeout()
 
-	filterOpts, err := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeAll)
-	if err != nil {
+	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeAll)
+	if optErr != nil {
 		filterOpts = emptyFilterOptions()
 	}
 
@@ -302,7 +302,8 @@ func (s *Store) queryOverviewUncached(
 
 	wg.Wait()
 
-	degraded := cardsPanel.Error != nil ||
+	degraded := optErr != nil ||
+		cardsPanel.Error != nil ||
 		weeklyPanel.Error != nil ||
 		momPanel.Error != nil ||
 		scorecardPanel.Error != nil ||
@@ -1328,7 +1329,7 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 		}
 		targets, tErr := s.ResolveTargets(ctx, repo, refNow)
 		if tErr != nil {
-			targets = DefaultTargets()
+			return OverviewScorecardPanel{}, fmt.Errorf("scorecard targets %s: %w", repo, tErr)
 		}
 		isOrch := rb.orchRuns > 0 || rb.durSamples > 0
 		durVal := ComputePRRunTimeMedian(rb.durP50Ms, rb.durSamples)

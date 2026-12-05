@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
 var reTriageSummaryAICost = regexp.MustCompile(`(?i)ai calls:\s*(\d+)\s*\(\$([0-9]+(?:\.[0-9]+)?)\)`)
@@ -1027,7 +1029,7 @@ func scanPRTriageVerdictRow(rows pgx.Rows) (PRTriageVerdictRow, error) {
 	); err != nil {
 		return PRTriageVerdictRow{}, fmt.Errorf("scan pr triage verdict row: %w", err)
 	}
-	r.ErrorMessage = StripLastLogLines(r.ErrorMessage)
+	r.ErrorMessage = verdicts.RedactString(StripLastLogLines(r.ErrorMessage))
 	r.HasWorkflowSummary = triageSummary != ""
 	if calls, cost, ok := parseTriageSummaryCost(triageSummary); ok {
 		rounded := math.Round(cost*10000) / 10000

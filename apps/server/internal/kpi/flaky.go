@@ -563,6 +563,8 @@ func (s *Store) queryFlakyIndexUncached(
 		shouldCache = false
 		slog.Default().Warn("kpi flaky last run url enrichment failed", slog.String("error", err.Error()))
 	}
+	// Release the snapshot connection before the options loader acquires one from the pool.
+	_ = tx.Rollback(ctx)
 
 	target := targets[MetricFlakyTestRate]
 	grade := GradeWithCounts(MetricFlakyTestRate, curRate, target, curFlakyCnt, curTotalTested, curTotalTested, priorRate, priorTotalTested, 0, "")
@@ -642,7 +644,6 @@ func (s *Store) queryFlakyIndexCandidates(
 	priorToPH := b.add(f.PriorToDate)
 	t14PH := b.add(stateWindowStart)
 	filters := appendCommitFilters(b, "c", f)
-	execFilters := b.appendSignatureExecFilters("e", f)
 
 	rows, err := q.Query(ctx, `
 		WITH commit_agg AS (
@@ -705,13 +706,14 @@ func (s *Store) queryFlakyIndexCandidates(
 				ta.test_id,
 				ta.project,
 				ta.platform,
-				COALESCE(SUM(e.run_count), 0)::integer AS runs_after
+				COALESCE(SUM(c.run_count), 0)::integer AS runs_after
 			  FROM test_agg ta
-			  JOIN kpi_daily_test_executions e
-			    ON e.test_id = ta.test_id
-			   AND (ta.platform = '' OR e.platform = ta.platform)
-			   AND e.metric_date > ta.last_flaky_date
-			   AND e.metric_date <= `+toPH+execFilters+`
+			  JOIN kpi_test_commit_outcomes c
+			    ON c.test_id = ta.test_id
+			   AND c.project = ta.project
+			   AND c.platform = ta.platform
+			   AND c.metric_date > ta.last_flaky_date
+			   AND c.metric_date <= `+toPH+filters+`
 			 GROUP BY ta.test_id, ta.project, ta.platform
 		),
 		qualified AS (

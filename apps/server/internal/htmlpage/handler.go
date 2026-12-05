@@ -103,20 +103,18 @@ func (h *Handler) ServeHome(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			resolved := reports.ResolveBranchFilter(params.branchFilter, branchOptions)
-			if resolved != params.branchFilter {
-				// An invalid branch_filter that was cleared renders inline (BuildHomePage resolves
-				// the default) so its notice is not lost to the redirect.
-				clearedInvalid := params.query.Get("branch_filter") != "" && params.branchFilter == ""
-				if !clearedInvalid {
-					q := params.query
-					if resolved == "" {
-						q.Del("branch_filter")
-					} else {
-						q.Set("branch_filter", resolved)
-					}
-					http.Redirect(w, r, r.URL.Path+"?"+q.Encode(), http.StatusSeeOther)
-					return
+			// An invalid branch_filter that was cleared renders inline (BuildHomePage resolves
+			// the default) so its notice is not lost to the redirect.
+			clearedInvalid := params.query.Get("branch_filter") != "" && params.branchFilter == ""
+			if resolved != params.branchFilter && !clearedInvalid {
+				q := params.query
+				if resolved == "" {
+					q.Del("branch_filter")
+				} else {
+					q.Set("branch_filter", resolved)
 				}
+				http.Redirect(w, r, r.URL.Path+"?"+q.Encode(), http.StatusSeeOther)
+				return
 			}
 		}
 	}

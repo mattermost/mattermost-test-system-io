@@ -14,7 +14,7 @@ const (
 	DefaultKeysetLimit = 25
 	// MaxKeysetLimit caps page size for keyset-paginated KPI endpoints.
 	MaxKeysetLimit = 100
-	maxCursorLen   = 2048
+	maxCursorLen   = 4096
 	cursorDirNext  = "next"
 	cursorDirPrev  = "prev"
 )
@@ -37,11 +37,13 @@ type CursorPage[T any] struct {
 
 // EncodeCursor serializes an arbitrary keyset cursor payload into an opaque URL-safe base64 token.
 func EncodeCursor(v any) (string, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // keep <>& in name-sort keys at 1 byte each
+	if err := enc.Encode(v); err != nil {
 		return "", fmt.Errorf("encode cursor: %w", err)
 	}
-	encoded := base64.RawURLEncoding.EncodeToString(raw)
+	encoded := base64.RawURLEncoding.EncodeToString(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 	if len(encoded) > maxCursorLen {
 		return "", fmt.Errorf("encode cursor: length %d exceeds max %d", len(encoded), maxCursorLen)
 	}

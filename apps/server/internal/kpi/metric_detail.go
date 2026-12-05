@@ -263,7 +263,8 @@ func (s *Store) queryMetricDetailUncached(
 		sampleSize = heroPanel.Data.SampleSize
 	}
 
-	degraded := heroPanel.Error != nil ||
+	degraded := optErr != nil ||
+		heroPanel.Error != nil ||
 		weeklyPanel.Error != nil ||
 		sharePanel.Error != nil ||
 		lanesPanel.Error != nil ||
@@ -609,7 +610,7 @@ func (s *Store) queryMetricDurationLaneRows(
 			var tErr error
 			targets, tErr = s.ResolveTargets(ctx, r.repo, refNow)
 			if tErr != nil {
-				targets = DefaultTargets()
+				return nil, nil, nil, fmt.Errorf("metric lanes targets %s: %w", r.repo, tErr)
 			}
 			targetCache[r.repo] = targets
 		}
@@ -680,7 +681,7 @@ func (s *Store) queryMetricPassLaneRows(
 			var tErr error
 			targets, tErr = s.ResolveTargets(ctx, r.repo, refNow)
 			if tErr != nil {
-				targets = DefaultTargets()
+				return nil, fmt.Errorf("metric lanes targets %s: %w", r.repo, tErr)
 			}
 			targetCache[r.repo] = targets
 		}
@@ -733,27 +734,30 @@ func (s *Store) computeMetricTopReasons(ctx context.Context, stage string, f Fil
 			c.error_class,
 			c.normalized_message,
 			COALESCE(SUM(m.occurrence_count), 0)::integer AS occ,
-			COALESCE(SUM(m.group_count), 0)::integer AS groups
-		  FROM kpi_daily_signature_metrics m
+			ARRAY_AGG(DISTINCT m.report_group_id) AS group_ids
+		  FROM kpi_group_signature_rollups m
 		  JOIN failure_signatures fs ON fs.id = m.signature_id
 		  JOIN failure_signatures c ON c.id = COALESCE(fs.merged_into_id, fs.id)
 		 WHERE `+where+`
 		 GROUP BY canonical_id, c.error_class, c.normalized_message
 		 ORDER BY occ DESC, canonical_id ASC
-		 LIMIT 40
 	`, b.args...)
 	if err != nil {
 		return nil, fmt.Errorf("metric top reasons: %w", err)
 	}
 	defer rows.Close()
 
+	// Daily rollups split groups per platform and signature, so summing group_count
+	// double counts; union report group IDs per displayed reason instead.
 	grouped := map[string]*MetricReasonRow{}
+	groupIDs := map[string]map[uuid.UUID]struct{}{}
 	order := []string{}
 	for rows.Next() {
 		var sigID, normMsg string
 		var errCls *string
-		var occ, groups int
-		if err := rows.Scan(&sigID, &errCls, &normMsg, &occ, &groups); err != nil {
+		var occ int
+		var gids []uuid.UUID
+		if err := rows.Scan(&sigID, &errCls, &normMsg, &occ, &gids); err != nil {
 			return nil, err
 		}
 		cat, catCls, shortSum := ClassifyAndSummarizeFailure(errCls, normMsg)
@@ -761,21 +765,21 @@ func (s *Store) computeMetricTopReasons(ctx context.Context, stage string, f Fil
 		if key == "" {
 			key = sigID
 		}
+		for _, gid := range gids {
+			addToSet(groupIDs, key, gid)
+		}
 		if existing := grouped[key]; existing != nil {
 			existing.OccurrenceCount += occ
-			existing.GroupCount += groups
 			continue
 		}
-		row := &MetricReasonRow{
+		grouped[key] = &MetricReasonRow{
 			SignatureID:     sigID,
 			Category:        cat,
 			CategoryClass:   catCls,
 			ShortSummary:    shortSum,
 			OccurrenceCount: occ,
-			GroupCount:      groups,
 			Href:            "/kpi/failures/" + sigID,
 		}
-		grouped[key] = row
 		order = append(order, key)
 	}
 	if err := rows.Err(); err != nil {
@@ -783,7 +787,9 @@ func (s *Store) computeMetricTopReasons(ctx context.Context, stage string, f Fil
 	}
 	out := make([]MetricReasonRow, 0, len(order))
 	for _, k := range order {
-		out = append(out, *grouped[k])
+		row := *grouped[k]
+		row.GroupCount = len(groupIDs[k])
+		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].OccurrenceCount != out[j].OccurrenceCount {

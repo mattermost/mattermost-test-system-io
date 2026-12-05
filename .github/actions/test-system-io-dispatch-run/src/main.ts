@@ -19,7 +19,12 @@ import { postCompletion } from "./completion";
 import { runUnit as runPlaywrightUnit } from "./playwright";
 import { runUnit as runCypressUnit } from "./cypress";
 import { runUnit as runDetoxUnit } from "./detox";
-import { runUnit as runMaestroUnit, parseMaestroEnv } from "./maestro";
+import {
+  runUnit as runMaestroUnit,
+  maestroFlowName,
+  parseMaestroEnv,
+  parseMaestroEnvFile,
+} from "./maestro";
 import { screenshotContentType } from "./mime";
 import {
   deadlineAtFrom,
@@ -28,7 +33,18 @@ import {
   specTimeoutMs,
   unitsLeftOf,
 } from "./deadline";
+import {
+  applyPostHookFailure,
+  preHookFailedLease,
+  runUnitHook,
+  worstStatus,
+  type HookFailure,
+} from "./hooks";
 import { ranNoWork, recordNoWork } from "./no_work";
+import { redactionNeedles, redactText, redactUnit, resolveRedactValues } from "./redact";
+import { uniqueName } from "./shard";
+import { LEASE_DEADLINE_MESSAGE } from "./spawn";
+import { LEASE_TIMEOUT_LABEL, leaseEndsAt, withinLease, type LeaseBudget } from "./lease";
 import { uploadShard, type UploadConfig } from "./upload";
 import type {
   CheckoutResponseBody,
@@ -54,7 +70,8 @@ export async function run(): Promise<void> {
   const audience = core.getInput("oidc-audience") || "mattermost-test-system-io";
   const compositeIdentityRaw = core.getInput("composite-identity", { required: true });
   const repoDir = core.getInput("repo-dir", { required: true });
-  const artifactsRoot = core.getInput("artifacts-root", { required: true });
+  // Absolute, so TSIO_UNIT_OUTPUT_DIR names the same dir to a hook running from repo-dir.
+  const artifactsRoot = path.resolve(core.getInput("artifacts-root", { required: true }));
   const githubToken = core.getInput("github-token", { required: true });
   // Mark the input value for the runner's output filter so it prints as
   // `***` even if a caller passed a non-GITHUB_TOKEN PAT (which the runner
@@ -98,11 +115,32 @@ export async function run(): Promise<void> {
   const maestroDirInput = core.getInput("maestro-dir") || "detox/maestro";
   const maestroDevice = core.getInput("maestro-device");
   const maestroPlatform = core.getInput("maestro-platform");
-  const maestroEnv = parseMaestroEnv(core.getInput("maestro-env"));
+  // maestro-env lines override the same key from maestro-env-file.
+  const maestroEnvFile = core.getInput("maestro-env-file").trim();
+  const maestroEnv =
+    framework === "maestro"
+      ? {
+          ...(maestroEnvFile ? readMaestroEnvFile(path.resolve(repoDir, maestroEnvFile)) : {}),
+          ...parseMaestroEnv(core.getInput("maestro-env")),
+        }
+      : {};
   // Default 9m — keep below begin's lease-timeout-ms default (10m).
   const maestroTimeoutMs = intInput("maestro-timeout-ms", 540_000);
   if (maestroTimeoutMs <= 0) {
     throw new Error(`maestro-timeout-ms must be > 0, got ${maestroTimeoutMs}`);
+  }
+  const redactValues = resolveRedactValues(
+    core.getInput("redact-values"),
+    core.getInput("redact-env-keys"),
+    maestroEnv,
+  );
+  for (const v of redactValues) core.setSecret(v);
+  const redactNeedles = redactionNeedles(redactValues);
+  const preUnitCommand = core.getInput("pre-unit-command").trim();
+  const postUnitCommand = core.getInput("post-unit-command").trim();
+  const unitHookTimeoutMs = intInput("unit-hook-timeout-ms", 120_000);
+  if (unitHookTimeoutMs <= 0) {
+    throw new Error(`unit-hook-timeout-ms must be > 0, got ${unitHookTimeoutMs}`);
   }
   // 0 disables the cap; see drain()'s idlePolls.
   const maxIdlePolls = intInput("max-idle-polls", 5);
@@ -166,6 +204,11 @@ export async function run(): Promise<void> {
       maestroEnv,
       maestroTimeoutMs,
       workerArtifacts,
+      repoDir: path.resolve(repoDir),
+      preUnitCommand,
+      postUnitCommand,
+      unitHookTimeoutMs,
+      redactNeedles,
       playwrightRetries,
       playwrightProject,
       maxIdlePolls,
@@ -188,6 +231,7 @@ export async function run(): Promise<void> {
       ghJobName: resolvedJobName,
       framework,
       compositeIdentity,
+      redactNeedles,
     };
     try {
       await uploadShard(uploadCfg, invocations);
@@ -260,6 +304,14 @@ interface DrainConfig {
   maestroEnv: Record<string, string>;
   maestroTimeoutMs: number;
   workerArtifacts: string;
+  // cwd of the unit hooks.
+  repoDir: string;
+  // Empty = no hook.
+  preUnitCommand: string;
+  postUnitCommand: string;
+  unitHookTimeoutMs: number;
+  // Empty = nothing to redact. See redact.ts.
+  redactNeedles: string[];
   playwrightRetries: number;
   playwrightProject: string;
   // 0 disables the cap. See idlePolls in drain().
@@ -353,90 +405,83 @@ async function drain(cfg: DrainConfig): Promise<number> {
     const specLabels = (body.units || []).map((u) => `${u.dispatch_seq} ${u.spec_path}`);
     core.info(`leased (${isRetest ? "retest" : "fresh"}): ${specLabels.join(", ")}${diag}`);
 
+    const iterationSeq = cfg.nextIterationSeq();
+    // Only a unit with hooks is held to its lease, so a run without them is timed as before.
+    const leaseEnd =
+      cfg.preUnitCommand || cfg.postUnitCommand
+        ? leaseEndsAt(body.deadline, checkout.serverDate ?? null, checkout.sentAt ?? Date.now())
+        : null;
+    const postReserveMs = cfg.postUnitCommand ? cfg.unitHookTimeoutMs : 0;
+    const hookCtx = {
+      framework: cfg.framework,
+      specPaths,
+      outputDir: path.join(cfg.workerArtifacts, `iter-${iterationSeq}`),
+      isRetest,
+      cwd: cfg.repoDir,
+    };
+    if (leaseEnd !== null && leaseEnd - Date.now() <= postReserveMs) {
+      core.warning(
+        `the unit's lease (lease-timeout-ms) ends within unit-hook-timeout-ms of checkout; ` +
+          `the post hook gets what is left and the unit does not run (${specPaths.join(", ")})`,
+      );
+    }
+    let preFailure: HookFailure | null = null;
+    if (cfg.preUnitCommand) {
+      fs.mkdirSync(hookCtx.outputDir, { recursive: true });
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now(), postReserveMs);
+      preFailure = await runUnitHook("pre-unit-command", cfg.preUnitCommand, {
+        ...hookCtx,
+        ...hookTimeout(budget),
+      });
+    }
+    const unitInvocationsFrom = cfg.invocations.length;
     let results: SpecResult[];
-    try {
-      if (cfg.framework === "cypress") {
-        const out = await runCypressUnit(
-          {
-            cypressDir: cfg.cypressDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // Cypress only writes a bare (title-derived) filename to disk, with
-        // no link back to the test that produced it, so failure screenshots
-        // have to be matched by filename and uploaded out-of-band before
-        // /complete sees them.
-        await attachCypressScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "detox") {
-        const out = runDetoxUnit(
-          {
-            detoxDir: cfg.detoxDir,
-            detoxConfig: cfg.detoxConfig,
-            workerArtifacts: cfg.workerArtifacts,
-            maxWorkers: cfg.detoxMaxWorkers,
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // Detox screenshots live under a folder named after the test's
-        // fullName, so match on that instead of a filename substring.
-        await attachDetoxScreenshots(cfg, results, out.screenshotsBySpec);
-      } else if (cfg.framework === "maestro") {
-        const out = await runMaestroUnit(
-          {
-            maestroDir: cfg.maestroDir,
-            maestroDevice: cfg.maestroDevice,
-            maestroPlatform: cfg.maestroPlatform,
-            maestroEnv: cfg.maestroEnv,
-            maestroTimeoutMs: cfg.maestroTimeoutMs,
-            workerArtifacts: cfg.workerArtifacts,
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // batch_size is always 1 for Maestro, so every screenshot belongs to
-        // the single spec/test_case this invocation ran — no matching needed.
-        await attachMaestroScreenshots(cfg, results, out.screenshotsBySpec);
-      } else {
-        const out = await runPlaywrightUnit(
-          {
-            playwrightDir: cfg.playwrightDir,
-            resultsDir: cfg.resultsDir,
-            workerArtifacts: cfg.workerArtifacts,
-            playwrightRetries: cfg.playwrightRetries,
-            playwrightProject: cfg.playwrightProject,
-            timeoutMs: specTimeoutMs(cfg.deadlineAt, Date.now()),
-          },
-          cfg.nextIterationSeq(),
-          specPaths,
-        );
-        cfg.invocations.push(out.invocation);
-        results = out.results;
-        // Playwright's JSON reporter links each screenshot directly to the
-        // test result that produced it, so no filename matching is needed —
-        // just upload and attach to the (spec_path, ordinal) it names.
-        await attachPlaywrightScreenshots(cfg, results, out.screenshots);
-      }
-    } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err));
-      core.error(`dispatch error: ${e.message}`);
-      results = specPaths.map((spec_path) => ({
-        spec_path,
-        status: "failed",
-        actual_duration_ms: 0,
-        test_cases: [],
-        error_message: `worker dispatch failure: ${e.message}`,
+    let attachScreenshots = async () => {};
+    if (preFailure) {
+      const lease = preHookFailedLease({
+        framework: cfg.framework,
+        iterDir: hookCtx.outputDir,
+        specPaths,
+        failure: preFailure,
+        at: Date.now(),
+        needles: cfg.redactNeedles,
+        maestroFlowName: (spec) =>
+          maestroFlowName(readFileOrNull(path.join(cfg.maestroDir, spec)), spec),
+      });
+      if (lease.invocation) cfg.invocations.push(lease.invocation);
+      results = lease.results;
+    } else {
+      ({ results, attachScreenshots } = await runLease(cfg, iterationSeq, specPaths, {
+        leaseEnd,
+        reserveMs: postReserveMs,
       }));
+    }
+    // Runs even when the pre hook failed, so it can undo whatever that got partway through.
+    if (cfg.postUnitCommand) {
+      fs.mkdirSync(hookCtx.outputDir, { recursive: true });
+      const budget = withinLease(cfg.unitHookTimeoutMs, leaseEnd, Date.now());
+      const postCtx = { ...hookCtx, ...hookTimeout(budget) };
+      const postFailure = await runUnitHook("post-unit-command", cfg.postUnitCommand, postCtx, {
+        TSIO_UNIT_STATUS: worstStatus(results),
+        TSIO_UNIT_PRE_FAILED: String(preFailure !== null),
+      });
+      if (postFailure) applyPostHookFailure(results, postFailure);
+    }
+    try {
+      await attachScreenshots();
+    } catch (err) {
+      core.warning(
+        redactText(`screenshot attach failed: ${(err as Error).message}`, cfg.redactNeedles),
+      );
+    }
+    if (cfg.redactNeedles.length > 0) {
+      redactUnit({
+        outputDir: hookCtx.outputDir,
+        results,
+        needles: cfg.redactNeedles,
+        invocations: cfg.invocations,
+        unitInvocationsFrom,
+      });
     }
 
     const completeRes = await postCompletion(
@@ -478,6 +523,137 @@ async function drain(cfg: DrainConfig): Promise<number> {
     }
   }
   return leasesHeld;
+}
+
+/**
+ * Runs one lease's specs with the framework's runner and archives the invocation. Its screenshots are
+ * matched to test cases but not uploaded: attachScreenshots does that, after post-unit-command, so
+ * upload time never comes out of the post hook's reserve. A runner that throws makes every spec of
+ * the lease failed with the error.
+ */
+async function runLease(
+  cfg: DrainConfig,
+  iterationSeq: number,
+  specPaths: string[],
+  lease: { leaseEnd: number | null; reserveMs: number },
+): Promise<{ results: SpecResult[]; attachScreenshots: () => Promise<void> }> {
+  let results: SpecResult[];
+  let attachScreenshots = async () => {};
+  const now = Date.now();
+  // Playwright and Cypress already stop at the worker deadline; the lease can only bring that forward.
+  const killTimer = withinLease(
+    specTimeoutMs(cfg.deadlineAt, now) ?? Infinity,
+    lease.leaseEnd,
+    now,
+    lease.reserveMs,
+  );
+  const specKill = {
+    timeoutMs: Number.isFinite(killTimer.timeoutMs) ? killTimer.timeoutMs : undefined,
+    timeoutMessage: killTimer.byLease ? LEASE_DEADLINE_MESSAGE : undefined,
+  };
+  const maestroKill = withinLease(cfg.maestroTimeoutMs, lease.leaseEnd, now, lease.reserveMs);
+  // The lease's upload names per spec: Test System IO keys its screenshots by lease, spec and name.
+  const shotCfg: ScreenshotUploadConfig = {
+    ...cfg,
+    screenshotNames: new Map<string, Set<string>>(),
+    uploadsEndAt: lease.leaseEnd,
+  };
+  try {
+    if (cfg.framework === "cypress") {
+      const out = await runCypressUnit(
+        {
+          cypressDir: cfg.cypressDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          ...specKill,
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // Cypress only writes a bare (title-derived) filename to disk, with
+      // no link back to the test that produced it, so failure screenshots
+      // have to be matched by filename and uploaded out-of-band before
+      // /complete sees them.
+      attachScreenshots = () =>
+        attachCypressScreenshots(shotCfg, out.results, out.screenshotsBySpec);
+    } else if (cfg.framework === "detox") {
+      const out = runDetoxUnit(
+        {
+          detoxDir: cfg.detoxDir,
+          detoxConfig: cfg.detoxConfig,
+          workerArtifacts: cfg.workerArtifacts,
+          maxWorkers: cfg.detoxMaxWorkers,
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // Detox screenshots live under a folder named after the test's
+      // fullName, so match on that instead of a filename substring.
+      attachScreenshots = () => attachDetoxScreenshots(shotCfg, out.results, out.screenshotsBySpec);
+    } else if (cfg.framework === "maestro") {
+      const out = await runMaestroUnit(
+        {
+          maestroDir: cfg.maestroDir,
+          maestroDevice: cfg.maestroDevice,
+          maestroPlatform: cfg.maestroPlatform,
+          maestroEnv: cfg.maestroEnv,
+          maestroTimeoutMs: maestroKill.timeoutMs,
+          timeoutLabel: maestroKill.byLease ? LEASE_TIMEOUT_LABEL : undefined,
+          workerArtifacts: cfg.workerArtifacts,
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // batch_size is always 1 for Maestro, so every screenshot belongs to
+      // the single spec/test_case this invocation ran — no matching needed.
+      attachScreenshots = () =>
+        attachMaestroScreenshots(shotCfg, out.results, out.screenshotsBySpec);
+    } else {
+      const out = await runPlaywrightUnit(
+        {
+          playwrightDir: cfg.playwrightDir,
+          resultsDir: cfg.resultsDir,
+          workerArtifacts: cfg.workerArtifacts,
+          playwrightRetries: cfg.playwrightRetries,
+          playwrightProject: cfg.playwrightProject,
+          ...specKill,
+        },
+        iterationSeq,
+        specPaths,
+      );
+      cfg.invocations.push(out.invocation);
+      results = out.results;
+      // Playwright's JSON reporter links each screenshot directly to the
+      // test result that produced it, so no filename matching is needed —
+      // just upload and attach to the (spec_path, ordinal) it names.
+      attachScreenshots = () => attachPlaywrightScreenshots(shotCfg, out.results, out.screenshots);
+    }
+  } catch (err) {
+    const e = err instanceof Error ? err : new Error(String(err));
+    core.error(`dispatch error: ${e.message}`);
+    results = specPaths.map((spec_path) => ({
+      spec_path,
+      status: "failed",
+      actual_duration_ms: 0,
+      test_cases: [],
+      error_message: `worker dispatch failure: ${e.message}`,
+    }));
+    attachScreenshots = async () => {};
+  }
+  return { results, attachScreenshots };
+}
+
+/** A hook's kill timer from its lease budget. */
+function hookTimeout(budget: LeaseBudget): { timeoutMs: number; timeoutLabel?: string } {
+  return budget.byLease
+    ? { timeoutMs: budget.timeoutMs, timeoutLabel: LEASE_TIMEOUT_LABEL }
+    : { timeoutMs: budget.timeoutMs };
 }
 
 // Statuses the server's mapStatusesToUnitState (complete.go) treats as a
@@ -560,6 +736,10 @@ async function resolveJobId(
 interface PostResponse<T> {
   status: number;
   body: T | null;
+  /** The response's Date header: the server's clock when it answered. */
+  serverDate?: string | null;
+  /** The local time the answered request was sent, before the server stamped its Date. */
+  sentAt?: number;
 }
 
 /**
@@ -581,6 +761,7 @@ async function postJSON<T>(
   const payload = typeof body === "string" ? body : JSON.stringify(body);
   const delays = [500, 1500, 4000];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
+    const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
       return fetch(`${cfg.baseURL}${urlPath}`, {
@@ -607,7 +788,12 @@ async function postJSON<T>(
         // tolerate non-JSON body
       }
     }
-    return { status: res.status, body: parsed };
+    return {
+      status: res.status,
+      body: parsed,
+      serverDate: res.headers.get("date"),
+      sentAt,
+    };
   }
   // Unreachable: the loop above either returns or continues with `attempt < delays.length`.
   return { status: 0, body: null };
@@ -647,14 +833,7 @@ function stripCypressInvalidFilenameChars(title: string): string {
  * test cases.
  */
 async function attachCypressScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshotsBySpec: Record<string, string[]>,
 ): Promise<void> {
@@ -695,14 +874,7 @@ async function attachCypressScreenshots(
  * filename-matching heuristic is needed here (unlike Cypress).
  */
 async function attachPlaywrightScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshots: { specPath: string; ordinal: number; absPath: string }[],
 ): Promise<void> {
@@ -723,14 +895,7 @@ async function attachPlaywrightScreenshots(
 
 /** Matches each screenshot's parent folder name against a test_case's full_title (Detox's fullName). */
 async function attachDetoxScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshotsBySpec: Record<string, string[]>,
 ): Promise<void> {
@@ -766,14 +931,7 @@ async function attachDetoxScreenshots(
  * ambiguity to resolve — the single test_case is the unambiguous owner.
  */
 async function attachMaestroScreenshots(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   results: SpecResult[],
   screenshotsBySpec: Record<string, string[]>,
 ): Promise<void> {
@@ -794,21 +952,37 @@ async function attachMaestroScreenshots(
   }
 }
 
+interface ScreenshotUploadConfig {
+  baseURL: string;
+  audience: string;
+  compositeIdentity: CompositeIdentity;
+  ghJobId: string;
+  ghJobName: string;
+  framework: string;
+  redactNeedles: string[];
+  /** The names already uploaded in this lease, per spec. */
+  screenshotNames: Map<string, Set<string>>;
+  /**
+   * The lease end (see lease.ts) of a unit with hooks, or null. No upload starts after it, and one
+   * still running then is aborted, so uploads leave the lease's margin to redaction and /complete.
+   */
+  uploadsEndAt: number | null;
+}
+
 /**
  * Uploads one screenshot to the orchestration screenshot endpoint and returns its storage key and file name.
+ * The name is redacted (a Cypress screenshot is named after its test title); the image is uploaded as is.
  */
 async function uploadOrchScreenshot(
-  cfg: {
-    baseURL: string;
-    audience: string;
-    compositeIdentity: CompositeIdentity;
-    ghJobId: string;
-    ghJobName: string;
-    framework: string;
-  },
+  cfg: ScreenshotUploadConfig,
   specPath: string,
   absPath: string,
 ): Promise<{ key: string; relative_path: string } | null> {
+  const { uploadsEndAt } = cfg;
+  if (uploadsEndAt !== null && uploadsEndAt <= Date.now()) {
+    core.warning(`screenshot ${path.basename(absPath)} not uploaded: the unit's lease is ending`);
+    return null;
+  }
   let buf: Buffer;
   try {
     buf = fs.readFileSync(absPath);
@@ -816,7 +990,9 @@ async function uploadOrchScreenshot(
     core.warning(`read screenshot ${absPath} failed: ${(err as Error).message}`);
     return null;
   }
-  const relPath = path.basename(absPath);
+  let used = cfg.screenshotNames.get(specPath);
+  if (!used) cfg.screenshotNames.set(specPath, (used = new Set()));
+  const relPath = uniqueName(redactText(path.basename(absPath), cfg.redactNeedles), used);
   const form = new FormData();
   for (const [k, v] of Object.entries(cfg.compositeIdentity)) {
     if (v !== undefined && v !== null) form.append(k, String(v));
@@ -842,6 +1018,9 @@ async function uploadOrchScreenshot(
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}` },
         body: form,
+        ...(uploadsEndAt === null
+          ? {}
+          : { signal: AbortSignal.timeout(Math.max(1, uploadsEndAt - Date.now())) }),
       });
     });
   } catch (err) {
@@ -859,6 +1038,27 @@ async function uploadOrchScreenshot(
     return null;
   }
   return { key: body.key, relative_path: relPath };
+}
+
+function readFileOrNull(file: string): string | null {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** Reads and parses maestro-env-file; a missing or malformed file fails the worker before it leases. */
+function readMaestroEnvFile(file: string): Record<string, string> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    throw new Error(`maestro-env-file ${file} could not be read: ${(e as Error).message}`);
+  }
+  const env = parseMaestroEnvFile(text);
+  core.info(`maestro-env-file: ${Object.keys(env).length} variable(s) from ${file}`);
+  return env;
 }
 
 /** The test-system-io base URL: staging when use-staging is "true", else production. */

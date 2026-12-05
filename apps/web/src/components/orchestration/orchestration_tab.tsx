@@ -216,7 +216,7 @@ function computeTestDurations(
   };
 }
 
-interface SpecRow {
+export interface SpecRow {
   unit: SnapshotUnit;
   /**
    * Aggregate state derived from per-test statuses (any-passed AND
@@ -240,8 +240,15 @@ interface SpecRow {
  * passed at least once, regardless of how the unit's final lease ended;
  * red only when every test failed every time. Pending/leased units
  * (no test_cases yet) keep their unit.state-derived display.
+ *
+ * A terminal `completed_fail` unit.state always wins over the test-case
+ * derivation. A pre/post-unit-command hook failure fails the unit's
+ * SpecResult without touching the test_cases the hook itself can't see
+ * inside — e.g. a Maestro flow that passes but whose post-unit-command
+ * config restore fails still reports its one test case "passed", which
+ * would otherwise read here as a passing spec row.
  */
-function buildSpecRows(units: SnapshotUnit[]): SpecRow[] {
+export function buildSpecRows(units: SnapshotUnit[]): SpecRow[] {
   return units.map((u) => {
     const attempts = u.attempts;
     const latest: SnapshotAttempt | null =
@@ -271,7 +278,7 @@ function buildSpecRows(units: SnapshotUnit[]): SpecRow[] {
       // Terminal state but no test_cases (rare — late report not yet
       // ingested). Fall back to the unit's stored state.
       effectiveState = u.state;
-    } else if (failed > 0) {
+    } else if (u.state === 'completed_fail' || failed > 0) {
       effectiveState = 'completed_fail';
     } else if (flakyTests > 0) {
       effectiveState = 'completed_pass';

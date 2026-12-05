@@ -53,7 +53,7 @@ inputs:
       - `playwright` (default, for backward compatibility with existing consumers): enumerates files matching `testDir`/`testMatch` from `<repo-dir>/<playwright-dir>/playwright.config.*` (excluding `test_setup.ts` and `specs/visual/`) and submits them as dispatch units; the orchestration_runs row is created with `framework: "playwright"`.
       - `cypress`: enumerates `*_spec.{ts,js}` files under `<repo-dir>/<cypress-dir>/tests/integration/` and submits them as dispatch units; the orchestration_runs row is created with `framework: "cypress"`.
       - `detox`: enumerates `*.e2e.ts` files under `<repo-dir>/<detox-dir>/<detox-search-path>/` (or takes them from `detox-list-tests` / `detox-specs`) and submits them as dispatch units relative to `detox-dir`; the orchestration_runs row is created with `framework: "detox"`.
-      - `maestro`: enumerates `*.yml`/`*.yaml` flow files under `<repo-dir>/<maestro-dir>/<maestro-flow-path>/` and submits them as dispatch units; the orchestration_runs row is created with `framework: "maestro"`.
+      - `maestro`: enumerates `*.yml`/`*.yaml` flow files under each `<repo-dir>/<maestro-dir>/<maestro-flow-path>/` (less `maestro-exclude-tags` and `maestro-exclude-paths`) and submits them as dispatch units; the orchestration_runs row is created with `framework: "maestro"`.
     required: false
     default: "playwright"
   retest-on-fail:
@@ -295,9 +295,11 @@ inputs:
     default: detox/maestro
   maestro-flow-path:
     description: >
-      Path to search for `*.yml`/`*.yaml` flow files, relative to
-      `maestro-dir`. Defaults to `flows`. May instead name a single flow
-      file to dispatch exactly one unit. Maestro only.
+      Whitespace-separated paths to search for `*.yml`/`*.yaml` flow files,
+      relative to `maestro-dir`. Defaults to `flows`. Each may be a
+      directory (walked recursively) or a single flow file; the flows of
+      every path are queued once each, sorted. A missing path fails begin.
+      Maestro only.
     required: false
     default: flows
   maestro-exclude-tags:
@@ -306,6 +308,16 @@ inputs:
       Zephyr ids). A flow is dropped when its `tags:` shares any tag with
       this list — reproduces mattermost-mobile's `exclude_tags.json`
       without hardcoding it here. Empty disables. Maestro only.
+    required: false
+    default: ""
+  maestro-exclude-paths:
+    description: >
+      Whitespace-separated globs over flow paths relative to `maestro-dir`
+      (e.g. `flows/calls/** **/two_device_*.yml`). A discovered flow whose
+      path matches any glob is dropped, including one `maestro-flow-path`
+      names directly. `**` matches any number of path segments, `*`
+      anything but `/`, `?` one character but `/`. Empty disables.
+      Maestro only.
     required: false
     default: ""
 

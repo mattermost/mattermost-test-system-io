@@ -2,6 +2,7 @@ package kpi
 
 import (
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
@@ -144,6 +145,14 @@ func TestComputeGroupFlags_SinglePlatformStatsFallback(t *testing.T) {
 	)
 	if orchRetriedGreen.IsRed || !orchRetriedGreen.IsAttempt1Passed {
 		t.Fatalf("orchestrated retried-green run = %+v, want IsRed=false IsAttempt1Passed=true", orchRetriedGreen)
+	}
+}
+
+func TestParseFailureDetailParamsIgnoresListOnlyParams(t *testing.T) {
+	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	// The detail operation declares no page/limit/sort, so list-only values must not reject it.
+	if _, err := ParseFailureDetailParams(url.Values{"limit": {"101"}, "sort": {"bogus"}}, now); err != nil {
+		t.Fatalf("detail parser must ignore list-only params, got %v", err)
 	}
 }
 

@@ -345,8 +345,8 @@ func TestParseFailuresParams_DefaultsAndSorts(t *testing.T) {
 		t.Fatal("expected invalid window to fail validation on /failures/{id}")
 	}
 	// The detail operation declares no page/limit/sort, so list-only values must not reject it.
-	if _, err := ParseFailureDetailParams(url.Values{"limit": {"101"}, "sort": {"bogus"}}, now); err != nil {
-		t.Fatalf("detail parser must ignore list-only params, got %v", err)
+	if p, err := ParseFailureDetailParams(url.Values{"limit": {"101"}, "sort": {"bogus"}}, now); err != nil || p.Sort != SortOccurrencesDesc {
+		t.Fatalf("detail parser must ignore list-only params and reset an unknown sort, got sort=%q err=%v", p.Sort, err)
 	}
 }
 

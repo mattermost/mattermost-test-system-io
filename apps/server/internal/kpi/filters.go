@@ -50,7 +50,8 @@ func ParseFailuresParams(q url.Values, now time.Time) (FilterParams, error) {
 
 // ParseFailureDetailParams parses and validates query parameters for GET /api/v1/kpi/failures/{id}.
 func ParseFailureDetailParams(q url.Values, now time.Time) (FilterParams, error) {
-	return parseParams(q, now, Window30d, SortOccurrencesDesc, isValidFailuresSort, true)
+	// The detail operation declares no sort, page or limit; only scope and window apply.
+	return parseParams(q, now, Window30d, SortOccurrencesDesc, func(string) bool { return true }, false)
 }
 
 // ParseTestStateParams parses and validates query parameters for GET /api/v1/tests/{id}/state.

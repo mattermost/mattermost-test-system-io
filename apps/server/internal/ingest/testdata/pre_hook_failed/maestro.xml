@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Test Suite" tests="2" failures="2" time="0" timestamp="1970-01-01T00:00:01.000Z">
+    <testcase id="Login as admin" name="Login as admin" classname="Login as admin" file="flows/account/login.yml" time="0" status="ERROR"><failure message="pre-unit-command exited with code 3; the unit did not run">patching config
+[31mconfig not writable[0m</failure></testcase>
+    <testcase id="logout" name="logout" classname="logout" file="flows/account/logout.yml" time="0" status="ERROR"><failure message="pre-unit-command exited with code 3; the unit did not run">patching config
+[31mconfig not writable[0m</failure></testcase>
+  </testsuite>
+</testsuites>

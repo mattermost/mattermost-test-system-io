@@ -3,7 +3,8 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { shardJsonParts } from "./shard.ts";
+import { redactionNeedles } from "./redact.ts";
+import { shardJsonParts, shardScreenshotParts, uniqueName } from "./shard.ts";
 import { deadlineLease } from "./spawn.ts";
 
 /** A fresh worker-artifacts dir, removed when the test ends. */
@@ -102,4 +103,74 @@ test("shard: a listed report missing on disk is left out, and the names reflect 
     parts.map((p) => p.relPath),
     ["playwright-results.json"],
   );
+});
+
+test("shard: screenshot names have the redact values scrubbed out, and the images upload unchanged", (t) => {
+  const root = artifacts(t);
+  const secret = "seeded-password-0123";
+  const shot = (iter: string, rel: string) => {
+    const abs = path.join(root, iter, "results", "output", ...rel.split("/"));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, `png ${secret}`);
+    return abs;
+  };
+  const a = shot("iter-1", `login-as-${secret}-chromium/test-failed-1.png`);
+  const b = shot("iter-2", `other-chromium/${secret}.jpg`);
+  shot("iter-2", "other-chromium/trace.zip");
+  const inv = (iter: string) => ({
+    specPath: `${iter}.spec.ts`,
+    iterDir: path.join(root, iter, "results"),
+    playwrightJsonPath: path.join(root, iter, "results", "reporter", "results.json"),
+  });
+
+  const parts = shardScreenshotParts([inv("iter-1"), inv("iter-2")], redactionNeedles([secret]));
+  assert.deepEqual(
+    parts.map((p) => [p.absPath, p.relPath, p.contentType]),
+    [
+      [a, "iter-0/login-as-[REDACTED]-chromium/test-failed-1.png", "image/png"],
+      [b, "iter-1/other-chromium/[REDACTED].jpg", "image/jpeg"],
+    ],
+  );
+  assert.equal(fs.readFileSync(a, "utf8"), `png ${secret}`);
+});
+
+test("shard: screenshots that redact to the same name still upload under distinct names", (t) => {
+  const root = artifacts(t);
+  const out = path.join(root, "iter-1", "results", "output", "login");
+  fs.mkdirSync(out, { recursive: true });
+  for (const name of [
+    "login-alpha-secret-0123.png",
+    "login-beta-secret-0123.png",
+    "login-[REDACTED].png",
+  ]) {
+    fs.writeFileSync(path.join(out, name), name);
+  }
+  const parts = shardScreenshotParts(
+    [
+      {
+        specPath: "a.spec.ts",
+        iterDir: path.join(root, "iter-1", "results"),
+        playwrightJsonPath: path.join(root, "nope.json"),
+      },
+    ],
+    redactionNeedles(["alpha-secret-0123", "beta-secret-0123"]),
+  );
+  const names = parts.map((p) => p.relPath);
+  assert.equal(parts.length, 3);
+  assert.equal(new Set(names).size, 3, names.join(", "));
+  assert.ok(
+    names.every((n) => /^login\/login-\[REDACTED\](-\d+)?\.png$/.test(n)),
+    names.join(", "),
+  );
+  assert.equal(names.join(",").includes("secret-0123"), false);
+});
+
+test("uniqueName: a taken name gets the first free -<n> before its extension", () => {
+  const used = new Set<string>();
+  assert.equal(uniqueName("a/shot.png", used), "a/shot.png");
+  assert.equal(uniqueName("a/shot.png", used), "a/shot-2.png");
+  used.add("a/shot-3.png");
+  assert.equal(uniqueName("a/shot.png", used), "a/shot-4.png");
+  assert.equal(uniqueName("a.b/noext", used), "a.b/noext");
+  assert.equal(uniqueName("a.b/noext", used), "a.b/noext-2");
 });

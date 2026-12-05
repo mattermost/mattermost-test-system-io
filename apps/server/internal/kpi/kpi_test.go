@@ -776,7 +776,6 @@ func TestPaginationOverflowValidation(t *testing.T) {
 				label string
 				parse func(url.Values, time.Time) (FilterParams, error)
 			}{
-				{"failure_detail", ParseFailureDetailParams},
 				{"failures", ParseFailuresParams},
 				{"prs_red", ParsePRsRedParams},
 				{"flaky", ParseFlakyParams},

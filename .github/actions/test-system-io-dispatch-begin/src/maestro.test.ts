@@ -3,7 +3,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { discoverMaestroSpecs, parseMaestroFlowTags } from "./maestro.ts";
+import { discoverMaestroSpecs, globToRegExp, parseMaestroFlowTags } from "./maestro.ts";
 
 function withTmpDir(fn: (dir: string) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "maestro-discovery-"));
@@ -168,4 +168,64 @@ test("parseMaestroFlowTags: inline flow form", () => {
 
 test("parseMaestroFlowTags: absent tags returns empty", () => {
   assert.deepEqual(parseMaestroFlowTags("appId: x\n---\n- launchApp\n"), []);
+});
+
+test("discoverMaestroSpecs: several searchPaths queue each flow once, sorted", () => {
+  withTmpDir((dir) => {
+    writeFlow(dir, "flows/channels/browse_channels.yml");
+    writeFlow(dir, "flows/channels/create_channel.yml");
+    writeFlow(dir, "flows/account/settings.yml");
+    writeFlow(dir, "flows/timezone/clock_display.yml");
+    const specs = discoverMaestroSpecs(dir, {
+      searchPath: [
+        "flows/channels",
+        "flows/account/settings.yml",
+        "flows/channels/create_channel.yml",
+      ],
+      excludeTags: [],
+    });
+    assert.deepEqual(specs, [
+      "flows/account/settings.yml",
+      "flows/channels/browse_channels.yml",
+      "flows/channels/create_channel.yml",
+    ]);
+  });
+});
+
+test("discoverMaestroSpecs: a missing path among several searchPaths throws", () => {
+  withTmpDir((dir) => {
+    writeFlow(dir, "flows/account/settings.yml");
+    assert.throws(
+      () => discoverMaestroSpecs(dir, { searchPath: ["flows", "flows/nope"], excludeTags: [] }),
+      /could not find .*flows\/nope/,
+    );
+  });
+});
+
+test("discoverMaestroSpecs: excludePaths drops matching flows, named ones included", () => {
+  withTmpDir((dir) => {
+    writeFlow(dir, "flows/calls/join_call.yml");
+    writeFlow(dir, "flows/calls/nested/leave_call.yml");
+    writeFlow(dir, "flows/channels/two_device_sync.yml");
+    writeFlow(dir, "flows/channels/browse_channels.yml");
+    writeFlow(dir, "flows/account/report_problem_action.yml");
+    const specs = discoverMaestroSpecs(dir, {
+      searchPath: ["flows", "flows/account/report_problem_action.yml"],
+      excludeTags: [],
+      excludePaths: [
+        "flows/calls/**",
+        "**/two_device_*.yml",
+        "flows/account/report_problem_?ction.yml",
+      ],
+    });
+    assert.deepEqual(specs, ["flows/channels/browse_channels.yml"]);
+  });
+});
+
+test("globToRegExp: * stays inside one segment, **/ spans zero or more", () => {
+  assert.equal(globToRegExp("flows/*.yml").test("flows/a.yml"), true);
+  assert.equal(globToRegExp("flows/*.yml").test("flows/x/a.yml"), false);
+  assert.equal(globToRegExp("**/a.yml").test("a.yml"), true);
+  assert.equal(globToRegExp("**/a.yml").test("flows/x/a.yml"), true);
+  assert.equal(globToRegExp("flows/a.yml").test("flowsXa.yml"), false);
 });

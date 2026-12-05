@@ -2385,3 +2385,61 @@ func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) 
 }
 
 var _ = fmt.Sprintf
+
+func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	var sigID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at)
+		VALUES ($1, $2, 'group count signature', $3)
+		RETURNING id
+	`, strings.Repeat("c", 64), errorsig.AlgoVersion, now.AddDate(0, 0, -3)).Scan(&sigID); err != nil {
+		t.Fatalf("insert signature: %v", err)
+	}
+	const repo = "mattermost/mattermost-mobile"
+	tA := insertTest(t, ctx, env.Pool, repo, "detox", "h:gc-a", "GC > a")
+	tB := insertTest(t, ctx, env.Pool, repo, "detox", "h:gc-b", "GC > b")
+
+	seed := func(runID string, age int, platforms map[string]uuid.UUID) {
+		t.Helper()
+		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: "detox", Name: "detox-pr", Status: "completed", Repo: repo,
+			Branch: "pr-" + runID, Commit: "gc-sha-" + runID, RunID: runID, Attempt: "1",
+			Stage: "pr", CreatedAt: now.AddDate(0, 0, -age),
+		})
+		for platform, testID := range platforms {
+			rid := insertReport(t, ctx, env.Pool, gid, "detox-"+platform, platform)
+			sid := insertSuite(t, ctx, env.Pool, rid, "GC")
+			insertCaseWithSig(t, ctx, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
+		}
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+	// G1: test A fails on both platforms. G2 (same day, later): test B fails on iOS only.
+	seed("gc-1", 1, map[string]uuid.UUID{"ios": tA, "android": tA})
+	seed("gc-2", 1, map[string]uuid.UUID{"ios": tB})
+
+	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigID.String()+"?window=30d&limit=101")
+	if detail.GroupCount != 2 {
+		t.Fatalf("detail group_count = %d, want 2 (one group per run, not per platform)", detail.GroupCount)
+	}
+	if len(detail.AffectedTests) != 2 {
+		t.Fatalf("affected_tests = %+v, want 2", detail.AffectedTests)
+	}
+	lastSeen := map[string]time.Time{}
+	for _, at := range detail.AffectedTests {
+		if at.GroupCount != 1 {
+			t.Fatalf("affected test %s group_count = %d, want 1", at.FullTitle, at.GroupCount)
+		}
+		lastSeen[at.TestID] = at.LastSeenAt
+	}
+	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
+		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
+	}
+	list := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
+	if len(list.Failures) != 1 || list.Failures[0].GroupCount != 2 {
+		t.Fatalf("list failures = %+v, want 1 row with group_count 2", list.Failures)
+	}
+}

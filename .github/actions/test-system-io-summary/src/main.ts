@@ -81,6 +81,7 @@ export async function run(): Promise<void> {
   const framework = core.getInput("framework", { required: true });
   const contextName = core.getInput("commit-status-context", { required: true });
   const failOnTestFailures = core.getInput("fail-on-test-failures") !== "false";
+  const failIfNoPassed = core.getInput("fail-if-no-passed").trim().toLowerCase() === "true";
 
   let compositeIdentity: CompositeIdentity;
   try {
@@ -125,6 +126,7 @@ export async function run(): Promise<void> {
   const missedCount = computeMissedCount(status.total_units, totalSpecs);
   // Incomplete if status isn't completed, or units never reported.
   const incomplete = status.status !== "completed" || missedCount > 0;
+  const noPassed = failIfNoPassed && unitPass === 0;
 
   // Headline pass/fail: prefer per-test rollup when present, but fall back to
   // unit counts when completed_fail > 0 and the rollup reports zero failures
@@ -272,6 +274,7 @@ export async function run(): Promise<void> {
       contextName,
       incomplete,
       failedUnitCount: unitFail,
+      noPassed,
       description: commitStatusDescription,
       targetURL: reportURL,
     });
@@ -279,7 +282,13 @@ export async function run(): Promise<void> {
 
   // Gate on unitFail (same signal as deriveCommitState), not the headline
   // `failed` count — interrupted units with empty test_cases must still fail CI.
-  const failureMessage = buildFailureMessage(incomplete, status.status, missedCount, unitFail);
+  const failureMessage = buildFailureMessage(
+    incomplete,
+    status.status,
+    missedCount,
+    unitFail,
+    noPassed,
+  );
   if (failureMessage) {
     if (failOnTestFailures) throw new Error(failureMessage);
     core.warning(failureMessage);
@@ -340,15 +349,18 @@ export function computeMissedCount(totalUnits: number | undefined, totalSpecs: n
   return Math.max(0, (totalUnits ?? 0) - totalSpecs);
 }
 
-// Fail incomplete runs first, then failed units. Null = success.
+// Fail incomplete runs first, then failed units, then (fail-if-no-passed) a run where no unit
+// passed. Null = success.
 export function buildFailureMessage(
   incomplete: boolean,
   status: string | undefined,
   missedCount: number,
   failed: number,
+  noPassed = false,
 ): string | null {
   if (incomplete) return `run incomplete: status=${status ?? "unknown"} missed=${missedCount}`;
   if (failed > 0) return `${failed} unit(s) failed`;
+  if (noPassed) return "no unit passed (fail-if-no-passed)";
   return null;
 }
 
@@ -498,14 +510,20 @@ interface FinalizeCommitStatusArgs {
   contextName: string;
   incomplete: boolean;
   failedUnitCount: number;
+  noPassed: boolean;
   description: string;
   targetURL: string;
 }
 
-// success = complete + no fails; failure = complete + fails; error = incomplete.
-export function deriveCommitState(incomplete: boolean, failedUnitCount: number): CommitStatusState {
+// success = complete + no fails; failure = complete + fails, or complete with no unit passed
+// under fail-if-no-passed; error = incomplete.
+export function deriveCommitState(
+  incomplete: boolean,
+  failedUnitCount: number,
+  noPassed = false,
+): CommitStatusState {
   if (incomplete) return "error";
-  return failedUnitCount > 0 ? "failure" : "success";
+  return failedUnitCount > 0 || noPassed ? "failure" : "success";
 }
 
 // finalizeCommitStatus flips the `pending` row the begin action
@@ -522,7 +540,7 @@ async function finalizeCommitStatus(a: FinalizeCommitStatusArgs): Promise<void> 
     core.warning("update-commit-status is true but commit-status-context is empty; skipping.");
     return;
   }
-  const state = deriveCommitState(a.incomplete, a.failedUnitCount);
+  const state = deriveCommitState(a.incomplete, a.failedUnitCount, a.noPassed);
   await setCommitStatus({
     token: core.getInput("github-token"),
     owner,

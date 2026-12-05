@@ -14,6 +14,7 @@ import { PanelBoundary } from '@/components/kpi/panel_boundary';
 import { ScreenshotGallery } from '@/components/ui/screenshot-gallery';
 import { renderWithTestRouter } from '@/test_utils/router';
 import type { KpiOverviewCard } from '@/schemas/kpi';
+import { MAX_CURSOR_LEN } from '@/schemas/search_params';
 
 function ThrowingChild(): React.ReactNode {
   throw new Error('Unexpected panel crash');
@@ -391,9 +392,9 @@ describe('KPI primitives', () => {
       },
     );
 
-    // Oversized cursor (> 2048) is ignored without calling onCursorChange or mutating history.
+    // Oversized cursor (> MAX_CURSOR_LEN) is ignored without calling onCursorChange or mutating history.
     act(() => {
-      result.current.goNext('x'.repeat(2049));
+      result.current.goNext('x'.repeat(MAX_CURSOR_LEN + 1));
     });
     expect(onCursorChange).not.toHaveBeenCalled();
     expect(result.current.pageIndex).toBe(0);

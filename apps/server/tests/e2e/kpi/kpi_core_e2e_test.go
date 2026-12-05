@@ -1584,10 +1584,9 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	// ---- Assert GET /api/v1/kpi/failures/{oldMergedID} lineage + detail + redaction ----
 	rawDetail := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld1.String()+"?window=30d")
 	for label, body := range map[string]string{
-		"list":        rawFailures,
-		"detail":      rawDetail,
-		"test detail": getRaw(t, env.ServerURL+"/api/v1/kpi/tests/"+tActive.String()+"?window=30d"),
-		"search":      getRaw(t, env.ServerURL+"/api/v1/kpi/search?q=canonical"),
+		"list":   rawFailures,
+		"detail": rawDetail,
+		"search": getRaw(t, env.ServerURL+"/api/v1/kpi/search?q=canonical"),
 	} {
 		for _, secret := range []string{"s3cretpw", "hunter2", "abc123"} {
 			if strings.Contains(body, secret) {

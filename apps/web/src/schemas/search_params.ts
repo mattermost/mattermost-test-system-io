@@ -35,7 +35,9 @@ export type ReportsStatusFilter = z.infer<typeof reportsStatusSchema>;
 export const reportsCauseSchema = z.enum(['', 'flaky_rerun', 'shared_or_main', 'pr_specific']);
 export type ReportsCauseFilter = z.infer<typeof reportsCauseSchema>;
 
-export const MAX_CURSOR_LEN = 2048;
+// Must equal the server's maxCursorLen (apps/server/internal/kpi/pagination.go): a lower
+// cap makes Next a no-op on cursors the server legitimately issues.
+export const MAX_CURSOR_LEN = 4096;
 
 function hasNoControlChars(s: string): boolean {
   for (let i = 0; i < s.length; i++) {

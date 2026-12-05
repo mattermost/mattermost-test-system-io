@@ -82,7 +82,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 	var (
 		flakyCommits14d        int
 		historicalFlakyCommits int
-		lastFlakyDate          *time.Time
+		runsAfterLastFlaky     int
 	)
 	err = s.Pool.QueryRow(ctx, `
 		WITH commit_window AS (
@@ -110,13 +110,30 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 				MAX(max_metric_date) FILTER (WHERE is_mixed) AS last_flaky_date
 			  FROM commit_window
 			 GROUP BY project, platform
+		),
+		-- Runs after the last flaky day count only within the same project/platform
+		-- slice, matching the flaky index's Fixed rule.
+		slice_runs_after AS (
+			SELECT
+				ps.project,
+				ps.platform,
+				COALESCE(SUM(c.run_count), 0)::integer AS runs_after
+			  FROM per_slice ps
+			  JOIN kpi_test_commit_outcomes c
+			    ON c.test_id = `+fTestPH+`
+			   AND c.project = ps.project
+			   AND c.platform = ps.platform
+			   AND c.metric_date > ps.last_flaky_date
+			   AND c.metric_date <= `+fToPH+fFilters+`
+			 WHERE ps.historical_flaky_commits > 0
+			 GROUP BY ps.project, ps.platform
 		)
 		SELECT
 			COALESCE(MAX(flaky_commits_14d), 0)::integer,
 			COALESCE(MAX(historical_flaky_commits), 0)::integer,
-			MAX(last_flaky_date)
+			COALESCE((SELECT MAX(runs_after) FROM slice_runs_after), 0)::integer
 		  FROM per_slice
-	`, bf.args...).Scan(&flakyCommits14d, &historicalFlakyCommits, &lastFlakyDate)
+	`, bf.args...).Scan(&flakyCommits14d, &historicalFlakyCommits, &runsAfterLastFlaky)
 	if err != nil {
 		return TestStateResponse{}, fmt.Errorf("query test flaky commits %s: %w", testID, err)
 	}
@@ -134,26 +151,6 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 	).Scan(&totalRuns)
 	if err != nil {
 		return TestStateResponse{}, fmt.Errorf("query test executions %s: %w", testID, err)
-	}
-
-	var runsAfterLastFlaky int
-	if flakyCommits14d == 0 && historicalFlakyCommits > 0 && lastFlakyDate != nil {
-		ba := &sqlFilterBuilder{}
-		aTestPH := ba.add(testID)
-		aAfterPH := ba.add(*lastFlakyDate)
-		aToPH := ba.add(curToState)
-		aFilters := ba.appendSignatureExecFilters("e", f)
-		err = s.Pool.QueryRow(ctx, `
-			SELECT COALESCE(SUM(e.run_count), 0)::integer
-			  FROM kpi_daily_test_executions e
-			 WHERE e.test_id = `+aTestPH+`
-			   AND e.metric_date > `+aAfterPH+`
-			   AND e.metric_date <= `+aToPH+aFilters,
-			ba.args...,
-		).Scan(&runsAfterLastFlaky)
-		if err != nil {
-			return TestStateResponse{}, fmt.Errorf("query runs after last flaky %s: %w", testID, err)
-		}
 	}
 
 	latestLabel, err := s.loadLatestTestVerdictLabel(ctx, testID, f)

@@ -1317,8 +1317,9 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 		Filters:     detailParams,
 		DailySeries: []kpi.FailureDailyPoint{{Date: "2026-11-28", OccurrenceCount: 0, AffectedTestRuns: 0}},
 	}, now, true)
-	if !strings.Contains(detailPage.OverviewHref, "page=2") || !strings.Contains(detailPage.OverviewHref, "sort="+kpi.SortRateDesc) || !strings.Contains(detailPage.OverviewHref, "show=all") {
-		t.Fatalf("detail OverviewHref must restore page/sort/show: %q", detailPage.OverviewHref)
+	// Failure detail declares no page, so the overview link restores sort/show but not page.
+	if strings.Contains(detailPage.OverviewHref, "page=") || !strings.Contains(detailPage.OverviewHref, "sort="+kpi.SortRateDesc) || !strings.Contains(detailPage.OverviewHref, "show=all") {
+		t.Fatalf("detail OverviewHref must restore sort/show without page: %q", detailPage.OverviewHref)
 	}
 	if strings.Contains(detailPage.PRsHref, "show=all") || strings.Contains(detailPage.PRsHref, "sort=") {
 		t.Fatalf("detail PRsHref should not carry overview show/sort: %q", detailPage.PRsHref)

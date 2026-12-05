@@ -2443,6 +2443,9 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 	if detail.GroupCount != 2 {
 		t.Fatalf("detail group_count = %d, want 2 (one group per run, not per platform)", detail.GroupCount)
 	}
+	if detail.GroupCount7d != 2 {
+		t.Fatalf("detail group_count_7d = %d, want 2 (one group per run, not per platform)", detail.GroupCount7d)
+	}
 	if len(detail.AffectedTests) != 2 {
 		t.Fatalf("affected_tests = %+v, want 2", detail.AffectedTests)
 	}
@@ -2456,8 +2459,8 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
 		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
 	}
-	list := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
-	if len(list.Failures) != 1 || list.Failures[0].GroupCount != 2 {
-		t.Fatalf("list failures = %+v, want 1 row with group_count 2", list.Failures)
+	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
+	if len(list.Page.Items) != 1 || list.Page.Items[0].GroupCount != 2 {
+		t.Fatalf("list failures = %+v, want 1 row with group_count 2", list.Page.Items)
 	}
 }

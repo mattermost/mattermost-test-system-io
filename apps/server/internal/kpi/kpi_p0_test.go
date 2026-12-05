@@ -227,6 +227,18 @@ func TestFailuresInvariants_7dLE30d_Rounding_NewRisingSubsetActive(t *testing.T)
 		todayDay - 1: 9,
 	}
 	rates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, nil)
+	// Groups come from distinct group rollups: gA recurs on two days, gC is outside the 7d sub-window.
+	gA, gB, gC := uuid.New(), uuid.New(), uuid.New()
+	byDay := map[int64]map[uuid.UUID]struct{}{
+		todayDay - 1:  {gA: {}, gB: {}},
+		todayDay - 2:  {gA: {}},
+		todayDay - 20: {gC: {}},
+	}
+	acc.windowGroups = 3
+	acc.group7d = distinctGroups7d(byDay, curFromDay, todayDay)
+	if acc.group7d != 2 {
+		t.Fatalf("group7d=%d, want 2 distinct groups", acc.group7d)
+	}
 	if acc.group7d > acc.windowGroups {
 		t.Fatalf("group7d=%d > windowGroups=%d", acc.group7d, acc.windowGroups)
 	}

@@ -96,6 +96,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		gs = newFailureGroupStats()
 	}
 	acc.windowGroups = len(gs.window)
+	acc.group7d = distinctGroups7d(gs.byDay, curFromDay, curToDay)
 	for d, set := range gs.byDay {
 		acc.groupByDay[d] = len(set)
 	}
@@ -404,7 +405,6 @@ func (a *sigAccum) addMetricRow(row dailySigMetricRow, curFromDay, curToDay int6
 	sub7Start := max(curFromDay, curToDay-(StateWindowDays-1))
 	if dNum >= sub7Start && dNum <= curToDay {
 		a.occ7d += row.OccurrenceCount
-		a.group7d += row.GroupCount
 	}
 }
 
@@ -527,6 +527,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 	for cid, gs := range groupStats {
 		if acc := accums[cid]; acc != nil {
 			acc.windowGroups = len(gs.window)
+			acc.group7d = distinctGroups7d(gs.byDay, curFromDay, curToDay)
 		}
 	}
 
@@ -1331,6 +1332,18 @@ func addToSet[K comparable](m map[K]map[uuid.UUID]struct{}, k K, id uuid.UUID) {
 // shortcut: per-test last_seen_at is the latest observation of the groups containing the
 // test, since the rollup stores one timestamp per (group, platform, signature); upgrade
 // when a per-test timestamp is rolled up.
+// distinctGroups7d counts distinct report groups in the trailing 7-day sub-window. Daily
+// rollups are split per platform, so summing their group counts double counts groups.
+func distinctGroups7d(byDay map[int64]map[uuid.UUID]struct{}, curFromDay, curToDay int64) int {
+	seen := map[uuid.UUID]struct{}{}
+	for d := max(curFromDay, curToDay-(StateWindowDays-1)); d <= curToDay; d++ {
+		for gid := range byDay[d] {
+			seen[gid] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
 func (s *Store) loadFailureGroupStats(
 	ctx context.Context,
 	memberToCanon map[uuid.UUID]uuid.UUID,

@@ -151,8 +151,8 @@ func TestComputeGroupFlags_SinglePlatformStatsFallback(t *testing.T) {
 func TestParseFailureDetailParamsIgnoresListOnlyParams(t *testing.T) {
 	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 	// The detail operation declares no page/limit/sort, so list-only values must not reject it.
-	if _, err := ParseFailureDetailParams(url.Values{"limit": {"101"}, "sort": {"bogus"}}, now); err != nil {
-		t.Fatalf("detail parser must ignore list-only params, got %v", err)
+	if p, err := ParseFailureDetailParams(url.Values{"limit": {"101"}, "sort": {"bogus"}}, now); err != nil || p.Sort != SortOccurrencesDesc {
+		t.Fatalf("detail parser must ignore list-only params and reset an unknown sort, got sort=%q err=%v", p.Sort, err)
 	}
 }
 

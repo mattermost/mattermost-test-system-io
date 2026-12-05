@@ -1398,7 +1398,8 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		return id
 	}
 
-	sigCanon := insertSig(strings.Repeat("1", 64), "canonical selector timeout", today.AddDate(0, 0, -10), nil, nil)
+	// The canonical message carries credentials: stored error text must be redacted on read.
+	sigCanon := insertSig(strings.Repeat("1", 64), "canonical selector timeout password=s3cretpw at https://u:hunter2@api.example.com/x?token=abc123", today.AddDate(0, 0, -10), nil, nil)
 	sigOld2 := insertSig(strings.Repeat("2", 64), "old selector timeout v2", today.AddDate(0, 0, -18), nil, &sigCanon)
 	sigOld1 := insertSig(strings.Repeat("3", 64), "old selector timeout v1", today.AddDate(0, 0, -20), &gFirst, &sigOld2)
 	sigQuiet := insertSig(strings.Repeat("4", 64), "quiet network reset", today.AddDate(0, 0, -12), nil, nil)
@@ -1582,6 +1583,13 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 
 	// ---- Assert GET /api/v1/kpi/failures/{oldMergedID} lineage + detail + redaction ----
 	rawDetail := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld1.String()+"?window=30d")
+	for label, body := range map[string]string{"list": rawFailures, "detail": rawDetail} {
+		for _, secret := range []string{"s3cretpw", "hunter2", "abc123"} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("/kpi/failures %s leaked stored credential %q", label, secret)
+			}
+		}
+	}
 	if strings.Contains(rawDetail, "ghp_super_secret_error_context_12345") || strings.Contains(rawDetail, "error_context") {
 		t.Fatal("/kpi/failures/{id} leaked error_context")
 	}

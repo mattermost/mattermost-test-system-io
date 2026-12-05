@@ -174,7 +174,11 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       commit_sha: commit || '',
       gh_run_id: gh_run_id_param || report?.gh_run_id || auto_resolved_run_id || '',
       name: name || '',
-      gh_run_attempt: gh_run_attempt_param ?? '1',
+      // Follow the attempt shown in the results: a picked #N, else the URL's
+      // gh_run_attempt, else the latest attempt the results resolved to.
+      gh_run_attempt: run_attempt
+        ? String(run_attempt)
+        : (gh_run_attempt_param ?? String(data?.latest_run_attempt ?? 1)),
       branch: branch || undefined,
     }),
     [
@@ -184,7 +188,9 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       report?.gh_run_id,
       auto_resolved_run_id,
       name,
+      run_attempt,
       gh_run_attempt_param,
+      data?.latest_run_attempt,
       branch,
     ],
   );

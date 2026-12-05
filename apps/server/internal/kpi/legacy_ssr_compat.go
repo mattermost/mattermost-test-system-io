@@ -84,7 +84,12 @@ func ParseFailuresParams(q url.Values, now time.Time) (FilterParams, error) {
 // ParseFailureDetailParams parses and validates query parameters for legacy failure detail callers.
 func ParseFailureDetailParams(q url.Values, now time.Time) (FilterParams, error) {
 	// The detail operation declares no sort, page or limit; only scope and window apply.
-	return parseLegacyParams(q, now, Window30d, SortOccurrencesDesc, func(string) bool { return true }, false)
+	f, err := parseLegacyParams(q, now, Window30d, SortOccurrencesDesc, func(string) bool { return true }, false)
+	if err == nil && !isValidLegacyFailuresSort(f.Sort) {
+		// An unknown sort must not reach the cache key or the breadcrumb back to the list.
+		f.Sort = SortOccurrencesDesc
+	}
+	return f, err
 }
 
 // ParseTriagePage parses an optional triage_page query parameter, defaulting to 1.

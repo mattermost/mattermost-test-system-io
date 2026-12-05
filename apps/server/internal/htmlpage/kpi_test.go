@@ -1304,7 +1304,7 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 		t.Fatalf("kpiOverviewHref(default, true) = %q, want show=all", href)
 	}
 
-	// 4. List position (page + sort) round-trips into failure detail and breadcrumb.
+	// 4. List position (page + sort) rides on the failure detail link; the breadcrumb restores sort only.
 	posState := defaultState
 	posState.Page = 2
 	posState.Sort = kpi.SortRateDesc

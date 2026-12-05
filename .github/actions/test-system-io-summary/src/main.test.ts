@@ -107,6 +107,22 @@ test("buildFailureMessage: null when complete, nothing failed, nothing missed", 
   assert.equal(buildFailureMessage(false, "completed", 0, 0), null);
 });
 
+test("buildFailureMessage: fails a complete run where no unit passed under fail-if-no-passed", () => {
+  assert.equal(
+    buildFailureMessage(false, "completed", 0, 0, true),
+    "no unit passed (fail-if-no-passed)",
+  );
+});
+
+test("buildFailureMessage: reports failed units before no-passed", () => {
+  assert.equal(buildFailureMessage(false, "completed", 0, 2, true), "2 unit(s) failed");
+});
+
+test("deriveCommitState: failure when complete with no unit passed under fail-if-no-passed", () => {
+  assert.equal(deriveCommitState(false, 0, true), "failure");
+  assert.equal(deriveCommitState(true, 0, true), "error");
+});
+
 test("resolveHeadlineCounts: uses test rollup when it reports failures", () => {
   assert.deepEqual(
     resolveHeadlineCounts({

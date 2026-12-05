@@ -20,7 +20,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
-import { deadlineLease, spawnWithDeadline } from "./spawn";
+import { DEADLINE_MESSAGE, deadlineLease, spawnWithDeadline } from "./spawn";
 import type { InvocationRecord, SpecResult, TestCaseResult, TestStatus } from "./types";
 
 export interface RunUnitConfig {
@@ -31,6 +31,8 @@ export interface RunUnitConfig {
   playwrightProject: string;
   /** Kill the run at this many ms (worker deadline). Undefined = no kill timer. */
   timeoutMs?: number;
+  /** Why the kill timer stopped the run, in its specs' results. Defaults to DEADLINE_MESSAGE. */
+  timeoutMessage?: string;
 }
 
 export interface PlaywrightUnitResult {
@@ -73,18 +75,17 @@ export async function runUnit(
     timeoutMs: cfg.timeoutMs,
   });
   const durationMs = Date.now() - startedAt;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE;
   core.info(
     `playwright exit ${child.status} in ${Math.round(durationMs / 1000)}s` +
-      (child.timedOut ? " (killed at worker deadline)" : "") +
+      (child.timedOut ? ` (${killMessage})` : "") +
       (child.error ? ` error=${child.error.message}` : ""),
   );
   if (child.timedOut) {
     // SIGKILL leaves no reporter JSON. Every spec gets an interrupted result (the server needs full coverage
     // of the lease, and another worker retests it), and the lease leaves an empty report so the worker's
     // shard uploads even when this was its only lease (see deadlineLease in spawn.ts).
-    core.warning(
-      `playwright killed at worker deadline; reporting interrupted for ${specPaths.join(", ")}`,
-    );
+    core.warning(`playwright ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
       ...deadlineLease({
         framework: "playwright",
@@ -92,6 +93,7 @@ export async function runUnit(
         specPaths,
         startedAt,
         endedAt: startedAt + durationMs,
+        message: killMessage,
       }),
       screenshots: [],
     };

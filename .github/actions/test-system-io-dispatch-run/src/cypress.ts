@@ -28,7 +28,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
-import { deadlineLease, spawnWithDeadline } from "./spawn";
+import { DEADLINE_MESSAGE, deadlineLease, spawnWithDeadline } from "./spawn";
 import type { InvocationRecord, SpecResult, TestCaseResult, TestStatus } from "./types";
 
 export interface RunUnitConfig {
@@ -37,6 +37,8 @@ export interface RunUnitConfig {
   workerArtifacts: string;
   /** Kill the run at this many ms (worker deadline). Undefined = no kill timer. */
   timeoutMs?: number;
+  /** Why the kill timer stopped the run, in its specs' results. Defaults to DEADLINE_MESSAGE. */
+  timeoutMessage?: string;
 }
 
 export interface CypressUnitResult {
@@ -97,17 +99,16 @@ export async function runUnit(
     timeoutMs: cfg.timeoutMs,
   });
   const durationMs = Date.now() - startedAt;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE;
   core.info(
     `cypress exit ${child.status} in ${Math.round(durationMs / 1000)}s` +
-      (child.timedOut ? " (killed at worker deadline)" : "") +
+      (child.timedOut ? ` (${killMessage})` : "") +
       (child.error ? ` error=${child.error.message}` : ""),
   );
   if (child.timedOut) {
     // Mochawesome output from a killed run is partial, so none of it is archived. Every spec is reported
     // interrupted, and the lease leaves an empty report in its archive, as in playwright.ts.
-    core.warning(
-      `cypress killed at worker deadline; reporting interrupted for ${specPaths.join(", ")}`,
-    );
+    core.warning(`cypress ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
       ...deadlineLease({
         framework: "cypress",
@@ -115,6 +116,7 @@ export async function runUnit(
         specPaths,
         startedAt,
         endedAt: startedAt + durationMs,
+        message: killMessage,
       }),
       screenshotsBySpec: {},
     };

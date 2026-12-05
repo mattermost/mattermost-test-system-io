@@ -136,24 +136,43 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 
 	acc := newSigAccum(nil)
 	repoAccums := map[string]*repoAccum{}
-	testLastSeen := map[uuid.UUID]time.Time{}
-	testGroupCount := map[uuid.UUID]int{}
+	memberToCanon := make(map[uuid.UUID]uuid.UUID, len(fam.MemberIDs))
+	for _, mid := range fam.MemberIDs {
+		memberToCanon[mid] = fam.CanonicalID
+	}
 
 	for _, row := range metrics {
 		acc.addMetricRow(row, curFromDay, curToDay)
-		for _, tid := range row.AffectedTestIDs {
-			if curTS, ok := testLastSeen[tid]; !ok || row.LastSeenAt.After(curTS) {
-				testLastSeen[tid] = row.LastSeenAt
-			}
-		}
 		dNum := utcDayNum(row.MetricDate)
 		if dNum >= curFromDay && dNum <= curToDay {
-			for _, tid := range row.AffectedTestIDs {
-				testGroupCount[tid] += row.GroupCount
-			}
 			addRepoAccumRow(repoAccums, row)
 		}
 	}
+
+	// Distinct report groups come from group-level rollups: the daily rollup is split per
+	// platform and keeps no group membership, so summing it double counts groups.
+	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, historyFrom, f)
+	if err != nil {
+		return FailureDetailResponse{}, err
+	}
+	gs := groupStats[fam.CanonicalID]
+	if gs == nil {
+		gs = newFailureGroupStats()
+	}
+	acc.windowGroups = len(gs.window)
+	for d, set := range gs.byDay {
+		acc.groupByDay[d] = len(set)
+	}
+	for repo, set := range gs.byRepo {
+		if ra := repoAccums[repo]; ra != nil {
+			ra.groups = len(set)
+		}
+	}
+	testGroupCount := make(map[uuid.UUID]int, len(gs.testWindow))
+	for tid, set := range gs.testWindow {
+		testGroupCount[tid] = len(set)
+	}
+	testLastSeen := gs.testLastSeen
 
 	testList := mapKeysUUID(acc.historyTestIDs)
 	execRows, err := s.loadDailyTestExecutions(ctx, testList, historyFrom, f.CurToDate, f)
@@ -164,10 +183,6 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	runsByDay, testWinRuns, testWinFails, repoTestWinRuns := aggregateDetailExecs(execRows, curFromDay, curToDay)
 	var firstSeenBoundDay *int64
 	if hasScopeFilters(f) {
-		memberToCanon := make(map[uuid.UUID]uuid.UUID, len(fam.MemberIDs))
-		for _, mid := range fam.MemberIDs {
-			memberToCanon[mid] = fam.CanonicalID
-		}
 		scopedFirst, err := s.loadScopedFirstSeenDays(ctx, memberToCanon, f.CurToDate, f)
 		if err != nil {
 			return FailureDetailResponse{}, err
@@ -397,7 +412,6 @@ func (a *sigAccum) addMetricRow(row dailySigMetricRow, curFromDay, curToDay int6
 	if row.OccurrenceCount > 0 {
 		a.occByDay[dNum] += row.OccurrenceCount
 		a.rawByDay[dNum] += row.RawAttemptCount
-		a.groupByDay[dNum] += row.GroupCount
 		if !a.hasOcc || dNum < a.firstSeenDay {
 			a.firstSeenDay = dNum
 			a.hasOcc = true
@@ -429,7 +443,6 @@ func (a *sigAccum) addMetricRow(row dailySigMetricRow, curFromDay, curToDay int6
 func (a *sigAccum) addWindowFields(row dailySigMetricRow) {
 	a.windowOcc += row.OccurrenceCount
 	a.windowRaw += row.RawAttemptCount
-	a.windowGroups += row.GroupCount
 	if row.LastSeenAt.After(a.lastSeenAt) {
 		a.lastSeenAt = row.LastSeenAt
 	}
@@ -535,6 +548,16 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 		accums[cid].addMetricRow(row, curFromDay, curToDay)
 		for _, tid := range row.AffectedTestIDs {
 			allTestIDSet[tid] = struct{}{}
+		}
+	}
+
+	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, historyFrom, f)
+	if err != nil {
+		return nil, RecurringFailuresSummary{}, err
+	}
+	for cid, gs := range groupStats {
+		if acc := accums[cid]; acc != nil {
+			acc.windowGroups = len(gs.window)
 		}
 	}
 
@@ -698,7 +721,6 @@ func addRepoAccumRow(repoAccums map[string]*repoAccum, row dailySigMetricRow) {
 		ra.app = row.App
 	}
 	ra.occ += row.OccurrenceCount
-	ra.groups += row.GroupCount
 	ra.lanes[row.Lane] = struct{}{}
 	for _, tid := range row.AffectedTestIDs {
 		ra.testIDSet[tid] = struct{}{}
@@ -1176,6 +1198,105 @@ func (s *Store) loadDailySignatureMetrics(
 			return nil, fmt.Errorf("scan daily signature metric: %w", err)
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// failureGroupStats holds distinct report-group membership for one canonical signature.
+type failureGroupStats struct {
+	window       map[uuid.UUID]struct{}
+	byDay        map[int64]map[uuid.UUID]struct{}
+	byRepo       map[string]map[uuid.UUID]struct{}
+	testWindow   map[uuid.UUID]map[uuid.UUID]struct{}
+	testLastSeen map[uuid.UUID]time.Time
+}
+
+func newFailureGroupStats() *failureGroupStats {
+	return &failureGroupStats{
+		window:       map[uuid.UUID]struct{}{},
+		byDay:        map[int64]map[uuid.UUID]struct{}{},
+		byRepo:       map[string]map[uuid.UUID]struct{}{},
+		testWindow:   map[uuid.UUID]map[uuid.UUID]struct{}{},
+		testLastSeen: map[uuid.UUID]time.Time{},
+	}
+}
+
+func addToSet[K comparable](m map[K]map[uuid.UUID]struct{}, k K, id uuid.UUID) {
+	set := m[k]
+	if set == nil {
+		set = map[uuid.UUID]struct{}{}
+		m[k] = set
+	}
+	set[id] = struct{}{}
+}
+
+// loadFailureGroupStats counts each report group once per canonical signature from
+// kpi_group_signature_rollups, which keeps group membership (the daily rollup does not).
+// shortcut: per-test last_seen_at is the latest observation of the groups containing the
+// test, since the rollup stores one timestamp per (group, platform, signature); upgrade
+// when a per-test timestamp is rolled up.
+func (s *Store) loadFailureGroupStats(
+	ctx context.Context,
+	memberToCanon map[uuid.UUID]uuid.UUID,
+	fromDate time.Time,
+	f FilterParams,
+) (map[uuid.UUID]*failureGroupStats, error) {
+	out := map[uuid.UUID]*failureGroupStats{}
+	if len(memberToCanon) == 0 {
+		return out, nil
+	}
+	memberIDs := make([]uuid.UUID, 0, len(memberToCanon))
+	for id := range memberToCanon {
+		memberIDs = append(memberIDs, id)
+	}
+	b := &sqlFilterBuilder{}
+	sigPH := b.add(memberIDs)
+	fromPH := b.add(fromDate)
+	toPH := b.add(f.CurToDate)
+	where := fmt.Sprintf("g.signature_id = ANY(%s) AND g.metric_date >= %s AND g.metric_date <= %s%s",
+		sigPH, fromPH, toPH, b.appendSignatureExecFilters("g", f))
+
+	rows, err := s.Pool.Query(ctx, `
+		SELECT g.report_group_id, g.signature_id, g.repository, g.metric_date, g.last_seen_at, g.affected_test_ids
+		  FROM kpi_group_signature_rollups g
+		 WHERE `+where, b.args...)
+	if err != nil {
+		return nil, fmt.Errorf("load failure group stats: %w", err)
+	}
+	defer rows.Close()
+
+	curFromDay, curToDay := utcDayNum(f.CurFromDate), utcDayNum(f.CurToDate)
+	for rows.Next() {
+		var gid, sigID uuid.UUID
+		var repo string
+		var date, lastSeen time.Time
+		var testIDs []uuid.UUID
+		if err := rows.Scan(&gid, &sigID, &repo, &date, &lastSeen, &testIDs); err != nil {
+			return nil, fmt.Errorf("scan failure group stat: %w", err)
+		}
+		cid, ok := memberToCanon[sigID]
+		if !ok {
+			continue
+		}
+		gs := out[cid]
+		if gs == nil {
+			gs = newFailureGroupStats()
+			out[cid] = gs
+		}
+		d := utcDayNum(date)
+		addToSet(gs.byDay, d, gid)
+		for _, tid := range testIDs {
+			if ts, seen := gs.testLastSeen[tid]; !seen || lastSeen.After(ts) {
+				gs.testLastSeen[tid] = lastSeen
+			}
+		}
+		if d >= curFromDay && d <= curToDay {
+			gs.window[gid] = struct{}{}
+			addToSet(gs.byRepo, repo, gid)
+			for _, tid := range testIDs {
+				addToSet(gs.testWindow, tid, gid)
+			}
+		}
 	}
 	return out, rows.Err()
 }

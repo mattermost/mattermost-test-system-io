@@ -92,10 +92,12 @@ describe('URL search param Zod validation', () => {
     expect(overviewRes.notices).toHaveLength(2);
   });
 
-  it('accepts 715-char cursors and falls back with a notice when cursor exceeds MAX_CURSOR_LEN (2048)', () => {
+  it('accepts cursors up to the server cap and falls back with a notice beyond MAX_CURSOR_LEN', () => {
+    // Server maxCursorLen is 4096; a 500-rune CJK name-sort cursor is ~2.2k chars.
+    expect(MAX_CURSOR_LEN).toBe(4096);
     const cursor715 = 'c'.repeat(715);
-    const cursor2048 = 'c'.repeat(MAX_CURSOR_LEN);
-    const cursor2049 = 'c'.repeat(MAX_CURSOR_LEN + 1);
+    const cursorMax = 'c'.repeat(MAX_CURSOR_LEN);
+    const cursorOverMax = 'c'.repeat(MAX_CURSOR_LEN + 1);
 
     const checkCursorLimits = (
       run: (raw: Record<string, unknown>) => { search: { cursor?: string }; notices: string[] },
@@ -104,13 +106,13 @@ describe('URL search param Zod validation', () => {
       expect(ok715.notices).toEqual([]);
       expect(ok715.search.cursor).toBe(cursor715);
 
-      const ok2048 = run({ cursor: cursor2048 });
-      expect(ok2048.notices).toEqual([]);
-      expect(ok2048.search.cursor).toBe(cursor2048);
+      const okMax = run({ cursor: cursorMax });
+      expect(okMax.notices).toEqual([]);
+      expect(okMax.search.cursor).toBe(cursorMax);
 
-      const bad2049 = run({ cursor: cursor2049 });
-      expect(bad2049.search.cursor).toBeUndefined();
-      expect(bad2049.notices).toHaveLength(1);
+      const badOverMax = run({ cursor: cursorOverMax });
+      expect(badOverMax.search.cursor).toBeUndefined();
+      expect(badOverMax.notices).toHaveLength(1);
     };
 
     checkCursorLimits((raw) => parseSearchWithNotices(raw, flakySearchSchema));

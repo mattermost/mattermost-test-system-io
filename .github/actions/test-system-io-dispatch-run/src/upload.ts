@@ -9,11 +9,9 @@
  */
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 import * as core from "@actions/core";
 import { fetchWithAuthRetry, getBearer } from "./auth";
-import { imageContentType } from "./mime";
-import { shardJsonParts } from "./shard";
+import { shardJsonParts, shardScreenshotParts } from "./shard";
 import type {
   CompositeIdentity,
   InvocationRecord,
@@ -28,6 +26,8 @@ export interface UploadConfig {
   ghJobName: string;
   framework: string;
   compositeIdentity: CompositeIdentity;
+  /** Scrubbed out of the uploaded screenshot paths (a test title can name them). */
+  redactNeedles: string[];
 }
 
 export async function uploadShard(
@@ -40,18 +40,7 @@ export async function uploadShard(
   }
 
   const jsonParts = shardJsonParts(invocations);
-  const screenshotParts: UploadPart[] = [];
-  for (let i = 0; i < invocations.length; i++) {
-    const inv = invocations[i]!;
-    const outputRoot = path.join(inv.iterDir, "output");
-    if (fs.existsSync(outputRoot)) {
-      for (const img of listImages(outputRoot)) {
-        // Prefix with iter index so multi-spec workers cannot collide on relative path.
-        const prefixed = invocations.length > 1 ? `iter-${i}/${img.relPath}` : img.relPath;
-        screenshotParts.push({ ...img, relPath: prefixed });
-      }
-    }
-  }
+  const screenshotParts = shardScreenshotParts(invocations, cfg.redactNeedles);
 
   if (jsonParts.length === 0) {
     core.info("no playwright json to upload");
@@ -124,36 +113,6 @@ async function uploadMultipart(
     const t = await res.text().catch(() => "");
     throw new Error(`POST ${urlPath} failed: ${res.status} ${t}`);
   }
-}
-
-function listImages(root: string): UploadPart[] {
-  const out: UploadPart[] = [];
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(root, { recursive: true, withFileTypes: true }) as fs.Dirent[];
-  } catch {
-    return out;
-  }
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    const dir = ent.parentPath || (ent as unknown as { path?: string }).path || root;
-    const abs = path.join(dir, ent.name);
-    const ct = imageContentType(abs);
-    if (!ct) continue;
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(abs);
-    } catch {
-      continue;
-    }
-    out.push({
-      absPath: abs,
-      relPath: path.relative(root, abs).split(path.sep).join("/"),
-      size: stat.size,
-      contentType: ct,
-    });
-  }
-  return out;
 }
 
 function identityFields(c: CompositeIdentity, framework: string): Record<string, unknown> {

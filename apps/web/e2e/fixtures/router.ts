@@ -353,6 +353,23 @@ function jsonResponse(
   return { status, headers: baseHeaders, body };
 }
 
+type WeeklyTrendsData = NonNullable<OverviewResponse['weekly_trends']['data']>;
+
+// Mirror BuildUTCMondayWeeks(curFrom, curTo): keep weeks from the UTC Monday on/before NOW - (days - 1).
+function weeklyTrendsForWindow(panel: WeeklyTrendsData, window: string): WeeklyTrendsData {
+  if (!panel) return panel; // panel-timeout profiles carry data: null at runtime
+  const days = { '7d': 7, '14d': 14, '30d': 30, '90d': 90, '6m': 180 }[window] ?? 30;
+  const from = new Date(Date.parse(NOW_ISO) - (days - 1) * 86_400_000);
+  from.setUTCDate(from.getUTCDate() - ((from.getUTCDay() + 6) % 7));
+  const cutoff = from.toISOString().slice(0, 10);
+  const keep = <T extends { week_start: string }>(pts: T[]): T[] =>
+    pts.filter((p) => p.week_start >= cutoff);
+  return {
+    overall: keep(panel.overall),
+    by_repo: panel.by_repo.map((r) => ({ ...r, series: keep(r.series) })),
+  };
+}
+
 function buildOverviewResponse(
   ds: ProfileDataset,
   pq: ParsedQuery,
@@ -369,7 +386,7 @@ function buildOverviewResponse(
   const weeklyTrendsPanel =
     profile === 'panel-timeout'
       ? timeoutPanel<NonNullable<OverviewResponse['weekly_trends']['data']>>('weekly_trends')
-      : okPanel(ds.weeklyTrendsByMetric[pq.window] ?? base.weekly_trends.data!);
+      : okPanel(weeklyTrendsForWindow(base.weekly_trends.data!, pq.window));
 
   const scorecardData = base.scorecard.data;
   const filteredScorecard =
@@ -613,7 +630,7 @@ function buildMetricDetailResponse(
             sample_label: '0 runs',
           },
     ),
-    weekly_trend: okPanel(ds.weeklyTrendsByMetric[pq.window] ?? ds.overview.weekly_trends.data!),
+    weekly_trend: okPanel(weeklyTrendsForWindow(ds.overview.weekly_trends.data!, pq.window)),
     failure_share_by_repo: okPanel(shareRows),
     lanes:
       profile === 'panel-timeout'
@@ -716,7 +733,7 @@ function buildRepoDrilldownResponse(
       total_runs_count: repoSampleSize,
     }),
     tiles: okPanel(tiles),
-    weekly_trends: okPanel(ds.weeklyTrendsByMetric[pq.window] ?? ds.overview.weekly_trends.data!),
+    weekly_trends: okPanel(weeklyTrendsForWindow(ds.overview.weekly_trends.data!, pq.window)),
     platform_comparison: okPanel(
       isMobile && ds.profile !== 'empty-db'
         ? [
@@ -1021,8 +1038,7 @@ function buildFlakyResponse(ds: ProfileDataset, pq: ParsedQuery): FlakyIndexResp
     },
     by_app: appCounts,
     lane_coverage: ds.laneCoverage,
-    weekly_series:
-      (ds.weeklyTrendsByMetric[pq.window] ?? ds.overview.weekly_trends.data!)?.overall ?? [],
+    weekly_series: weeklyTrendsForWindow(ds.overview.weekly_trends.data!, pq.window)?.overall ?? [],
     page: paginateKeyset(items, pq.offset, pq.limit),
   };
 }
@@ -1597,7 +1613,11 @@ export function dispatchMockRequest(input: MockDispatchInput): MockDispatchResul
   if (urlPath.startsWith('/api/v1/kpi/repos/')) {
     const rawRepo = safeDecodeURIComponent(urlPath.slice('/api/v1/kpi/repos/'.length));
     if (rawRepo === null) {
-      return jsonResponse({ error: 'BAD_REQUEST', message: 'Invalid repository path' }, headers, 400);
+      return jsonResponse(
+        { error: 'BAD_REQUEST', message: 'Invalid repository path' },
+        headers,
+        400,
+      );
     }
     return jsonResponse(buildRepoDrilldownResponse(ds, rawRepo, pq, profile), headers);
   }

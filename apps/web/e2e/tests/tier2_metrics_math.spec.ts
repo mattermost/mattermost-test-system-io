@@ -531,7 +531,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Targets, Grading, Weighted Ma
       page,
       gotoKpi,
     }) => {
-      await gotoKpi(ROUTES.KPI_OVERVIEW);
+      await gotoKpi(`${ROUTES.KPI_OVERVIEW}?window=90d`); // gap week 2026-10-05 is outside 30d
       const detailsToggle = page.locator('details summary', { hasText: /View as table/i }).first();
       await detailsToggle.click();
       await expect(page.locator('details[open]').first()).toContainText('—');

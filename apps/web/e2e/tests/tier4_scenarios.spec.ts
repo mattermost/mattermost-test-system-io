@@ -86,11 +86,10 @@ test.describe('Tier 4 — 6 Real-World Application Scenarios (Real React SPA)', 
       await expect(page.getByText('98.4%').first()).toBeVisible();
       await expect(page.getByText('3.6%').first()).toBeVisible();
       await expect(page.getByText('1.4%').first()).toBeVisible();
-    } else {
-      await page.getByRole('button', { name: '90d', exact: true }).click();
-      await expect(page).toHaveURL(/window=90d/);
-      await waitForReady(page);
     }
+    await page.getByRole('button', { name: '90d', exact: true }).click();
+    await expect(page).toHaveURL(/window=90d/);
+    await waitForReady(page);
     await expect(page.getByText('12m 24s').first()).toBeVisible();
 
     // Switch Weekly Trend to Run time -> unorchestrated repos omitted

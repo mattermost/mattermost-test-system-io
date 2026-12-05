@@ -1070,7 +1070,18 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 
 	byPR := map[int]kpi.RedPRLaneRow{}
 	for _, r := range prs.Lanes {
+		if _, dup := byPR[r.GHPRNumber]; dup {
+			t.Fatalf("PRsRed lanes repeat PR #%d", r.GHPRNumber)
+		}
 		byPR[r.GHPRNumber] = r
+	}
+	if len(byPR) != 8 {
+		t.Fatalf("PRsRed lanes = %d unique PRs, want 8", len(byPR))
+	}
+	for pr := 401; pr <= 408; pr++ {
+		if _, ok := byPR[pr]; !ok {
+			t.Fatalf("PRsRed lanes missing PR #%d", pr)
+		}
 	}
 	if byPR[401].Reason != kpi.ReasonWentGreenOnRerun || !byPR[401].WentGreenOnRerun || byPR[401].StillRed {
 		t.Fatalf("PR #401 unexpected: %+v", byPR[401])
@@ -1783,7 +1794,9 @@ func postJSONStatus(t *testing.T, url, bearer string, body any) (int, []byte) {
 	if err != nil {
 		t.Fatalf("marshal %s: %v", url, err)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, bytes.NewReader(raw))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("new req %s: %v", url, err)
 	}
@@ -1809,7 +1822,9 @@ func postJSONWithAPIKey(t *testing.T, url, apiKey string, body any) (int, []byte
 	if err != nil {
 		t.Fatalf("marshal %s: %v", url, err)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, bytes.NewReader(raw))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("new req %s: %v", url, err)
 	}

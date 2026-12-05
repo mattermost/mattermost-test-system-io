@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
 const (
@@ -172,7 +174,6 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	for tid, set := range gs.testWindow {
 		testGroupCount[tid] = len(set)
 	}
-	testLastSeen := gs.testLastSeen
 
 	testList := mapKeysUUID(acc.historyTestIDs)
 	execRows, err := s.loadDailyTestExecutions(ctx, testList, historyFrom, f.CurToDate, f)
@@ -197,7 +198,7 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	rates := computeWindowRates(acc, runsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
 	windowTestList := mapKeysUUID(acc.windowTestIDs)
-	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, testLastSeen)
+	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, gs.testLastSeen)
 	if err != nil {
 		return FailureDetailResponse{}, err
 	}
@@ -551,7 +552,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 		}
 	}
 
-	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, historyFrom, f)
+	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, f.CurFromDate, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
@@ -901,7 +902,7 @@ func (s *Store) loadActiveCanonicalFamilies(
 				Fingerprint:       fp,
 				AlgoVersion:       algo,
 				ErrorClass:        errCls,
-				NormalizedMessage: normMsg,
+				NormalizedMessage: verdicts.RedactString(normMsg),
 				TopFrame:          topFrame,
 				FirstSeenAt:       firstSeen,
 				MergedIDs:         []string{},
@@ -1032,6 +1033,12 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 			&memberID, &memberFirstSeen, &memberFirstGroup,
 		); err != nil {
 			return signatureFamilyDetail{}, false, fmt.Errorf("scan signature family %s: %w", sigID, err)
+		}
+		// Stored error text is raw and outlives report deletion; strip credentials before serving it.
+		normMsg = verdicts.RedactString(normMsg)
+		if sampleMsg != nil {
+			redacted := verdicts.RedactString(*sampleMsg)
+			sampleMsg = &redacted
 		}
 		if !found {
 			found = true

@@ -26530,29 +26530,66 @@ var MAESTRO_FLOW_RE = /\.ya?ml$/;
 var MAESTRO_HELPER_RE = /^_/;
 var MAESTRO_PICKER_RE = /_picker\.ya?ml$/;
 function discoverMaestroSpecs(maestroDir, opts) {
-  const target = path3.join(maestroDir, opts.searchPath);
+  const searchPaths = Array.isArray(opts.searchPath) ? opts.searchPath : [opts.searchPath];
+  if (searchPaths.length === 0) {
+    throw new Error("maestro flow discovery needs at least one maestro-flow-path");
+  }
+  const excluded = (opts.excludePaths ?? []).map(globToRegExp);
+  const out = /* @__PURE__ */ new Set();
+  for (const searchPath of searchPaths) {
+    for (const spec of discoverFromPath(maestroDir, searchPath, opts.excludeTags)) {
+      if (!excluded.some((re) => re.test(spec))) out.add(spec);
+    }
+  }
+  return [...out].sort();
+}
+function globToRegExp(glob) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*" && glob[i + 1] === "*") {
+      if (glob[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i += 1;
+      }
+    } else if (ch === "*") {
+      re += "[^/]*";
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else {
+      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+function discoverFromPath(maestroDir, searchPath, excludeTags) {
+  const target = path3.join(maestroDir, searchPath);
   let stat2;
   try {
     stat2 = fs5.statSync(target);
   } catch (e) {
     throw new Error(
-      `maestro flow discovery could not find "${target}" \u2014 check maestro-dir/maestro-flow-path (maestro-dir="${maestroDir}", maestro-flow-path="${opts.searchPath}"): ${e.message}`
+      `maestro flow discovery could not find "${target}" \u2014 check maestro-dir/maestro-flow-path (maestro-dir="${maestroDir}", maestro-flow-path="${searchPath}"): ${e.message}`
     );
   }
   if (stat2.isFile()) {
     if (!MAESTRO_FLOW_RE.test(target)) {
-      throw new Error(
-        `maestro-flow-path "${opts.searchPath}" is a file but doesn't match *.yml/*.yaml`
-      );
+      throw new Error(`maestro-flow-path "${searchPath}" is a file but doesn't match *.yml/*.yaml`);
     }
-    if (!isEligibleFlowFile(target, path3.basename(target), opts.excludeTags)) {
+    if (!isEligibleFlowFile(target, path3.basename(target), excludeTags)) {
       return [];
     }
     return [toRelative2(maestroDir, target)];
   }
   const out = [];
-  walk2(target, maestroDir, opts.excludeTags, out);
-  return out.sort();
+  walk2(target, maestroDir, excludeTags, out);
+  return out;
+}
+function parseMaestroPathList(raw) {
+  return raw.split(/\s+/).filter(Boolean);
 }
 function isEligibleFlowFile(absPath, baseName, excludeTags) {
   if (MAESTRO_HELPER_RE.test(baseName) || MAESTRO_PICKER_RE.test(baseName)) {
@@ -26774,8 +26811,9 @@ async function run() {
   const detoxListTests = getInput("detox-list-tests").trim().toLowerCase() === "true";
   const detoxConfig = getInput("detox-config").trim();
   const maestroDirInput = getInput("maestro-dir") || "detox/maestro";
-  const maestroFlowPath = getInput("maestro-flow-path") || "flows";
+  const maestroFlowPaths = parseMaestroPathList(getInput("maestro-flow-path") || "flows");
   const maestroExcludeTags = parseTagList(getInput("maestro-exclude-tags"));
+  const maestroExcludePaths = parseMaestroPathList(getInput("maestro-exclude-paths"));
   const totalReportsExpected = intInput("total-reports-expected", 0);
   if (totalReportsExpected <= 0) {
     throw new Error("total-reports-expected is required and must be > 0");
@@ -26865,14 +26903,19 @@ async function run() {
   } else if (framework === "maestro") {
     const maestroDir = path5.resolve(repoDir, maestroDirInput);
     specs = discoverMaestroSpecs(maestroDir, {
-      searchPath: maestroFlowPath,
-      excludeTags: maestroExcludeTags
+      searchPath: maestroFlowPaths,
+      excludeTags: maestroExcludeTags,
+      excludePaths: maestroExcludePaths
     });
+    const source = maestroFlowPaths.map((p) => path5.join(maestroDir, p)).join(", ");
     if (specs.length === 0) {
       throw new Error(
-        `no Maestro flows found under ${path5.join(maestroDir, maestroFlowPath)} (exclude-tags=${maestroExcludeTags.join(",") || "none"})`
+        `no Maestro flows found under ${source} (exclude-tags=${maestroExcludeTags.join(",") || "none"}, exclude-paths=${maestroExcludePaths.join(" ") || "none"})`
       );
     }
+    startGroup(`${specs.length} Maestro flow(s) from ${source}, in dispatch order`);
+    specs.forEach((s) => info(s));
+    endGroup();
   } else {
     const playwrightDir = path5.resolve(repoDir, playwrightDirInput);
     specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);

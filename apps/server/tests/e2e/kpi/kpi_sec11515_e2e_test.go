@@ -2199,6 +2199,17 @@ func TestSEC11647_FlakyFixedIgnoresRunsInOtherProject(t *testing.T) {
 	if row, ok := byTest[tOther.String()]; ok {
 		t.Fatalf("test with later runs only in another project reported as %+v, want absent", row)
 	}
+
+	// The per-test state (test state API and test detail) must agree with the flaky index.
+	for _, c := range []struct {
+		tid       uuid.UUID
+		wantFixed bool
+	}{{tSame, true}, {tOther, false}} {
+		st := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+c.tid.String()+"/state")
+		if got := st.State == kpi.TestStateFixed; got != c.wantFixed {
+			t.Fatalf("test %s state = %q, want fixed=%v", c.tid, st.State, c.wantFixed)
+		}
+	}
 }
 
 func TestSEC11647_MetricTopReasonsGroupCountIsDistinctReportGroups(t *testing.T) {
@@ -2275,4 +2286,69 @@ func TestSEC11647_TestDetailRecentRunsScopedToWindow(t *testing.T) {
 	if len(td.RecentRuns) != 1 || td.RecentRuns[0].ReportGroupID != inWindow.String() {
 		t.Fatalf("recent_runs = %+v, want only in-window group %s", td.RecentRuns, inWindow)
 	}
+}
+
+// Stored signature text reaches test detail (how_it_fails) and triage rows (error_message);
+// both must redact credentials. Seeded through real reports so both payloads are non-empty.
+func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	day := time.Now().UTC().Truncate(time.Second).AddDate(0, 0, -2)
+	secrets := []string{"s3cretpw", "hunter2", "abc123"}
+	msg := "login timeout password=s3cretpw at https://u:hunter2@api.example.com/x?token=abc123"
+
+	pr := 41001
+	gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+		Repo: secMMRepo, Branch: "pr-41001", Commit: "sec11647-redact-sha", RunID: "sec11647-redact-run", Attempt: "1",
+		PRNum: &pr, Stage: "pr", CreatedAt: day,
+	})
+	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-redact", "Redact > login")
+	var sig uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (
+			fingerprint, algo_version, error_class, normalized_message, sample_message, first_seen_at, first_seen_report_group_id
+		) VALUES ('fp:sec11647-redact', 2, 'TimeoutError', $1, $1, $2, $3)
+		RETURNING id
+	`, msg, day, gid).Scan(&sig); err != nil {
+		t.Fatalf("insert signature: %v", err)
+	}
+	s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Redact")
+	insertCaseWithSig(t, ctx, env.Pool, s, tid, sig, "login", "failed", 0, 0)
+	mustRefresh(t, ctx, env.Pool, gid)
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO verdicts (report_group_id, repository, test_id, signature_id, label, decided_by, confidence, summary, model)
+		VALUES ($1, $2, $3, $4, 'kept_red', 'ai', 0.9, 'Kept red.', 'claude-opus')
+	`, gid, secMMRepo, tid, sig); err != nil {
+		t.Fatalf("insert verdict: %v", err)
+	}
+
+	assertRedacted := func(label, raw string) {
+		t.Helper()
+		assertNoSecretOrContextLeak(t, label, raw, secrets, false)
+		if !strings.Contains(raw, "login timeout") {
+			t.Fatalf("%s does not carry the stored message, so the redaction check is vacuous: %s", label, raw)
+		}
+	}
+
+	detailRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/tests/"+tid.String()+"?window=14d")
+	var detail kpi.TestDetailResponse
+	if err := json.Unmarshal([]byte(detailRaw), &detail); err != nil {
+		t.Fatalf("decode test detail: %v", err)
+	}
+	if len(detail.HowItFails) == 0 {
+		t.Fatalf("test detail how_it_fails is empty: %s", detailRaw)
+	}
+	assertRedacted("/api/v1/kpi/tests/{id}", detailRaw)
+
+	triageRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo))
+	var triage kpi.TriageIndexResponse
+	if err := json.Unmarshal([]byte(triageRaw), &triage); err != nil {
+		t.Fatalf("decode triage: %v", err)
+	}
+	if len(triage.Page.Items) == 0 {
+		t.Fatalf("triage page is empty: %s", triageRaw)
+	}
+	assertRedacted("/api/v1/kpi/triage", triageRaw)
 }

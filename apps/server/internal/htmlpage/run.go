@@ -691,7 +691,12 @@ func buildSpecRows(units []orchestration.UnitView, allJobNames []string, rule te
 		case total == 0:
 			status, statusClass = unitStatusDisplay(u.State)
 			icon = statusIconFromState(u.State, false)
-		case failed > 0:
+		case u.State == orchestration.UnitStateCompletedFail || failed > 0:
+			// A terminal completed_fail wins over the test-case aggregation
+			// even when every known test case passed: a post-unit-command
+			// hook failure marks the unit failed without touching the
+			// test_cases JSON the hook can't see inside (e.g. a Maestro
+			// flow that passed but whose config restore failed).
 			icon, status, statusClass = iconFail, statusFailed, clsUnitFail
 		case flaky > 0:
 			icon, status, statusClass = statusFlaky, statusPassed, "unit-flaky"

@@ -26087,6 +26087,7 @@ async function run() {
   const framework = getInput("framework", { required: true });
   const contextName = getInput("commit-status-context", { required: true });
   const failOnTestFailures = getInput("fail-on-test-failures") !== "false";
+  const failIfNoPassed = getInput("fail-if-no-passed").trim().toLowerCase() === "true";
   let compositeIdentity;
   try {
     compositeIdentity = JSON.parse(compositeIdentityRaw);
@@ -26118,6 +26119,7 @@ async function run() {
   const totalSpecs = unitPass + unitFail + unitSkip;
   const missedCount = computeMissedCount(status.total_units, totalSpecs);
   const incomplete = status.status !== "completed" || missedCount > 0;
+  const noPassed = failIfNoPassed && unitPass === 0;
   const { passed, failed, skipped, flaky } = resolveHeadlineCounts({
     unitPass,
     unitFail,
@@ -26226,11 +26228,18 @@ async function run() {
       contextName,
       incomplete,
       failedUnitCount: unitFail,
+      noPassed,
       description: commitStatusDescription,
       targetURL: reportURL
     });
   }
-  const failureMessage = buildFailureMessage(incomplete, status.status, missedCount, unitFail);
+  const failureMessage = buildFailureMessage(
+    incomplete,
+    status.status,
+    missedCount,
+    unitFail,
+    noPassed
+  );
   if (failureMessage) {
     if (failOnTestFailures) throw new Error(failureMessage);
     warning(failureMessage);
@@ -26262,9 +26271,10 @@ function resolveBaseURL() {
 function computeMissedCount(totalUnits, totalSpecs) {
   return Math.max(0, (totalUnits ?? 0) - totalSpecs);
 }
-function buildFailureMessage(incomplete, status, missedCount, failed) {
+function buildFailureMessage(incomplete, status, missedCount, failed, noPassed = false) {
   if (incomplete) return `run incomplete: status=${status ?? "unknown"} missed=${missedCount}`;
   if (failed > 0) return `${failed} unit(s) failed`;
+  if (noPassed) return "no unit passed (fail-if-no-passed)";
   return null;
 }
 function buildCommitStatusMessage(args) {
@@ -26337,9 +26347,9 @@ function colorForRate(rate) {
   if (rate >= 98) return "#FF9800";
   return "#F44336";
 }
-function deriveCommitState(incomplete, failedUnitCount) {
+function deriveCommitState(incomplete, failedUnitCount, noPassed = false) {
   if (incomplete) return "error";
-  return failedUnitCount > 0 ? "failure" : "success";
+  return failedUnitCount > 0 || noPassed ? "failure" : "success";
 }
 async function finalizeCommitStatus(a) {
   const c = a.compositeIdentity;
@@ -26352,7 +26362,7 @@ async function finalizeCommitStatus(a) {
     warning("update-commit-status is true but commit-status-context is empty; skipping.");
     return;
   }
-  const state = deriveCommitState(a.incomplete, a.failedUnitCount);
+  const state = deriveCommitState(a.incomplete, a.failedUnitCount, a.noPassed);
   await setCommitStatus({
     token: getInput("github-token"),
     owner,

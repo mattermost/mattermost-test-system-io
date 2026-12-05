@@ -1,7 +1,5 @@
 import type { Page } from '@playwright/test';
-import { REPOS, ROUTES, SEEDED_IDS, expect, test } from '../fixtures/kpi_harness.ts';
-
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
+import { REPOS, ROUTES, SEEDED_IDS, expect, test, HAS_REAL_SPA } from '../fixtures/kpi_harness.ts';
 
 interface PageGuards {
   pageErrors: string[];

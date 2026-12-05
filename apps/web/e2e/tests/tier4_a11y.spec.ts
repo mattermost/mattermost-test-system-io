@@ -1,8 +1,14 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { REPOS, ROUTES, SEEDED_IDS, expect, test, toggleTheme } from '../fixtures/kpi_harness.ts';
-
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
+import {
+  REPOS,
+  ROUTES,
+  SEEDED_IDS,
+  expect,
+  test,
+  toggleTheme,
+  HAS_REAL_SPA,
+} from '../fixtures/kpi_harness.ts';
 
 const A11Y_ROUTES: readonly { name: string; path: string }[] = [
   { name: 'overview', path: ROUTES.KPI_OVERVIEW },
@@ -119,11 +125,7 @@ async function assertKeyboardFocusProgress(
       }
 
       const domIndex = Array.from(document.querySelectorAll('*')).indexOf(el);
-      const landmark = el.closest('header')
-        ? 'header'
-        : el.closest('main')
-          ? 'main'
-          : 'other';
+      const landmark = el.closest('header') ? 'header' : el.closest('main') ? 'main' : 'other';
 
       return {
         domIndex,

@@ -1,7 +1,5 @@
 import type { Page } from '@playwright/test';
-import { REPOS, ROUTES, SEEDED_IDS, expect, test } from '../fixtures/kpi_harness.ts';
-
-const HAS_REAL_SPA = Boolean(process.env.TSIO_BASE_URL) || process.env.TSIO_E2E_MODE === 'live';
+import { E2E_MODE, REPOS, ROUTES, expect, test, HAS_REAL_SPA } from '../fixtures/kpi_harness.ts';
 
 const ALL_AUDIT_ROUTES = [
   ROUTES.KPI_OVERVIEW,
@@ -16,7 +14,7 @@ const ALL_AUDIT_ROUTES = [
 ] as const;
 
 async function waitForReady(page: Page): Promise<void> {
-  if (process.env.TSIO_E2E_MODE === 'live') {
+  if (E2E_MODE === 'live') {
     await expect(async () => {
       await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
       const retryBtn = page.getByRole('button', { name: /Retry/i }).first();

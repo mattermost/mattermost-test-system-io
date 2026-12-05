@@ -81,10 +81,12 @@ async function attachMockRoutes(page: Page, profile: FixtureProfile): Promise<vo
   });
 }
 
+export const E2E_MODE: 'mock' | 'live' = process.env.TSIO_E2E_MODE === 'live' ? 'live' : 'mock';
+export const HAS_REAL_SPA = E2E_MODE === 'live' || Boolean(process.env.TSIO_BASE_URL?.trim());
+
 export const test = base.extend<KpiFixtures>({
   e2eMode: async ({ baseURL: _baseURL }, use) => {
-    const mode = process.env.TSIO_E2E_MODE === 'live' ? 'live' : 'mock';
-    await use(mode);
+    await use(E2E_MODE);
   },
 
   activeProfile: [

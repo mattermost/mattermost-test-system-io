@@ -12,7 +12,7 @@ description: >
   Test System IO report page. Requires `permissions: statuses: write`
   and a `github-token` with the same scope.
   Exits non-zero when any unit ended in completed_fail or the run did not
-  reach `completed`. Authenticates via the calling workflow's GitHub Actions
+  reach `completed` (or, with `fail-if-no-passed`, no unit passed). Authenticates via the calling workflow's GitHub Actions
   OIDC token, so the workflow MUST grant `permissions: id-token: write`.
 author: Mattermost
 
@@ -49,6 +49,14 @@ inputs:
     description: When true (default), exit non-zero if any unit ended in completed_fail
     required: false
     default: "true"
+  fail-if-no-passed:
+    description: >
+      When `"true"`, a run that completed with no failed unit but also no
+      passed unit (every unit skipped, e.g. every test excluded at runtime)
+      fails: the step exits non-zero (subject to `fail-on-test-failures`) and
+      the commit status is `failure`. Default `"false"` passes such a run.
+    required: false
+    default: "false"
 
   # Formatting inputs — feed the commit_status_description and
   # webhook_payload outputs. All optional; omitted segments degrade

@@ -171,7 +171,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	// platform and keeps no group membership, so summing it double counts groups.
 	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, historyFrom, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 	gs := groupStats[fam.CanonicalID]
 	if gs == nil {

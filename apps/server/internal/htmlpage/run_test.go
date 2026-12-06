@@ -212,6 +212,13 @@ func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
 	if legacyPendingAttempt.StatusIcon != iconFail {
 		t.Fatalf("legacy pending attempt icon = %q, want fail", legacyPendingAttempt.StatusIcon)
 	}
+	unknownErr := "boom: worker sent unknown"
+	for _, st := range []string{"pending", "unknown", ""} {
+		got := buildTestAttempt(testCaseEntry{tc: orchTestCase{Status: st, ErrorMessage: &unknownErr}}, 1, teststatus.RuleLegacy)
+		if got.StatusIcon != iconFail || got.ErrorText != unknownErr {
+			t.Fatalf("legacy %q attempt = icon %q error %q, want fail icon with error details", st, got.StatusIcon, got.ErrorText)
+		}
+	}
 
 	// Verify applyRunSummary pass rate excludes skipped under both legacy and shared rules.
 	skippedRaw, err := json.Marshal([]orchTestCase{

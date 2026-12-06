@@ -53,6 +53,16 @@ test("resolveRegisterContext: defaults GITHUB_* env and omits empty strings", ()
   assert.equal("base_ref" in got, false);
 });
 
+test("resolveRegisterContext: never forwards stage, dispatch-begin owns it", () => {
+  const got = resolveRegisterContext(
+    { framework: "playwright", platform: "linux" },
+    { stage: "pr", edition: "enterprise" },
+    {},
+  );
+  assert.deepEqual(got, { platform: "linux", edition: "enterprise" });
+  assert.equal("stage" in got, false);
+});
+
 test("stripBlankRunContext: omits blank/whitespace RunContext keys from composite-identity", () => {
   const identity: Record<string, unknown> & RunContext = {
     repository: "mattermost/mattermost",

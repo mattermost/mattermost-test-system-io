@@ -24939,7 +24939,6 @@ function resolveWorkerPlatform(inputs, identity) {
 function resolveRegisterContext(inputs, identity, env = process.env) {
   const out = {};
   const pairs = [
-    ["stage", nonEmpty(identity.stage)],
     ["event_name", nonEmpty(identity.event_name) ?? nonEmpty(env.GITHUB_EVENT_NAME)],
     ["base_ref", nonEmpty(identity.base_ref) ?? nonEmpty(env.GITHUB_BASE_REF)],
     ["head_ref", nonEmpty(identity.head_ref) ?? nonEmpty(env.GITHUB_HEAD_REF)],

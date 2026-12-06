@@ -69,7 +69,7 @@ var (
 	uuidRE         = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	isoTSRE        = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
 	urlRE          = regexp.MustCompile(`(?:https?|wss?)://(?:\[[0-9a-fA-F:]+\]` + urlPathChar + `*|` + urlPathChar + `+)`)
-	winTmpRE       = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp\\[^\s"')]+`)
+	winTmpRE       = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\r\n]+\\AppData\\Local\\Temp\\[^\s"')]+`)
 	unixTmpRE      = regexp.MustCompile(`(?:/private)?/tmp/[^\s"')]+|/var/folders/[^\s"')]+`)
 	ghWorkRE       = regexp.MustCompile(`(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/github/workspace/`)
 	winWorkRE      = regexp.MustCompile(`[A-Za-z]:\\a\\[^\\\s]+\\[^\\\s]+\\`)
@@ -88,7 +88,7 @@ var (
 	dataAttrRE              = regexp.MustCompile(`\b(?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*')`)
 	locatorCallRE           = regexp.MustCompile(`\b(?:getByTestId|getByRole|getByText|getByLabel|getByPlaceholder|locator|by\.id|by\.text|by\.label)\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\))*\)`)
 	nthSelectorRE           = regexp.MustCompile(`(?::nth-(?:child|of-type)|\.nth)\(\d+\)`)
-	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">+~\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
+	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">+~\x00])((?:[a-z][a-z0-9]*)?(?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
 	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
 	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
 	atParenLocRE            = regexp.MustCompile(`(?:^(?:node:.*|.*[./\\>].*):\d+(?::\d+)?$|^(?:Unknown Source|Native Method|native|index \d+|<anonymous>)$)`)
@@ -641,7 +641,10 @@ func isBareErrorHeader(trimmed string) bool {
 		return true
 	}
 	cls := ExtractErrorClass(trimmed)
-	return cls != "" && strings.TrimSuffix(trimmed, ":") == cls
+	if cls != "" && strings.TrimSuffix(trimmed, ":") == cls {
+		return true
+	}
+	return ExtractErrorClass(trimmed+":") == trimmed
 }
 
 func hasDigit(s string) bool {

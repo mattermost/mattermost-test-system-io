@@ -209,6 +209,10 @@ func TestTop50ValidationComparison(t *testing.T) {
 	if withoutTF.FalseSplits != 0 {
 		t.Errorf("without_top_frame false splits = %d, want 0", withoutTF.FalseSplits)
 	}
+	// Pinned to the validation report (docs/kpi/sec-11524-signature-validation.md §3).
+	if withoutTF.FalseMerges != 2 {
+		t.Errorf("without_top_frame false merges = %d, want 2", withoutTF.FalseMerges)
+	}
 	if withTF.FalseSplits <= withoutTF.FalseSplits {
 		t.Errorf("expected with_top_frame to produce more false splits than without_top_frame (%d vs %d)",
 			withTF.FalseSplits, withoutTF.FalseSplits)
@@ -753,6 +757,64 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 		})
 		if proseLine.Fallback != "" || proseLine.TopFrame != "" || proseLine.NormalizedMessage != "at least one rule must be defined in config.ts:<num>" {
 			t.Fatalf("at-prefixed prose with trailing line misclassified: %+v", proseLine)
+		}
+	})
+
+	t.Run("coderabbit_round4_url_parens_css_sibling_native_frames", func(t *testing.T) {
+		a := NormalizeMessage("Error: download https://ci.example/artifacts/run(1)/worker-a.log failed")
+		b := NormalizeMessage("Error: download https://ci.example/artifacts/run(1)/worker-b.log failed")
+		if a != "Error: download <url> failed" || a != b {
+			t.Fatalf("url with balanced parens not fully masked: %q vs %q", a, b)
+		}
+		for _, raw := range []string{
+			"Error: download http://[::1]:8065/run(1)/worker-a.log failed",
+			"Error: download https://ci.example/run((1))/worker-a.log failed",
+		} {
+			if got := NormalizeMessage(raw); got != "Error: download <url> failed" {
+				t.Fatalf("url path parens not fully masked: %q -> %q", raw, got)
+			}
+		}
+		if got := NormalizeMessage("Error: see (https://ci.example/run/1) for details"); got != "Error: see (<url>) for details" {
+			t.Fatalf("unmatched closing paren swallowed into url: %q", got)
+		}
+
+		if got := NormalizeMessage("Error: #menu-1+.row-2 and #menu-1~.row-3 not visible after 3 tries"); got != "Error: #menu-1+.row-2 and #menu-1~.row-3 not visible after <num> tries" {
+			t.Fatalf("css sibling combinator class not protected: %q", got)
+		}
+
+		if got := ExtractTopFrame("    at Array.map (<anonymous>)\n    at specs/login.ts:42:7", ""); got != "specs/login.ts:42:7" {
+			t.Fatalf("native callback frame chosen over app frame: %q", got)
+		}
+		onlyNative := Compute(Input{Framework: "playwright", Status: "timedOut", ErrorStack: "    at Array.map (<anonymous>)"})
+		if onlyNative.Fallback != fallbackTimeout || onlyNative.TopFrame != "Array.map (<anonymous>)" {
+			t.Fatalf("native-only stack: %+v", onlyNative)
+		}
+
+		prose := Compute(Input{Framework: "playwright", Status: "timedOut", ErrorMessage: "at login (retry:2)"})
+		if prose.Fallback != "" || prose.TopFrame != "" {
+			t.Fatalf("numeric suffix alone accepted as frame location: %+v", prose)
+		}
+		for _, frame := range []string{"at login (login.ts:2)", "at Object.readFileSync (node:fs:453:20)", "at sun.reflect.NativeMethodAccessorImpl.invoke0(Native Method)"} {
+			if !isFrameLine(frame) {
+				t.Fatalf("%q no longer recognized as a frame", frame)
+			}
+		}
+
+		spaced := Compute(Input{Framework: "playwright", Status: "timedOut", ErrorStack: "    at /work/org/org/specs/login smoke test.spec.ts:10:2"})
+		if spaced.Fallback != fallbackTimeout || spaced.TopFrame != "<repo>/specs/login smoke test.spec.ts:10:2" {
+			t.Fatalf("multiword basename in explicit at-frame: %+v", spaced)
+		}
+
+		nodeOnly := Compute(Input{Framework: "playwright", Status: "timedOut", ErrorStack: "    at node:internal/process/task_queues:95:5"})
+		if nodeOnly.Fallback != fallbackTimeout || nodeOnly.TopFrame != "" {
+			t.Fatalf("extensionless node runtime frame used as error text: %+v", nodeOnly)
+		}
+		if cls := ExtractErrorClass("io.grpc.StatusRuntimeException: UNAVAILABLE"); cls != "io.grpc.StatusRuntimeException" {
+			t.Fatalf("runtime error header lost its class: %q", cls)
+		}
+		grpc := Compute(Input{Framework: "maestro", Status: "failed", ErrorMessage: "io.grpc.StatusRuntimeException: UNAVAILABLE"})
+		if grpc.Fallback != "" || grpc.NormalizedMessage != "io.grpc.StatusRuntimeException: UNAVAILABLE" {
+			t.Fatalf("runtime error header treated as frame: %+v", grpc)
 		}
 	})
 }

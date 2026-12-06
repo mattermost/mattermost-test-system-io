@@ -1451,18 +1451,20 @@ func aggregateOrchestrationTestCounts(
 			SELECT
 				a.dispatch_unit_id,
 				tc->>'full_title' AS full_title,
-				BOOL_OR(tc->>'status' IN ('passed', 'flaky')) AS ever_passed,
-				BOOL_OR(tc->>'status' IN ('failed', 'timedOut', 'interrupted')) AS ever_failed,
-				BOOL_OR(tc->>'status' = 'skipped') AS ever_skipped
+				COALESCE(BOOL_OR(tc->>'status' IN ('passed', 'flaky')), false) AS ever_passed,
+				COALESCE(BOOL_OR(tc->>'status' IN ('failed', 'timedOut', 'interrupted')), false) AS ever_failed,
+				COALESCE(BOOL_OR(tc->>'status' = 'skipped'), false) AS ever_skipped
 			  FROM attempts a
 			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
 			 WHERE a.run_id = $1
 			   AND a.test_cases IS NOT NULL
+			   AND jsonb_typeof(a.test_cases) = 'array'
+			   AND COALESCE(tc->>'full_title', '') <> ''
 			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
 		)
 		SELECT
 			COUNT(*) FILTER (WHERE ever_passed AND NOT ever_failed) AS passed,
-			COUNT(*) FILTER (WHERE ever_failed AND NOT ever_passed) AS failed,
+			COUNT(*) FILTER (WHERE NOT ever_passed AND (ever_failed OR NOT ever_skipped)) AS failed,
 			COUNT(*) FILTER (WHERE ever_passed AND ever_failed) AS flaky,
 			COUNT(*) FILTER (WHERE ever_skipped AND NOT ever_passed AND NOT ever_failed) AS skipped,
 			COUNT(*) AS total

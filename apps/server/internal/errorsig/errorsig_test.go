@@ -854,6 +854,31 @@ func TestCodeRabbitRound2Regressions(t *testing.T) {
 		}
 	})
 
+	t.Run("non_element_prefix_still_masked", func(t *testing.T) {
+		cases := map[string]string{
+			"Error: open 'report.ab12cd34-5678-90ab-cdef-1234567890ab' failed": "Error: open 'report.<uuid>' failed",
+			"Error: missing posts.k3x9p2m7q8r1t5w6y4z0a2b3c4 in cache":         "Error: missing posts.<hex> in cache",
+		}
+		for in, want := range cases {
+			if got := NormalizeMessage(in); got != want {
+				t.Errorf("%q: got %q want %q", in, got, want)
+			}
+		}
+	})
+
+	t.Run("non_error_single_token_headings_not_merged", func(t *testing.T) {
+		for _, h := range []string{"Failed", "Timeout", "Warning", "PASS", "Expected", "index.js", "e.g."} {
+			s := Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: h + "\nExpected Save to be visible"})
+			if s.ErrorClass != "" || s.NormalizedMessage != h {
+				t.Errorf("%q: class=%q norm=%q", h, s.ErrorClass, s.NormalizedMessage)
+			}
+		}
+		s := Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: "java.lang.IllegalStateException\nbad state"})
+		if s.ErrorClass != "java.lang.IllegalStateException" || s.NormalizedMessage != "java.lang.IllegalStateException: bad state" {
+			t.Errorf("dotted exception: class=%q norm=%q", s.ErrorClass, s.NormalizedMessage)
+		}
+	})
+
 	t.Run("colonless_class_heading_merges_next_line", func(t *testing.T) {
 		s1 := Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: "AssertionError\nExpected Save to be visible"})
 		s2 := Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: "AssertionError\nExpected true, got false"})

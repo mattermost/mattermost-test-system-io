@@ -86,7 +86,7 @@ var (
 	dataAttrRE              = regexp.MustCompile(`\b(?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*')`)
 	locatorCallRE           = regexp.MustCompile(`\b(?:getByTestId|getByRole|getByText|getByLabel|getByPlaceholder|locator|by\.id|by\.text|by\.label)\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\))*\)`)
 	nthSelectorRE           = regexp.MustCompile(`(?::nth-(?:child|of-type)|\.nth)\(\d+\)`)
-	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">+~\x00])((?:[a-z][a-z0-9]*)?(?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
+	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">+~\x00])((?:(?:a|abbr|article|aside|button|canvas|code|dd|details|dialog|div|dl|dt|em|fieldset|figure|footer|form|h[1-6]|header|i|iframe|img|input|label|li|main|nav|ol|optgroup|option|p|pre|section|select|small|span|strong|summary|svg|table|tbody|td|textarea|tfoot|th|thead|tr|ul|video))?(?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
 	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
 	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
 	atParenLocRE            = regexp.MustCompile(`(?:^(?:node:.*|.*[./\\>].*):\d+(?::\d+)?$|^(?:Unknown Source|Native Method|native|index \d+|<anonymous>)$)`)
@@ -636,7 +636,12 @@ func isBareErrorHeader(trimmed string) bool {
 	if cls != "" && strings.TrimSuffix(trimmed, ":") == cls {
 		return true
 	}
-	return ExtractErrorClass(trimmed+":") == trimmed
+	cls = ExtractErrorClass(trimmed + ":")
+	if cls != trimmed {
+		return false
+	}
+	last := cls[strings.LastIndex(cls, ".")+1:]
+	return strings.HasSuffix(last, "Error") || strings.HasSuffix(last, "Exception") || strings.HasSuffix(last, "Failure")
 }
 
 func hasDigit(s string) bool {

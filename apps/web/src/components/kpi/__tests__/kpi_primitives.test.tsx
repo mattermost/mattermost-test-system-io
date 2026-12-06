@@ -504,6 +504,21 @@ describe('KPI primitives', () => {
     expect(screen.getByText('Showing 1–25 of 64')).toBeInTheDocument();
   });
 
+  it('H2: Next from a cursor-based first page keeps the known page index', () => {
+    const onCursorChange = vi.fn();
+    const { result, rerender } = renderHook(
+      (props: { cursor: string; prevCursor: string | null }) =>
+        useCursorPagination('k', props.cursor, onCursorChange, props.prevCursor),
+      { initialProps: { cursor: 'c-1', prevCursor: null as string | null } },
+    );
+    expect(result.current.pageIndex).toBe(0);
+    act(() => {
+      result.current.goNext('c-2');
+    });
+    rerender({ cursor: 'c-2', prevCursor: 'c-1' });
+    expect(result.current.pageIndex).toBe(1);
+  });
+
   it('CursorPaginationBar respects disabled states for Previous and Next buttons', () => {
     render(
       <CursorPaginationBar

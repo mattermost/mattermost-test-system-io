@@ -72,17 +72,34 @@ export function useCursorPagination(
     });
   }, [currentCursor]);
 
+  // A page's index is known on page 1: no cursor, or the server says there is no previous
+  // page (prev_cursor === null). A reloaded or shared mid-list `?cursor=` URL starts with an
+  // empty stack and an unknown index; pages reached from it stay unknown.
+  const [rootIndex, setRootIndex] = React.useState<number | null>(null);
+  const firstPageKnown = !currentCursor || prevCursor === null;
+  const pageIndex: number | null =
+    history.length === 0
+      ? firstPageKnown
+        ? 0
+        : null
+      : rootIndex === null
+        ? null
+        : rootIndex + history.length;
+
   const goNext = React.useCallback(
     (nextCursor: string | null) => {
       const trimmed = nextCursor?.trim();
       if (!trimmed || trimmed.length > MAX_CURSOR_LEN || trimmed === currentCursor) {
         return;
       }
+      if (history.length === 0) {
+        setRootIndex(pageIndex);
+      }
       pendingBackwardRef.current = null;
       pendingForwardRef.current = { from: currentCursor, to: trimmed };
       onCursorChange(trimmed);
     },
-    [currentCursor, onCursorChange],
+    [currentCursor, history.length, onCursorChange, pageIndex],
   );
 
   const trimmedPrevCursor = prevCursor?.trim() ?? '';
@@ -113,18 +130,6 @@ export function useCursorPagination(
     pendingBackwardRef.current = null;
     setHistory([]);
   }, []);
-
-  // The stack only yields a true index when it is rooted at page 1 (no cursor). A
-  // reloaded or shared `?cursor=` URL starts mid-list with an empty stack, so its index
-  // is unknown unless the server says it is the first page (prev_cursor === null).
-  let pageIndex: number | null = null;
-  if (!currentCursor) {
-    pageIndex = 0;
-  } else if (history.length > 0 && history[0] === undefined) {
-    pageIndex = history.length;
-  } else if (prevCursor === null) {
-    pageIndex = 0;
-  }
 
   return {
     pageIndex,

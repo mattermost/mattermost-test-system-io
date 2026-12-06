@@ -78,6 +78,8 @@ export function resolveWorkerPlatform(
 
 /**
  * Resolves optional run context forwarded on /reports/register, omitting empty strings.
+ * Stage is intentionally not forwarded: dispatch-begin seeds and owns it, and an explicit stage
+ * here would overwrite an explicit begin-time value.
  */
 export function resolveRegisterContext(
   inputs: WorkerContextInputs,
@@ -86,7 +88,6 @@ export function resolveRegisterContext(
 ): RunContext {
   const out: RunContext = {};
   const pairs: [keyof RunContext, string | undefined][] = [
-    ["stage", nonEmpty(identity.stage)],
     ["event_name", nonEmpty(identity.event_name) ?? nonEmpty(env.GITHUB_EVENT_NAME)],
     ["base_ref", nonEmpty(identity.base_ref) ?? nonEmpty(env.GITHUB_BASE_REF)],
     ["head_ref", nonEmpty(identity.head_ref) ?? nonEmpty(env.GITHUB_HEAD_REF)],

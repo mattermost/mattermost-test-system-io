@@ -83,6 +83,42 @@ test("aggregateSpec: flaky retry chain (fail then pass, and test.fail() pass the
   assert.equal(result.test_cases.length, 4);
 });
 
+test("aggregateSpec: test.fail() timedOut then failed fails like the server's per-test rollup", () => {
+  // Playwright calls this "flaky" (the second attempt met expectedStatus), but
+  // test_cases carry only timedOut and failed, which tsio_test_verdict rolls up
+  // to failed. The spec must not report a passing status the counts contradict.
+  const { result } = aggregateSpec(
+    {
+      suites: [
+        {
+          file: "specs/expected-fail.spec.ts",
+          specs: [
+            {
+              title: "test.fail() times out then fails",
+              tests: [
+                {
+                  status: "flaky",
+                  results: [
+                    { status: "timedOut", retry: 0, duration: 15 },
+                    { status: "failed", retry: 1, duration: 25 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    "specs/expected-fail.spec.ts",
+    50,
+  );
+  assert.equal(result.status, "timedOut");
+  assert.deepEqual(
+    result.test_cases.map((c) => c.status),
+    ["timedOut", "failed"],
+  );
+});
+
 test("aggregateSpec: timedOut, interrupted, and unknown statuses fail spec", () => {
   for (const [raw, want] of [
     ["timedOut", "timedOut"],

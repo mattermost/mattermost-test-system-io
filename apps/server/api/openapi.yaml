@@ -1774,6 +1774,10 @@ paths:
     get:
       tags: [kpi]
       summary: Get deterministic test state (flaky, new, known, or fixed) and summary metadata
+      description: |
+        `window` sets the flaky/new state window, capped at 14 days; a longer
+        `window` only widens the `fixed` lookback (at least 90 days).
+        `total_commits` and `total_runs` are all-time.
       operationId: getTestState
       security: []
       parameters:

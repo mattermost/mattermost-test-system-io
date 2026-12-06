@@ -10,12 +10,18 @@ import {
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
+// Empty state height for paginated list tables: switching a tab or filter from an empty
+// result to a full page then grows below the fold instead of shoving the pagination bar
+// and footer down inside the viewport (CLS).
+export const LIST_EMPTY_RESERVED_HEIGHT = 'flex min-h-96 items-center justify-center';
+
 export interface KpiDataTableProps<TData> {
   data: ReadonlyArray<TData>;
   columns: ColumnDef<TData, unknown>[];
   caption: string;
   initialSorting?: SortingState;
   emptyMessage?: string;
+  emptyClassName?: string;
   className?: string;
   getRowClassName?: (row: TData) => string | undefined;
   rowTestId?: string;
@@ -27,6 +33,7 @@ export function KpiDataTable<TData>({
   caption,
   initialSorting = [],
   emptyMessage = 'No rows in this window.',
+  emptyClassName,
   className,
   getRowClassName,
   rowTestId,
@@ -57,7 +64,12 @@ export function KpiDataTable<TData>({
 
   if (stableData.length === 0) {
     return (
-      <div className="rounded-lg border border-dashed border-[var(--kpi-border)] px-4 py-6 text-center text-sm text-[var(--kpi-text-muted)]">
+      <div
+        className={cn(
+          'rounded-lg border border-dashed border-[var(--kpi-border)] px-4 py-6 text-center text-sm text-[var(--kpi-text-muted)]',
+          emptyClassName,
+        )}
+      >
         {emptyMessage}
       </div>
     );
@@ -74,7 +86,7 @@ export function KpiDataTable<TData>({
         tabIndex={0}
         role="region"
         aria-labelledby={captionId}
-        className="overflow-x-auto rounded-lg"
+        className="kpi-scroll-shadow-x overflow-x-auto rounded-lg"
       >
         <table className="kpi-tabular w-full border-collapse text-left text-sm">
           <caption id={captionId} className="visually-hidden">

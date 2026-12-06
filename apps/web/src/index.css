@@ -266,3 +266,74 @@ dialog::backdrop {
 .scrollbar-hide::-webkit-scrollbar {
   display: none; /* Chrome, Safari, Opera */
 }
+
+/*
+ * Horizontal scroll shadows for table scrollers (modern-web-guidance
+ * scrollability-affordance-hints, "Shadows on a solid background: background
+ * attachment"). A table can't host sticky ::before/::after edges, so this uses the
+ * background-attachment variant, which needs no JS and works in every browser:
+ * the `local` covers scroll with the content and hide each shadow at its end.
+ */
+.kpi-scroll-shadow-x {
+  --kpi-scroll-surface: var(--kpi-bg-card);
+  /* Text-colored so the hint reads in both themes (dark shadow in light, glow in dark) */
+  --kpi-scroll-shadow: color-mix(in srgb, var(--kpi-text-primary) 28%, transparent);
+  background:
+    linear-gradient(to right, var(--kpi-scroll-surface) 30%, transparent) left / 2.5rem 100%
+      no-repeat local,
+    linear-gradient(to left, var(--kpi-scroll-surface) 30%, transparent) right / 2.5rem 100%
+      no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--kpi-scroll-shadow), transparent) left / 0.75rem
+      100% no-repeat,
+    radial-gradient(farthest-side at 100% 50%, var(--kpi-scroll-shadow), transparent) right /
+      0.75rem 100% no-repeat,
+    var(--kpi-scroll-surface);
+}
+
+/*
+ * Edge fades for horizontally scrolling tab rows (modern-web-guidance tabs, strategy 1:
+ * scrolling). Each fade grows only while there is more content beyond that edge; when
+ * the row fits, the scroll timeline is inactive and nothing fades. Without scroll-driven
+ * animations the row still scrolls with its visible scrollbar.
+ */
+@property --kpi-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --kpi-fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.kpi-scroll-fade-x {
+  overflow-x: auto;
+  --kpi-fade-size: 2.5rem;
+  scroll-padding-inline: var(--kpi-fade-size);
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to right, black, transparent) 0 0 / var(--kpi-fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right, transparent, black) 100% 0 / var(--kpi-fade-end) 100% no-repeat
+      no-clip;
+  animation:
+    kpi-reveal-fade-start linear both,
+    kpi-hide-fade-end linear both;
+  animation-timeline: scroll(self inline);
+  animation-range:
+    0 var(--kpi-fade-size),
+    calc(100% - var(--kpi-fade-size)) 100%;
+}
+
+@keyframes kpi-reveal-fade-start {
+  to {
+    --kpi-fade-start: var(--kpi-fade-size);
+  }
+}
+
+@keyframes kpi-hide-fade-end {
+  from {
+    --kpi-fade-end: var(--kpi-fade-size);
+  }
+}

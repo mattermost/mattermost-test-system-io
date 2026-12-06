@@ -75,4 +75,58 @@ describe('CommandMenu', () => {
       }),
     );
   });
+
+  it('M2: a KPI result keeps the window; only section pages keep the repo scope', async () => {
+    useKpiSearchMock.mockReturnValue({
+      isFetching: false,
+      isError: false,
+      data: {
+        computed_at: '2026-12-01T10:00:00Z',
+        query: 'login',
+        limit: 5,
+        notices: [],
+        pages: [],
+        repos: [],
+        lanes: [],
+        tests: [
+          {
+            test_id: '11111111-1111-1111-1111-111111111111',
+            full_title: 'Auth login works',
+            file: 'e2e/login.spec.ts',
+            // Search is global: this test is outside the repo the user is scoped to.
+            repository: 'mattermost/mattermost-mobile',
+            zephyr_key: null,
+            href: '/kpi/tests/11111111-1111-1111-1111-111111111111',
+          },
+        ],
+        failure_signatures: [],
+      },
+    });
+    const { router } = await renderWithTestRouter(<CommandMenu />, {
+      initialEntry: '/kpi?window=90d&repo=mattermost',
+      routePath: '/kpi',
+    });
+    const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(undefined);
+    const openMenu = () => {
+      fireEvent.keyDown(window, { key: 'k', metaKey: true });
+      return screen.findByPlaceholderText(/Search KPIs, repos, lanes/i, undefined, {
+        timeout: 3000,
+      });
+    };
+    fireEvent.change(await openMenu(), { target: { value: 'login' } });
+    await waitFor(() => expect(screen.getByText('Auth login works')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Auth login works'));
+    expect(navigateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        to: '/kpi/tests/11111111-1111-1111-1111-111111111111',
+        search: { window: '90d' },
+      }),
+    );
+
+    await openMenu();
+    fireEvent.click(await screen.findByText('Flaky tests'));
+    expect(navigateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ to: '/kpi/flaky', search: { window: '90d', repo: 'mattermost' } }),
+    );
+  });
 });

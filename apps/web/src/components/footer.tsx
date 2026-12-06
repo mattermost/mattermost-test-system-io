@@ -16,6 +16,12 @@ function GithubIcon({ className }: { className?: string }) {
   );
 }
 
+// Builds without ldflags report placeholder values; show nothing rather than "unknown".
+function knownBuildField(value: string | null | undefined): string {
+  const trimmed = value?.trim() ?? '';
+  return trimmed.toLowerCase() === 'unknown' ? '' : trimmed;
+}
+
 export function Footer() {
   const { data: info, isPending } = useServerInfo();
 
@@ -29,24 +35,26 @@ export function Footer() {
     );
   }
 
-  const { server_version = '', environment = '', repo_url, commit_sha, build_time } = info;
-  const isProd = (environment ?? '').toLowerCase() === 'production';
-  const displayVersion = isProd
-    ? (server_version ?? '').replace(/-.*$/, '')
-    : (server_version ?? '');
-  const shortSha = !isProd && commit_sha ? commit_sha.slice(0, 7) : '';
+  const environment = knownBuildField(info.environment);
+  const serverVersion = knownBuildField(info.server_version);
+  const commitSha = knownBuildField(info.commit_sha);
+  const buildTime = knownBuildField(info.build_time);
+  const { repo_url } = info;
+  const isProd = environment.toLowerCase() === 'production';
+  const displayVersion = isProd ? serverVersion.replace(/-.*$/, '') : serverVersion;
+  const shortSha = !isProd && commitSha ? commitSha.slice(0, 7) : '';
 
   return (
     <footer className="mt-auto border-t border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
       <div className="mx-auto max-w-7xl px-4 py-3 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>v{displayVersion}</span>
+            {displayVersion && <span>v{displayVersion}</span>}
             {shortSha && (
-              <span title={commit_sha}>
+              <span title={commitSha}>
                 {repo_url ? (
                   <a
-                    href={`${repo_url}/commit/${commit_sha}`}
+                    href={`${repo_url}/commit/${commitSha}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:text-gray-700 hover:underline dark:hover:text-gray-300"
@@ -58,12 +66,12 @@ export function Footer() {
                 )}
               </span>
             )}
-            {!isProd && (
+            {!isProd && environment && (
               <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
                 {environment}
               </span>
             )}
-            {!isProd && build_time && <span>{build_time}</span>}
+            {!isProd && buildTime && <span>{buildTime}</span>}
           </div>
           {repo_url && (
             <a

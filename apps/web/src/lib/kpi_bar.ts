@@ -1357,31 +1357,50 @@ export function formatFlakeRateBar(flakeRate: number): FlakeRateBarView {
 }
 
 export interface PaginationRangeView {
-  start: number;
-  end: number;
+  start: number | null;
+  end: number | null;
   label: string;
 }
 
+/**
+ * Row range for a keyset page. Cursors carry no offset, so the start row is only
+ * known when the page index is known (navigated from page 1 in this session) or the
+ * page is the last one (it ends at `totalCount`). Otherwise show the count without a
+ * made-up start.
+ */
 export function computePaginationRange(
-  pageIndex: number,
+  pageIndex: number | null,
   pageSize: number,
   itemCount: number,
   totalCount: number,
+  isLastPage = false,
 ): PaginationRangeView {
   const safeItems = Number.isFinite(itemCount) ? Math.trunc(itemCount) : 0;
   const safeTotal = Number.isFinite(totalCount) ? Math.trunc(totalCount) : 0;
   if (safeItems <= 0 || safeTotal <= 0) {
     return { start: 0, end: 0, label: 'Showing 0 of 0' };
   }
-  const safePage = Number.isFinite(pageIndex) ? Math.max(0, Math.trunc(pageIndex)) : 0;
-  const safeSize = Number.isFinite(pageSize) ? Math.max(1, Math.trunc(pageSize)) : 25;
-  const rawStart = safePage * safeSize + 1;
+  const totalLabel = safeTotal.toLocaleString('en-US');
+  let rawStart: number;
+  if (pageIndex !== null) {
+    const safePage = Number.isFinite(pageIndex) ? Math.max(0, Math.trunc(pageIndex)) : 0;
+    const safeSize = Number.isFinite(pageSize) ? Math.max(1, Math.trunc(pageSize)) : 25;
+    rawStart = safePage * safeSize + 1;
+  } else if (isLastPage) {
+    rawStart = Math.max(1, safeTotal - safeItems + 1);
+  } else {
+    return {
+      start: null,
+      end: null,
+      label: `Showing ${safeItems.toLocaleString('en-US')} of ${totalLabel}`,
+    };
+  }
   const start = Math.min(safeTotal, rawStart);
   const end = Math.max(start, Math.min(safeTotal, start + safeItems - 1));
   return {
     start,
     end,
-    label: `Showing ${start.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${safeTotal.toLocaleString('en-US')}`,
+    label: `Showing ${start.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${totalLabel}`,
   };
 }
 
@@ -1536,11 +1555,14 @@ export function formatConfidencePercent(confidence: number | null | undefined): 
   return `${clamped}%`;
 }
 
+/** One display mapping for AI triage verdicts; raw `cleared`/`kept_red` labels included. */
 export function formatTriageOutcomeBadge(outcome: string): StateBadgeSpec {
   switch (outcome.trim().toLowerCase()) {
     case 'unblocked':
+    case 'cleared':
       return { status: 'on_track', label: 'Unblocked' };
     case 'blocked':
+    case 'kept_red':
       return { status: 'off_track', label: 'Blocked' };
     default:
       return { status: 'at_risk', label: outcome.trim() || 'Other' };

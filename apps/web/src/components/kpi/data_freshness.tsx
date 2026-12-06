@@ -33,7 +33,7 @@ export function DataFreshness({
   sampleSize,
   sampleUnit = 'runs',
   windowValue = '30d',
-  emptyLabel = 'No data yet',
+  emptyLabel,
   extraText,
   className,
 }: DataFreshnessProps) {
@@ -41,14 +41,18 @@ export function DataFreshness({
   const windowLabel = formatWindowLabel(windowValue);
 
   if (!timeLabel || sampleSize === 0) {
+    // Once computed, an empty sample means nothing in this window, not "no data at all".
+    const emptyText =
+      emptyLabel ?? (timeLabel ? `No ${sampleUnit} in the ${windowLabel}` : 'No data yet');
+    const showWindowSuffix = emptyLabel !== undefined || !timeLabel;
     return (
       <p
         data-testid="data-freshness"
         className={cn('kpi-tabular min-h-4 text-xs text-[var(--kpi-text-muted)]', className)}
       >
         {timeLabel ? `Data as of ${timeLabel} · ` : ''}
-        {emptyLabel}
-        {windowLabel ? ` · ${windowLabel}` : ''}
+        {emptyText}
+        {showWindowSuffix ? ` · ${windowLabel}` : ''}
       </p>
     );
   }

@@ -3,10 +3,11 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { computePaginationRange } from '@/lib/kpi_bar';
 import { cn } from '@/lib/utils';
-import { MAX_CURSOR_LEN } from '@/schemas/search_params';
+import { KPI_PAGE_SIZES, MAX_CURSOR_LEN } from '@/schemas/search_params';
 
 export interface CursorPaginationState {
-  pageIndex: number;
+  /** Zero-based page index, or null when it can't be known (deep link or reload mid-list). */
+  pageIndex: number | null;
   hasPrevious: boolean;
   goNext: (nextCursor: string | null) => void;
   goPrevious: () => void;
@@ -113,8 +114,20 @@ export function useCursorPagination(
     setHistory([]);
   }, []);
 
+  // The stack only yields a true index when it is rooted at page 1 (no cursor). A
+  // reloaded or shared `?cursor=` URL starts mid-list with an empty stack, so its index
+  // is unknown unless the server says it is the first page (prev_cursor === null).
+  let pageIndex: number | null = null;
+  if (!currentCursor) {
+    pageIndex = 0;
+  } else if (history.length > 0 && history[0] === undefined) {
+    pageIndex = history.length;
+  } else if (prevCursor === null) {
+    pageIndex = 0;
+  }
+
   return {
-    pageIndex: history.length,
+    pageIndex,
     hasPrevious: history.length > 0 || canUsePrevCursorFallback,
     goNext,
     goPrevious,
@@ -125,7 +138,7 @@ export function useCursorPagination(
 export interface CursorPaginationBarProps {
   itemCount: number;
   totalCount: number;
-  pageIndex: number;
+  pageIndex: number | null;
   pageSize: number;
   hasPrevious: boolean;
   hasNext: boolean;
@@ -137,8 +150,6 @@ export interface CursorPaginationBarProps {
   className?: string;
 }
 
-const DEFAULT_PAGE_SIZES: ReadonlyArray<number> = [25, 50, 100];
-
 export function CursorPaginationBar({
   itemCount,
   totalCount,
@@ -149,7 +160,7 @@ export function CursorPaginationBar({
   onPrevious,
   onNext,
   onPageSizeChange,
-  pageSizeOptions = DEFAULT_PAGE_SIZES,
+  pageSizeOptions = KPI_PAGE_SIZES,
   helperText,
   className,
 }: CursorPaginationBarProps) {
@@ -179,9 +190,10 @@ export function CursorPaginationBar({
     }
   }, [itemCount, pageSize]);
 
-  const range = computePaginationRange(pageIndex, pageSize, itemCount, totalCount);
+  const range = computePaginationRange(pageIndex, pageSize, itemCount, totalCount, !hasNext);
   const canPrevious = hasPrevious;
-  const canNext = hasNext && itemCount > 0 && (totalCount <= 0 ? false : range.end < totalCount);
+  const canNext =
+    hasNext && itemCount > 0 && totalCount > 0 && (range.end === null || range.end < totalCount);
 
   return (
     <div

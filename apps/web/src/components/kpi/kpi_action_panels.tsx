@@ -9,10 +9,12 @@ import {
   buildReportsLinkSearchForLane,
   formatAffectedRunPct,
   formatGradeDisplayValue,
+  formatTriageReasonLabel,
   normalizeDisplayValue,
   splitPreviewRows,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName } from '@/lib/report_urls';
+import { useKpiFailures } from '@/services/kpi';
 import { GradePill } from '@/components/kpi/grade_pill';
 import { KpiDataTable } from '@/components/kpi/kpi_data_table';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
@@ -52,6 +54,22 @@ export function TopFailuresCard({
   const data = panel?.data ?? null;
   const items = data?.items ?? [];
   const totalCount = data?.total_count ?? 0;
+  // The panel only lists active patterns (hit in the server's trailing 7-day state
+  // window). When there are none, ask the failures index how many are dormant so the
+  // empty state doesn't claim nothing was recorded. Same query key as the failures page's
+  // Dormant tab, so following the link is a cache hit.
+  const dormantQuery = useKpiFailures(
+    {
+      ...persistentSearch,
+      window: persistentSearch.window ?? '30d',
+      state: 'dormant',
+      sort: 'occurrences_desc',
+      limit: 25,
+    },
+    { enabled: Boolean(data) && totalCount === 0 },
+  );
+  const dormantCount =
+    data && totalCount === 0 ? (dormantQuery.data?.summary.dormant_count ?? 0) : 0;
 
   const tableColumns = React.useMemo<ColumnDef<TopFailureItem, unknown>[]>(
     () => [
@@ -126,7 +144,9 @@ export function TopFailuresCard({
           <CardContent className="space-y-3.5">
             {items.length === 0 ? (
               <p className="text-sm text-[var(--kpi-text-muted)]">
-                No failure patterns recorded in this window.
+                {dormantCount > 0
+                  ? 'No active patterns in the last 7 days.'
+                  : 'No failure patterns recorded in this window.'}
               </p>
             ) : variant === 'table' ? (
               <KpiDataTable
@@ -170,12 +190,14 @@ export function TopFailuresCard({
         <div className="px-6 pb-5 pt-2">
           <Link
             to="/kpi/failures"
-            search={persistentSearch}
+            search={dormantCount > 0 ? { ...persistentSearch, state: 'dormant' } : persistentSearch}
             className="inline-flex items-center gap-1 text-xs font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
           >
             <span>
-              {allLinkLabel ??
-                `All ${totalCount.toLocaleString('en-US')} active ${totalCount === 1 ? 'pattern' : 'patterns'}`}
+              {dormantCount > 0
+                ? `${dormantCount.toLocaleString('en-US')} dormant ${dormantCount === 1 ? 'pattern' : 'patterns'}`
+                : (allLinkLabel ??
+                  `All ${totalCount.toLocaleString('en-US')} active ${totalCount === 1 ? 'pattern' : 'patterns'}`)}
             </span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
@@ -366,7 +388,10 @@ export function TriageSummaryCard({
 
                 {combinedReasons.length > 0 && (
                   <p className="kpi-tabular text-xs text-[var(--kpi-text-muted)]">
-                    Reasons: {combinedReasons.map((r) => `${r.reason} (${r.count})`).join(', ')}
+                    Decided by{' '}
+                    {combinedReasons
+                      .map((r) => `${formatTriageReasonLabel(r.reason)} (${r.count})`)
+                      .join(' · ')}
                   </p>
                 )}
               </>

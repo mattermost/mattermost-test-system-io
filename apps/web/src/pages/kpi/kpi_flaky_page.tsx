@@ -17,7 +17,8 @@ import {
   FilterToolbar,
 } from '@/components/kpi/filter_toolbar';
 import { GradePill } from '@/components/kpi/grade_pill';
-import { KpiDataTable } from '@/components/kpi/kpi_data_table';
+import { KpiDataTable, LIST_EMPTY_RESERVED_HEIGHT } from '@/components/kpi/kpi_data_table';
+import { LaneList } from '@/components/kpi/lane_list';
 import { LazyTrendChart } from '@/components/kpi/lazy_trend_chart';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
@@ -32,13 +33,14 @@ import {
   formatGradeDisplayValue,
   formatRelativeAge,
   formatTargetThresholdText,
+  formatWindowLabel,
   getDirectionTone,
   KPI_DIRECTION_TEXT_CLASSES,
   mergeKpiRepoOptions,
   mergeUniqueFilterStrings,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
-import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { kpiListOrigin, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
 
 type FlakyTestRow = components['schemas']['KPIFlakyTestRow'];
@@ -245,16 +247,25 @@ export default function KpiFlakyPage() {
         cell: ({ row }) => {
           const item = row.original;
           return (
-            <div className="min-w-0 space-y-1">
+            // Fixed-height cell (2-line title + 1-line meta, full text in the DOM and
+            // title attrs) so paging between rows of different lengths doesn't shift rows.
+            <div className="min-h-15 min-w-0 space-y-1">
               <Link
                 to="/kpi/tests/$id"
                 params={{ id: item.test_id }}
                 search={persistentFilters}
-                className="font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
+                state={kpiListOrigin('/kpi/flaky', flakySearch)}
+                className="line-clamp-2 font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
+                title={item.full_title}
               >
                 {item.full_title}
               </Link>
-              <div className="text-xs text-[var(--kpi-text-muted)]">
+              <div
+                className="line-clamp-1 text-xs text-[var(--kpi-text-muted)]"
+                title={[item.file, item.framework, item.platform, item.zephyr_key]
+                  .filter(Boolean)
+                  .join(' · ')}
+              >
                 {item.file} · {item.framework}
                 {item.platform ? ` · ${item.platform}` : ''}
                 {item.zephyr_key ? ` · ${item.zephyr_key}` : ''}
@@ -274,9 +285,7 @@ export default function KpiFlakyPage() {
               <div className="font-medium text-[var(--kpi-text-primary)]">
                 {formatRepoDisplayName(item.repository)}
               </div>
-              <div className="text-[var(--kpi-text-muted)]">
-                {item.lanes.length > 0 ? item.lanes.join(', ') : '—'}
-              </div>
+              <LaneList lanes={item.lanes} className="text-[var(--kpi-text-muted)]" />
             </div>
           );
         },
@@ -367,7 +376,7 @@ export default function KpiFlakyPage() {
         },
       },
     ],
-    [persistentFilters],
+    [flakySearch, persistentFilters],
   );
 
   const notices = data?.notices ?? [];
@@ -378,7 +387,7 @@ export default function KpiFlakyPage() {
   const canGoNext =
     hasNext &&
     Boolean(nextCursor) &&
-    (totalCount === 0 || pagination.pageIndex * activeLimit + rows.length < totalCount);
+    (totalCount === 0 || (pagination.pageIndex ?? 0) * activeLimit + rows.length < totalCount);
   const stateWindowDays = summary?.state_window_days ?? (activeWindow === '7d' ? 7 : 14);
 
   return (
@@ -474,27 +483,29 @@ export default function KpiFlakyPage() {
                   {formatGradeDisplayValue({ value: summary.flaky_rate.value }, 'percent')}
                 </div>
                 <p className="kpi-tabular text-xs text-[var(--kpi-text-muted)]">
-                  {summary.flaky_count.toLocaleString('en-US')} of{' '}
-                  {summary.total_tested.toLocaleString('en-US')} distinct{' '}
-                  {summary.total_tested === 1 ? 'test' : 'tests'} · Target {targetText}
+                  {summary.total_tested === 0
+                    ? `No tests ran in the ${formatWindowLabel(activeWindow)}`
+                    : `${summary.flaky_count.toLocaleString('en-US')} of ${summary.total_tested.toLocaleString('en-US')} distinct ${summary.total_tested === 1 ? 'test' : 'tests'} in the ${formatWindowLabel(activeWindow)}`}{' '}
+                  · Target {targetText}
                 </p>
-                {(summary.comparison_text || summary.direction_label) && (
-                  <p className="kpi-tabular text-xs text-[var(--kpi-text-secondary)]">
-                    {summary.comparison_text}
-                    {summary.comparison_text && summary.direction_label ? ' · ' : ''}
-                    {summary.direction_label && (
-                      <span className={KPI_DIRECTION_TEXT_CLASSES[directionTone]}>
-                        {summary.direction_label}
-                      </span>
-                    )}
-                  </p>
-                )}
+                {summary.total_tested > 0 &&
+                  (summary.comparison_text || summary.direction_label) && (
+                    <p className="kpi-tabular text-xs text-[var(--kpi-text-secondary)]">
+                      {summary.comparison_text}
+                      {summary.comparison_text && summary.direction_label ? ' · ' : ''}
+                      {summary.direction_label && (
+                        <span className={KPI_DIRECTION_TEXT_CLASSES[directionTone]}>
+                          {summary.direction_label}
+                        </span>
+                      )}
+                    </p>
+                  )}
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle>New this period</CardTitle>
+                <CardTitle>New</CardTitle>
               </CardHeader>
               <CardContent className="space-y-1.5">
                 <div className="kpi-tabular text-3xl font-bold text-[var(--kpi-text-primary)]">
@@ -508,14 +519,14 @@ export default function KpiFlakyPage() {
 
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle>Fixed this period</CardTitle>
+                <CardTitle>Fixed</CardTitle>
               </CardHeader>
               <CardContent className="space-y-1.5">
                 <div className="kpi-tabular text-3xl font-bold text-[var(--kpi-ok-fg)]">
                   {summary.fixed_count.toLocaleString('en-US')}
                 </div>
                 <p className="text-xs text-[var(--kpi-text-muted)]">
-                  No flaky result in {stateWindowDays} days, 5+ runs since
+                  No flaky result in the last {stateWindowDays} days, 5+ runs since
                 </p>
               </CardContent>
             </Card>
@@ -529,7 +540,7 @@ export default function KpiFlakyPage() {
                   {summary.ongoing_count.toLocaleString('en-US')}
                 </div>
                 <p className="text-xs text-[var(--kpi-text-muted)]">
-                  Flaky before this period and still flaking
+                  Flaky before the last {stateWindowDays} days and still flaking
                 </p>
               </CardContent>
             </Card>
@@ -672,6 +683,7 @@ export default function KpiFlakyPage() {
                   ? `No flaky tests matched "${activeQuery}".`
                   : 'No flaky tests recorded in this window.'
               }
+              emptyClassName={LIST_EMPTY_RESERVED_HEIGHT}
             />
 
             <CursorPaginationBar

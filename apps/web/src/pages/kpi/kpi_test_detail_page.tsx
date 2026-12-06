@@ -35,13 +35,14 @@ import {
   formatRelativeAge,
   formatShortMonthDay,
   formatTestStateBadge,
+  formatTriageOutcomeBadge,
   formatWindowLabel,
   isSafeHttpUrl,
   shortFrameLocation,
   shouldShowDistinctApp,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, splitPathAndSearch } from '@/lib/report_urls';
-import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { useKpiFilterNavigation, useKpiListBackSearch } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
 
 type TestDetailLaneRow = components['schemas']['KPITestDetailLaneRow'];
@@ -107,6 +108,7 @@ export default function KpiTestDetailPage() {
   const { search } = useKpiFilterNavigation();
   const activeWindow = search.window ?? '30d';
   const persistentFilters = pickPersistentKpiFilters(search);
+  const listBackSearch = useKpiListBackSearch('/kpi/flaky', persistentFilters);
 
   const [jiraDialogOpen, setJiraDialogOpen] = React.useState(false);
   const [copiedJira, setCopiedJira] = React.useState(false);
@@ -189,7 +191,7 @@ export default function KpiTestDetailPage() {
       },
       {
         id: 'flake_rate',
-        header: 'Flake rate',
+        header: 'Flaky run rate',
         enableSorting: false,
         cell: ({ row }) => (
           <span className="kpi-tabular text-xs text-[var(--kpi-text-secondary)]">
@@ -319,7 +321,7 @@ export default function KpiTestDetailPage() {
           <CardContent>
             <Link
               to="/kpi/flaky"
-              search={persistentFilters}
+              search={listBackSearch}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
             >
               <span>Back to flaky tests</span>
@@ -388,7 +390,7 @@ export default function KpiTestDetailPage() {
       <div className="flex min-h-8 min-w-0 flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <Link
           to="/kpi/flaky"
-          search={persistentFilters}
+          search={listBackSearch}
           className="inline-flex min-h-8 items-center gap-1.5 text-sm font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -422,7 +424,9 @@ export default function KpiTestDetailPage() {
                   {shouldShowDistinctApp(data.repository, data.app) ? ` · ${data.app}` : ''}
                 </span>
                 {data.latest_verdict_label && (
-                  <Badge variant="outline">{data.latest_verdict_label}</Badge>
+                  <Badge variant="outline">
+                    {formatTriageOutcomeBadge(data.latest_verdict_label).label}
+                  </Badge>
                 )}
               </div>
 
@@ -493,7 +497,7 @@ export default function KpiTestDetailPage() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle>Flake rate</CardTitle>
+                <CardTitle>Flaky commit rate</CardTitle>
               </CardHeader>
               <CardContent className="space-y-1">
                 <div className="kpi-tabular text-3xl font-bold text-[var(--kpi-text-primary)]">
@@ -667,7 +671,9 @@ export default function KpiTestDetailPage() {
                             {sig.occurrence_count === 1 ? 'hit' : 'hits'}
                           </span>
                           {sig.latest_verdict_label && (
-                            <Badge variant="outline">{sig.latest_verdict_label}</Badge>
+                            <Badge variant="outline">
+                              {formatTriageOutcomeBadge(sig.latest_verdict_label).label}
+                            </Badge>
                           )}
                         </div>
                         <Link

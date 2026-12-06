@@ -112,7 +112,7 @@ describe('KPI primitives', () => {
     expect(container.querySelectorAll('svg[aria-hidden="true"]').length).toBe(5);
   });
 
-  it('DataFreshness formats UTC HH:MM with sample count and window, or No data yet', () => {
+  it('DataFreshness formats UTC HH:MM with sample count and window, or names the empty window', () => {
     const { rerender } = render(
       <DataFreshness
         computedAt="2026-12-01T09:42:00Z"
@@ -123,8 +123,12 @@ describe('KPI primitives', () => {
     );
     expect(screen.getByText('Data as of 09:42 UTC · 28 runs · last 30 days')).toBeInTheDocument();
 
-    rerender(<DataFreshness computedAt="2026-12-01T09:42:00Z" sampleSize={0} windowValue="30d" />);
-    expect(screen.getByText(/No data yet/)).toBeInTheDocument();
+    // M1: data exists outside the window, so an empty window is not "No data yet".
+    rerender(<DataFreshness computedAt="2026-12-01T09:42:00Z" sampleSize={0} windowValue="7d" />);
+    expect(
+      screen.getByText('Data as of 09:42 UTC · No runs in the last 7 days'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No data yet/)).not.toBeInTheDocument();
   });
 
   it('Breadcrumbs omits KPIs and marks final segment with aria-current="page"', async () => {
@@ -429,7 +433,8 @@ describe('KPI primitives', () => {
     // Direct load with ?cursor=... and empty history uses prevCursor fallback.
     onCursorChange.mockClear();
     rerender({ resetKey: 'k1', currentCursor: 'direct-page-2', prevCursor: 'prev-from-api' });
-    expect(result.current.pageIndex).toBe(0);
+    // A deep-linked cursor has no known page index.
+    expect(result.current.pageIndex).toBeNull();
     expect(result.current.hasPrevious).toBe(true);
     act(() => {
       result.current.goPrevious();
@@ -461,8 +466,42 @@ describe('KPI primitives', () => {
 
     // External navigation to an unknown cursor resets stale stack to [].
     rerender({ resetKey: 'k2', currentCursor: 'c-jump', prevCursor: 'c-prev' });
-    expect(result.current.pageIndex).toBe(0);
+    expect(result.current.pageIndex).toBeNull();
     expect(result.current.hasPrevious).toBe(true);
+  });
+
+  it('H2: a reloaded or shared cursor URL shows only the row range it can know', () => {
+    function Harness(props: {
+      cursor: string | undefined;
+      prevCursor: string | null;
+      itemCount: number;
+      hasNext: boolean;
+    }) {
+      const pagination = useCursorPagination('k', props.cursor, vi.fn(), props.prevCursor);
+      return (
+        <CursorPaginationBar
+          itemCount={props.itemCount}
+          totalCount={64}
+          pageIndex={pagination.pageIndex}
+          pageSize={25}
+          hasPrevious={pagination.hasPrevious}
+          hasNext={props.hasNext}
+          onPrevious={pagination.goPrevious}
+          onNext={vi.fn()}
+        />
+      );
+    }
+    // Reload on page 3 (the last page): the range is anchored to the end.
+    const { rerender } = render(
+      <Harness cursor="c-3" prevCursor="c-2" itemCount={14} hasNext={false} />,
+    );
+    expect(screen.getByText('Showing 51–64 of 64')).toBeInTheDocument();
+    // Previous via the server's prev cursor lands mid-list: no made-up start row.
+    rerender(<Harness cursor="c-2" prevCursor="c-1" itemCount={25} hasNext={true} />);
+    expect(screen.getByText('Showing 25 of 64')).toBeInTheDocument();
+    // The server marks the first page with prev_cursor === null.
+    rerender(<Harness cursor="c-1" prevCursor={null} itemCount={25} hasNext={true} />);
+    expect(screen.getByText('Showing 1–25 of 64')).toBeInTheDocument();
   });
 
   it('CursorPaginationBar respects disabled states for Previous and Next buttons', () => {

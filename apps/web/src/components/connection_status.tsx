@@ -62,9 +62,16 @@ export function ConnectionStatus() {
     }
   }, [status]);
 
-  // Don't render anything until we have a resolved state or loading delay has passed
+  // No indicator until we have a resolved state or the loading delay has passed, but keep
+  // its footprint (p-2 around a 2.5 dot) so the header doesn't widen when it appears.
   if (displayStatus === null) {
-    return null;
+    return (
+      <span
+        aria-hidden="true"
+        data-testid="connection-status-placeholder"
+        className="inline-block size-[26px] shrink-0"
+      />
+    );
   }
 
   const config = statusConfig[displayStatus];

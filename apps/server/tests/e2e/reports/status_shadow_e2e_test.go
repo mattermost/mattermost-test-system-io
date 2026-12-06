@@ -156,7 +156,7 @@ func TestStatusShadow_PostgresDeltasAndFilters(t *testing.T) {
 	}
 	gotA := byRun[runAID]
 	if !gotA.Changed ||
-		gotA.Legacy.Passed != 2 || gotA.Legacy.Failed != 2 || gotA.Legacy.Flaky != 0 || gotA.Legacy.Skipped != 1 || gotA.Legacy.Total != 8 ||
+		gotA.Legacy.Passed != 2 || gotA.Legacy.Failed != 5 || gotA.Legacy.Flaky != 0 || gotA.Legacy.Skipped != 1 || gotA.Legacy.Total != 8 ||
 		gotA.Shared.Passed != 1 || gotA.Shared.Failed != 2 || gotA.Shared.Flaky != 1 || gotA.Shared.Skipped != 2 || gotA.Shared.Total != 6 {
 		t.Fatalf("runA = %+v", gotA)
 	}

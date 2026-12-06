@@ -113,6 +113,7 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 				{"title": "failed", "full_title": "switch > failed", "status": "failed", "retry_count": 0, "duration_ms": 10, "ordinal": 5},
 				{"title": "blank", "full_title": "   ", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 6},
 				{"title": "nostatus", "full_title": "switch > nostatus", "status": "", "retry_count": 0, "duration_ms": 1, "ordinal": 7},
+				{"title": "untitled", "full_title": "", "status": "passed", "retry_count": 0, "duration_ms": 1, "ordinal": 8},
 			},
 		}},
 	}); c != http.StatusOK {
@@ -338,7 +339,7 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	}
 
 	// Assert default (legacy) vs shared on orchestration/status & reports/{id}.
-	assertOrchAndReports(env.ServerURL, counts{Passed: 2, Failed: 2, Flaky: 0, Skipped: 1, Total: 8})
+	assertOrchAndReports(env.ServerURL, counts{Passed: 2, Failed: 5, Flaky: 0, Skipped: 1, Total: 8})
 	assertOrchAndReports(sharedSrv.URL, counts{Passed: 1, Failed: 2, Flaky: 1, Skipped: 2, Total: 6})
 
 	// Assert Home projection shared PassRate = 90 (vs legacy 60 checked above).
@@ -443,8 +444,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 		return reports.HomeStaticRun{}, false
 	}
-	if r, ok := findStatic(homeOrchLeg.Static, orchRunID); !ok || r.Total != 8 || r.Passed != 2 || r.Failed != 2 || r.Flaky != 0 || r.Skipped != 1 || r.PassRate == nil || *r.PassRate != 25 {
-		t.Fatalf("legacy orch home static = (%+v, %v), want 2/2/0/1/8 rate=25", r, ok)
+	if r, ok := findStatic(homeOrchLeg.Static, orchRunID); !ok || r.Total != 8 || r.Passed != 2 || r.Failed != 5 || r.Flaky != 0 || r.Skipped != 1 || r.PassRate == nil || *r.PassRate != 25 {
+		t.Fatalf("legacy orch home static = (%+v, %v), want 2/5/0/1/8 rate=25", r, ok)
 	}
 	if r, ok := findStatic(homeOrchShr.Static, orchRunID); !ok || r.Total != 6 || r.Passed != 1 || r.Failed != 2 || r.Flaky != 1 || r.Skipped != 2 || r.PassRate == nil || *r.PassRate != 50 {
 		t.Fatalf("shared orch home static = (%+v, %v), want 1/2/1/2/6 rate=50", r, ok)

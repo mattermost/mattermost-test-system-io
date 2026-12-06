@@ -872,9 +872,11 @@ func buildTestAttempt(e testCaseEntry, n int, rule teststatus.Rule) RunTestAttem
 		isSkip = clsAttempt == teststatus.ClassSkip
 		isPass = clsAttempt == teststatus.ClassPass
 	} else {
-		isFail = tc.Status == statusFailed || tc.Status == statusTimedOutPW || tc.Status == statusInterrupted
+		// Legacy verdicts count any status outside pass/skip as failed (see
+		// legacyTestVerdict), so keep the error details for those too.
 		isSkip = tc.Status == statusSkipped
 		isPass = tc.Status == statusPassed || tc.Status == statusFlaky
+		isFail = !isSkip && !isPass
 	}
 	icon, cls := iconFail, clsUnitFail
 	switch {

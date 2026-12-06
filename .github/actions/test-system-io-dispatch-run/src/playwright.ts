@@ -210,9 +210,11 @@ export function aggregateSpec(
           let everTimedOut = false;
           let everInterrupted = false;
           let everSkipped = false;
-          const results = t.results || [];
-          if (results.length > 0 && t.status === "flaky") everFlaky = true;
-          for (const r of results) {
+          // Playwright's test-level status is not used: test_cases carry only the
+          // attempts, so a framework-only "flaky" (test.fail() timing out then
+          // failing) would mark the spec passing while the server's per-test
+          // rollup counts it failed.
+          for (const r of t.results || []) {
             const status = mapStatus(r.status);
             if (status === "flaky") {
               everFlaky = true;

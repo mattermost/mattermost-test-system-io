@@ -1003,3 +1003,50 @@ func TestFallbackSignaturesAllFrameworksAndWhitespace(t *testing.T) {
 		seenFPs[sig.Fingerprint] = tc.name
 	}
 }
+
+func TestCodeRabbitRound2Regressions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("windows_temp_profile_with_spaces", func(t *testing.T) {
+		a := NormalizeMessage(`Error: ENOENT C:\Users\Jane Doe\AppData\Local\Temp\run-alpha\out.log`)
+		b := NormalizeMessage(`Error: ENOENT C:\Users\Jane Doe\AppData\Local\Temp\run-beta\out.log`)
+		if a != "Error: ENOENT <tmp>" || a != b {
+			t.Errorf("spaced profile not masked: a=%q b=%q", a, b)
+		}
+		single := NormalizeMessage(`Error: ENOENT C:\Users\jane\AppData\Local\Temp\run-alpha\out.log`)
+		if single != "Error: ENOENT <tmp>" {
+			t.Errorf("single-word profile got %q", single)
+		}
+	})
+
+	t.Run("element_qualified_selectors_kept", func(t *testing.T) {
+		cases := map[string][2]string{
+			"Expected to find element: 'button.row-2'":    {"Expected to find element: 'button.row-2'", "Expected to find element: 'button.row-3'"},
+			"Expected to find element: 'button#submit-2'": {"Expected to find element: 'button#submit-2'", "Expected to find element: 'button#submit-3'"},
+			"Expected to find element: 'h2.title-1'":      {"Expected to find element: 'h2.title-1'", "Expected to find element: 'h2.title-2'"},
+		}
+		for name, in := range cases {
+			a, b := NormalizeMessage(in[0]), NormalizeMessage(in[1])
+			if a != in[0] || a == b {
+				t.Errorf("%s: a=%q b=%q", name, a, b)
+			}
+		}
+		if got := NormalizeMessage("Timed out after 5000ms waiting for 3 items"); got != "Timed out after <dur> waiting for <num> items" {
+			t.Errorf("standalone numbers got %q", got)
+		}
+		if got := NormalizeMessage("Error: expected 3 to equal 4"); got != "Error: expected <num> to equal <num>" {
+			t.Errorf("standalone numbers got %q", got)
+		}
+	})
+
+	t.Run("colonless_class_heading_merges_next_line", func(t *testing.T) {
+		s1 := Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: "AssertionError\nExpected Save to be visible"})
+		s2 := Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: "AssertionError\nExpected true, got false"})
+		if s1.ErrorClass != "AssertionError" || s1.NormalizedMessage != "AssertionError: Expected Save to be visible" {
+			t.Errorf("unexpected s1: class=%q norm=%q", s1.ErrorClass, s1.NormalizedMessage)
+		}
+		if s1.Fingerprint == s2.Fingerprint {
+			t.Errorf("colonless headings collided on fingerprint %s", s1.Fingerprint)
+		}
+	})
+}

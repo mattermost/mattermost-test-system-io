@@ -25,7 +25,7 @@ import {
   TRIAGE_BOILERPLATE_RE,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
-import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { useKpiFilterNavigation, useKpiListBackSearch } from '@/pages/kpi/kpi_layout';
 
 type TriageVerdictRow = components['schemas']['KPIPRTriageVerdictRow'];
 
@@ -35,6 +35,7 @@ export default function KpiTriageDetailPage() {
   const { search } = useKpiFilterNavigation();
   const activeWindow = search.window ?? '30d';
   const persistentFilters = pickPersistentKpiFilters(search);
+  const listBackSearch = useKpiListBackSearch('/kpi/triage', persistentFilters);
 
   const { data, isLoading, error, refetch } = useKpiTriageDetail(groupId);
 
@@ -147,7 +148,7 @@ export default function KpiTriageDetailPage() {
       <div className="space-y-6">
         <Breadcrumbs
           items={[
-            { label: 'All verdicts', to: '/kpi/triage', search: persistentFilters },
+            { label: 'All verdicts', to: '/kpi/triage', search: listBackSearch },
             { label: isBadRequest ? 'Invalid triage group ID' : 'Triage run not found' },
           ]}
         />
@@ -168,7 +169,7 @@ export default function KpiTriageDetailPage() {
           <CardContent>
             <Link
               to="/kpi/triage"
-              search={persistentFilters}
+              search={listBackSearch}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -203,7 +204,7 @@ export default function KpiTriageDetailPage() {
       <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <Breadcrumbs
           items={[
-            { label: 'All verdicts', to: '/kpi/triage', search: persistentFilters },
+            { label: 'All verdicts', to: '/kpi/triage', search: listBackSearch },
             ...(data?.lane ? [{ label: data.lane }] : []),
           ]}
         />
@@ -335,7 +336,7 @@ export default function KpiTriageDetailPage() {
 
                     <Link
                       to="/kpi/triage"
-                      search={persistentFilters}
+                      search={listBackSearch}
                       className="inline-flex min-h-8 items-center gap-1.5 px-2 py-1 text-xs font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />

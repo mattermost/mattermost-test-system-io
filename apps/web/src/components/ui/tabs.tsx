@@ -36,7 +36,7 @@ export function TabsList({ className, children, ariaLabel }: TabsListProps) {
     <BaseTabs.List
       aria-label={ariaLabel}
       className={cn(
-        'flex max-w-full items-center gap-1 overflow-x-auto border-b border-[var(--kpi-border)]',
+        'kpi-scroll-fade-x flex max-w-full items-center gap-1 overflow-x-auto border-b border-[var(--kpi-border)]',
         className,
       )}
     >

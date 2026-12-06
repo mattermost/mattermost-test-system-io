@@ -12,7 +12,7 @@ import {
   TopFlakyCard,
   TriageSummaryCard,
 } from '@/components/kpi/kpi_action_panels';
-import { KpiCard } from '@/components/kpi/kpi_card';
+import { KpiCard, KpiCardGridSkeleton } from '@/components/kpi/kpi_card';
 import { KpiDataTable } from '@/components/kpi/kpi_data_table';
 import { LazyTrendChart } from '@/components/kpi/lazy_trend_chart';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
@@ -334,6 +334,7 @@ function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) 
         isLoading={isLoading}
         error={error ?? data?.cards.error ?? null}
         onRetry={() => void refetch()}
+        skeleton={<KpiCardGridSkeleton withRollup />}
       >
         <div className="space-y-4">
           {healthRollup && (

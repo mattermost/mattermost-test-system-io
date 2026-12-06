@@ -104,8 +104,8 @@ function AppShell() {
           <header className="border-b border-[var(--kpi-border)] bg-[var(--kpi-bg-card)]">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 sm:py-4">
-                <span className="min-w-0 flex-1 text-lg font-semibold text-[var(--kpi-text-primary)] sm:flex-initial sm:text-xl">
-                  <Link to="/" className="block truncate hover:opacity-80">
+                <span className="min-w-0 flex-1 text-lg leading-tight font-semibold text-[var(--kpi-text-primary)] sm:flex-initial sm:text-xl">
+                  <Link to="/" className="block hover:opacity-80">
                     Mattermost Test System IO
                   </Link>
                 </span>

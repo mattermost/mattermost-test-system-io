@@ -292,7 +292,9 @@ export default function KpiFalseRedPage() {
           const item = row.original;
           return (
             <div className="space-y-0.5">
-              <div className="font-medium text-[var(--kpi-text-primary)]">{item.lane}</div>
+              <div className="whitespace-nowrap font-medium text-[var(--kpi-text-primary)]">
+                {item.lane}
+              </div>
               <div className="text-xs text-[var(--kpi-text-muted)]">
                 {formatRepoDisplayName(item.repository)}
                 {item.platform ? ` · ${item.platform}` : ''}
@@ -791,7 +793,7 @@ export default function KpiFalseRedPage() {
                     falseRedsHasNext &&
                     Boolean(falseRedsNextCursor) &&
                     (falseRedsTotalCount === 0 ||
-                      pagination.pageIndex * activeLimit + falseRedRows.length <
+                      (pagination.pageIndex ?? 0) * activeLimit + falseRedRows.length <
                         falseRedsTotalCount)
                   }
                   onPrevious={pagination.goPrevious}

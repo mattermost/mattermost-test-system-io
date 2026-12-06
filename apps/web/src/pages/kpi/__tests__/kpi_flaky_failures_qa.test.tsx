@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -8,7 +8,8 @@ import type {
   KpiOverviewResponse,
   KpiTestDetailResponse,
 } from '@/schemas/kpi';
-import { renderFullAppAt } from '@/test_utils/router';
+import { TopFailuresCard, TriageSummaryCard } from '@/components/kpi/kpi_action_panels';
+import { renderFullAppAt, renderWithTestRouter } from '@/test_utils/router';
 
 vi.mock('@/contexts/auth_context', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -396,7 +397,9 @@ describe('KPI Flaky & Failures QA fixes', () => {
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).not.toBeInTheDocument();
     // E5: 7d window uses 7-day state windows (no 14-day contradiction)
     expect(screen.getByText('First flaky in the last 7 days')).toBeInTheDocument();
-    expect(screen.getByText('No flaky result in 7 days, 5+ runs since')).toBeInTheDocument();
+    expect(
+      screen.getByText('No flaky result in the last 7 days, 5+ runs since'),
+    ).toBeInTheDocument();
     expect(screen.getByText(/State counts use 7-day windows\./)).toBeInTheDocument();
     expect(screen.queryByText(/14 days|14-day/)).not.toBeInTheDocument();
     // E8: distinct tests unit
@@ -476,6 +479,268 @@ describe('KPI Flaky & Failures QA fixes', () => {
       screen.getByText(/Last 7 days: 1 hit across 1 CI run \(1 test run\)/),
     ).toBeInTheDocument();
 
+    unmount();
+  });
+});
+
+describe('KPI UI audit fixes (SEC-11648)', () => {
+  beforeEach(() => {
+    useKpiOverviewMock.mockReturnValue({
+      data: makeOverviewFixture(),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    useKpiFlakyMock.mockReturnValue({
+      data: makeFlakyFixture(),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    useKpiTestDetailMock.mockReturnValue({
+      data: makeTestDetailFixture(),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    useKpiFailuresMock.mockReturnValue({
+      data: makeFailuresFixture(),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    useKpiFailureDetailMock.mockReturnValue({
+      data: makeFailureDetailFixture(),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+  });
+
+  const DORMANT_ONLY_SUMMARY = {
+    ...makeFailuresFixture().summary,
+    active_count: 0,
+    new_count: 0,
+    rising_count: 0,
+    dormant_count: 5,
+    not_enough_runs_count: 5,
+    total_signatures: 5,
+  };
+
+  it('H1: bounds the flaky Lanes cell to two lines with the rest behind a disclosure', async () => {
+    const lanes = Array.from({ length: 11 }, (_, i) => `playwright-lane-${i + 1}`);
+    const base = makeFlakyFixture();
+    useKpiFlakyMock.mockReturnValue({
+      data: makeFlakyFixture({
+        page: { ...base.page, items: [{ ...base.page.items[0], lanes }] },
+      } as never),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const { unmount } = await renderFullAppAt('/kpi/flaky');
+    const table = await screen.findByRole('table', {
+      name: 'Flaky tests matching current filters',
+    });
+    const disclosure = within(table).getByText('+10 more', { exact: false });
+    expect(disclosure.closest('summary')).not.toBeNull();
+    // Only the first lane is on its own line; all 11 stay in the DOM for AT and find-in-page.
+    expect(within(table).getByText('playwright-lane-1').closest('details')).toBeNull();
+    expect(within(table).getByText('playwright-lane-11').closest('details')).not.toBeNull();
+    unmount();
+  });
+
+  it('H3: says how many patterns are dormant when none are active, and opens /kpi/failures on the first non-empty tab', async () => {
+    useKpiFailuresMock.mockReturnValue({
+      data: makeFailuresFixture({ summary: DORMANT_ONLY_SUMMARY }),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const card = await renderWithTestRouter(
+      <TopFailuresCard
+        panel={{ data: { items: [], total_count: 0, href: '/kpi/failures' }, error: null }}
+        isLoading={false}
+        error={null}
+        onRetry={vi.fn()}
+        persistentSearch={{ window: '30d' }}
+      />,
+    );
+    expect(screen.getByText('No active patterns in the last 7 days.')).toBeInTheDocument();
+    expect(screen.queryByText(/No failure patterns recorded/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /5 dormant patterns/ })).toHaveAttribute(
+      'href',
+      '/kpi/failures?window=30d&state=dormant',
+    );
+    card.unmount();
+
+    const { router, unmount } = await renderFullAppAt('/kpi/failures');
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ state: 'dormant' }));
+    expect(await screen.findByRole('tab', { name: /Dormant/, selected: true })).toBeInTheDocument();
+    unmount();
+  });
+
+  it('M2: the failure detail back link returns to the originating list view (tab, sort, window)', async () => {
+    const { unmount } = await renderFullAppAt(
+      '/kpi/failures?state=dormant&sort=last_seen_desc&window=90d',
+    );
+    fireEvent.click(await screen.findByRole('link', { name: 'Timeout waiting for dialog' }));
+    await screen.findByRole('heading', { name: 'Timeout waiting for dialog', level: 1 });
+    const back = [
+      screen.getByRole('link', { name: 'Back to failure patterns' }),
+      screen.getByRole('link', { name: 'All failure patterns' }),
+    ];
+    for (const link of back) {
+      expect(link.getAttribute('href')).toContain('state=dormant');
+      expect(link.getAttribute('href')).toContain('sort=last_seen_desc');
+      expect(link.getAttribute('href')).toContain('window=90d');
+    }
+    unmount();
+  });
+
+  it('M3: reserves layout while loading and on empty list results', async () => {
+    useKpiOverviewMock.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const overview = await renderFullAppAt('/kpi');
+    const skeleton = await screen.findByTestId('kpi-card-grid-skeleton');
+    expect(skeleton.querySelectorAll('.lg\\:h-\\[320px\\]')).toHaveLength(5);
+    overview.unmount();
+
+    useKpiFailuresMock.mockReturnValue({
+      data: makeFailuresFixture({
+        page: { items: [], next_cursor: null, prev_cursor: null, has_next: false, total_count: 0 },
+      }),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const failures = await renderFullAppAt('/kpi/failures?state=active');
+    const empty = await screen.findByText('No recurring failure patterns match these filters.');
+    expect(empty.className).toContain('min-h-96');
+    failures.unmount();
+  });
+
+  it('M4: Affected repositories gets the full width instead of a 5/12 column', async () => {
+    const { unmount } = await renderFullAppAt('/kpi/failures/sig-1');
+    const region = await screen.findByRole('region', {
+      name: 'Repositories affected by this failure signature',
+    });
+    expect(region.closest('[class*="col-span"]')).toBeNull();
+    unmount();
+  });
+
+  it('M5: every flaky card names its real window instead of "this period"', async () => {
+    const { unmount } = await renderFullAppAt('/kpi/flaky');
+    expect(
+      await screen.findByText(/31 of 1,243 distinct tests in the last 30 days/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Fixed' })).toBeInTheDocument();
+    expect(screen.getByText('Flaky before the last 14 days and still flaking')).toBeInTheDocument();
+    expect(screen.queryByText(/this period/i)).not.toBeInTheDocument();
+    unmount();
+  });
+
+  it('M6: test detail labels the commit-based and run-based rates distinctly', async () => {
+    useKpiTestDetailMock.mockReturnValue({
+      data: makeTestDetailFixture({
+        where_it_flakes: [
+          {
+            lane: 'desktop-pr',
+            stage: 'pr',
+            runs_count: 12,
+            flaky_count: 2,
+            fail_count: 0,
+            flake_rate: 16.7,
+          },
+        ],
+      }),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const { unmount } = await renderFullAppAt('/kpi/tests/22222222-2222-4222-8222-222222222222');
+    expect(await screen.findByRole('heading', { name: 'Flaky commit rate' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Flaky run rate' })).toBeInTheDocument();
+    expect(screen.queryByText('Flake rate')).not.toBeInTheDocument();
+    unmount();
+  });
+
+  it('M7: tables and tab rows show a scroll affordance and the app title can wrap', async () => {
+    const { container, unmount } = await renderFullAppAt('/kpi/flaky');
+    const table = await screen.findByRole('table', {
+      name: 'Flaky tests matching current filters',
+    });
+    expect(table.closest('[role="region"]')?.className).toContain('kpi-scroll-shadow-x');
+    expect(screen.getByRole('navigation', { name: 'KPI sections' }).className).toContain(
+      'kpi-scroll-fade-x',
+    );
+    expect(
+      screen.getByRole('tablist', { name: 'Filter flaky tests by state' }).className,
+    ).toContain('kpi-scroll-fade-x');
+    const title = within(container.querySelector('header') as HTMLElement).getByRole('link', {
+      name: 'Mattermost Test System IO',
+    });
+    expect(title.className).not.toContain('truncate');
+    unmount();
+  });
+
+  it('M8: maps raw verdict labels and triage reasons to one readable vocabulary', async () => {
+    const base = makeFailuresFixture();
+    useKpiFailuresMock.mockReturnValue({
+      data: makeFailuresFixture({
+        page: { ...base.page, items: [{ ...base.page.items[0], latest_verdict_label: 'cleared' }] },
+      } as never),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const failures = await renderFullAppAt('/kpi/failures');
+    const table = await screen.findByRole('table', { name: 'Recurring failure patterns' });
+    expect(within(table).getByText('Unblocked')).toBeInTheDocument();
+    expect(within(table).queryByText('cleared')).not.toBeInTheDocument();
+    failures.unmount();
+
+    const triage = await renderWithTestRouter(
+      <TriageSummaryCard
+        panel={{
+          data: {
+            total_verdicts: 3,
+            triaged_prs: 1,
+            unblocked_count: 2,
+            blocked_count: 1,
+            needs_review_count: 0,
+            conflict_count: 0,
+            reuse_rate: 0,
+            reasons: [
+              { reason: 'ai', count: 2 },
+              { reason: 'R-04', count: 1 },
+            ],
+            unblock_reasons: [],
+            block_reasons: [],
+            href: '/kpi/triage',
+          },
+          error: null,
+        }}
+        isLoading={false}
+        error={null}
+        onRetry={vi.fn()}
+        persistentSearch={{}}
+      />,
+    );
+    expect(screen.getByText('Decided by AI (2) · Rule R-04 (1)')).toBeInTheDocument();
+    triage.unmount();
+  });
+
+  it('L9: an out-of-list limit is reported and the Per page select shows the limit in effect', async () => {
+    const { unmount } = await renderFullAppAt('/kpi/flaky?limit=7');
+    expect(await screen.findByText(/Invalid URL parameter "limit=7"/)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Per page' })).toHaveValue('25');
+    expect(useKpiFlakyMock).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 25 }));
     unmount();
   });
 });

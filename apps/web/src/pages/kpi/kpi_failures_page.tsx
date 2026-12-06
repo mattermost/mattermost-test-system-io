@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Link } from '@tanstack/react-router';
+import { Link, useRouterState } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Search, X } from 'lucide-react';
 import type { components } from '@/types/kpi.generated';
@@ -17,7 +17,7 @@ import {
   FilterToolbar,
 } from '@/components/kpi/filter_toolbar';
 import { GradePill } from '@/components/kpi/grade_pill';
-import { KpiDataTable } from '@/components/kpi/kpi_data_table';
+import { KpiDataTable, LIST_EMPTY_RESERVED_HEIGHT } from '@/components/kpi/kpi_data_table';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
 import { Badge } from '@/components/ui/badge';
@@ -30,6 +30,7 @@ import {
   formatFailureStateBadge,
   formatFailureTrendBadge,
   formatRelativeAge,
+  formatTriageOutcomeBadge,
   mergeKpiRepoOptions,
   mergeUniqueFilterStrings,
   shortFrameLocation,
@@ -37,7 +38,7 @@ import {
   sumFailureActiveCount,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName } from '@/lib/report_urls';
-import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { kpiListOrigin, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
 
 type RecurringFailureRow = components['schemas']['KPIRecurringFailureRow'];
@@ -259,6 +260,7 @@ export default function KpiFailuresPage() {
                 to="/kpi/failures/$id"
                 params={{ id: item.signature_id }}
                 search={persistentFilters}
+                state={kpiListOrigin('/kpi/failures', failuresSearch)}
                 className="block font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
               >
                 {stripLastLogLines(item.short_summary || item.normalized_message)}
@@ -351,7 +353,9 @@ export default function KpiFailuresPage() {
         enableSorting: false,
         cell: ({ row }) =>
           row.original.latest_verdict_label ? (
-            <Badge variant="outline">{row.original.latest_verdict_label}</Badge>
+            <Badge variant="outline">
+              {formatTriageOutcomeBadge(row.original.latest_verdict_label).label}
+            </Badge>
           ) : (
             <span className="text-xs text-[var(--kpi-text-muted)]">Not triaged</span>
           ),
@@ -367,13 +371,31 @@ export default function KpiFailuresPage() {
         ),
       },
     ],
-    [persistentFilters],
+    [failuresSearch, persistentFilters],
   );
 
   const summary = data?.summary;
   const activePatternCount = summary
     ? sumFailureActiveCount(summary.active_count, summary.resurfaced_count)
     : 0;
+
+  // Without an explicit `state` in the URL, land on the first non-empty tab instead of an
+  // empty Active tab. Writing it to the URL (replace) keeps the URL the source of truth.
+  const hasExplicitState = failuresSearch.state !== undefined;
+  // Only while this list is the current route: during navigation to a detail page the
+  // search briefly lacks `state`, and a replace there would drop the new entry's state.
+  const isOnListRoute = useRouterState({ select: (s) => s.location.pathname === '/kpi/failures' });
+  React.useEffect(() => {
+    if (!isOnListRoute || hasExplicitState || !summary || activePatternCount > 0) return;
+    const firstNonEmpty = (
+      [
+        ['new', summary.history_too_short ? 0 : summary.new_count],
+        ['rising', summary.rising_count],
+        ['dormant', summary.dormant_count],
+      ] as const
+    ).find(([, count]) => count > 0)?.[0];
+    if (firstNonEmpty) updateFilters({ state: firstNonEmpty });
+  }, [activePatternCount, hasExplicitState, isOnListRoute, summary, updateFilters]);
   const sharedRootCauses = data?.shared_root_causes ?? [];
   const errorTypeChips = data?.error_type_chips ?? [];
   const rows = data?.page.items ?? [];
@@ -383,7 +405,7 @@ export default function KpiFailuresPage() {
   const canGoNext =
     hasNext &&
     Boolean(nextCursor) &&
-    (totalCount === 0 || pagination.pageIndex * activeLimit + rows.length < totalCount);
+    (totalCount === 0 || (pagination.pageIndex ?? 0) * activeLimit + rows.length < totalCount);
   const notices = data?.notices ?? [];
 
   return (
@@ -629,7 +651,8 @@ export default function KpiFailuresPage() {
                 value={activeState}
                 onValueChange={(next) => {
                   if (next === activeState) return;
-                  updateFilters({ state: next === 'active' ? undefined : next });
+                  // Active stays explicit so the empty-Active redirect above doesn't undo it.
+                  updateFilters({ state: next });
                 }}
                 className="w-full min-w-0 sm:w-auto sm:max-w-full"
               >
@@ -801,6 +824,7 @@ export default function KpiFailuresPage() {
               caption="Recurring failure patterns"
               rowTestId="failure-pattern-row"
               emptyMessage="No recurring failure patterns match these filters."
+              emptyClassName={LIST_EMPTY_RESERVED_HEIGHT}
             />
             <CursorPaginationBar
               itemCount={rows.length}

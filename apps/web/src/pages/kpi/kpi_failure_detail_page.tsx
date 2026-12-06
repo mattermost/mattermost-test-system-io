@@ -9,6 +9,7 @@ import { useKpiFailureDetail } from '@/services/kpi';
 import { DataFreshness } from '@/components/kpi/data_freshness';
 import { GradePill } from '@/components/kpi/grade_pill';
 import { KpiDataTable } from '@/components/kpi/kpi_data_table';
+import { LaneList } from '@/components/kpi/lane_list';
 import { LazyTrendChart } from '@/components/kpi/lazy_trend_chart';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
@@ -21,13 +22,14 @@ import {
   formatConfidencePercent,
   formatFailureStateBadge,
   formatRelativeAge,
+  formatTriageOutcomeBadge,
   isSafeHttpUrl,
   shortFrameLocation,
   shouldShowDistinctApp,
   stripLastLogLines,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
-import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { useKpiFilterNavigation, useKpiListBackSearch } from '@/pages/kpi/kpi_layout';
 
 type AffectedTestRow = components['schemas']['KPIFailureAffectedTest'];
 type AffectedRepoRow = components['schemas']['KPIFailureAffectedRepo'];
@@ -94,6 +96,7 @@ export default function KpiFailureDetailPage() {
   const { search } = useKpiFilterNavigation();
   const activeWindow = search.window ?? '30d';
   const persistentFilters = pickPersistentKpiFilters(search);
+  const listBackSearch = useKpiListBackSearch('/kpi/failures', persistentFilters);
 
   const { data, isLoading, error, refetch } = useKpiFailureDetail(sigId, {
     ...search,
@@ -200,9 +203,10 @@ export default function KpiFailureDetailPage() {
         header: 'Lanes',
         enableSorting: false,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[var(--kpi-text-secondary)]">
-            {row.original.lanes.length > 0 ? row.original.lanes.join(', ') : '—'}
-          </span>
+          <LaneList
+            lanes={row.original.lanes}
+            className="font-mono text-xs text-[var(--kpi-text-secondary)]"
+          />
         ),
       },
       {
@@ -240,7 +244,7 @@ export default function KpiFailureDetailPage() {
         header: 'Rate',
         enableSorting: false,
         cell: ({ row }) => (
-          <span className="kpi-tabular text-xs text-[var(--kpi-text-secondary)]">
+          <span className="kpi-tabular whitespace-nowrap text-xs text-[var(--kpi-text-secondary)]">
             {formatAffectedRunPct(
               row.original.affected_run_pct,
               row.original.rate_per_1k,
@@ -274,7 +278,7 @@ export default function KpiFailureDetailPage() {
           <CardContent>
             <Link
               to="/kpi/failures"
-              search={persistentFilters}
+              search={listBackSearch}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -312,7 +316,7 @@ export default function KpiFailureDetailPage() {
       <div className="flex min-h-8 min-w-0 flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <Link
           to="/kpi/failures"
-          search={persistentFilters}
+          search={listBackSearch}
           className="inline-flex min-h-8 items-center gap-1.5 text-sm font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -387,7 +391,7 @@ export default function KpiFailureDetailPage() {
                 )}
                 <Link
                   to="/kpi/failures"
-                  search={persistentFilters}
+                  search={listBackSearch}
                   className="inline-flex min-h-8 items-center gap-1.5 px-2 py-1 text-xs font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -489,7 +493,9 @@ export default function KpiFailureDetailPage() {
                 {data.latest_verdict ? (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline">{data.latest_verdict.label}</Badge>
+                      <Badge variant="outline">
+                        {formatTriageOutcomeBadge(data.latest_verdict.label).label}
+                      </Badge>
                       <span className="kpi-tabular text-[var(--kpi-text-muted)]">
                         {formatConfidencePercent(data.latest_verdict.confidence)} ·{' '}
                         {formatRelativeAge(data.latest_verdict.created_at)}
@@ -555,8 +561,8 @@ export default function KpiFailureDetailPage() {
       </PanelBoundary>
 
       {/* Affected Tests & Affected Repositories */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="min-w-0 xl:col-span-7">
+      <div className="space-y-4">
+        <div className="min-w-0">
           <PanelBoundary
             title="Affected tests"
             isLoading={isLoading}
@@ -590,7 +596,7 @@ export default function KpiFailureDetailPage() {
           </PanelBoundary>
         </div>
 
-        <div className="min-w-0 xl:col-span-5">
+        <div className="min-w-0">
           <PanelBoundary
             title="Affected repositories"
             isLoading={isLoading}

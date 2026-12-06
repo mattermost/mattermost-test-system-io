@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useRouterState } from '@tanstack/react-router';
 import {
   Activity,
   AlertOctagon,
@@ -21,6 +21,13 @@ import {
 } from '@/components/ui/command';
 import { useKpiSearch } from '@/services/kpi';
 import { splitPathAndSearch } from '@/lib/report_urls';
+import {
+  type KpiBaseSearch,
+  kpiBaseSearchSchema,
+  parseSearchWithNotices,
+  pickPersistentKpiFilters,
+  searchStrToRecord,
+} from '@/schemas/search_params';
 
 export interface CommandMenuDialogProps {
   open: boolean;
@@ -63,10 +70,24 @@ export default function CommandMenuDialog({ open, onOpenChange }: CommandMenuDia
     enabled: open && debouncedQuery.length >= 1,
   });
 
-  const navigateToHref = (href: string) => {
+  const location = useRouterState({
+    select: (s) => ({ pathname: s.location.pathname, searchStr: s.location.searchStr }),
+  });
+
+  const navigateToHref = (href: string, keepScope = false) => {
     const { pathname, search } = splitPathAndSearch(href);
     onOpenChange(false);
-    void navigate({ to: pathname, search });
+    // Opening a KPI result from a KPI page keeps the window the user is looking at; the
+    // result's own params win. Search is global, so a repo, lane, test or pattern may sit
+    // outside the current repo/lane scope: only section pages keep the whole scope.
+    let carried: KpiBaseSearch = {};
+    if (location.pathname.startsWith('/kpi') && pathname.startsWith('/kpi')) {
+      const current = pickPersistentKpiFilters(
+        parseSearchWithNotices(searchStrToRecord(location.searchStr), kpiBaseSearchSchema).search,
+      );
+      carried = keepScope ? current : { window: current.window };
+    }
+    void navigate({ to: pathname, search: { ...carried, ...search } });
   };
 
   const hasResults =
@@ -92,7 +113,7 @@ export default function CommandMenuDialog({ open, onOpenChange }: CommandMenuDia
               <CommandItem
                 key={item.href}
                 value={`${item.title} ${item.description}`}
-                onSelect={() => navigateToHref(item.href)}
+                onSelect={() => navigateToHref(item.href, true)}
               >
                 <FileBarChart className="h-4 w-4 text-[var(--kpi-text-muted)]" aria-hidden="true" />
                 <div className="flex flex-col">
@@ -127,7 +148,7 @@ export default function CommandMenuDialog({ open, onOpenChange }: CommandMenuDia
               <CommandItem
                 key={`page-${p.href}`}
                 value={`page-${p.title}-${p.href}`}
-                onSelect={() => navigateToHref(p.href)}
+                onSelect={() => navigateToHref(p.href, true)}
               >
                 <Activity className="h-4 w-4 text-[var(--kpi-text-muted)]" aria-hidden="true" />
                 <div className="flex flex-col">

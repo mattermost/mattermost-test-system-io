@@ -2355,3 +2355,191 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	}
 	assertRedacted("/api/v1/kpi/triage", triageRaw)
 }
+
+// A commit that passed first try on day -10 and only failed on day -3 became flaky on day -3;
+// first_flaky_at must not point at the earlier passing run.
+func TestSEC11647_TestDetailFirstFlakyIsWhenCommitBecameMixed(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-first-flaky", "Detail > first flaky")
+
+	mixedDay := midnight.AddDate(0, 0, -3)
+	for i, c := range []struct {
+		status string
+		day    time.Time
+	}{
+		{"passed", midnight.AddDate(0, 0, -10)},
+		{"failed", mixedDay},
+	} {
+		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+			Repo: secMMRepo, Branch: "main", Commit: "sec11647-first-flaky-sha",
+			RunID: fmt.Sprintf("sec11647-first-flaky-%d", i), Attempt: "1", Stage: "main", CreatedAt: c.day.Add(12 * time.Hour),
+		})
+		s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Detail")
+		insertCase(t, ctx, env.Pool, s, tid, "first flaky", c.status, 0, "", 0)
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+
+	td := getJSON[kpi.TestDetailResponse](t, env.ServerURL+"/api/v1/kpi/tests/"+tid.String()+"?window=30d")
+	if td.Summary.FlakyCommits != 1 || td.Summary.FirstFlakyAt == nil {
+		t.Fatalf("summary = %+v, want 1 flaky commit with first_flaky_at set", td.Summary)
+	}
+	if got := td.Summary.FirstFlakyAt.UTC().Format(time.DateOnly); got != mixedDay.Format(time.DateOnly) {
+		t.Fatalf("first_flaky_at = %s, want %s (the day the commit first had both a pass and a fail)", got, mixedDay.Format(time.DateOnly))
+	}
+}
+
+// A commit that passed on day -20 and only failed on day -5 became flaky on day -5, inside the
+// 14d state window; with a second mixed commit on day -3 the test is "new", not "ongoing".
+func TestSEC11647_FlakyNewUsesDayCommitBecameMixed(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-flaky-new", "Flaky > new once mixed")
+
+	for i, c := range []struct {
+		sha      string
+		day      int
+		statuses []string
+	}{
+		{"sec11647-flaky-new-a", -20, []string{"passed"}},
+		{"sec11647-flaky-new-a", -5, []string{"failed"}},
+		{"sec11647-flaky-new-b", -3, []string{"failed", "passed"}},
+	} {
+		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+			Repo: secMMRepo, Branch: "main", Commit: c.sha, RunID: fmt.Sprintf("sec11647-flaky-new-%d", i), Attempt: "1",
+			Stage: "main", CreatedAt: midnight.AddDate(0, 0, c.day).Add(12 * time.Hour),
+		})
+		s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Flaky")
+		for j, st := range c.statuses {
+			insertCase(t, ctx, env.Pool, s, tid, "new once mixed", st, j, "", j)
+		}
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+
+	resp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=30d")
+	var row *kpi.FlakyTestRow
+	for i := range resp.Page.Items {
+		if resp.Page.Items[i].TestID == tid.String() {
+			row = &resp.Page.Items[i]
+		}
+	}
+	if row == nil || row.FlakyCommitCount != 2 {
+		t.Fatalf("flaky row = %+v, want 2 flaky commits in the window", row)
+	}
+	if row.State != kpi.FlakyStateNew {
+		t.Fatalf("flaky state = %q, want %q (first commit turned mixed on day -5, inside the 14d state window)", row.State, kpi.FlakyStateNew)
+	}
+}
+
+// Failure detail must read occurrence counts and distinct group counts from one snapshot.
+// A rollup refresh is forced between the two reads: the writer holds an exclusive lock on
+// kpi_group_signature_rollups, so the detail query reads the daily metrics and then blocks
+// on the group read; the writer then deletes the group rows and commits.
+func TestSEC11647_FailureDetailCountsShareOneSnapshot(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	day := time.Now().UTC().Truncate(time.Second).AddDate(0, 0, -2)
+	gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+		Repo: secMMRepo, Branch: "main", Commit: "sec11647-snapshot-sha", RunID: "sec11647-snapshot", Attempt: "1",
+		Stage: "main", CreatedAt: day,
+	})
+	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-snapshot", "Snapshot > fails")
+	var sig uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (
+			fingerprint, algo_version, error_class, normalized_message, sample_message, first_seen_at, first_seen_report_group_id
+		) VALUES ('fp:sec11647-snapshot', 2, 'TimeoutError', 'snapshot timeout', 'snapshot timeout', $1, $2)
+		RETURNING id
+	`, day, gid).Scan(&sig); err != nil {
+		t.Fatalf("insert signature: %v", err)
+	}
+	s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Snapshot")
+	insertCaseWithSig(t, ctx, env.Pool, s, tid, sig, "fails", "failed", 0, 0)
+	mustRefresh(t, ctx, env.Pool, gid)
+
+	store := &kpi.Store{Pool: env.Pool, CacheDisabled: true}
+	f, err := kpi.ParseFailureDetailParams(url.Values{"window": {"30d"}}, time.Now())
+	if err != nil {
+		t.Fatalf("parse filters: %v", err)
+	}
+	before, err := store.QueryFailureDetail(ctx, sig, f)
+	if err != nil {
+		t.Fatalf("baseline failure detail: %v", err)
+	}
+	if before.OccurrenceCount == 0 || before.GroupCount != 1 {
+		t.Fatalf("baseline occurrence_count=%d group_count=%d, want >0 and 1", before.OccurrenceCount, before.GroupCount)
+	}
+
+	writer, err := env.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire writer: %v", err)
+	}
+	defer writer.Release()
+	wtx, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin writer: %v", err)
+	}
+	defer func() { _ = wtx.Rollback(ctx) }()
+	var writerPID int32
+	if err := wtx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&writerPID); err != nil {
+		t.Fatalf("writer pid: %v", err)
+	}
+	if _, err := wtx.Exec(ctx, `LOCK TABLE kpi_group_signature_rollups IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock group rollups: %v", err)
+	}
+
+	type result struct {
+		resp kpi.FailureDetailResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := store.QueryFailureDetail(ctx, sig, f)
+		done <- result{resp, err}
+	}()
+
+	// Wait (by condition, not time) until the detail query is blocked on the writer's lock,
+	// i.e. it has already read the daily metrics.
+	deadline := time.Now().Add(30 * time.Second)
+	for blocked := false; !blocked; {
+		if time.Now().After(deadline) {
+			t.Fatal("failure detail never blocked on kpi_group_signature_rollups")
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("failure detail finished before reading group rollups: %+v, %v", r.resp, r.err)
+		default:
+		}
+		if err := env.Pool.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid)))`,
+			writerPID).Scan(&blocked); err != nil {
+			t.Fatalf("poll blocked backends: %v", err)
+		}
+	}
+
+	if _, err := wtx.Exec(ctx, `DELETE FROM kpi_group_signature_rollups WHERE signature_id = $1`, sig); err != nil {
+		t.Fatalf("delete group rollups: %v", err)
+	}
+	if err := wtx.Commit(ctx); err != nil {
+		t.Fatalf("commit writer: %v", err)
+	}
+
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("failure detail: %v", r.err)
+	}
+	if r.resp.OccurrenceCount != before.OccurrenceCount || r.resp.GroupCount != before.GroupCount {
+		t.Fatalf("occurrence_count=%d group_count=%d, want %d and %d from the same snapshot",
+			r.resp.OccurrenceCount, r.resp.GroupCount, before.OccurrenceCount, before.GroupCount)
+	}
+}

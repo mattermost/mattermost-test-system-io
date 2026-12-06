@@ -11,7 +11,7 @@ import {
   TopFlakyCard,
   WorstFirstLanesCard,
 } from '@/components/kpi/kpi_action_panels';
-import { KpiCard } from '@/components/kpi/kpi_card';
+import { KpiCard, KpiCardGridSkeleton } from '@/components/kpi/kpi_card';
 import { KpiDataTable } from '@/components/kpi/kpi_data_table';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
 import { PanelBoundary, PanelErrorState } from '@/components/kpi/panel_boundary';
@@ -231,13 +231,7 @@ export default function KpiRepoDetailPage({ repo, onUnknownRepoFallback }: KpiRe
         isLoading={isLoading}
         error={error ?? data?.tiles.error ?? null}
         onRetry={() => void refetch()}
-        skeleton={
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            {Array.from({ length: 5 }, (_, idx) => (
-              <Skeleton key={idx} className="h-[260px] w-full rounded-xl" />
-            ))}
-          </div>
-        }
+        skeleton={<KpiCardGridSkeleton />}
       >
         {tiles.length === 0 ? (
           <Card>

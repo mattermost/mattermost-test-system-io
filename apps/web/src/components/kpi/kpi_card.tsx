@@ -16,6 +16,7 @@ import {
 } from '@/lib/kpi_bar';
 import { splitPathAndSearch } from '@/lib/report_urls';
 import { GradePill } from '@/components/kpi/grade_pill';
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 
 export interface KpiCardProps {
@@ -185,5 +186,23 @@ export function KpiCard({
         </div>
       )}
     </article>
+  );
+}
+
+/**
+ * Loading placeholder for the five-tile KPI card grid, sized like the rendered cards
+ * (about 285px stacked on mobile, about 320px in the 5-column row) so the content below
+ * doesn't jump when the cards arrive (CLS).
+ */
+export function KpiCardGridSkeleton({ withRollup = false }: { withRollup?: boolean }) {
+  return (
+    <div className="space-y-4" data-testid="kpi-card-grid-skeleton">
+      {withRollup && <Skeleton className="h-20 w-full rounded-xl sm:h-[51px]" />}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {Array.from({ length: 5 }, (_, idx) => (
+          <Skeleton key={idx} className="h-[285px] w-full rounded-xl lg:h-[320px]" />
+        ))}
+      </div>
+    </div>
   );
 }

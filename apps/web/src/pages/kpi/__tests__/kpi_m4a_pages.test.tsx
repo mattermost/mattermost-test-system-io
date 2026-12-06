@@ -733,9 +733,11 @@ describe('M4a Drill-Down Pages Part 1', () => {
 
     expect(await screen.findByRole('heading', { name: 'Flaky tests' })).toBeInTheDocument();
     expect(screen.getAllByText('4.9%').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/17 of 348 distinct tests · Target 1.5% or less/)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'New this period' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Fixed this period' })).toBeInTheDocument();
+    expect(
+      screen.getByText(/17 of 348 distinct tests in the last \d+ days · Target 1.5% or less/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Fixed' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Still flaky' })).toBeInTheDocument();
 
     // Weekly chart & View as table fallback

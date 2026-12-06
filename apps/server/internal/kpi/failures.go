@@ -67,7 +67,18 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	curFromDay := utcDayNum(f.CurFromDate)
 	historyFrom := failureHistoryStart(f)
 
-	metrics, err := s.loadDailySignatureMetrics(ctx, fam.MemberIDs, historyFrom, f.CurToDate, f)
+	// Occurrence counts and distinct group counts are read from one snapshot so a rollup
+	// refresh between the two reads cannot make them disagree.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return FailureDetailResponse{}, false, fmt.Errorf("begin failure detail read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	metrics, err := s.loadDailySignatureMetrics(ctx, tx, fam.MemberIDs, historyFrom, f.CurToDate, f)
 	if err != nil {
 		return FailureDetailResponse{}, false, err
 	}
@@ -89,10 +100,12 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 
 	// Distinct report groups come from group-level rollups: the daily rollup is split per
 	// platform and keeps no group membership, so summing it double counts groups.
-	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, historyFrom, f)
+	groupStats, err := s.loadFailureGroupStats(ctx, tx, memberToCanon, historyFrom, f)
 	if err != nil {
 		return FailureDetailResponse{}, false, err
 	}
+	// Release the snapshot connection before loaders that acquire their own pool connection.
+	_ = tx.Rollback(ctx)
 	gs := groupStats[fam.CanonicalID]
 	if gs == nil {
 		gs = newFailureGroupStats()
@@ -500,7 +513,17 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 	curFromDay := utcDayNum(f.CurFromDate)
 	historyFrom := failureHistoryStart(f)
 
-	metrics, err := s.loadDailySignatureMetrics(ctx, allMemberIDs, historyFrom, f.CurToDate, f)
+	// Same single snapshot as failure detail: occurrence and distinct group counts must agree.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, RecurringFailuresSummary{}, fmt.Errorf("begin recurring failures read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	metrics, err := s.loadDailySignatureMetrics(ctx, tx, allMemberIDs, historyFrom, f.CurToDate, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
@@ -521,10 +544,11 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 		}
 	}
 
-	groupStats, err := s.loadFailureGroupStats(ctx, memberToCanon, f.CurFromDate, f)
+	groupStats, err := s.loadFailureGroupStats(ctx, tx, memberToCanon, f.CurFromDate, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
+	_ = tx.Rollback(ctx)
 	for cid, gs := range groupStats {
 		if acc := accums[cid]; acc != nil {
 			acc.windowGroups = len(gs.window)
@@ -1264,6 +1288,7 @@ func (s *Store) loadScopedFirstSeenDays(
 
 func (s *Store) loadDailySignatureMetrics(
 	ctx context.Context,
+	q dbQuerier,
 	memberIDs []uuid.UUID,
 	fromDate, toDate time.Time,
 	f FilterParams,
@@ -1278,7 +1303,7 @@ func (s *Store) loadDailySignatureMetrics(
 	where := fmt.Sprintf("m.signature_id = ANY(%s) AND m.metric_date >= %s AND m.metric_date <= %s%s",
 		sigPH, fromPH, toPH, b.appendSignatureExecFilters("m", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT m.metric_date, m.repository, m.app, m.lane, m.signature_id,
 		       m.occurrence_count, m.raw_attempt_count, m.group_count,
 		       m.affected_test_ids, m.pr_numbers, m.last_seen_at
@@ -1353,6 +1378,7 @@ func distinctGroups7d(byDay map[int64]map[uuid.UUID]struct{}, curFromDay, curToD
 // when a per-test timestamp is rolled up.
 func (s *Store) loadFailureGroupStats(
 	ctx context.Context,
+	q dbQuerier,
 	memberToCanon map[uuid.UUID]uuid.UUID,
 	fromDate time.Time,
 	f FilterParams,
@@ -1372,7 +1398,7 @@ func (s *Store) loadFailureGroupStats(
 	where := fmt.Sprintf("g.signature_id = ANY(%s) AND g.metric_date >= %s AND g.metric_date <= %s%s",
 		sigPH, fromPH, toPH, b.appendSignatureExecFilters("g", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT g.report_group_id, g.signature_id, g.repository, g.metric_date, g.last_seen_at, g.affected_test_ids
 		  FROM kpi_group_signature_rollups g
 		 WHERE `+where, b.args...)

@@ -15,6 +15,7 @@ import (
 )
 
 // TestDetailSummary holds the 4 summary tiles for GET /api/v1/kpi/tests/{id}.
+// FlakeRate is commit-based: FlakyCommits / TotalCommits (commits with a pass and a fail).
 type TestDetailSummary struct {
 	FlakeRate    *float64   `json:"flake_rate"`
 	FlakyCommits int        `json:"flaky_commits"`
@@ -60,6 +61,7 @@ type TestDetailFailureGroup struct {
 }
 
 // TestDetailLaneRow summarizes per-lane execution and flake counts for the test.
+// FlakeRate is run-based: FlakyCount / RunsCount, unlike the commit-based summary rate.
 type TestDetailLaneRow struct {
 	Lane       string   `json:"lane"`
 	Stage      string   `json:"stage"`
@@ -139,7 +141,9 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 				c.project,
 				c.platform,
 				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed,
-				MIN(c.first_seen_at) AS first_seen_at,
+				-- A commit turns flaky once it has both a pass and a fail, not at its first run.
+				GREATEST(MIN(c.first_seen_at) FILTER (WHERE c.pass_count > 0),
+				         MIN(c.first_seen_at) FILTER (WHERE c.fail_count > 0)) AS mixed_since,
 				MAX(c.last_seen_at) AS last_seen_at
 			  FROM kpi_test_commit_outcomes c
 			 WHERE c.test_id = `+cTestPH+`
@@ -150,7 +154,7 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 		SELECT
 			COUNT(*) FILTER (WHERE is_mixed)::integer,
 			COUNT(*)::integer,
-			MIN(first_seen_at) FILTER (WHERE is_mixed),
+			MIN(mixed_since) FILTER (WHERE is_mixed),
 			MAX(last_seen_at) FILTER (WHERE is_mixed)
 		  FROM commit_agg
 	`, bc.args...).Scan(&flakyCommits, &totalCommits, &firstFlakyAt, &lastFlakyAt)

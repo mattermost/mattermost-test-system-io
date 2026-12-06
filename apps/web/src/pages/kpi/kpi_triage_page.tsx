@@ -33,7 +33,7 @@ import {
   TRIAGE_BOILERPLATE_RE,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
-import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { kpiListOrigin, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
 
 type TriageVerdictRow = components['schemas']['KPIPRTriageVerdictRow'];
@@ -234,6 +234,7 @@ export default function KpiTriagePage() {
                 to="/kpi/triage/$id"
                 params={{ id: item.report_group_id }}
                 search={persistentFilters}
+                state={kpiListOrigin('/kpi/triage', triageSearch)}
                 className="inline-flex items-center gap-1 font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
               >
                 <span>View verdict</span>
@@ -255,7 +256,7 @@ export default function KpiTriagePage() {
         },
       },
     ],
-    [persistentFilters],
+    [persistentFilters, triageSearch],
   );
 
   const summary = data?.summary;
@@ -269,7 +270,7 @@ export default function KpiTriagePage() {
   const hasMorePages =
     hasNext &&
     Boolean(nextCursor) &&
-    (totalCount <= 0 || pagination.pageIndex * activeLimit + rows.length < totalCount);
+    (totalCount <= 0 || (pagination.pageIndex ?? 0) * activeLimit + rows.length < totalCount);
   const notices = data?.notices ?? [];
 
   const isUntrackedRepo =
@@ -650,6 +651,7 @@ export default function KpiTriagePage() {
                                 to="/kpi/triage/$id"
                                 params={{ id: row.report_group_id }}
                                 search={persistentFilters}
+                                state={kpiListOrigin('/kpi/triage', triageSearch)}
                                 className="font-medium text-[var(--kpi-link)] hover:underline"
                               >
                                 View verdict →
@@ -683,6 +685,7 @@ export default function KpiTriagePage() {
                                 to="/kpi/triage/$id"
                                 params={{ id: row.report_group_id }}
                                 search={persistentFilters}
+                                state={kpiListOrigin('/kpi/triage', triageSearch)}
                                 className="font-medium text-[var(--kpi-link)] hover:underline"
                               >
                                 View verdict →

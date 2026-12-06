@@ -72,7 +72,10 @@ export function KpiLayout() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--kpi-border)] pb-2.5">
-        <nav aria-label="KPI sections" className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        <nav
+          aria-label="KPI sections"
+          className="kpi-scroll-fade-x flex min-w-0 items-center gap-1 overflow-x-auto"
+        >
           {KPI_SUBNAV_ITEMS.map((item) => {
             const isOverview = item.to === '/kpi';
             const isActive = isOverview
@@ -142,6 +145,33 @@ export function KpiLayout() {
       </KpiLayoutContext.Provider>
     </div>
   );
+}
+
+export type KpiListPath = '/kpi/flaky' | '/kpi/failures' | '/kpi/triage';
+type KpiListSearch = Record<string, string | number | undefined>;
+
+declare module '@tanstack/history' {
+  interface HistoryState {
+    kpiListFrom?: { pathname: KpiListPath; search: KpiListSearch };
+  }
+}
+
+/**
+ * History state for a list -> detail link. It records the list's full search (tab,
+ * sort, query, page) so the detail page's back links return to that exact view.
+ * History state survives a reload; a shared detail URL has none and falls back.
+ */
+export function kpiListOrigin(pathname: KpiListPath, search: KpiListSearch) {
+  return { kpiListFrom: { pathname, search } };
+}
+
+/** Search for a detail page's link back to `listPath`: the originating list view, if any. */
+export function useKpiListBackSearch(
+  listPath: KpiListPath,
+  fallback: KpiBaseSearch,
+): KpiListSearch {
+  const from = useRouterState({ select: (s) => s.location.state.kpiListFrom });
+  return from?.pathname === listPath ? from.search : fallback;
 }
 
 export type KpiFilterPatch = Partial<Omit<OverviewSearch, 'sort'>> &

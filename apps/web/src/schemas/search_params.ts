@@ -39,6 +39,17 @@ export type ReportsCauseFilter = z.infer<typeof reportsCauseSchema>;
 // cap makes Next a no-op on cursors the server legitimately issues.
 export const MAX_CURSOR_LEN = 4096;
 
+// The only page sizes the "Per page" select offers. Any other `limit` is reported as an
+// invalid URL parameter and falls back to the default, so the select always shows the
+// limit the page actually uses.
+export const KPI_PAGE_SIZES: ReadonlyArray<number> = [25, 50, 100];
+
+const kpiPageLimitSchema = z.coerce
+  .number()
+  .int()
+  .refine((n) => KPI_PAGE_SIZES.includes(n), { message: 'Must be 25, 50 or 100' })
+  .optional();
+
 function hasNoControlChars(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const code = s.charCodeAt(i);
@@ -120,7 +131,7 @@ export const flakySearchSchema = kpiBaseSearchSchema.extend({
   sort: kpiFlakySortSchema.optional(),
   q: optionalTrimmedString(128),
   cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: kpiPageLimitSchema,
 });
 
 export type FlakySearch = z.infer<typeof flakySearchSchema>;
@@ -128,7 +139,7 @@ export type FlakySearch = z.infer<typeof flakySearchSchema>;
 export const triageSearchSchema = kpiBaseSearchSchema.extend({
   verdict: kpiTriageVerdictSchema.optional(),
   cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: kpiPageLimitSchema,
 });
 
 export type TriageSearch = z.infer<typeof triageSearchSchema>;
@@ -136,7 +147,7 @@ export type TriageSearch = z.infer<typeof triageSearchSchema>;
 export const falseRedSearchSchema = kpiBaseSearchSchema.extend({
   cause: kpiFalseRedCauseSchema.optional(),
   cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: kpiPageLimitSchema,
 });
 
 export type FalseRedSearch = z.infer<typeof falseRedSearchSchema>;
@@ -148,7 +159,7 @@ export const failuresSearchSchema = kpiBaseSearchSchema.extend({
   sort: kpiFailuresSortSchema.optional(),
   q: optionalTrimmedString(128),
   cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: kpiPageLimitSchema,
 });
 
 export type FailuresSearch = z.infer<typeof failuresSearchSchema>;

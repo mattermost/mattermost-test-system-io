@@ -176,6 +176,10 @@ func formatCountGap(metric string, val float64, target TargetSpec, numer, denom 
 		if meets {
 			below := max(0, limit-numer)
 			if below == 0 {
+				// limit floors to 0 on small samples; zero flaky tests is not "at limit".
+				if numer == 0 {
+					return gradeGapWithinTarget
+				}
 				return gradeGapWithinTargetAtLimit
 			}
 			return fmt.Sprintf("Within target · %s %s below limit",
@@ -193,6 +197,10 @@ func formatCountGap(metric string, val float64, target TargetSpec, numer, denom 
 		if meets {
 			spare := max(0, limit-numer)
 			if spare == 0 {
+				// limit floors to 0 on small samples; zero false reds is not "at limit".
+				if numer == 0 {
+					return gradeGapWithinTarget
+				}
 				return gradeGapWithinTargetAtLimit
 			}
 			return fmt.Sprintf("Within target · %s %s to spare",

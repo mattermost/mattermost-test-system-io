@@ -312,18 +312,26 @@ dialog::backdrop {
   overflow-x: auto;
   --kpi-fade-size: 2.5rem;
   scroll-padding-inline: var(--kpi-fade-size);
-  mask:
-    linear-gradient(black, black) no-clip subtract,
-    linear-gradient(to right, black, transparent) 0 0 / var(--kpi-fade-start) 100% no-repeat no-clip,
-    linear-gradient(to right, transparent, black) 100% 0 / var(--kpi-fade-end) 100% no-repeat
-      no-clip;
-  animation:
-    kpi-reveal-fade-start linear both,
-    kpi-hide-fade-end linear both;
-  animation-timeline: scroll(self inline);
-  animation-range:
-    0 var(--kpi-fade-size),
-    calc(100% - var(--kpi-fade-size)) 100%;
+}
+
+/* Without scroll-driven animations the keyframes would run on the document timeline and
+   pin a permanent start fade; the fallback stays an unmasked scroller. */
+@supports (animation-timeline: scroll(self inline)) {
+  .kpi-scroll-fade-x {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--kpi-fade-start) 100% no-repeat
+        no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--kpi-fade-end) 100% no-repeat
+        no-clip;
+    animation:
+      kpi-reveal-fade-start linear both,
+      kpi-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range:
+      0 var(--kpi-fade-size),
+      calc(100% - var(--kpi-fade-size)) 100%;
+  }
 }
 
 @keyframes kpi-reveal-fade-start {

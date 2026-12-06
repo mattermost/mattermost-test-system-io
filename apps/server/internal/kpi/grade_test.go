@@ -354,3 +354,34 @@ func TestGradeWithCounts_And_SampleFloors(t *testing.T) {
 		}
 	})
 }
+
+// TestGradeWithCounts_AtLimitOnlyAtBoundary: a zero count must not read "at limit" even when
+// floor(threshold*denom) is 0 on a small sample (0 of 10 false reds, 0 of 50 flaky tests).
+func TestGradeWithCounts_AtLimitOnlyAtBoundary(t *testing.T) {
+	targets := DefaultTargets()
+	tests := []struct {
+		name       string
+		metric     string
+		val        float64
+		numer      int
+		denom      int
+		wantStatus GradeStatus
+		wantGap    string
+	}{
+		{"false_red_zero_small_sample", MetricPRFalseRedRate, 0, 0, 10, GradeOnTrack, gradeGapWithinTarget},
+		{"false_red_zero", MetricPRFalseRedRate, 0, 0, 40, GradeOnTrack, "Within target · 2 false reds to spare"},
+		{"false_red_just_under", MetricPRFalseRedRate, 2.5, 1, 40, GradeOnTrack, "Within target · 1 false red to spare"},
+		{"false_red_at_target", MetricPRFalseRedRate, 5.0, 2, 40, GradeOnTrack, gradeGapWithinTargetAtLimit},
+		{"false_red_over", MetricPRFalseRedRate, 7.5, 3, 40, GradeOffTrack, "1 false red over the limit (limit is 2 of 40)"},
+		{"flaky_zero_small_sample", MetricFlakyTestRate, 0, 0, 50, GradeOnTrack, gradeGapWithinTarget},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GradeWithCounts(tt.metric, floatPtr(tt.val), targets[tt.metric], tt.numer, tt.denom, tt.denom, nil, 0, 0, "")
+			if got.Status != tt.wantStatus || got.GapText != tt.wantGap {
+				t.Fatalf("GradeWithCounts(%s %d/%d) = (%s, %q), want (%s, %q)",
+					tt.metric, tt.numer, tt.denom, got.Status, got.GapText, tt.wantStatus, tt.wantGap)
+			}
+		})
+	}
+}

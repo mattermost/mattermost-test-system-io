@@ -68,7 +68,7 @@ var (
 
 	uuidRE         = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	isoTSRE        = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
-	urlRE          = regexp.MustCompile(`(?:https?|wss?)://(?:\[[0-9a-fA-F:]+\][^\s"'<>)\]]*|[^\s"'<>)\]]+)`)
+	urlRE          = regexp.MustCompile(`(?:https?|wss?)://(?:\[[0-9a-fA-F:]+\]` + urlPathChar + `*|` + urlPathChar + `+)`)
 	winTmpRE       = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp\\[^\s"')]+`)
 	unixTmpRE      = regexp.MustCompile(`(?:/private)?/tmp/[^\s"')]+|/var/folders/[^\s"')]+`)
 	ghWorkRE       = regexp.MustCompile(`(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/github/workspace/`)
@@ -88,10 +88,12 @@ var (
 	dataAttrRE              = regexp.MustCompile(`\b(?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*')`)
 	locatorCallRE           = regexp.MustCompile(`\b(?:getByTestId|getByRole|getByText|getByLabel|getByPlaceholder|locator|by\.id|by\.text|by\.label)\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\))*\)`)
 	nthSelectorRE           = regexp.MustCompile(`(?::nth-(?:child|of-type)|\.nth)\(\d+\)`)
-	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
+	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">+~\x00])((?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
 	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
 	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
-	atParenLocRE            = regexp.MustCompile(`(?::\d+(?::\d+)?$|^(?:Unknown Source|Native Method|native|index \d+|<anonymous>)$)`)
+	atParenLocRE            = regexp.MustCompile(`(?:^(?:node:.*|.*[./\\>].*):\d+(?::\d+)?$|^(?:Unknown Source|Native Method|native|index \d+|<anonymous>)$)`)
+	nativeParenLocRE        = regexp.MustCompile(`\((?:Native Method|native|<anonymous>)\)$`)
+	nodeFrameLocRE          = regexp.MustCompile(`^node:\S+:\d+(?::\d+)?$`)
 	calleeAliasRE           = regexp.MustCompile(`\s+\[as [^\]]+\]$`)
 	nodeModulesPathRE       = regexp.MustCompile(`(?:^|[/\\(\s])node_modules[/\\]`)
 
@@ -103,6 +105,11 @@ var (
 	webpackPrefixRE   = regexp.MustCompile(`webpack://[^/]*/(?:\./)?`)
 	cypressProxyRE    = regexp.MustCompile(`https?://[^/]+/__cypress/tests\?p=`)
 )
+
+// urlPathChar matches one URL character, a parenthesized group nested at most
+// two deep (e.g. "run(1)", "run((1))"), or a lone "(" so an unmatched ")"
+// after the URL stays outside the match.
+const urlPathChar = `(?:[^\s"'<>()\]]|\((?:[^\s"'<>()\]]|\([^\s"'<>()\]]*\))*\)|\()`
 
 var runtimeFrameSubstrings = []string{
 	"node:internal/",
@@ -286,22 +293,29 @@ func scanLinesForFrame(raw string) string {
 	}
 	cleaned := strings.ReplaceAll(stripANSI(raw), "\r\n", "\n")
 	lines := strings.Split(cleaned, "\n")
+	native := ""
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || isRuntimeFrame(line) {
 			continue
 		}
 		if isFrameLine(line) {
+			if nativeParenLocRE.MatchString(line) {
+				if native == "" {
+					native = normalizeFrame(line)
+				}
+				continue
+			}
 			return normalizeFrame(line)
 		}
 	}
-	return ""
+	return native
 }
 
 func isFrameLine(line string) bool {
 	if strings.HasPrefix(line, "at ") {
 		rest := strings.TrimSpace(strings.TrimPrefix(line, "at "))
-		if isBareFrame(rest) {
+		if isAtBareFrame(rest) || nodeFrameLocRE.MatchString(rest) {
 			return true
 		}
 		prefix, loc, suffix := splitFrame(rest)
@@ -330,16 +344,26 @@ func isValidAtCallee(callee string) bool {
 }
 
 func isBareFrame(line string) bool {
+	return isBareFrameWith(line, false)
+}
+
+// isAtBareFrame accepts multiword basenames in absolute paths, because the
+// explicit "at " marker already distinguishes the frame from prose.
+func isAtBareFrame(line string) bool {
+	return isBareFrameWith(line, true)
+}
+
+func isBareFrameWith(line string, multiwordBase bool) bool {
 	loc := frameSuffixRE.FindStringIndex(line)
 	if loc == nil {
 		return false
 	}
 	colon := strings.IndexByte(line[loc[0]:], ':')
 	pathPart := line[:loc[0]+colon]
-	return isBareOSPath(pathPart) || bareSimpleFrameRE.MatchString(pathPart)
+	return isBareOSPath(pathPart, multiwordBase) || bareSimpleFrameRE.MatchString(pathPart)
 }
 
-func isBareOSPath(p string) bool {
+func isBareOSPath(p string, multiwordBase bool) bool {
 	if strings.HasPrefix(p, "file://") {
 		if !strings.HasPrefix(p, "file:///") {
 			return false
@@ -369,7 +393,7 @@ func isBareOSPath(p string) bool {
 	hasSpace := strings.IndexByte(rest, ' ') >= 0
 	parts := strings.Split(rest, string(sep))
 	base := parts[len(parts)-1]
-	if !isValidBareBase(base) {
+	if !isValidBareBase(base, multiwordBase) {
 		return false
 	}
 	for _, seg := range parts[:len(parts)-1] {
@@ -380,7 +404,7 @@ func isBareOSPath(p string) bool {
 	return true
 }
 
-func isValidBareBase(base string) bool {
+func isValidBareBase(base string, multiword bool) bool {
 	if base == "" {
 		return false
 	}
@@ -391,7 +415,7 @@ func isValidBareBase(base string) bool {
 		return true
 	}
 	return base[0] != ' ' && base[len(base)-1] != ' ' &&
-		!strings.Contains(base, "  ") && strings.Count(base, " ") == 1
+		!strings.Contains(base, "  ") && (multiword || strings.Count(base, " ") == 1)
 }
 
 func isValidDirSegment(seg string, pathHasSpace bool) bool {

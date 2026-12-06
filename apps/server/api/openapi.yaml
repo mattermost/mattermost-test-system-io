@@ -1470,6 +1470,9 @@ paths:
     get:
       tags: [kpi]
       summary: Get deterministic test state (flaky, new, or known) and summary metadata
+      description: |
+        `window` sets the state window, capped at 14 days (`30d` and `90d`
+        classify like `14d`). `total_commits` and `total_runs` are all-time.
       operationId: getTestState
       security: []
       parameters:

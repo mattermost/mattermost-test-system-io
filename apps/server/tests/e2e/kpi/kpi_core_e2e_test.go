@@ -2180,6 +2180,52 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 	}
 }
 
+// TestKPI_TestStateHonoursWindow pins that ?window= drives the state window,
+// capped at 14d: two mixed commits 10-11 days ago are flaky over 14d/30d/90d
+// but fall outside a 7d window.
+func TestKPI_TestStateHonoursWindow(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+
+	tID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:ts-window", "TS > window")
+	if _, err := env.Pool.Exec(ctx, `UPDATE tests SET first_seen_at = $1 WHERE id = $2`, today.AddDate(0, 0, -25), tID); err != nil {
+		t.Fatalf("backdate tests.first_seen_at: %v", err)
+	}
+	for idx, dayOff := range []int{-10, -11} {
+		g := insertGroup(t, ctx, env.Pool, groupSeed{
+			Framework: "playwright", Name: "e2e-window", Status: "completed",
+			Repo: "mattermost/mattermost", Branch: "pr-win", Commit: fmt.Sprintf("win-sha-%d", idx),
+			RunID: fmt.Sprintf("win-%d", idx), Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, dayOff),
+		})
+		r := insertReport(t, ctx, env.Pool, g, "e2e-window", "")
+		s := insertSuite(t, ctx, env.Pool, r, "Suite")
+		insertCase(t, ctx, env.Pool, s, tID, "window test", "failed", 0, "", 0)
+		insertCase(t, ctx, env.Pool, s, tID, "window test", "passed", 1, "", 1)
+		mustRefresh(t, ctx, env.Pool, g)
+	}
+
+	for _, tc := range []struct {
+		window    string
+		wantState string
+		wantFlaky int
+	}{
+		{"", kpi.TestStateFlaky, 2},
+		{"7d", kpi.TestStateKnown, 0},
+		{"14d", kpi.TestStateFlaky, 2},
+		{"30d", kpi.TestStateFlaky, 2},
+		{"90d", kpi.TestStateFlaky, 2},
+	} {
+		t.Run("window="+tc.window, func(t *testing.T) {
+			st := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tID.String()+"/state?window="+tc.window)
+			if st.State != tc.wantState || st.FlakyCommitCount14d != tc.wantFlaky || st.TotalCommits != 2 {
+				t.Fatalf("state = %+v, want state=%s flaky_commit_count_14d=%d total_commits=2", st, tc.wantState, tc.wantFlaky)
+			}
+		})
+	}
+}
+
 // ---- test helpers ----
 
 type groupSeed struct {

@@ -18,7 +18,7 @@ fingerprint = sha256(algo_version + "|" + error_class + "|" + normalized_message
 ### Live-Prod 592-Failure Validation Findings & Rationale
 1. **Prevents over-merging of generic Playwright assertions (live prod finding):** Against 592 live production failures, excluding `top_frame` completely merged **19 unrelated specs** onto a single signature for generic assertions (`Error: expect(locator).toBeVisible() failed`, `TimeoutError: locator.click: Timeout <dur> exceeded.`). Including normalized `frame_file(top_frame)` separates distinct failing spec files while keeping `AlgoVersion = 2` stable across `:line[:col]` shifts inside the same spec file.
 2. **Eliminates separator-prefixed short hex over-splitting (live prod finding):** Dynamic 6–15 char hex suffixes preceded by `-`, `_`, or `.` containing both a digit and a hex letter (such as `ABAC-RemoveRule-a1b2c3d` — which previously split 18 ways — and `@test-user_name.3295f9`) are normalized to `<sep><hex>` without altering CSS selectors or normal English words.
-3. **Keeps call-site line context without line-shift fragmentation:** `ExtractTopFrame` always scans `ErrorStack` first and falls back to `ErrorMessage` lines after line 1 (critical for Detox and Maestro where `ingest` stores `ErrorStack = nil`), skipping runtime frames (`node_modules/`, `node:internal/`, `playwright-core/`, `__cypress/runner/`, `maestro.orchestra.*`, `java.lang.*`, `io.grpc.*`) and storing the full normalized app frame (with `:line[:col]`) in `failure_signatures.top_frame`.
+3. **Keeps call-site line context without line-shift fragmentation:** `ExtractTopFrame` always scans `ErrorStack` first and falls back to `ErrorMessage` lines after line 1 (critical for Detox and Maestro where `ingest` stores `ErrorStack = nil`), skipping runtime frames (`node_modules/`, `node:internal/`, `playwright-core/`, `__cypress/runner/`, `maestro.orchestra.*`, `java.lang.*`, `io.grpc.*`), using native callback frames (`(<anonymous>)`, `(native)`, `(Native Method)`) only when no application frame exists, and storing the full normalized app frame (with `:line[:col]`) in `failure_signatures.top_frame`.
 
 ---
 
@@ -35,7 +35,7 @@ fingerprint = sha256(algo_version + "|" + error_class + "|" + normalized_message
 
 ## 3. Quantitative Comparison: `frame_file` vs `with_top_frame`
 
-Measured by `TestTop50ValidationComparison` (`go test -race -v ./internal/errorsig/...`):
+Measured by `TestTop50ValidationComparison` (`cd apps/server && go test -race -v ./internal/errorsig/...`):
 
 | Metric | `frame_file` (`algo_version=2`) | `with_top_frame` (full `:line:col`) |
 |---|---:|---:|
@@ -43,8 +43,8 @@ Measured by `TestTop50ValidationComparison` (`go test -race -v ./internal/errors
 | Ground-truth root-cause clusters | 25 | 25 |
 | Distinct signatures produced | **43** | **47** |
 | Signatures per failure | **0.796** | **0.870** |
-| False splits (excess signatures across split clusters) | **18** | **22** |
-| False merges (unrelated clusters sharing 1 signature) | **0** | **0** |
+| False splits (sum over clusters of `distinct signatures - 1`) | **18** | **22** |
+| False merges (sum over signatures of `distinct clusters - 1`) | **0** | **0** |
 | Total clustering errors (`splits + merges`) | **18** | **22** |
 
 ### Top-50 Split / Merge Review
@@ -84,20 +84,20 @@ Measured by `TestTop50ValidationComparison` (`go test -race -v ./internal/errors
 2. **Dynamic token replacement:**
    - UUIDs (`8-4-4-4-12` hex) -> `<uuid>`
    - ISO 8601 / log timestamps -> `<ts>`
-   - HTTP/HTTPS/WS/WSS URLs -> `<url>`
+   - HTTP/HTTPS/WS/WSS URLs, including balanced parentheses in the path -> `<url>`
    - Temp paths (`/tmp/...`, `/private/tmp/...`, `/var/folders/...`, Windows `Temp\...`) -> `<tmp>`
    - CI workspace prefixes (`/home/runner/work/<org>/<repo>/`, `/Users/runner/work/<org>/<repo>/`, `/github/workspace/`) -> `<repo>/`
    - Hex IDs (`0x...`, >=16 hex chars, separator-prefixed `[-_.]` 6–15 char hex tokens with >=1 digit and >=1 hex letter, and 26-char Mattermost alphanumeric IDs containing digits) -> `<hex>`
    - Durations (`ms`, `us`, `ns`, `s`, `m`) -> `<dur>`
    - Standalone numbers -> `<num>`
-3. **Stable selector preservation:** Protects Playwright locators (`getByTestId(...)`, `getByRole(...)`, `getByText(...)`, `getByLabel(...)`, `getByPlaceholder(...)`, `locator(...)`), Detox matchers (`by.id(...)`, `by.text(...)`, `by.label(...)`), bracketed attribute selectors (`[data-testid="..."]`), `data-testid`/`data-cy`/`data-test`/`data-qa`/`id` attributes, `:nth-child(N)` / `.nth(N)`, and CSS `#id`/`.class` identifiers before numeric/hex normalization.
+3. **Stable selector preservation:** Protects Playwright locators (`getByTestId(...)`, `getByRole(...)`, `getByText(...)`, `getByLabel(...)`, `getByPlaceholder(...)`, `locator(...)`), Detox matchers (`by.id(...)`, `by.text(...)`, `by.label(...)`), bracketed attribute selectors (`[data-testid="..."]`), `data-testid`/`data-cy`/`data-test`/`data-qa`/`id` attributes, `:nth-child(N)` / `.nth(N)`, and CSS `#id`/`.class` identifiers (including after `+`/`~` sibling combinators) before numeric/hex normalization.
 4. **Whitespace & UTF-8 cap:** Collapses internal whitespace to single spaces, trims ends, and truncates safely on a UTF-8 rune boundary to at most `500` runes (`SampleMessage` retains the unnormalized stripped first line up to `1000` runes and is never hashed). When no usable non-frame text exists, `NormalizeMessage` returns `spec-did-not-run` (for `spec-did-not-run` inputs) or `""`.
 
 ---
 
 ## 6. Signature Fallbacks (`errorsig.Compute`)
 
-When `NormalizeMessage` produces no usable message text (empty/whitespace, ANSI-only, or stack-frame-only input), `Compute` selects a deterministic fallback in `NormalizedMessage` and `Fallback`:
+`Compute` selects the first usable non-frame line from `ErrorMessage`; when `ErrorMessage` has none, it takes the first usable non-frame line from `ErrorStack` (so an empty `ErrorMessage` with `ErrorStack = "Error: boom\n    at ..."` hashes `Error: boom`). It then checks the selected line for `spec-did-not-run`. Only when neither field yields a usable line (empty/whitespace, ANSI-only, or stack-frame-only input) does `Compute` use the status-based fallback in `NormalizedMessage` and `Fallback`:
 - `spec-did-not-run` when the first non-decorative line matches `spec-did-not-run` (case-insensitive)
 - `interrupted` when `Status` is `interrupted`
 - `timeout` when `Status` is `timedOut` / `timeout`

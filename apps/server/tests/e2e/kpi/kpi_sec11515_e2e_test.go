@@ -2468,10 +2468,11 @@ func TestSEC11647_FailureDetailCountsShareOneSnapshot(t *testing.T) {
 	mustRefresh(t, ctx, env.Pool, gid)
 
 	store := &kpi.Store{Pool: env.Pool, CacheDisabled: true}
-	f, err := kpi.ParseFailureDetailParams(url.Values{"window": {"30d"}}, time.Now())
-	if err != nil {
-		t.Fatalf("parse filters: %v", err)
-	}
+	// Same parse the failure-detail handler uses (ParseFailureDetailParams is removed with the SSR pages).
+	f := kpi.ParseKPIQuery(url.Values{"window": {"30d"}}, time.Now(), kpi.AllowlistOptions{
+		DefaultWindow:    kpi.Window30d,
+		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+	}).Filters
 	before, err := store.QueryFailureDetail(ctx, sig, f)
 	if err != nil {
 		t.Fatalf("baseline failure detail: %v", err)

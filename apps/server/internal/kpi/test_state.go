@@ -44,7 +44,12 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		return TestStateResponse{}, fmt.Errorf("load test %s: %w", testID, err)
 	}
 
-	curFrom14d, curTo14d, _, _ := WindowBounds(s.now(), TrendWindowDays)
+	// ?window= sets the state window, capped at 14d (flaky_commit_count_14d).
+	stateDays := TrendWindowDays
+	if f.WindowDays > 0 && f.WindowDays < stateDays {
+		stateDays = f.WindowDays
+	}
+	curFrom14d, curTo14d, _, _ := WindowBounds(s.now(), stateDays)
 
 	bc := &sqlFilterBuilder{}
 	cTestPH := bc.add(testID)

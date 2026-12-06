@@ -24979,9 +24979,7 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
           let everTimedOut = false;
           let everInterrupted = false;
           let everSkipped = false;
-          const results = t.results || [];
-          if (results.length > 0 && t.status === "flaky") everFlaky = true;
-          for (const r of results) {
+          for (const r of t.results || []) {
             const status = mapStatus(r.status);
             if (status === "flaky") {
               everFlaky = true;

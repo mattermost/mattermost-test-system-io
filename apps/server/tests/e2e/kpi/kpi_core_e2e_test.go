@@ -1375,7 +1375,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 			INSERT INTO failure_signatures (
 				fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message,
 				first_seen_at, first_seen_report_group_id, merged_into_id
-			) VALUES ($1, $2, 'TimeoutError', $3, 'e2e/spec.ts:42', 'TimeoutError: '||$3, $4, $5, $6)
+			) VALUES ($1, $2, 'TimeoutError', $3, 'e2e/spec.ts:42 at https://user:s3cretpass@host/bundle.js:1:2', 'TimeoutError: '||$3, $4, $5, $6)
 			RETURNING id
 		`, fp, errorsig.AlgoVersion, msg, firstSeen, firstGroup, mergedInto).Scan(&id); err != nil {
 			t.Fatalf("insert signature %s: %v", msg, err)
@@ -1569,7 +1569,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	// ---- Assert GET /api/v1/kpi/failures/{oldMergedID} lineage + detail + redaction ----
 	rawDetail := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld1.String()+"?window=30d")
 	for label, body := range map[string]string{"list": rawFailures, "detail": rawDetail} {
-		for _, secret := range []string{"s3cretpw", "hunter2", "abc123"} {
+		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass"} {
 			if strings.Contains(body, secret) {
 				t.Fatalf("/kpi/failures %s leaked stored credential %q", label, secret)
 			}

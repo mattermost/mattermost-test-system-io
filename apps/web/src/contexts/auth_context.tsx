@@ -17,8 +17,8 @@ interface AuthContextValue {
   loading: boolean;
   /** Redirect to GitHub OAuth login */
   login: () => void;
-  /** Logout and clear session */
-  logout: () => Promise<void>;
+  /** Logout; resolves true only when the server confirmed revocation (user is then cleared) */
+  logout: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -95,15 +95,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
-      await fetch(`${API_URL}/auth/logout`, {
+      const response = await fetch(`${API_URL}/auth/logout`, {
         method: 'POST',
         credentials: 'include',
       });
+      if (!response.ok) return false;
     } catch {
-      // Ignore errors
+      return false;
     }
     setUser(null);
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    return true;
   }, []);
 
   return (

@@ -1390,7 +1390,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 			INSERT INTO failure_signatures (
 				fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message,
 				first_seen_at, first_seen_report_group_id, merged_into_id
-			) VALUES ($1, $2, 'TimeoutError', $3, 'e2e/spec.ts:42', 'TimeoutError: '||$3, $4, $5, $6)
+			) VALUES ($1, $2, 'TimeoutError', $3, 'e2e/spec.ts:42 at https://user:s3cretpass@host/bundle.js:1:2', 'TimeoutError: '||$3, $4, $5, $6)
 			RETURNING id
 		`, fp, errorsig.AlgoVersion, msg, firstSeen, firstGroup, mergedInto).Scan(&id); err != nil {
 			t.Fatalf("insert signature %s: %v", msg, err)
@@ -1588,7 +1588,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		"detail": rawDetail,
 		"search": getRaw(t, env.ServerURL+"/api/v1/kpi/search?q=canonical"),
 	} {
-		for _, secret := range []string{"s3cretpw", "hunter2", "abc123"} {
+		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass"} {
 			if strings.Contains(body, secret) {
 				t.Fatalf("/kpi %s leaked stored credential %q", label, secret)
 			}
@@ -1882,7 +1882,7 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 	gFail1 := insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "playwright", Name: "e2e-triage", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "pr-1", Commit: "tr-sha-1",
-		RunID: "tr-1", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -2),
+		RunID: "tr-1", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -9),
 	})
 	rF1 := insertReport(t, ctx, env.Pool, gFail1, "e2e-triage", "")
 	sF1 := insertSuite(t, ctx, env.Pool, rF1, "Suite")
@@ -1998,7 +1998,7 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 	// - tFlaky: 2 mixed commits in trailing 14d (tr-flk-1, tr-flk-2) -> state="flaky"
 	// - tNewOneCommit: 1 commit at -20d -> state="new" (total_commits <= 1)
 	// - tKnown: commit at -20d + commit at -1d (gFail2) -> 2 commits, first_seen=-25d -> state="known"
-	// - tMobile: 2 commits at -20d, -18d with ios pass & android fail -> state="known", is_flaky=false!
+	// - tMobile: 2 commits at -4d, -3d (inside the 14d window) with ios pass & android fail -> state="known", is_flaky=false!
 	for idx := range 2 {
 		gFlk := insertGroup(t, ctx, env.Pool, groupSeed{
 			Framework: "playwright", Name: "e2e-triage", Status: "completed",
@@ -2030,7 +2030,7 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 	insertCase(t, ctx, env.Pool, sOld1, tKnown, "known", "passed", 0, "", 1)
 	mustRefresh(t, ctx, env.Pool, gOld1)
 
-	for idx, dayOff := range []int{-20, -18} {
+	for idx, dayOff := range []int{-4, -3} {
 		gMob := insertGroup(t, ctx, env.Pool, groupSeed{
 			Framework: "detox", Name: "detox-pr", Status: "completed",
 			Repo: "mattermost/mattermost-mobile", Branch: "pr-mob", Commit: fmt.Sprintf("tr-mob-%d", idx),
@@ -2101,17 +2101,29 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 	}
 	assertNearPtr(t, "completion_rate", rc.CompletionRate, 600.0/9.0, 1e-6)
 
-	hasWeeklyTriage := false
-	for _, wp := range sum.WeeklySeries {
-		if wp.TriageCoverageRate != nil {
-			hasWeeklyTriage = true
-			if *wp.TriageCoverageRate < 0 || *wp.TriageCoverageRate > 100 {
-				t.Fatalf("out-of-range weekly triage_coverage_rate: %v", *wp.TriageCoverageRate)
-			}
-		}
+	utcMonday := func(ts time.Time) string {
+		d := time.Date(ts.Year(), ts.Month(), ts.Day(), 0, 0, 0, 0, time.UTC)
+		return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7)).Format("2006-01-02")
 	}
-	if !hasWeeklyTriage {
-		t.Fatal("expected at least one non-nil weekly_series[].triage_coverage_rate")
+	triagedWeek := utcMonday(today.AddDate(0, 0, -9))
+	untriagedWeek := utcMonday(today.AddDate(0, 0, -1))
+	emptyWeek := utcMonday(today.AddDate(0, 0, -20))
+	if triagedWeek == untriagedWeek || emptyWeek == triagedWeek || emptyWeek == untriagedWeek {
+		t.Fatalf("expected distinct UTC weeks, got %s %s %s", triagedWeek, untriagedWeek, emptyWeek)
+	}
+	weeklyCoverage := make(map[string]*float64, len(sum.WeeklySeries))
+	for _, wp := range sum.WeeklySeries {
+		weeklyCoverage[wp.WeekStart] = wp.TriageCoverageRate
+	}
+	for week, want := range map[string]float64{triagedWeek: 100.0, untriagedWeek: 0.0} {
+		got, ok := weeklyCoverage[week]
+		if !ok {
+			t.Fatalf("weekly_series missing week %s", week)
+		}
+		assertNearPtr(t, "weekly triage_coverage_rate "+week, got, want, 1e-6)
+	}
+	if got, ok := weeklyCoverage[emptyWeek]; !ok || got != nil {
+		t.Fatalf("weekly triage_coverage_rate for week %s with no failed runs = %v (present=%v), want present nil", emptyWeek, got, ok)
 	}
 
 	// Zero-denominator guards on empty filter slice.

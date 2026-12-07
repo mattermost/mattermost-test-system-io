@@ -2298,8 +2298,9 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	ctx := t.Context()
 
 	day := time.Now().UTC().Truncate(time.Second).AddDate(0, 0, -2)
-	secrets := []string{"s3cretpw", "hunter2", "abc123"}
+	secrets := []string{"s3cretpw", "hunter2", "abc123", "s3cretpass"}
 	msg := "login timeout password=s3cretpw at https://u:hunter2@api.example.com/x?token=abc123"
+	frame := "e2e/login.spec.ts:7 at https://user:s3cretpass@host/bundle.js:1:2"
 
 	pr := 41001
 	gid := insertGroup(t, ctx, env.Pool, groupSeed{
@@ -2311,10 +2312,10 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	var sig uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
 		INSERT INTO failure_signatures (
-			fingerprint, algo_version, error_class, normalized_message, sample_message, first_seen_at, first_seen_report_group_id
-		) VALUES ('fp:sec11647-redact', 2, 'TimeoutError', $1, $1, $2, $3)
+			fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at, first_seen_report_group_id
+		) VALUES ('fp:sec11647-redact', 2, 'TimeoutError', $1, $4, $1, $2, $3)
 		RETURNING id
-	`, msg, day, gid).Scan(&sig); err != nil {
+	`, msg, day, gid, frame).Scan(&sig); err != nil {
 		t.Fatalf("insert signature: %v", err)
 	}
 	s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Redact")
@@ -2342,6 +2343,9 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	}
 	if len(detail.HowItFails) == 0 {
 		t.Fatalf("test detail how_it_fails is empty: %s", detailRaw)
+	}
+	if detail.HowItFails[0].TopFrame == nil || !strings.Contains(*detail.HowItFails[0].TopFrame, "e2e/login.spec.ts:7") {
+		t.Fatalf("test detail how_it_fails top_frame missing, so the redaction check is vacuous: %s", detailRaw)
 	}
 	assertRedacted("/api/v1/kpi/tests/{id}", detailRaw)
 

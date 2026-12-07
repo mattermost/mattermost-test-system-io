@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -19,8 +20,15 @@ import (
 )
 
 // OpenAPIValidator validates requests against the supplied OpenAPI 3.1 spec.
+// The zero value enforces: failures are answered with 400.
 type OpenAPIValidator struct {
 	router routers.Router
+
+	// LogOnly logs schema failures to Logger and serves the request anyway.
+	// Oversized bodies still get 413.
+	LogOnly bool
+	// Logger receives log-only warnings. Nil falls back to slog.Default.
+	Logger *slog.Logger
 }
 
 // NewOpenAPIValidator loads and compiles the spec at specPath (absolute or
@@ -91,8 +99,21 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 			Options:    &openapi3filter.Options{ExcludeRequestBody: streamed},
 		}
 		if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
-			writeValidationError(w, r, err)
-			return
+			var maxErr *http.MaxBytesError
+			if !v.LogOnly || errors.As(err, &maxErr) {
+				writeValidationError(w, r, err)
+				return
+			}
+			logger := v.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("openapi validation failed (log-only)",
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.String("route", route.Path),
+				slog.Int64("content_length", r.ContentLength),
+				slog.String("error", err.Error()))
 		}
 		next.ServeHTTP(w, r)
 	})

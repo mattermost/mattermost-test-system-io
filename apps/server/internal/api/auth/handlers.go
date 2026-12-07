@@ -193,6 +193,11 @@ func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.rotateSession(r.Context(), c.Value, h.Sessions.TTL, r.RemoteAddr, r.UserAgent())
 	if err != nil {
+		if errors.Is(err, session.ErrConcurrentRefresh) {
+			// Another tab already rotated this cookie; leave its new cookies intact.
+			apiroot.WriteError(w, r, apiroot.ErrConflict)
+			return
+		}
 		if errors.Is(err, session.ErrNotFound) || errors.Is(err, session.ErrReuseDetected) {
 			expireSessionCookie(w, r)
 			expireRefreshCookie(w, r)

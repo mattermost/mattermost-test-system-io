@@ -26,6 +26,15 @@ type RefreshManager struct {
 // Callers MUST treat this as an attack signal and revoke the full session chain.
 var ErrReuseDetected = errors.New("refresh: reuse of spent token detected")
 
+// ErrConcurrentRefresh is returned when a token spent within ReuseGrace is
+// presented again: another tab sharing the cookie won the race. Nothing is
+// revoked or issued; the caller should retry with its updated cookie.
+var ErrConcurrentRefresh = errors.New("refresh: token already rotated by a concurrent request")
+
+// ReuseGrace is how long after a rotation a replay of the spent token is
+// treated as a benign concurrent refresh instead of reuse.
+const ReuseGrace = 30 * time.Second
+
 // Issue mints a new refresh token bound to the given session.
 func (m *RefreshManager) Issue(ctx context.Context, sessionID uuid.UUID) (string, error) {
 	tok, hash, err := newRefreshToken()
@@ -54,9 +63,11 @@ type RotateResult struct {
 // replacement refresh token, and rotates the parent session's token_hash and
 // expiry in place inside a single transaction.
 //
-// On reuse of an already-spent token, Rotate revokes the parent session and
-// expires unused refresh tokens inside the same transaction, commits, and
-// returns ErrReuseDetected. If the parent session is already revoked or the
+// A spent token replayed within ReuseGrace (measured with the DB clock that
+// wrote used_at) on a live session returns ErrConcurrentRefresh with no state
+// change. Any other reuse revokes the parent session and expires unused
+// refresh tokens inside the same transaction, commits, and returns
+// ErrReuseDetected. If the parent session is already revoked or the
 // token is missing/expired, Rotate returns ErrNotFound without mutating state.
 func (m *RefreshManager) Rotate(
 	ctx context.Context,
@@ -101,13 +112,15 @@ func (m *RefreshManager) Rotate(
 	var id uuid.UUID
 	var usedAt *time.Time
 	var expiresAt time.Time
+	var inGrace bool
 	err = tx.QueryRow(ctx, `
-		SELECT id, used_at, expires_at
+		SELECT id, used_at, expires_at,
+		       COALESCE(used_at > now() - make_interval(secs => $3), false)
 		FROM refresh_tokens
 		WHERE token_hash = $1 AND session_id = $2
 		LIMIT 1
 		FOR UPDATE
-	`, hash, sessionID).Scan(&id, &usedAt, &expiresAt)
+	`, hash, sessionID, ReuseGrace.Seconds()).Scan(&id, &usedAt, &expiresAt, &inGrace)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RotateResult{}, ErrNotFound
 	}
@@ -115,6 +128,9 @@ func (m *RefreshManager) Rotate(
 		return RotateResult{}, err
 	}
 	if usedAt != nil {
+		if inGrace && sessionRevokedAt == nil {
+			return RotateResult{}, ErrConcurrentRefresh
+		}
 		if err := revokeSessionChainTx(ctx, tx, sessionID); err != nil {
 			return RotateResult{}, err
 		}

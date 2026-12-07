@@ -8,6 +8,7 @@ import (
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
 		LogFormat:                         "json",
+		OpenAPIValidation:                 "log",
 		MaxUploadBytes:                    1024,
 		MaxArtifactBytes:                  512,
 		MaxJSONBodyBytes:                  256,
@@ -22,6 +23,29 @@ func TestValidate_rejectsBadLogFormat(t *testing.T) {
 	c := Config{LogFormat: "xml", MaxUploadBytes: 1, MaxArtifactBytes: 1}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for bad log format")
+	}
+}
+
+func TestValidate_openAPIValidationMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		wantErr bool
+	}{
+		{"log", false},
+		{"enforce", false},
+		{"", true},
+		{"off", true},
+		{"Enforce", true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			c := Config{
+				LogFormat: "json", OpenAPIValidation: tc.mode,
+				MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
+			}
+			if err := c.validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("validate(%q) err = %v, wantErr %v", tc.mode, err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -81,6 +105,9 @@ func TestLoad_readsEnv(t *testing.T) {
 	}
 	if cfg.SessionTTL != 48*time.Hour {
 		t.Errorf("SessionTTL = %v", cfg.SessionTTL)
+	}
+	if cfg.OpenAPIValidation != "log" {
+		t.Errorf("OpenAPIValidation default = %q", cfg.OpenAPIValidation)
 	}
 	if cfg.S3Region != "us-east-1" {
 		t.Errorf("S3Region default = %q", cfg.S3Region)

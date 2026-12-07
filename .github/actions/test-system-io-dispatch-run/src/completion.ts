@@ -2,15 +2,23 @@ import type { SpecResult } from "./types";
 
 type CompletionPayload = Record<string, unknown> & { results: SpecResult[] };
 
+// shortcut: mirrors the server default for TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES and drifts if it is overridden; upgrade path is exposing the cap via GET /api/v1/config.
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024;
+
 /** Retry an oversized completion once, preserving every leased spec and test attempt. */
 export async function postCompletion<T extends { status: number }>(
   post: (payload: string) => Promise<T>,
   body: CompletionPayload,
   warn: (message: string) => void,
+  maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
 ): Promise<T> {
   const full = JSON.stringify(body);
-  const response = await post(full);
-  if (response.status !== 413) return response;
+  const fullBytes = Buffer.byteLength(full);
+  const overCap = fullBytes > maxBodyBytes;
+  if (!overCap) {
+    const response = await post(full);
+    if (response.status !== 413) return response;
+  }
 
   // The shard upload keeps the original report. Remove only diagnostic text
   // from this request so the orchestrator can still record the entire lease.
@@ -21,11 +29,12 @@ export async function postCompletion<T extends { status: number }>(
       test_cases: result.test_cases.map(withoutDiagnosticText),
     })),
   });
-  const fullBytes = Buffer.byteLength(full);
   const compactBytes = Buffer.byteLength(compact);
-  if (compactBytes < fullBytes) {
+  if (overCap || compactBytes < fullBytes) {
     warn(
-      `complete received HTTP 413; resending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`,
+      overCap
+        ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`
+        : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`,
     );
     const retry = await post(compact);
     if (retry.status !== 413) return retry;

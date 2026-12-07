@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 
 	apimw "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/middleware"
@@ -114,5 +116,55 @@ func TestOrchestrationCompletionUsesSeparateBodyLimit(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("POST %s (%d bytes): got %d, want %d; response=%s", tc.path, len(tc.payload), rec.Code, tc.want, rec.Body.String())
 		}
+	}
+}
+
+// Multipart operations must be served through the streaming validator. Any
+// middleware on their route that reads the body is the buffering one.
+func TestMultipartRoutesSkipBodyBuffering(t *testing.T) {
+	doc, err := (&openapi3.Loader{Context: context.Background()}).LoadFromFile(specPath)
+	if err != nil {
+		t.Fatalf("load %s: %v", specPath, err)
+	}
+	multipart := map[string]bool{}
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			if op.RequestBody != nil && op.RequestBody.Value != nil && op.RequestBody.Value.Content.Get("multipart/form-data") != nil {
+				multipart[method+" "+path] = true
+			}
+		}
+	}
+	if len(multipart) == 0 {
+		t.Fatal("no multipart operations found in spec")
+	}
+
+	v, err := apimw.NewOpenAPIValidator(specPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	h := Build(Deps{Logger: slog.New(slog.DiscardHandler), OpenAPIValidator: v, MaxJSONBodyBytes: 1 << 20})
+	err = chi.Walk(h.(chi.Routes), func(method, route string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
+		key := method + " " + route
+		if !multipart[key] {
+			return nil
+		}
+		delete(multipart, key)
+		url := "http://localhost:18080" + strings.NewReplacer("{rid}", "0197a000-0000-7000-8000-000000000001", "{uid}", "0197a000-0000-7000-8000-000000000002").Replace(route)
+		for i, mw := range mws {
+			body := &trackedRequestBody{Reader: strings.NewReader("--b\r\n--b--\r\n")}
+			req := httptest.NewRequest(method, url, body)
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+			mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
+			if body.read {
+				t.Errorf("%s: middleware %d buffers the request body; mount it on the streaming validator", key, i)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("chi.Walk: %v", err)
+	}
+	for key := range multipart {
+		t.Errorf("multipart operation %s is not registered in Build", key)
 	}
 }

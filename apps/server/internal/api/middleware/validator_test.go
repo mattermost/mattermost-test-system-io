@@ -3,6 +3,7 @@ package middleware
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -476,5 +477,66 @@ func TestValidatorRejectsMalformedRawQueryBeforeDefaults(t *testing.T) {
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("%s status = %d, want 204 (body=%s)", good, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestValidatorLogOnly(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	var logs strings.Builder
+	v.LogOnly = true
+	v.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	tests := []struct {
+		name, path, body string
+		maxBody          int64
+		want             int
+		wantLog          bool
+	}{
+		{"schema failure passes body through", "/api/v1/reports/begin", "{}", testMaxBody, http.StatusNoContent, true},
+		{"oversized body still 413", "/api/v1/reports/begin", `{"pad":"` + strings.Repeat("x", 64) + `"}`, 16, http.StatusRequestEntityTooLarge, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			var got []byte
+			h := v.Middleware(tc.maxBody)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got, _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			req := httptest.NewRequest(http.MethodPost, testHost+tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("got %d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusNoContent && string(got) != tc.body {
+				t.Fatalf("handler saw body %q, want %q", got, tc.body)
+			}
+			if logged := strings.Contains(logs.String(), "level=WARN"); logged != tc.wantLog {
+				t.Fatalf("warn logged = %v, want %v; logs=%s", logged, tc.wantLog, logs.String())
+			}
+		})
+	}
+}
+
+func TestValidatorLogOnlyNilLogger(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	v.LogOnly = true
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodPost, testHost+"/api/v1/reports/begin", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d, want 204", rec.Code)
 	}
 }

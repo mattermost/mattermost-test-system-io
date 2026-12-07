@@ -81,6 +81,9 @@ type Config struct {
 	// absolute path so the file is discoverable regardless of WORKDIR.
 	OpenAPISpecPath string `env:"TSIO_OPENAPI_SPEC_PATH" envDefault:"api/openapi.yaml"`
 
+	// Request validation rollout: log (warn on schema failures, still serve) | enforce.
+	OpenAPIValidation string `env:"TSIO_OPENAPI_VALIDATION" envDefault:"log"`
+
 	MaxUploadBytes   int64 `env:"TSIO_MAX_UPLOAD_BYTES" envDefault:"1073741824"`  // 1 GiB
 	MaxArtifactBytes int64 `env:"TSIO_MAX_ARTIFACT_BYTES" envDefault:"104857600"` // 100 MiB
 	// The validator reads JSON bodies whole. A lease completion has a larger
@@ -259,6 +262,11 @@ func (c Config) validate() error {
 	}
 	if _, err := teststatus.ParseRule(c.StatusRule); err != nil {
 		return fmt.Errorf("invalid TSIO_STATUS_RULE %q (want legacy|shared)", c.StatusRule)
+	}
+	switch c.OpenAPIValidation {
+	case "log", "enforce":
+	default:
+		return fmt.Errorf("invalid TSIO_OPENAPI_VALIDATION %q (want log|enforce)", c.OpenAPIValidation)
 	}
 	if c.MaxUploadBytes <= 0 {
 		return errors.New("TSIO_MAX_UPLOAD_BYTES must be > 0")

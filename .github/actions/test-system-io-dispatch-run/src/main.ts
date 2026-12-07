@@ -772,7 +772,11 @@ async function postJSON<T>(
     });
     const text = await res.text();
     if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
-      const ms = delays[attempt]! + Math.floor(Math.random() * 250);
+      const retryAfterSec = Number(res.headers.get("retry-after"));
+      const retryAfterMs = Number.isFinite(retryAfterSec)
+        ? Math.min(retryAfterSec * 1000, 30_000)
+        : 0;
+      const ms = Math.max(delays[attempt]! + Math.floor(Math.random() * 250), retryAfterMs);
       core.warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); ` +
           `retrying in ${ms}ms. body=${text.slice(0, 200)}`,

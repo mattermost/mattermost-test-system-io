@@ -152,6 +152,8 @@ func run() error {
 		if validator, err = apimw.NewOpenAPIValidator(cfg.OpenAPISpecPath); err != nil {
 			return fmt.Errorf("openapi validator: %w", err)
 		}
+		validator.LogOnly = cfg.OpenAPIValidation == "log"
+		validator.Logger = logger
 	}
 
 	handler := server.Build(server.Deps{

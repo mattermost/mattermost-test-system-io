@@ -1,0 +1,89 @@
+//go:build e2e
+// +build e2e
+
+package kpie2e
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
+)
+
+// The headline rate must divide by runs of tests that hit the signature in the
+// selected window, not by every test that ever hit it in the history lookback.
+func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+
+	tWindow := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:wr-window", "WR > hit in window")
+	tHistory := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:wr-history", "WR > hit 35d ago only")
+
+	var sig uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at)
+		VALUES ($1, $2, 'TimeoutError', 'window rate timeout', 'e2e/spec.ts:1', 'TimeoutError: window rate timeout', $3)
+		RETURNING id
+	`, strings.Repeat("7", 64), errorsig.AlgoVersion, today.AddDate(0, 0, -35)).Scan(&sig); err != nil {
+		t.Fatalf("insert signature: %v", err)
+	}
+
+	sigDay := func(dayOffset int, testID uuid.UUID) {
+		t.Helper()
+		d := today.AddDate(0, 0, dayOffset)
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_signature_metrics (
+				metric_date, repository, app, stage, lane, platform, signature_id,
+				occurrence_count, raw_attempt_count, group_count, affected_test_ids, pr_numbers, last_seen_at
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', 'pr', 'e2e-wr', '', $2, 1, 1, 1, $3, '{}', $4)
+		`, d, sig, []uuid.UUID{testID}, d.Add(time.Hour)); err != nil {
+			t.Fatalf("insert daily sig metric (%d): %v", dayOffset, err)
+		}
+	}
+	execDay := func(dayOffset int, testID uuid.UUID, runs, fails int) {
+		t.Helper()
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_test_executions (
+				metric_date, repository, app, stage, lane, platform, test_id,
+				run_count, pass_count, fail_count, flaky_count, skip_count
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', 'pr', 'e2e-wr', '', $2, $3, $4, $5, 0, 0)
+		`, today.AddDate(0, 0, dayOffset), testID, runs, runs-fails, fails); err != nil {
+			t.Fatalf("insert daily exec (%d): %v", dayOffset, err)
+		}
+	}
+
+	// tWindow: one occurrence in one run inside the 7d window.
+	sigDay(-2, tWindow)
+	execDay(-2, tWindow, 1, 1)
+	// tHistory: hit 35d ago (history only), then 999 passing runs inside the window.
+	sigDay(-35, tHistory)
+	execDay(-35, tHistory, 1, 1)
+	execDay(-3, tHistory, 999, 0)
+
+	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=7d")
+	if len(list.Page.Items) != 1 || list.Page.Items[0].SignatureID != sig.String() {
+		t.Fatalf("list rows = %+v, want only %s", list.Page.Items, sig)
+	}
+	row := list.Page.Items[0]
+	if row.OccurrenceCount != 1 || row.AffectedTestCount != 1 || row.AffectedTestRuns != 1 {
+		t.Fatalf("list row = occ:%d tests:%d runs:%d, want 1/1/1", row.OccurrenceCount, row.AffectedTestCount, row.AffectedTestRuns)
+	}
+	assertNearPtr(t, "list rate_per_1k (7d)", row.RatePer1k, 1000.0, 1e-6)
+
+	var detail kpi.FailureDetailResponse
+	if err := json.Unmarshal([]byte(getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sig.String()+"?window=7d")), &detail); err != nil {
+		t.Fatalf("unmarshal detail: %v", err)
+	}
+	if detail.OccurrenceCount != 1 || detail.AffectedTestCount != 1 || detail.AffectedTestRuns != 1 {
+		t.Fatalf("detail = occ:%d tests:%d runs:%d, want 1/1/1", detail.OccurrenceCount, detail.AffectedTestCount, detail.AffectedTestRuns)
+	}
+	assertNearPtr(t, "detail rate_per_1k (7d)", detail.RatePer1k, 1000.0, 1e-6)
+}

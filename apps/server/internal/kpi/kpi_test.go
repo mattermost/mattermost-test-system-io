@@ -600,7 +600,7 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 	}
 
 	scopedBound := todayDay - 1
-	scopedRates := computeWindowRates(acc, runsByDay, curFromDay, todayDay, &scopedBound)
+	scopedRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &scopedBound)
 	if scopedRates.state != FailureStateActive {
 		t.Fatalf("scoped state = %q, want %q", scopedRates.state, FailureStateActive)
 	}
@@ -608,7 +608,7 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 	// Conversely, if the scoped occurrence history shows an occurrence >365d ago (before historyFrom),
 	// and there were >=500 quiet runs in [-365d..-2d], state must be Resurfaced.
 	oldBound := todayDay - 400
-	resurfRates := computeWindowRates(acc, runsByDay, curFromDay, todayDay, &oldBound)
+	resurfRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &oldBound)
 	if resurfRates.state != FailureStateResurfaced {
 		t.Fatalf("pre-history scoped state = %q, want %q", resurfRates.state, FailureStateResurfaced)
 	}

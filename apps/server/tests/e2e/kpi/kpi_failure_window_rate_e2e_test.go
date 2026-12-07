@@ -86,4 +86,14 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 		t.Fatalf("detail = occ:%d tests:%d runs:%d, want 1/1/1", detail.OccurrenceCount, detail.AffectedTestCount, detail.AffectedTestRuns)
 	}
 	assertNearPtr(t, "detail rate_per_1k (7d)", detail.RatePer1k, 1000.0, 1e-6)
+	seriesRuns := 0
+	for _, p := range detail.DailySeries {
+		seriesRuns += p.AffectedTestRuns
+		if p.Date == today.AddDate(0, 0, -2).Format("2006-01-02") {
+			assertNearPtr(t, "daily rate_per_1k (-2d)", p.RatePer1k, 1000.0, 1e-6)
+		}
+	}
+	if seriesRuns != detail.AffectedTestRuns {
+		t.Fatalf("daily_series runs sum = %d, want headline %d", seriesRuns, detail.AffectedTestRuns)
+	}
 }

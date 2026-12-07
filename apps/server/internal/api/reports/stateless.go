@@ -767,9 +767,9 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 			}
 			continue
 		}
-		suites, ps, pe := ingest.Extract(framework, body, &seq)
+		suites, ps, pe := ingest.Extract(framework, body, &seq, h.StatusRule)
 		if len(suites) == 0 {
-			suites, ps, pe = ingest.Extract("", body, &seq)
+			suites, ps, pe = ingest.Extract("", body, &seq, h.StatusRule)
 		}
 		allSuites = append(allSuites, suites...)
 		reportStart = earlier(reportStart, ps)
@@ -783,7 +783,7 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 	// dashboard for the same file.
 	allSuites = ingest.MergeSuitesByFile(allSuites)
 
-	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd)
+	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd, h.StatusRule)
 	if err != nil {
 		return 0, fmt.Errorf("consolidate: %w", err)
 	}

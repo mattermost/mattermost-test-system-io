@@ -43,7 +43,7 @@ type Totals struct {
 // The write is transactional so partial failures don't leave orphan rows.
 func Consolidate(
 	ctx context.Context, pool *pgxpool.Pool, reportID uuid.UUID,
-	suites []ExtractedSuite, reportStart, reportEnd *time.Time,
+	suites []ExtractedSuite, reportStart, reportEnd *time.Time, rule teststatus.Rule,
 ) (Totals, error) {
 	screenshotsByBasename, err := loadScreenshotsByBasename(ctx, pool, reportID)
 	if err != nil {
@@ -65,7 +65,7 @@ func Consolidate(
 	linked := map[uuid.UUID]uuid.UUID{} // screenshotID → caseID
 
 	for i, s := range suites {
-		suitePassed, suiteFailed, suiteSkipped, suiteFlaky, suiteUnique := countStatuses(s.Cases)
+		suitePassed, suiteFailed, suiteSkipped, suiteFlaky, suiteUnique := countStatuses(s.Cases, rule)
 		var suiteDuration int64
 		for _, c := range s.Cases {
 			suiteDuration += c.DurationMs
@@ -231,12 +231,14 @@ func basename(p string) string {
 // produces retry=0 entries for the same test, and the retry filter does
 // not catch the duplicates. Grouping by full_title catches both cases.
 //
-// The collapsed status uses the LAST entry per title (the test's terminal
-// outcome) and promotes to `flaky` when at least one earlier entry was a
-// failure but the final result is `passed` — same semantics as
-// Playwright's `test.outcome()`. A final entry whose Outcome the framework
-// gave as `flaky` is flaky whatever its own status.
-func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, unique int) {
+// Under the shared rule, rows with a blank full_title or status are ignored
+// and each title's statuses collapse through teststatus.TestVerdict; a title
+// the framework gave as `flaky` is flaky. Any other rule uses
+// countStatusesLegacy.
+func countStatuses(cases []ExtractedCase, rule teststatus.Rule) (passed, failed, skipped, flaky, unique int) {
+	if teststatus.NormalizeRule(rule) != teststatus.RuleShared {
+		return countStatusesLegacy(cases)
+	}
 	type group struct {
 		statuses       []string
 		frameworkFlaky bool
@@ -274,6 +276,52 @@ func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, uniqu
 			skipped++
 		case teststatus.Flaky:
 			flaky++
+		}
+	}
+	return
+}
+
+// countStatusesLegacy is the pre-SEC-11512 count. The collapsed status uses
+// the LAST entry per title (the test's terminal outcome) and promotes to
+// `flaky` when at least one earlier entry was a failure but the final result
+// is `passed` — same semantics as Playwright's `test.outcome()`. A final
+// entry whose Outcome the framework gave as `flaky` is flaky whatever its own
+// status; an unknown final status counts as passed.
+func countStatusesLegacy(cases []ExtractedCase) (passed, failed, skipped, flaky, unique int) {
+	type group struct {
+		final      ExtractedCase
+		everFailed bool
+	}
+	byTitle := make(map[string]*group, len(cases))
+	order := make([]string, 0, len(cases))
+	for _, c := range cases {
+		isFailure := c.Status == StatusFailed || c.Status == StatusTimedOut
+		g, ok := byTitle[c.FullTitle]
+		if !ok {
+			g = &group{final: c, everFailed: isFailure}
+			byTitle[c.FullTitle] = g
+			order = append(order, c.FullTitle)
+			continue
+		}
+		g.final = c
+		g.everFailed = g.everFailed || isFailure
+	}
+	for _, k := range order {
+		g := byTitle[k]
+		unique++
+		switch {
+		case g.final.Outcome == StatusFlaky || g.final.Status == StatusFlaky:
+			flaky++
+		case g.final.Status == StatusPassed && g.everFailed:
+			flaky++
+		case g.final.Status == StatusPassed:
+			passed++
+		case g.final.Status == StatusFailed, g.final.Status == StatusTimedOut:
+			failed++
+		case g.final.Status == StatusSkipped:
+			skipped++
+		default:
+			passed++
 		}
 	}
 	return

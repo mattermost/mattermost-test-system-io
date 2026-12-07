@@ -220,7 +220,7 @@ func TestAuthLogoutBlocksRefreshAndSession_RealPostgres(t *testing.T) {
 
 func TestAuthRefreshReuseRevokesActiveSession_RealPostgres(t *testing.T) {
 	env := testenv.Start(t, testenv.WithAuthzMode(authapi.AuthzEnforce), testenv.WithReaperDisabled())
-	_, _, _, rTok1 := seedUserAndSession(t, env, "viewer")
+	_, sess, _, rTok1 := seedUserAndSession(t, env, "viewer")
 
 	code, cookies, body := doCookieReq(t, env, http.MethodPost, "/api/v1/auth/refresh",
 		&http.Cookie{Name: refreshCookieName, Value: rTok1})
@@ -239,6 +239,13 @@ func TestAuthRefreshReuseRevokesActiveSession_RealPostgres(t *testing.T) {
 		&http.Cookie{Name: session.CookieName, Value: sTok2})
 	if code == http.StatusUnauthorized || code == http.StatusForbidden {
 		t.Fatalf("expected authenticated non-auth error before reuse, got %d (%s)", code, body)
+	}
+
+	// Move R1's spend outside the concurrent-refresh grace window so the replay is reuse.
+	if _, err := env.Pool.Exec(context.Background(),
+		`UPDATE refresh_tokens SET used_at = now() - interval '1 hour' WHERE session_id = $1 AND used_at IS NOT NULL`,
+		sess.ID); err != nil {
+		t.Fatalf("backdate R1 used_at: %v", err)
 	}
 
 	// Replay spent R1 -> 401 SESSION_EXPIRED + clears cookie + revokes S_tok_2 & R2.
@@ -270,37 +277,54 @@ func TestAuthRefreshConcurrentRace_RealPostgres(t *testing.T) {
 	env := testenv.Start(t, testenv.WithAuthzMode(authapi.AuthzEnforce), testenv.WithReaperDisabled())
 	_, sess, _, rTok1 := seedUserAndSession(t, env, "editor")
 
+	type result struct {
+		code    int
+		cookies []*http.Cookie
+	}
 	const workers = 5
 	start := make(chan struct{})
-	codes := make(chan int, workers)
+	results := make(chan result, workers)
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			code, _, _ := doCookieReq(t, env, http.MethodPost, "/api/v1/auth/refresh",
+			code, cookies, _ := doCookieReq(t, env, http.MethodPost, "/api/v1/auth/refresh",
 				&http.Cookie{Name: refreshCookieName, Value: rTok1})
-			codes <- code
+			results <- result{code, cookies}
 		}()
 	}
 	close(start)
 	wg.Wait()
-	close(codes)
+	close(results)
 
-	var okCount, unauthCount int
-	for c := range codes {
-		switch c {
+	// Tabs sharing one cookie: one wins; the rest get 409 and must neither revoke
+	// the winner's session nor clear cookies.
+	var okCount, conflictCount int
+	var winnerSession string
+	for r := range results {
+		switch r.code {
 		case http.StatusNoContent:
 			okCount++
-		case http.StatusUnauthorized:
-			unauthCount++
+			winnerSession = findRespCookie(r.cookies, session.CookieName).Value
+		case http.StatusConflict:
+			conflictCount++
+			if len(r.cookies) != 0 {
+				t.Fatalf("409 concurrent refresh set cookies: %+v", r.cookies)
+			}
 		default:
-			t.Fatalf("unexpected concurrent refresh status: %d", c)
+			t.Fatalf("unexpected concurrent refresh status: %d", r.code)
 		}
 	}
-	if okCount != 1 || unauthCount != workers-1 {
-		t.Fatalf("concurrent refresh counts: 204=%d 401=%d, want 204=1 401=%d", okCount, unauthCount, workers-1)
+	if okCount != 1 || conflictCount != workers-1 {
+		t.Fatalf("concurrent refresh counts: 204=%d 409=%d, want 204=1 409=%d", okCount, conflictCount, workers-1)
+	}
+	code, _, body := doCookieReq(t, env, http.MethodGet, "/api/v1/auth/me",
+		&http.Cookie{Name: session.CookieName, Value: winnerSession})
+	expect(t, "me with winner session", code, body, http.StatusOK)
+	if me := decodeAuthMe(t, body); me.User == nil {
+		t.Fatalf("winner session revoked by concurrent refresh, got %+v", me)
 	}
 
 	var tokenCount int

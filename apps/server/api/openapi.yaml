@@ -185,6 +185,14 @@ paths:
           description: Access cookie refreshed
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: >-
+            `CONFLICT`: the refresh token was rotated moments ago by a concurrent
+            request (e.g. another tab). Nothing is revoked and no cookies are set;
+            retry with the updated cookie.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/v1/auth/logout:
     post:

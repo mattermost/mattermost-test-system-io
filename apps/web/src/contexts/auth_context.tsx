@@ -30,7 +30,8 @@ async function tryRefresh(): Promise<boolean> {
       method: 'POST',
       credentials: 'include',
     });
-    return response.ok;
+    // 409: another tab rotated the shared cookie moments ago; the browser now holds the new one.
+    return response.ok || response.status === 409;
   } catch {
     return false;
   }

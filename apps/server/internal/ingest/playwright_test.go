@@ -100,8 +100,8 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
 		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
 	})
-	if passed != 1 || failed != 2 || skipped != 1 || flaky != 1 || unique != 5 {
-		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/1/1/5", passed, failed, skipped, flaky, unique)
+	if passed != 1 || failed != 3 || skipped != 1 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/3/1/1/6", passed, failed, skipped, flaky, unique)
 	}
 	if got := mapPlaywrightStatus("pending"); got != StatusSkipped {
 		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)

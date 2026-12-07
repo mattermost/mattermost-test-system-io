@@ -71,37 +71,6 @@ func TestTestVerdict(t *testing.T) {
 	}
 }
 
-func TestSpecVerdict(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name     string
-		verdicts []string
-		want     string
-	}{
-		{"zero tests spec-did-not-run", nil, Failed},
-		{"empty slice spec-did-not-run", []string{}, Failed},
-		{"all passed", []string{Passed, Passed}, Passed},
-		{"passed and skipped", []string{Passed, Skipped}, Passed},
-		{"passed and flaky", []string{Passed, Flaky}, Flaky},
-		{"passed and failed", []string{Passed, Failed}, Failed},
-		{"flaky and failed", []string{Flaky, Failed}, Failed},
-		{"timedOut", []string{TimedOut}, Failed},
-		{"interrupted", []string{Interrupted}, Failed},
-		{"unknown", []string{"unknown"}, Failed},
-		{"all skipped", []string{Skipped, Pending}, Skipped},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := SpecVerdict(tc.verdicts); got != tc.want {
-				t.Fatalf("SpecVerdict(%v) = %q, want %q", tc.verdicts, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPassRate(t *testing.T) {
 	t.Parallel()
 

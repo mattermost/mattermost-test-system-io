@@ -543,7 +543,7 @@ func aggregateUnitTests(u orchestration.UnitView) map[string]string {
 	order := []string{}
 	for _, a := range u.Attempts {
 		for _, tc := range parseAttemptTests(a.TestCases) {
-			if strings.TrimSpace(tc.FullTitle) == "" || tc.Status == "" {
+			if strings.TrimSpace(tc.FullTitle) == "" {
 				continue
 			}
 			if _, ok := byTitle[tc.FullTitle]; !ok {
@@ -718,7 +718,7 @@ func buildUnitTestRows(u orchestration.UnitView, parentNum int) []RunTestRow {
 	order := []string{}
 	for attemptIdx, a := range u.Attempts {
 		for _, tc := range parseAttemptTests(a.TestCases) {
-			if strings.TrimSpace(tc.FullTitle) == "" || tc.Status == "" {
+			if strings.TrimSpace(tc.FullTitle) == "" {
 				continue
 			}
 			if _, ok := byTitle[tc.FullTitle]; !ok {

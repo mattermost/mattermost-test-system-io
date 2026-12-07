@@ -96,4 +96,7 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	if seriesRuns != detail.AffectedTestRuns {
 		t.Fatalf("daily_series runs sum = %d, want headline %d", seriesRuns, detail.AffectedTestRuns)
 	}
+	if len(detail.AffectedTests) != 1 || detail.AffectedTests[0].TestID != tWindow.String() {
+		t.Fatalf("affected_tests = %+v, want only window test %s", detail.AffectedTests, tWindow)
+	}
 }

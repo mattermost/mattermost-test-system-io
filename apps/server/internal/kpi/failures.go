@@ -226,7 +226,7 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 		LastSeenAt:           lastSeenPtr,
 		FirstSeen:            firstSeen,
 		LatestVerdict:        latestVerdict,
-		DailySeries:          buildFailureDailySeries(f, acc, runsByDay),
+		DailySeries:          buildFailureDailySeries(f, acc, winRunsByDay),
 		AffectedTests:        affectedTests,
 		AffectedRepos:        buildAffectedRepos(repoAccums, repoTestWinRuns),
 		PRNumbers:            sortedSetInts(acc.prs),

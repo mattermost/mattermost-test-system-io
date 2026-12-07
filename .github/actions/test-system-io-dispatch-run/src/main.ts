@@ -15,7 +15,7 @@ import * as path from "node:path";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { fetchWithAuthRetry, getBearer } from "./auth";
-import { postCompletion } from "./completion";
+import { postCompletion, warnSuperseded } from "./completion";
 import { runUnit as runPlaywrightUnit } from "./playwright";
 import { runUnit as runCypressUnit } from "./cypress";
 import { runUnit as runDetoxUnit } from "./detox";
@@ -497,6 +497,7 @@ async function drain(cfg: DrainConfig): Promise<number> {
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
     }
+    warnSuperseded(completeRes.body?.superseded_unit_ids, core.warning);
     const transitions = (completeRes.body?.unit_states_changed || [])
       .map((c) => c.new_state)
       .join(",");

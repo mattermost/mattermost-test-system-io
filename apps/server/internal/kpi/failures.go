@@ -967,7 +967,7 @@ func (s *Store) loadActiveCanonicalFamilies(
 				AlgoVersion:       algo,
 				ErrorClass:        errCls,
 				NormalizedMessage: verdicts.RedactString(normMsg),
-				TopFrame:          topFrame,
+				TopFrame:          redactOptionalFrame(topFrame),
 				FirstSeenAt:       firstSeen,
 				MergedIDs:         []string{},
 			}
@@ -1113,7 +1113,7 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 				AlgoVersion:           algo,
 				ErrorClass:            errCls,
 				NormalizedMessage:     StripLastLogLines(normMsg),
-				TopFrame:              topFrame,
+				TopFrame:              redactOptionalFrame(topFrame),
 				SampleMessage:         sampleMsg,
 				FirstSeenAt:           memberFirstSeen,
 				FirstSeenGroupID:      memberFirstGroup,
@@ -2422,4 +2422,12 @@ func failureRowAfterCursor(r RecurringFailureRow, cur failuresCursor, sortBy str
 
 func failureRowBeforeCursor(r RecurringFailureRow, cur failuresCursor, sortBy string) bool {
 	return cmpFailureRow(r, failureRowFromCursor(cur), sortBy) < 0
+}
+
+func redactOptionalFrame(frame *string) *string {
+	if frame == nil {
+		return nil
+	}
+	r := verdicts.RedactString(*frame)
+	return &r
 }

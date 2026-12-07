@@ -200,6 +200,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	}
 
 	runsByDay, testWinRuns, testWinFails, repoTestWinRuns := aggregateDetailExecs(execRows, curFromDay, curToDay)
+	winRunsByDay := collectRunsForTestsWindow(acc.windowTestIDs, groupExecRunsByTestDay(execRows), curFromDay, curToDay)
 	var firstSeenBoundDay *int64
 	if hasScopeFilters(f) {
 		scopedFirst, err := s.loadScopedFirstSeenDays(ctx, memberToCanon, f.CurToDate, f)
@@ -213,7 +214,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		d := utcDayNum(fam.FirstSeenAt)
 		firstSeenBoundDay = &d
 	}
-	rates := computeWindowRates(acc, runsByDay, curFromDay, curToDay, firstSeenBoundDay)
+	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
 	windowTestList := mapKeysUUID(acc.windowTestIDs)
 	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, gs.testLastSeen)
@@ -502,18 +503,19 @@ type windowRates struct {
 func computeWindowRates(
 	acc *sigAccum,
 	runsByDay map[int64]int,
+	winRunsByDay map[int64]int,
 	curFromDay, curToDay int64,
 	firstSeenBoundDay *int64,
 ) windowRates {
-	trailing7dStart := curToDay - (StateWindowDays - 1)
+	trailing7dStart := max(curFromDay, curToDay-(StateWindowDays-1))
 	trailing14dStart := curToDay - (TrendWindowDays - 1)
 	prior14dEnd := trailing14dStart - 1
 	prior14dStart := trailing14dStart - TrendWindowDays
 
-	runsWin := sumDays(runsByDay, curFromDay, curToDay)
+	runsWin := sumDays(winRunsByDay, curFromDay, curToDay)
 	runs14d := sumDays(runsByDay, trailing14dStart, curToDay)
 	priorRuns14d := sumDays(runsByDay, prior14dStart, prior14dEnd)
-	runs7d := sumDays(runsByDay, trailing7dStart, curToDay)
+	runs7d := sumDays(winRunsByDay, trailing7dStart, curToDay)
 
 	rate14d := ratePer1kPtr(acc.occ14d, runs14d)
 	priorRate14d := ratePer1kPtr(acc.priorOcc14d, priorRuns14d)
@@ -608,6 +610,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 			continue
 		}
 		runsByDay := collectRunsForTests(acc.historyTestIDs, execByTestDay)
+		winRunsByDay := collectRunsForTestsWindow(acc.windowTestIDs, execByTestDay, curFromDay, curToDay)
 		var firstSeenBoundDay *int64
 		if hasScopeFilters(f) {
 			if d, ok := scopedFirstDays[cid]; ok {
@@ -617,7 +620,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 			d := utcDayNum(acc.info.FirstSeenAt)
 			firstSeenBoundDay = &d
 		}
-		rates := computeWindowRates(acc, runsByDay, curFromDay, curToDay, firstSeenBoundDay)
+		rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
 		var labelPtr *string
 		if lbl, ok := verdictLabels[cid]; ok {
@@ -657,6 +660,18 @@ func collectRunsForTests(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.
 	for tid := range testIDs {
 		for dNum, cnt := range execByTestDay[tid] {
 			runsByDay[dNum] += cnt
+		}
+	}
+	return runsByDay
+}
+
+func collectRunsForTestsWindow(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int, fromDay, toDay int64) map[int64]int {
+	runsByDay := map[int64]int{}
+	for tid := range testIDs {
+		for dNum, cnt := range execByTestDay[tid] {
+			if dNum >= fromDay && dNum <= toDay {
+				runsByDay[dNum] += cnt
+			}
 		}
 	}
 	return runsByDay
@@ -924,7 +939,7 @@ func (s *Store) loadActiveCanonicalFamilies(
 				AlgoVersion:       algo,
 				ErrorClass:        errCls,
 				NormalizedMessage: verdicts.RedactString(normMsg),
-				TopFrame:          topFrame,
+				TopFrame:          redactOptionalFrame(topFrame),
 				FirstSeenAt:       firstSeen,
 				MergedIDs:         []string{},
 			}
@@ -1070,7 +1085,7 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 				AlgoVersion:           algo,
 				ErrorClass:            errCls,
 				NormalizedMessage:     normMsg,
-				TopFrame:              topFrame,
+				TopFrame:              redactOptionalFrame(topFrame),
 				SampleMessage:         sampleMsg,
 				FirstSeenAt:           memberFirstSeen,
 				FirstSeenGroupID:      memberFirstGroup,
@@ -1775,4 +1790,12 @@ func sortedSetInts(m map[int]struct{}) []int {
 	}
 	sort.Ints(out)
 	return out
+}
+
+func redactOptionalFrame(frame *string) *string {
+	if frame == nil {
+		return nil
+	}
+	r := verdicts.RedactString(*frame)
+	return &r
 }

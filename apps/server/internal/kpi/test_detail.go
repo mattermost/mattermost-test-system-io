@@ -659,7 +659,7 @@ func (s *Store) loadTestHowItFails(
 			ShortSummary:       shortSum,
 			ErrorClass:         sm.errClass,
 			NormalizedMessage:  verdicts.RedactString(sm.normMsg),
-			TopFrame:           sm.topFrame,
+			TopFrame:           redactOptionalFrame(sm.topFrame),
 			OccurrenceCount:    sm.occ,
 			LatestVerdictLabel: lblPtr,
 		})

@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandMenu } from '@/components/kpi/command_menu';
 import { renderWithTestRouter } from '@/test_utils/router';
 
@@ -14,6 +14,14 @@ vi.mock('@/services/kpi', async (importOriginal) => {
 });
 
 describe('CommandMenu', () => {
+  // CommandMenu loads the dialog with React.lazy. A cold first import (module transform)
+  // can take seconds under a loaded `make ci`, which the findBy timeout below would then
+  // measure instead of the dialog render. Load the chunk up front; React.lazy's own
+  // import() then resolves from the module cache.
+  beforeAll(async () => {
+    await import('@/components/kpi/command_menu_dialog');
+  });
+
   beforeEach(() => {
     useKpiSearchMock.mockReset();
     useKpiSearchMock.mockReturnValue({ data: undefined, isFetching: false, isError: false });

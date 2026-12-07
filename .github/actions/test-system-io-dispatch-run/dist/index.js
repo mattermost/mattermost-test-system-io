@@ -24859,10 +24859,15 @@ async function fetchWithAuthRetry(makeRequest) {
 }
 
 // src/completion.ts
-async function postCompletion(post, body, warn) {
+var DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024;
+async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_BYTES) {
   const full = JSON.stringify(body);
-  const response = await post(full);
-  if (response.status !== 413) return response;
+  const fullBytes = Buffer.byteLength(full);
+  const overCap = fullBytes > maxBodyBytes;
+  if (!overCap) {
+    const response = await post(full);
+    if (response.status !== 413) return response;
+  }
   const compact = JSON.stringify({
     ...body,
     results: body.results.map((result) => ({
@@ -24870,11 +24875,10 @@ async function postCompletion(post, body, warn) {
       test_cases: result.test_cases.map(withoutDiagnosticText)
     }))
   });
-  const fullBytes = Buffer.byteLength(full);
   const compactBytes = Buffer.byteLength(compact);
-  if (compactBytes < fullBytes) {
+  if (overCap || compactBytes < fullBytes) {
     warn(
-      `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
+      overCap ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
     );
     const retry = await post(compact);
     if (retry.status !== 413) return retry;
@@ -31116,7 +31120,9 @@ async function postJSON2(cfg, urlPath, body) {
     });
     const text = await res.text();
     if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
-      const ms = delays[attempt] + Math.floor(Math.random() * 250);
+      const retryAfterSec = Number(res.headers.get("retry-after"));
+      const retryAfterMs = Number.isFinite(retryAfterSec) ? Math.min(retryAfterSec * 1e3, 3e4) : 0;
+      const ms = Math.max(delays[attempt] + Math.floor(Math.random() * 250), retryAfterMs);
       warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
       );

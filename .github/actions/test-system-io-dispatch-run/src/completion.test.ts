@@ -100,3 +100,29 @@ test("stops if the smallest completion still receives HTTP 413", async () => {
     assert.equal(posted, attempts);
   }
 });
+
+test("skips the full completion when it exceeds the body cap", async () => {
+  const cap = 1024;
+  const stack = "x".repeat(4 * cap);
+  const body = { ...identity, results: [{ ...failedSpec, error_stack: stack }] };
+  const calls: string[] = [];
+  const warnings: string[] = [];
+  const result = await postCompletion(
+    async (payload) => {
+      calls.push(payload);
+      if (Buffer.byteLength(payload) > cap) {
+        throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return { status: 200 };
+    },
+    body,
+    (message) => warnings.push(message),
+    cap,
+  );
+  assert.equal(result.status, 200);
+  assert.deepEqual(
+    calls.map((payload) => JSON.parse(payload)),
+    [{ ...identity, results: [failedSpec] }],
+  );
+  assert.match(warnings[0]!, /over the 1024-byte cap/);
+});

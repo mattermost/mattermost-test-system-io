@@ -27,8 +27,10 @@ describe('refresh racing another tab', () => {
           return Promise.resolve(new Response('{"code":"CONFLICT"}', { status: 409 }));
         }
         meCalls += 1;
-        const user = meCalls === 1 ? null : USER;
-        return Promise.resolve(new Response(JSON.stringify({ user }), { status: 200 }));
+        // First call: session cookie stale, refresh cookie present (server sets can_refresh).
+        const body =
+          meCalls === 1 ? { user: null, can_refresh: true } : { user: USER, can_refresh: false };
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
       }),
     );
     render(

@@ -17,10 +17,20 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 	if s == nil || s.Pool == nil {
 		return TestStateResponse{}, errors.New("kpi store pool is nil")
 	}
+	// One snapshot so total_commits, flaky_commit_count_14d and total_runs agree
+	// even if a rollup refresh commits between the reads.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return TestStateResponse{}, fmt.Errorf("begin test state tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var resp TestStateResponse
 	var firstSeenAt, lastSeenAt time.Time
-	err := s.Pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT t.id::text, t.test_key, t.zephyr_key, t.file, t.full_title, t.repository,
 		       COALESCE(a.app, NULLIF(split_part(t.repository, '/', 2), ''), t.repository) AS app,
 		       t.framework, t.first_seen_at, t.last_seen_at
@@ -59,7 +69,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		minCommitFirstSeen *time.Time
 		maxCommitLastSeen  *time.Time
 	)
-	err = s.Pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT
 			COUNT(DISTINCT c.commit_sha)::integer,
 			MIN(c.first_seen_at),
@@ -84,7 +94,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		historicalFlakyCommits int
 		runsAfterLastFlaky     int
 	)
-	err = s.Pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		WITH commit_window AS (
 			SELECT
 				c.repository,
@@ -143,7 +153,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 	eFilters := be.appendSignatureExecFilters("e", f)
 
 	var totalRuns int
-	err = s.Pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT COALESCE(SUM(e.run_count), 0)::integer
 		  FROM kpi_daily_test_executions e
 		 WHERE e.test_id = `+eTestPH+eFilters,
@@ -153,7 +163,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 		return TestStateResponse{}, fmt.Errorf("query test executions %s: %w", testID, err)
 	}
 
-	latestLabel, err := s.loadLatestTestVerdictLabel(ctx, testID, f)
+	latestLabel, err := loadLatestTestVerdictLabel(ctx, tx, testID, f)
 	if err != nil {
 		return TestStateResponse{}, err
 	}
@@ -180,7 +190,7 @@ func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterPa
 	return resp, nil
 }
 
-func (s *Store) loadLatestTestVerdictLabel(ctx context.Context, testID uuid.UUID, f FilterParams) (*string, error) {
+func loadLatestTestVerdictLabel(ctx context.Context, tx pgx.Tx, testID uuid.UUID, f FilterParams) (*string, error) {
 	b := &sqlFilterBuilder{}
 	testPH := b.add(testID)
 	var where strings.Builder
@@ -189,7 +199,7 @@ func (s *Store) loadLatestTestVerdictLabel(ctx context.Context, testID uuid.UUID
 
 	// error_context is deliberately omitted from SELECT so it can never leak.
 	var label string
-	err := s.Pool.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		SELECT v.label
 		  FROM verdicts v
 		 WHERE `+where.String()+`

@@ -105,6 +105,9 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 				writeValidationError(w, r, err)
 				return
 			}
+			if limited && !readUnmatchedBody(w, r) {
+				return
+			}
 			location, reason := describeValidationError(err)
 			logger := v.Logger
 			if logger == nil {

@@ -25,6 +25,7 @@ func completeGate(slots int, wait, readTimeout time.Duration) func(http.Handler)
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-timer.C:
+				w.Header().Set("Connection", "close")
 				w.Header().Set("Retry-After", retryAfter)
 				apiroot.WriteErrorCode(w, http.StatusServiceUnavailable, "SERVER_BUSY", "too many concurrent completions; retry shortly")
 				return

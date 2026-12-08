@@ -25,32 +25,32 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000036_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
+func TestMigration000037_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	down37SQL, err := migrations.FS.ReadFile("000037_kpi_e2e_lanes.down.sql")
+	down38SQL, err := migrations.FS.ReadFile("000038_kpi_e2e_lanes.down.sql")
 	if err != nil {
-		t.Fatalf("read 000037 down: %v", err)
+		t.Fatalf("read 000038 down: %v", err)
 	}
-	up37SQL, err := migrations.FS.ReadFile("000037_kpi_e2e_lanes.up.sql")
+	up38SQL, err := migrations.FS.ReadFile("000038_kpi_e2e_lanes.up.sql")
+	if err != nil {
+		t.Fatalf("read 000038 up: %v", err)
+	}
+	upSQL, err := migrations.FS.ReadFile("000037_kpi_rollups.up.sql")
 	if err != nil {
 		t.Fatalf("read 000037 up: %v", err)
 	}
-	upSQL, err := migrations.FS.ReadFile("000036_kpi_rollups.up.sql")
+	downSQL, err := migrations.FS.ReadFile("000037_kpi_rollups.down.sql")
 	if err != nil {
-		t.Fatalf("read 000036 up: %v", err)
-	}
-	downSQL, err := migrations.FS.ReadFile("000036_kpi_rollups.down.sql")
-	if err != nil {
-		t.Fatalf("read 000036 down: %v", err)
+		t.Fatalf("read 000037 down: %v", err)
 	}
 	if strings.Contains(strings.ToUpper(string(upSQL)), "CONCURRENTLY") ||
 		strings.Contains(strings.ToUpper(string(downSQL)), "CONCURRENTLY") {
-		t.Fatal("000036 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
+		t.Fatal("000037 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
-	// Verify zero indexes added to test_cases or suites by 000036.
+	// Verify zero indexes added to test_cases or suites by 000037.
 	rows, err := env.Pool.Query(ctx, `
 		SELECT tablename, indexname, indexdef
 		  FROM pg_indexes
@@ -103,19 +103,19 @@ func TestMigration000036_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 
 	assertRegclass(true)
 
-	if _, err := env.Pool.Exec(ctx, string(down37SQL)); err != nil {
-		t.Fatalf("exec 000037 down: %v", err)
+	if _, err := env.Pool.Exec(ctx, string(down38SQL)); err != nil {
+		t.Fatalf("exec 000038 down: %v", err)
 	}
 	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("exec 000036 down: %v", err)
+		t.Fatalf("exec 000037 down: %v", err)
 	}
 	assertRegclass(false)
 
 	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-exec 000036 up: %v", err)
-	}
-	if _, err := env.Pool.Exec(ctx, string(up37SQL)); err != nil {
 		t.Fatalf("re-exec 000037 up: %v", err)
+	}
+	if _, err := env.Pool.Exec(ctx, string(up38SQL)); err != nil {
+		t.Fatalf("re-exec 000038 up: %v", err)
 	}
 	assertRegclass(true)
 }
@@ -1636,17 +1636,48 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	if summary.RecurringFailures == nil || *summary.RecurringFailures != failResp.Summary {
 		t.Fatalf("summary.recurring_failures = %+v, want %+v", summary.RecurringFailures, failResp.Summary)
 	}
-	nonZeroWeek := false
+	mondayOf := func(dayOffset int) string {
+		d := today.AddDate(0, 0, dayOffset)
+		u := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
+		offset := (int(u.Weekday()) + 6) % 7 // Monday = 0, Sunday = 6
+		return u.AddDate(0, 0, -offset).Format("2006-01-02")
+	}
+	wantWeeklyCanon := map[string]map[uuid.UUID]struct{}{}
+	for _, seed := range []struct {
+		dayOffset int
+		canonID   uuid.UUID
+	}{
+		{-20, sigCanon},
+		{-12, sigResurf},
+		{-10, sigQuiet},
+		{-9, sigLow},
+		{-2, sigCanon},
+		{-1, sigResurf},
+	} {
+		wk := mondayOf(seed.dayOffset)
+		if wantWeeklyCanon[wk] == nil {
+			wantWeeklyCanon[wk] = map[uuid.UUID]struct{}{}
+		}
+		wantWeeklyCanon[wk][seed.canonID] = struct{}{}
+	}
+	hasEmptyWeek := false
+	hasNonZeroWeek := false
 	for _, wp := range summary.WeeklySeries {
 		if wp.RecurringFailuresCount == nil {
 			t.Fatalf("weekly_series[%s].recurring_failures_count is nil", wp.WeekStart)
 		}
-		if *wp.RecurringFailuresCount > 0 {
-			nonZeroWeek = true
+		want := len(wantWeeklyCanon[wp.WeekStart])
+		if *wp.RecurringFailuresCount != want {
+			t.Fatalf("weekly_series[%s].recurring_failures_count = %d, want %d", wp.WeekStart, *wp.RecurringFailuresCount, want)
+		}
+		if want == 0 {
+			hasEmptyWeek = true
+		} else {
+			hasNonZeroWeek = true
 		}
 	}
-	if !nonZeroWeek {
-		t.Fatal("expected at least one week with recurring_failures_count > 0")
+	if !hasEmptyWeek || !hasNonZeroWeek {
+		t.Fatalf("expected both an empty week and a non-zero week in weekly_series: %+v", summary.WeeklySeries)
 	}
 }
 

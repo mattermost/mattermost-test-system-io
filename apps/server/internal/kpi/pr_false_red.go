@@ -1144,6 +1144,9 @@ func falseRedReportsHref(f FilterParams, repo, cause string) string {
 	if f.Lane != "" {
 		href += "&lane=" + url.QueryEscape(f.Lane)
 	}
+	if f.Platform != "" {
+		href += "&platform=" + url.QueryEscape(f.Platform)
+	}
 	if f.Window != "" {
 		href += "&window=" + url.QueryEscape(f.Window)
 	}

@@ -486,6 +486,10 @@ paths:
           schema: { type: string }
           description: Optional run lane/group name filter (`report_groups.name`, max 256 chars). Oversized or invalid values are ignored safely.
         - in: query
+          name: platform
+          schema: { type: string }
+          description: Optional effective platform filter (e.g. `ios`, `android`, `web`; max 64 chars, `all` clears). Oversized or invalid values are ignored safely with a notice.
+        - in: query
           name: window
           schema: { type: string }
           description: Optional UTC date window filter (`7d`, `14d`, `30d`, `90d`, `6m`) matching KPI windows. Unknown values are ignored safely.

@@ -867,7 +867,7 @@ func (s *Store) queryLegacyPRTriageVerdictsUncached(
 		SELECT
 			v.id::text,
 			v.report_group_id::text,
-			(COALESCE(rg.triage_summary, '') <> '') AS has_summary,
+			(COALESCE(rg.triage_summary, '')),
 			gr.repository,
 			gr.gh_pr_number,
 			gr.lane,

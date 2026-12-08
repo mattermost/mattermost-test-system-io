@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -406,18 +407,21 @@ type FlakyIndexResponse struct {
 	Page            CursorPage[FlakyTestRow] `json:"page"`
 }
 
+const maxFlakyCursorTitleBytes = 384
+
 type flakyCursor struct {
-	Sort        string    `json:"s"`
-	TestID      string    `json:"t"`
-	Project     string    `json:"p"`
-	Platform    string    `json:"pl"`
-	Impact      int       `json:"im"`
-	FlakyCount  int       `json:"fc"`
-	TotalRuns   int       `json:"tr"`
-	FlakeRate   float64   `json:"fr"`
-	LastFlakyAt time.Time `json:"lf"`
-	FullTitle   string    `json:"ft,omitempty"`
-	Dir         string    `json:"dir,omitempty"`
+	Sort           string    `json:"s"`
+	TestID         string    `json:"t"`
+	Project        string    `json:"p"`
+	Platform       string    `json:"pl"`
+	Impact         int       `json:"im"`
+	FlakyCount     int       `json:"fc"`
+	TotalRuns      int       `json:"tr"`
+	FlakeRate      float64   `json:"fr"`
+	LastFlakyAt    time.Time `json:"lf"`
+	FullTitle      string    `json:"ft,omitempty"`
+	TitleTruncated bool      `json:"tt,omitempty"`
+	Dir            string    `json:"dir,omitempty"`
 }
 
 // QueryFlakyIndex computes the redesigned GET /api/v1/kpi/flaky response with
@@ -469,6 +473,9 @@ func (s *Store) QueryFlakyIndex(
 
 func isValidFlakyCursor(sortBy string, c flakyCursor) bool {
 	if c.Sort != sortBy || c.TestID == "" || !isValidCursorDir(c.Dir) {
+		return false
+	}
+	if c.TitleTruncated && sortBy != SortNameAsc {
 		return false
 	}
 	_, err := uuid.Parse(c.TestID)
@@ -552,12 +559,10 @@ func (s *Store) queryFlakyIndexUncached(
 
 	filtered, newCount, ongoingCount, fixedCount := filterFlakyIndexCandidates(allCandidates, stateFilter, searchQ)
 	sortFlakyIndexRows(filtered, f.Sort)
-	page := sliceCursorPage(
-		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
-		func(r FlakyTestRow) bool { return flakyRowBeforeCursor(r, cur, f.Sort) },
-		func(r FlakyTestRow) bool { return flakyRowAfterCursor(r, cur, f.Sort) },
-		func(r FlakyTestRow, dir string) flakyCursor { return makeFlakyCursor(f.Sort, r, dir) },
-	)
+	page, err := sliceFlakyCursorPage(filtered, cur, hasCur, f)
+	if err != nil {
+		return FlakyIndexResponse{}, false, err
+	}
 	shouldCache := true
 	if err := s.populateFlakyPageRunURLs(ctx, tx, f, page.Items, lastFlakyLanesMap); err != nil {
 		shouldCache = false
@@ -1014,6 +1019,17 @@ func sortFlakyIndexRows(rows []FlakyTestRow, sortBy string) {
 	})
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
+}
+
 func makeFlakyCursor(sortBy string, r FlakyTestRow, dir string) flakyCursor {
 	proj, plat := "", ""
 	if r.Project != nil {
@@ -1023,22 +1039,49 @@ func makeFlakyCursor(sortBy string, r FlakyTestRow, dir string) flakyCursor {
 		plat = *r.Platform
 	}
 	fullTitle := ""
+	titleTruncated := false
 	if sortBy == SortNameAsc {
-		fullTitle = r.FullTitle
+		fullTitle, titleTruncated = truncateUTF8Bytes(r.FullTitle, maxFlakyCursorTitleBytes)
 	}
 	return flakyCursor{
-		Sort:        sortBy,
-		TestID:      r.TestID,
-		Project:     proj,
-		Platform:    plat,
-		Impact:      r.ImpactScore,
-		FlakyCount:  r.FlakyCommitCount,
-		TotalRuns:   r.TotalRuns,
-		FlakeRate:   r.FlakeRate,
-		LastFlakyAt: r.LastFlakyAt,
-		FullTitle:   fullTitle,
-		Dir:         dir,
+		Sort:           sortBy,
+		TestID:         r.TestID,
+		Project:        proj,
+		Platform:       plat,
+		Impact:         r.ImpactScore,
+		FlakyCount:     r.FlakyCommitCount,
+		TotalRuns:      r.TotalRuns,
+		FlakeRate:      r.FlakeRate,
+		LastFlakyAt:    r.LastFlakyAt,
+		FullTitle:      fullTitle,
+		TitleTruncated: titleTruncated,
+		Dir:            dir,
 	}
+}
+
+func resolveFlakyCursor(filtered []FlakyTestRow, cur flakyCursor, hasCur bool) flakyCursor {
+	if !hasCur || !cur.TitleTruncated {
+		return cur
+	}
+	for _, r := range filtered {
+		_, plat, proj := flakyRowTieKey(r)
+		if r.TestID == cur.TestID && plat == cur.Platform && proj == cur.Project {
+			cur.FullTitle = r.FullTitle
+			cur.TitleTruncated = false
+			return cur
+		}
+	}
+	return cur
+}
+
+func sliceFlakyCursorPage(filtered []FlakyTestRow, cur flakyCursor, hasCur bool, f FilterParams) (CursorPage[FlakyTestRow], error) {
+	cur = resolveFlakyCursor(filtered, cur, hasCur)
+	return sliceCursorPageErr(
+		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
+		func(r FlakyTestRow) bool { return flakyRowBeforeCursor(r, cur, f.Sort) },
+		func(r FlakyTestRow) bool { return flakyRowAfterCursor(r, cur, f.Sort) },
+		func(r FlakyTestRow, dir string) flakyCursor { return makeFlakyCursor(f.Sort, r, dir) },
+	)
 }
 
 func flakyRowFromCursor(cur flakyCursor) FlakyTestRow {
@@ -1057,10 +1100,34 @@ func flakyRowFromCursor(cur flakyCursor) FlakyTestRow {
 	}
 }
 
+func cmpFlakyRowAgainstCursor(r FlakyTestRow, cur flakyCursor, sortBy string) int {
+	if sortBy == SortNameAsc && cur.TitleTruncated {
+		if len(r.FullTitle) <= len(cur.FullTitle) {
+			if c := strings.Compare(r.FullTitle, cur.FullTitle); c != 0 {
+				return c
+			}
+			// Equal to a truncated prefix means r is strictly shorter than the original title.
+			return -1
+		}
+		if c := strings.Compare(r.FullTitle[:len(cur.FullTitle)], cur.FullTitle); c != 0 {
+			return c
+		}
+		rt, rpl, rpr := flakyRowTieKey(r)
+		if c := strings.Compare(rt, cur.TestID); c != 0 {
+			return c
+		}
+		if c := strings.Compare(rpl, cur.Platform); c != 0 {
+			return c
+		}
+		return strings.Compare(rpr, cur.Project)
+	}
+	return cmpFlakyRow(r, flakyRowFromCursor(cur), sortBy)
+}
+
 func flakyRowAfterCursor(r FlakyTestRow, cur flakyCursor, sortBy string) bool {
-	return cmpFlakyRow(r, flakyRowFromCursor(cur), sortBy) > 0
+	return cmpFlakyRowAgainstCursor(r, cur, sortBy) > 0
 }
 
 func flakyRowBeforeCursor(r FlakyTestRow, cur flakyCursor, sortBy string) bool {
-	return cmpFlakyRow(r, flakyRowFromCursor(cur), sortBy) < 0
+	return cmpFlakyRowAgainstCursor(r, cur, sortBy) < 0
 }

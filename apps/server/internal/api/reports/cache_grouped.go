@@ -91,8 +91,8 @@ func (c *groupedCache) get(
 	compute func(context.Context) ([]byte, error),
 ) ([]byte, error) {
 	// Quote strings so ":" in values cannot collide.
-	key := fmt.Sprintf("%d:%d:%q:%q:%q:%q:%q:%q:%q:%t",
-		limit, offset, repository, branchFilter, runFilters.Event, runFilters.Status, runFilters.Cause, runFilters.Lane, runFilters.Window, runFilters.Settled)
+	key := fmt.Sprintf("%d:%d:%q:%q:%q:%q:%q:%q:%q:%q:%t",
+		limit, offset, repository, branchFilter, runFilters.Event, runFilters.Status, runFilters.Cause, runFilters.Lane, runFilters.Platform, runFilters.Window, runFilters.Settled)
 
 	for {
 		if err := ctx.Err(); err != nil {

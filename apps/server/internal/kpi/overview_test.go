@@ -2,6 +2,7 @@ package kpi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type fakeRows struct {
@@ -229,7 +231,7 @@ func TestSharedWeeklyTrend_SingleFetchAndWindowSlicing(t *testing.T) {
 				return pts, nil
 			})
 
-			u1, err := loader.load(f)
+			u1, err := loader.load(t.Context(), f)
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -392,7 +394,7 @@ func TestSharedWeeklyTrend_W0LeftClippingAndEdgeCases(t *testing.T) {
 				return aggregateByFilter(uf), nil
 			})
 
-			u, err := loader.load(f)
+			u, err := loader.load(t.Context(), f)
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -466,4 +468,222 @@ func TestSharedWeeklyTrend_W0LeftClippingAndEdgeCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeAggRow struct {
+	vals []any
+}
+
+func (r fakeAggRow) Scan(dest ...any) error {
+	if len(dest) != len(r.vals) {
+		return fmt.Errorf("scan dest len %d != vals len %d", len(dest), len(r.vals))
+	}
+	for i, val := range r.vals {
+		switch d := dest[i].(type) {
+		case *int:
+			*d = val.(int)
+		case **float64:
+			*d = val.(*float64)
+		default:
+			return fmt.Errorf("unsupported agg scan type %T", dest[i])
+		}
+	}
+	return nil
+}
+
+type recordedQuery struct {
+	sql  string
+	args []any
+}
+
+type fakeWindowAggQuerier struct {
+	queries []recordedQuery
+}
+
+func (q *fakeWindowAggQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("unexpected Query call")
+}
+
+func (q *fakeWindowAggQuerier) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	q.queries = append(q.queries, recordedQuery{sql: sql, args: append([]any(nil), args...)})
+	switch {
+	case strings.Contains(sql, "attempt1_lanes_passed"):
+		return fakeAggRow{vals: []any{0, 0, 0, 0, 0, 4}}
+	case strings.Contains(sql, "PERCENTILE_CONT"):
+		return fakeAggRow{vals: []any{(*float64)(nil), 0}}
+	case strings.Contains(sql, "FROM kpi_test_commit_outcomes c"):
+		return fakeAggRow{vals: []any{0, 0}}
+	default:
+		return fakeAggRow{vals: []any{0}}
+	}
+}
+
+func TestQueryWindowAggregateStats_AppliesStageFilter(t *testing.T) {
+	refNow := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	curFrom, curTo, _, _ := WindowBounds(refNow, 14)
+	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
+	s := &Store{Now: func() time.Time { return refNow }}
+
+	t.Run("explicit stage=pr filters main-pass and flaky queries while allowing PR metrics", func(t *testing.T) {
+		q := &fakeWindowAggQuerier{}
+		var prFalseRedCalls int
+		prFn := func(context.Context, FilterParams, time.Time, time.Time, time.Time) (int, int, error) {
+			prFalseRedCalls++
+			return 1, 3, nil
+		}
+		f := FilterParams{Stage: "pr", CurFromDate: curFrom, CurToDate: curTo}
+		st, err := s.queryWindowAggregateStatsWith(t.Context(), q, prFn, f, curFrom, curTo, settledCutoff)
+		if err != nil {
+			t.Fatalf("queryWindowAggregateStatsWith(stage=pr): %v", err)
+		}
+		if len(q.queries) != 3 {
+			t.Fatalf("expected 3 SQL queries, got %d", len(q.queries))
+		}
+		for i, want := range []string{"m.stage = $3", "m.stage = $3", "c.stage = $3"} {
+			if !strings.Contains(q.queries[i].sql, want) {
+				t.Fatalf("query[%d] missing %q: %s", i, want, q.queries[i].sql)
+			}
+			if len(q.queries[i].args) < 3 || q.queries[i].args[2] != "pr" {
+				t.Fatalf("query[%d] args = %v, want arg[2]=\"pr\"", i, q.queries[i].args)
+			}
+		}
+		if prFalseRedCalls != 1 || st.prFalseRedCount != 1 || st.prSettledRed != 3 {
+			t.Fatalf("expected PR false-red to run for stage=pr, got calls=%d falseRed=%d settled=%d",
+				prFalseRedCalls, st.prFalseRedCount, st.prSettledRed)
+		}
+	})
+
+	t.Run("explicit stage=main filters PR duration and skips PR false-red", func(t *testing.T) {
+		q := &fakeWindowAggQuerier{}
+		var prFalseRedCalls int
+		prFn := func(context.Context, FilterParams, time.Time, time.Time, time.Time) (int, int, error) {
+			prFalseRedCalls++
+			return 1, 3, nil
+		}
+		f := FilterParams{Stage: stageMain, CurFromDate: curFrom, CurToDate: curTo}
+		st, err := s.queryWindowAggregateStatsWith(t.Context(), q, prFn, f, curFrom, curTo, settledCutoff)
+		if err != nil {
+			t.Fatalf("queryWindowAggregateStatsWith(stage=main): %v", err)
+		}
+		if len(q.queries) != 3 {
+			t.Fatalf("expected 3 SQL queries, got %d", len(q.queries))
+		}
+		if !strings.Contains(q.queries[1].sql, "m.stage = 'pr'") || !strings.Contains(q.queries[1].sql, "m.stage = $3") {
+			t.Fatalf("duration query missing conflicting stage filter: %s", q.queries[1].sql)
+		}
+		if len(q.queries[1].args) < 3 || q.queries[1].args[2] != stageMain {
+			t.Fatalf("duration query args = %v, want arg[2]=%q", q.queries[1].args, stageMain)
+		}
+		if prFalseRedCalls != 0 || st.prFalseRedCount != 0 || st.prSettledRed != 0 {
+			t.Fatalf("expected empty PR false-red for stage=main, got calls=%d falseRed=%d settled=%d",
+				prFalseRedCalls, st.prFalseRedCount, st.prSettledRed)
+		}
+	})
+
+	t.Run("omitted stage keeps default unfiltered stage behavior", func(t *testing.T) {
+		q := &fakeWindowAggQuerier{}
+		var prFalseRedCalls int
+		prFn := func(context.Context, FilterParams, time.Time, time.Time, time.Time) (int, int, error) {
+			prFalseRedCalls++
+			return 0, 0, nil
+		}
+		f := FilterParams{CurFromDate: curFrom, CurToDate: curTo}
+		if _, err := s.queryWindowAggregateStatsWith(t.Context(), q, prFn, f, curFrom, curTo, settledCutoff); err != nil {
+			t.Fatalf("queryWindowAggregateStatsWith(omitted stage): %v", err)
+		}
+		if strings.Contains(q.queries[0].sql, "m.stage = $") {
+			t.Fatalf("main agg should not add dynamic stage filter when Stage is omitted: %s", q.queries[0].sql)
+		}
+		if strings.Contains(q.queries[1].sql, "m.stage = $") {
+			t.Fatalf("duration agg should not add dynamic stage filter when Stage is omitted: %s", q.queries[1].sql)
+		}
+		if prFalseRedCalls != 1 {
+			t.Fatalf("expected PR false-red to run when Stage is omitted, got calls=%d", prFalseRedCalls)
+		}
+	})
+}
+
+func TestSharedWeeklyTrend_ContextAwareWaitAndCardsPanelPreservesCards(t *testing.T) {
+	refNow := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	curFrom, curTo, priorFrom, priorTo := WindowBounds(refNow, 14)
+	f := FilterParams{
+		Window:        Window14d,
+		WindowDays:    14,
+		CurFromDate:   curFrom,
+		CurToDate:     curTo,
+		PriorFromDate: priorFrom,
+		PriorToDate:   priorTo,
+	}
+
+	const weekNov23 = "2026-11-23"
+
+	t.Run("load unblocks on caller ctx cancel without aborting shared fetch", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		loader := newSharedWeeklyTrend(t.Context(), 2*time.Second, func(_ context.Context, _ FilterParams) ([]WeeklyTrendPoint, error) {
+			close(started)
+			<-release
+			return []WeeklyTrendPoint{{WeekStart: weekNov23, HasActivity: true}}, nil
+		})
+
+		waitCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		_, err := loader.load(waitCtx, f)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			close(release)
+			t.Fatalf("load(waitCtx) err = %v, want DeadlineExceeded", err)
+		}
+
+		close(release)
+		<-started
+		pts, err := loader.load(t.Context(), f)
+		if err != nil || len(pts) != 1 || pts[0].WeekStart != weekNov23 {
+			t.Fatalf("post-release load = (%+v, %v), want 1 point", pts, err)
+		}
+	})
+
+	t.Run("cards panel omits slow sparklines before deadline instead of discarding cards", func(t *testing.T) {
+		s := &Store{
+			Pool:     new(pgxpool.Pool),
+			CacheTTL: time.Minute,
+			Now:      func() time.Time { return refNow },
+		}
+		// Pre-populate targets cache so ResolveTargets does not touch s.Pool.
+		asOfKey := fmt.Sprintf("targets:%q:%s", "", utcDate(refNow).Format("2006-01-02"))
+		if _, err := cachedQueryNoBulkhead(t.Context(), s, asOfKey, func(context.Context) (map[string]TargetSpec, error) {
+			return DefaultTargets(), nil
+		}); err != nil {
+			t.Fatalf("seed targets cache: %v", err)
+		}
+
+		releaseWeekly := make(chan struct{})
+		defer close(releaseWeekly)
+		loader := newSharedWeeklyTrend(t.Context(), time.Second, func(wCtx context.Context, _ FilterParams) ([]WeeklyTrendPoint, error) {
+			select {
+			case <-releaseWeekly:
+			case <-wCtx.Done():
+				return nil, wCtx.Err()
+			}
+			return []WeeklyTrendPoint{{WeekStart: weekNov23}}, nil
+		})
+
+		q := &fakeWindowAggQuerier{}
+		prFn := func(context.Context, FilterParams, time.Time, time.Time, time.Time) (int, int, error) {
+			return 0, 0, nil
+		}
+		panel := RunPanel(t.Context(), 50*time.Millisecond, func(pCtx context.Context) (OverviewCardsPanel, error) {
+			return s.computeOverviewCardsWith(pCtx, q, prFn, f, refNow, loader)
+		})
+		if panel.Error != nil || panel.Data == nil {
+			t.Fatalf("cards panel degraded unexpectedly: data=%v err=%+v", panel.Data, panel.Error)
+		}
+		if len(panel.Data.Cards) != 5 {
+			t.Fatalf("cards len = %d, want 5", len(panel.Data.Cards))
+		}
+		for _, c := range panel.Data.Cards {
+			if len(c.Sparkline) != 0 {
+				t.Fatalf("expected omitted sparkline on slow weekly trend, got len=%d on %s", len(c.Sparkline), c.Metric)
+			}
+		}
+	})
 }

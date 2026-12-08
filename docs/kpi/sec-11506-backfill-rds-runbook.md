@@ -23,14 +23,14 @@ fields) and two partial indexes that migrations deliberately do **not** create.
    If `MaxAllocatedStorage` is null, enable autoscaling (or grow storage)
    before starting. Autoscaling triggers at <10% free and then waits ≥6 h
    before it can grow again, so do not rely on it mid-run.
-3. **Deploy migration `000033` (and `000034`) first** so the `tests` / `failure_signatures`
+3. **Deploy migration `000034` (and `000035`) first** so the `tests` / `failure_signatures`
    tables and `test_cases.{test_id,signature_id}` columns already exist and
-   live uploads populate them. Migrations `000033` and `000034` deploy cleanly
+   live uploads populate them. Migrations `000034` and `000035` deploy cleanly
    together onto an unpopulated `tests` / `failure_signatures` schema.
-4. **Fresh post-`000033` snapshot** (`aws rds create-db-snapshot`) and record
+4. **Fresh post-`000034` snapshot** (`aws rds create-db-snapshot`) and record
    its id. Live CI uploads keep landing during the backfill, so restoring this
    snapshot loses them (see §5). For a clean restore point, briefly pause
-   uploaders **after** migration `000033` lands while the snapshot is taken and
+   uploaders **after** migration `000034` lands while the snapshot is taken and
    note the time so later runs can be replayed from CI / S3.
 
 ## 2. Backfill
@@ -93,7 +93,7 @@ tsioctl backfill \
   corrected.
 - **In-flight uploads during rollout:** the cases phase advances
   `last_report_id` past reports whose JSON cases have not yet committed. If
-  running across pre-`000033` reports that are still ingesting, either pause
+  running across pre-`000034` reports that are still ingesting, either pause
   ingestion or run a follow-up `--skip-stage` pass with a fresh
   `--checkpoint-file` after live uploads finish.
 
@@ -166,18 +166,18 @@ ANALYZE test_cases;
 
 - **Default runs (without `--force`):** backfill only fills empty columns,
   so a targeted undo is valid for runs without `--force`. Scope any SQL undo
-  to reports created before the `000033` deploy and to the `--repo` / `--since`
+  to reports created before the `000034` deploy and to the `--repo` / `--since`
   slice that was run — blanket NULLing of `test_id` / `signature_id` would
   also wipe live-ingest rows, and `error_stack` / `project` / `tags` /
   `annotations` enrichment is indistinguishable from ingest-written values.
 - **`--force` runs:** `--force` overwrites existing `test_cases.test_id` and
   `signature_id` values; targeted NULLing cannot restore previous identities,
   and re-running `--force` will re-resolve the same values. Use the quiesced
-  post-`000033` pre-backfill RDS snapshot (§1 step 4) as the **only** rollback
-  path before any `--force` run. If an older pre-`000033` snapshot is ever
+  post-`000034` pre-backfill RDS snapshot (§1 step 4) as the **only** rollback
+  path before any `--force` run. If an older pre-`000034` snapshot is ever
   restored, apply deployment migrations (`tsioctl db migrate` / server boot)
   before reconnecting uploaders or replaying later CI runs from CI / S3.
 - Restoring the §1 snapshot discards every upload committed after it. Only do
   so if uploaders were quiesced for the snapshot, and replay later runs from
-  CI / S3 after confirming migration `000033` is active.
+  CI / S3 after confirming migration `000034` is active.
 - Drop indexes with `DROP INDEX CONCURRENTLY IF EXISTS <name>;`.

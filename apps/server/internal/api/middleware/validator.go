@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -104,6 +105,7 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 				writeValidationError(w, r, err)
 				return
 			}
+			location, reason := describeValidationError(err)
 			logger := v.Logger
 			if logger == nil {
 				logger = slog.Default()
@@ -113,10 +115,44 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 				slog.String("path", r.URL.Path),
 				slog.String("route", route.Path),
 				slog.Int64("content_length", r.ContentLength),
-				slog.String("error", err.Error()))
+				slog.String("location", location),
+				slog.String("reason", reason))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// describeValidationError returns where a request failed and why, without the
+// rejected value: kin-openapi SchemaError.Error() embeds it.
+func describeValidationError(err error) (location, reason string) {
+	location, reason = "unknown", "request validation failed"
+	var reqErr *openapi3filter.RequestError
+	if errors.As(err, &reqErr) {
+		if reqErr.Reason != "" {
+			reason = reqErr.Reason
+		}
+		switch {
+		case reqErr.Parameter != nil:
+			location = reqErr.Parameter.In + "/" + reqErr.Parameter.Name
+		case reqErr.RequestBody != nil:
+			location = "body"
+		}
+	}
+	var schemaErr *openapi3.SchemaError
+	if errors.As(err, &schemaErr) {
+		for schemaErr.Origin != nil {
+			var inner *openapi3.SchemaError
+			if !errors.As(schemaErr.Origin, &inner) {
+				break
+			}
+			schemaErr = inner
+		}
+		if reqErr == nil || reqErr.Parameter == nil {
+			location = "body/" + strings.Join(schemaErr.JSONPointer(), "/")
+		}
+		reason = schemaErr.Reason
+	}
+	return location, reason
 }
 
 func readUnmatchedBody(w http.ResponseWriter, r *http.Request) bool {

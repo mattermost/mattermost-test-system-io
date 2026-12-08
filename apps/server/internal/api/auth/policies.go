@@ -2,6 +2,7 @@ package authapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +33,8 @@ func (h *Handlers) RequireAdminKey(next http.Handler) http.Handler {
 }
 
 func (h *Handlers) hasAdminKey(r *http.Request) bool {
-	return h.AdminKey != "" && r.Header.Get("X-Admin-Key") == h.AdminKey
+	return h.AdminKey != "" &&
+		subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Admin-Key")), []byte(h.AdminKey)) == 1
 }
 
 // CreateOIDCPolicy serves POST /api/v1/auth/oidc-policies. Admin-key gated

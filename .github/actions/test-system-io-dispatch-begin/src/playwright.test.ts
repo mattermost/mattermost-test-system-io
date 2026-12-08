@@ -151,3 +151,129 @@ test("discoverPlaywrightSpecs: default testMatch picks both .spec and .test file
     assert.deepEqual([...out].sort(), ["alpha.spec.ts", "beta.test.ts"]);
   });
 });
+
+// ── project testIgnore ──────────────────────────────────────────────────
+
+// mattermost/mattermost e2e-tests/playwright/playwright.config.ts (projects block, verbatim shape).
+const MM_CONFIG = `
+export default defineConfig({
+    testDir: 'specs',
+    expect: {toMatchAriaSnapshot: {pathTemplate: '{testDir}/{testFilePath}-snapshots-a11y/{arg}{ext}'}},
+    use: {baseURL: testConfig.baseURL},
+    projects: [
+        {name: 'setup', testMatch: /test_setup\\.ts/},
+        {
+            name: 'ipad',
+            use: {
+                browserName: 'chromium',
+                ...devices['iPad Pro 11'],
+                permissions: ['notifications', 'clipboard-read', 'clipboard-write'],
+            },
+            dependencies: ['setup'],
+            testIgnore: /functional\\/subpath\\//,
+        },
+        {
+            name: 'chrome',
+            use: chromeUse,
+            dependencies: ['setup'],
+            testIgnore: /functional\\/subpath\\//,
+        },
+        // Runs the full suite (not just specs/functional/subpath) against a server booted under
+        // PW_SERVER_DEPLOY=subpath — setup's "ensure server deployment" step, and every
+        // specs/functional/subpath spec's requireSubpathServer(), both fail fast otherwise.
+        {
+            name: 'subpath',
+            use: chromeUse,
+            dependencies: ['setup'],
+        },
+    ],
+});
+`;
+
+function withMMLayout(fn: (dir: string) => void): void {
+  withTmpDir((dir) => {
+    fs.writeFileSync(path.join(dir, "playwright.config.ts"), MM_CONFIG);
+    writeFile(dir, "specs/test_setup.ts", "");
+    writeFile(dir, "specs/functional/channels/a.spec.ts", "");
+    writeFile(dir, "specs/functional/subpath/b.spec.ts", "");
+    fn(dir);
+  });
+}
+
+test("discoverPlaywrightSpecs: drops specs the project's testIgnore regex excludes", () => {
+  withMMLayout((dir) => {
+    assert.deepEqual(discoverPlaywrightSpecs(dir, ["test_setup.ts"], "chrome"), [
+      "specs/functional/channels/a.spec.ts",
+    ]);
+    assert.deepEqual(discoverPlaywrightSpecs(dir, ["test_setup.ts"], "ipad"), [
+      "specs/functional/channels/a.spec.ts",
+    ]);
+  });
+});
+
+test("discoverPlaywrightSpecs: a project without testIgnore keeps every spec", () => {
+  withMMLayout((dir) => {
+    assert.deepEqual(discoverPlaywrightSpecs(dir, ["test_setup.ts"], "subpath"), [
+      "specs/functional/channels/a.spec.ts",
+      "specs/functional/subpath/b.spec.ts",
+    ]);
+  });
+});
+
+test("discoverPlaywrightSpecs: project testIgnore replaces the top-level one; globs match like Playwright", () => {
+  withTmpDir((dir) => {
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  testIgnore: 'legacy/**',
+  projects: [
+    {name: 'own', testIgnore: ['**/slow/*.spec.ts', /flaky_[a-z]+\\.spec\\.ts$/i]},
+    {name: 'inherits'},
+  ],
+};`,
+    );
+    writeFile(dir, "specs/a.spec.ts", "");
+    writeFile(dir, "specs/legacy/b.spec.ts", "");
+    writeFile(dir, "specs/slow/c.spec.ts", "");
+    writeFile(dir, "specs/FLAKY_x.spec.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "own"), [
+      "specs/a.spec.ts",
+      "specs/legacy/b.spec.ts",
+    ]);
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "inherits"), [
+      "specs/FLAKY_x.spec.ts",
+      "specs/a.spec.ts",
+      "specs/slow/c.spec.ts",
+    ]);
+    // A project missing from the config gets the top-level testIgnore.
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "nope"), [
+      "specs/FLAKY_x.spec.ts",
+      "specs/a.spec.ts",
+      "specs/slow/c.spec.ts",
+    ]);
+  });
+});
+
+test("discoverPlaywrightSpecs: an unreadable testIgnore keeps every spec", () => {
+  withTmpDir((dir) => {
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default { testDir: 'specs', projects: [{name: 'chrome', testIgnore: IGNORED}] };`,
+    );
+    writeFile(dir, "specs/a.spec.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), ["specs/a.spec.ts"]);
+  });
+});
+
+test("discoverPlaywrightSpecs: a project testIgnore glob with braces is read whole", () => {
+  withTmpDir((dir) => {
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default { testDir: 'specs', projects: [{name: 'chrome', testIgnore: '**/*{.wip,.skip}.spec.ts'}] };`,
+    );
+    writeFile(dir, "specs/a.spec.ts", "");
+    writeFile(dir, "specs/b.wip.spec.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), ["specs/a.spec.ts"]);
+  });
+});

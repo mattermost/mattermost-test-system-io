@@ -1,14 +1,17 @@
 package authapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	apiroot "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/telemetry"
 )
 
 // AuthzMode controls what a failed role or repository check does.
@@ -60,10 +63,7 @@ func MinRoleForRoute(method, pattern string) (policy.Role, bool) {
 // RequireAuthz checks the subject's role against MinRoleForRoute. Mount it
 // right after RequireAuth on an r.Group: group middleware wraps the matched
 // endpoint, so chi's route context already holds the full pattern.
-func RequireAuthz(mode AuthzMode, logger *slog.Logger) func(http.Handler) http.Handler {
-	if logger == nil {
-		logger = slog.Default()
-	}
+func RequireAuthz(mode AuthzMode) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if mode == AuthzOff {
@@ -77,11 +77,8 @@ func RequireAuthz(mode AuthzMode, logger *slog.Logger) func(http.Handler) http.H
 			need, _ := MinRoleForRoute(r.Method, pattern)
 			sub, _ := SubjectFromContext(r.Context())
 			if !sub.Role.AtLeast(need) {
-				logger.Warn("authz: role below route minimum",
-					slog.String("mode", string(mode)),
+				logDeny(r.Context(), "authz: role below route minimum", "route_role", mode, sub,
 					slog.String("route", r.Method+" "+pattern),
-					slog.String("subject_kind", sub.Kind),
-					slog.String("role", string(sub.Role)),
 					slog.String("required_role", string(need)))
 				if mode == AuthzEnforce {
 					apiroot.WriteError(w, r, apiroot.ErrForbidden)
@@ -106,7 +103,7 @@ func NormalizeRepository(repo string) string {
 // CheckRepoAccess binds OIDC tokens to their repository. Admins and AuthzOff
 // bypass. A mismatch is logged and, in AuthzEnforce, returns
 // apiroot.ErrForbidden. Call it before any DB write.
-func CheckRepoAccess(mode AuthzMode, logger *slog.Logger, sub Subject, targetRepo string) error {
+func CheckRepoAccess(ctx context.Context, mode AuthzMode, sub Subject, targetRepo string) error {
 	if mode == AuthzOff || sub.Role == policy.RoleAdmin || sub.Kind != "oidc" {
 		return nil
 	}
@@ -115,16 +112,38 @@ func CheckRepoAccess(mode AuthzMode, logger *slog.Logger, sub Subject, targetRep
 	if subRepo != "" && strings.EqualFold(subRepo, target) {
 		return nil
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	logger.Warn("authz: token repository mismatch",
-		slog.String("mode", string(mode)),
-		slog.String("subject_kind", sub.Kind),
-		slog.String("token_repository", sub.Repository),
+	logDeny(ctx, "authz: token repository mismatch", "repo_mismatch", mode, sub,
 		slog.String("target_repository", targetRepo))
 	if mode == AuthzEnforce {
 		return apiroot.ErrForbidden
 	}
 	return nil
+}
+
+// logDeny warns on the request logger with the subject's identifying attrs and
+// emits one authz_would_deny_total counter line (same format as
+// orchestration.logMetric, which this package cannot import).
+func logDeny(ctx context.Context, msg, outcome string, mode AuthzMode, sub Subject, attrs ...slog.Attr) {
+	logger := telemetry.LoggerFromContext(ctx)
+	all := append([]slog.Attr{
+		slog.String("mode", string(mode)),
+		slog.String("subject_kind", sub.Kind),
+		slog.String("role", string(sub.Role)),
+		slog.String("token_repository", sub.Repository),
+	}, attrs...)
+	if sub.APIKeyID != uuid.Nil {
+		all = append(all, slog.String("api_key_id", sub.APIKeyID.String()))
+	}
+	if sub.UserID != uuid.Nil {
+		all = append(all, slog.String("user_id", sub.UserID.String()))
+	}
+	if c := sub.OIDCClaims; c != nil {
+		all = append(all, slog.String("oidc_workflow", c.Workflow), slog.String("oidc_ref", c.Ref))
+	}
+	logger.LogAttrs(ctx, slog.LevelWarn, msg, all...)
+	logger.LogAttrs(ctx, slog.LevelInfo, "metric",
+		slog.String("metric", "authz_would_deny_total"),
+		slog.Int("value", 1),
+		slog.String("outcome", outcome),
+		slog.String("mode", string(mode)))
 }

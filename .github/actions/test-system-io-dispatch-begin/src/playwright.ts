@@ -10,6 +10,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as core from "@actions/core";
 
 // Playwright's documented default testMatch is `**/*.@(spec|test).?(c|m)[jt]s?(x)`.
 // Node's fs.globSync only supports the standard glob alphabet (no extended
@@ -17,11 +18,15 @@ import * as path from "node:path";
 const PLAYWRIGHT_DEFAULT_TEST_MATCH = ["**/*.{spec,test}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"];
 const PLAYWRIGHT_DEFAULT_TEST_DIR = ".";
 
+type FilePattern = string | RegExp;
+
 export interface PlaywrightSpecConfig {
   /** Resolved absolute path of the test root directory. */
   testDir: string;
   /** testMatch glob entries relative to testDir. */
   testMatch: string[];
+  /** The project's testIgnore (else the top-level one), matched against absolute paths. */
+  testIgnore: FilePattern[];
 }
 
 /**
@@ -32,12 +37,16 @@ export interface PlaywrightSpecConfig {
  * to drop framework-internal files (e.g. test_setup.ts that runs as a
  * project dependency, not as a dispatched unit) without forcing the
  * consumer to encode that in their config.
+ *
+ * Files the project's `testIgnore` matches are dropped too, so a spec the
+ * project never runs is never queued or counted in the run.
  */
 export function discoverPlaywrightSpecs(
   playwrightDir: string,
   excludePaths: string[] = [],
+  project = "",
 ): string[] {
-  const cfg = readPlaywrightSpecConfig(playwrightDir);
+  const cfg = readPlaywrightSpecConfig(playwrightDir, project);
   const seen = new Set<string>();
 
   for (const pattern of cfg.testMatch) {
@@ -48,6 +57,7 @@ export function discoverPlaywrightSpecs(
       } catch {
         continue;
       }
+      if (matchesFile(abs, cfg.testIgnore)) continue;
       const rel = path.relative(playwrightDir, abs).split(path.sep).join("/");
       if (seen.has(rel)) continue;
       seen.add(rel);
@@ -63,17 +73,23 @@ export function discoverPlaywrightSpecs(
  * Parse playwright.config for top-level `testDir` (default `"."`) and
  * `testMatch` (default Playwright's `**\/*.@(spec|test).@(c|m)?[jt]s?(x)`).
  *
- * Per-project `testMatch` overrides aren't read — those gate which specs
- * a `--project=name` invocation runs, not which files exist on disk.
- * Workers pass `--project=` themselves at run time.
+ * `testIgnore` is read from the `project` entry of `projects: [...]`, else
+ * from the top level (Playwright's precedence). A value that isn't string or
+ * regex literals is reported as a warning and ignores nothing.
+ * shortcut: per-project `testMatch`/`testDir` aren't read; read them when a
+ * dispatched project narrows its specs with those instead of testIgnore.
  *
  * Regex `testMatch` (e.g. `/test_setup\.ts/`) is unsupported by the glob
  * matcher; falls back to the default. Callers handle file-name exclusions
  * via the `excludePaths` arg to discoverPlaywrightSpecs instead.
  */
-export function readPlaywrightSpecConfig(playwrightDir: string): PlaywrightSpecConfig {
+export function readPlaywrightSpecConfig(
+  playwrightDir: string,
+  project = "",
+): PlaywrightSpecConfig {
   let testDirRel = PLAYWRIGHT_DEFAULT_TEST_DIR;
   let testMatch: string[] = [...PLAYWRIGHT_DEFAULT_TEST_MATCH];
+  let testIgnore: FilePattern[] = [];
 
   for (const name of [
     "playwright.config.ts",
@@ -95,13 +111,101 @@ export function readPlaywrightSpecConfig(playwrightDir: string): PlaywrightSpecC
     if (dirVal) testDirRel = dirVal;
     const matchVal = extractStringOrArrayProp(text, "testMatch");
     if (matchVal.length > 0) testMatch = matchVal;
+    const projectBody = project ? findProjectBody(raw, project) : null;
+    let ignoreVal =
+      projectBody === null ? undefined : extractPatternProp(projectBody, "testIgnore");
+    if (ignoreVal === undefined) ignoreVal = extractPatternProp(text, "testIgnore");
+    if (ignoreVal === null) {
+      core.warning(
+        `${name}: testIgnore for project "${project}" is not string or regex literals; ` +
+          "queuing its ignored specs too",
+      );
+    } else if (ignoreVal) testIgnore = ignoreVal;
     break;
   }
 
   return {
     testDir: path.resolve(playwrightDir, testDirRel),
     testMatch,
+    testIgnore,
   };
+}
+
+/** Whether an absolute file path matches a pattern, the way Playwright's createFileMatcher does. */
+function matchesFile(abs: string, patterns: FilePattern[]): boolean {
+  const unixPath = abs.split(path.sep).join("/");
+  return patterns.some((p) => {
+    if (typeof p !== "string") {
+      p.lastIndex = 0;
+      return p.test(unixPath);
+    }
+    const glob = p.startsWith("**/") ? p : "**/" + p;
+    // Playwright globs are case-insensitive (minimatch nocase).
+    // shortcut: Playwright also sets minimatch dot:true, which path.matchesGlob lacks, so a glob
+    // misses paths under a dot directory; switch to minimatch if a checkout lives under one.
+    return path.posix.matchesGlob(unixPath.toLowerCase(), glob.toLowerCase());
+  });
+}
+
+/**
+ * The source text of the `projects: [...]` entry named `project`, or null when
+ * there is none. The name is matched with nested blocks (`use: {...}`) left out.
+ */
+function findProjectBody(raw: string, project: string): string | null {
+  const m = /\bprojects\s*:\s*\[/.exec(raw);
+  if (!m) return null;
+  let depth = 0;
+  let start = 0;
+  let topLevel = "";
+  for (let i = m.index + m[0].length; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === "{") {
+      if (++depth === 1) {
+        start = i + 1;
+        topLevel = "";
+      }
+      continue;
+    }
+    if (ch === "}") {
+      if (--depth === 0 && extractStringProp(topLevel, "name") === project) {
+        return raw.slice(start, i);
+      }
+      continue;
+    }
+    if (depth === 0 && ch === "]") break;
+    if (depth === 1) topLevel += ch;
+  }
+  return null;
+}
+
+// A string literal (groups 1-2) or a regex literal (groups 3-4), then whitespace and an optional comma.
+const PATTERN_LITERAL =
+  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))\s*,?/y;
+
+/**
+ * The patterns of `key` in text: undefined when the key is absent, null when its
+ * value isn't a string or regex literal or an array of them.
+ */
+function extractPatternProp(text: string, key: string): FilePattern[] | null | undefined {
+  const m = new RegExp(`\\b${key}\\s*:\\s*`).exec(text);
+  if (!m) return undefined;
+  let pos = m.index + m[0].length;
+  const isArray = text[pos] === "[";
+  if (isArray) pos++;
+  const out: FilePattern[] = [];
+  for (;;) {
+    PATTERN_LITERAL.lastIndex = pos;
+    const t = PATTERN_LITERAL.exec(text);
+    if (!t) break;
+    try {
+      out.push(t[3] !== undefined ? new RegExp(t[3], t[4]) : t[2]!);
+    } catch {
+      return null;
+    }
+    pos = PATTERN_LITERAL.lastIndex;
+    if (!isArray) return out;
+  }
+  return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
 }
 
 /**

@@ -12,7 +12,9 @@ ALTER TABLE attempts
     ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'fresh'
         CHECK (kind IN ('fresh', 'reclaim', 'retest'));
 
--- Backfill attempt kinds from per-unit chronological history:
+-- Backfill attempt kinds from per-unit chronological history (ordered by the
+-- database-generated UUIDv7 attempts.id, which reflects actual row insertion
+-- order rather than transaction-start created_at):
 --   1. First attempt on a unit -> 'fresh'
 --   2. Prior attempt expired or prior lease expired -> 'reclaim'
 --   3. Otherwise (prior attempt completed without expiry) -> 'retest'
@@ -20,15 +22,15 @@ WITH ordered AS (
     SELECT a.id,
            ROW_NUMBER() OVER (
                PARTITION BY a.dispatch_unit_id
-               ORDER BY a.created_at, a.id
+               ORDER BY a.id
            ) AS rn,
            LAG(a.expired) OVER (
                PARTITION BY a.dispatch_unit_id
-               ORDER BY a.created_at, a.id
+               ORDER BY a.id
            ) AS prev_expired,
            LAG(l.release_reason) OVER (
                PARTITION BY a.dispatch_unit_id
-               ORDER BY a.created_at, a.id
+               ORDER BY a.id
            ) AS prev_release_reason
       FROM attempts a
       JOIN leases l ON l.id = a.lease_id

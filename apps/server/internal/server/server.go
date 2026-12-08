@@ -290,7 +290,7 @@ func Build(d Deps) chi.Router {
 				AuthzMode:          authzMode,
 				StatusRule:         statusRule,
 			}
-			orchapi.Register(jsonRoutes, r.With(completeGate(completeSlotCount, completeSlotWait), validate(completeMaxBodyBytes)), uploadRoutes, orchH)
+			orchapi.Register(jsonRoutes, r.With(completeGate(completeSlotCount, completeSlotWait, completeBodyReadTimeout), validate(completeMaxBodyBytes)), uploadRoutes, orchH)
 		})
 	})
 

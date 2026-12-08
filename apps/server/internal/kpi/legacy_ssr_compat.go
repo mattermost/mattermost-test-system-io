@@ -299,11 +299,20 @@ func (s *Store) QueryFailuresFiltered(ctx context.Context, f FilterParams, activ
 }
 
 func (s *Store) queryFailuresFilteredUncached(ctx context.Context, f FilterParams, activeOnly bool) (FailuresResponse, error) {
-	cov, err := s.queryLaneCoverage(ctx, f, "", true, nil)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return FailuresResponse{}, fmt.Errorf("begin legacy failures read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	cov, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
 	if err != nil {
 		return FailuresResponse{}, err
 	}
-	rows, summary, err := s.computeRecurringFailures(ctx, f)
+	rows, summary, err := s.computeRecurringFailures(ctx, tx, f, true)
 	if err != nil {
 		return FailuresResponse{}, err
 	}

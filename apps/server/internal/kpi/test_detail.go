@@ -639,7 +639,7 @@ func (s *Store) loadTestHowItFails(
 		return nil, err
 	}
 
-	verdictLabels, err := s.loadLatestVerdictLabelsBatch(ctx, memberToCanon, f)
+	verdictLabels, err := s.loadLatestVerdictLabelsBatch(ctx, s.Pool, memberToCanon, f)
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // OverviewHealthRollup summarizes how many of the 5 headline KPIs are on track, at risk, or off track.
@@ -1364,7 +1366,16 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 }
 
 func (s *Store) computeOverviewTopFailures(ctx context.Context, f FilterParams) (OverviewTopFailuresPanel, error) {
-	rows, _, err := s.computeRecurringFailures(ctx, f)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return OverviewTopFailuresPanel{}, fmt.Errorf("begin overview top failures read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, _, err := s.computeRecurringFailures(ctx, tx, f, true)
 	if err != nil {
 		return OverviewTopFailuresPanel{}, err
 	}

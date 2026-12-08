@@ -1,4 +1,4 @@
--- Migration 000037: Configured E2E lanes and PR false-red rollup/attribution support (SEC-11509).
+-- Migration 000038: Configured E2E lanes and PR false-red rollup/attribution support (SEC-11509).
 -- Zero indexes added to test_cases or suites; all DDL is transaction-safe for golang-migrate.
 
 CREATE TABLE IF NOT EXISTS kpi_e2e_lanes (

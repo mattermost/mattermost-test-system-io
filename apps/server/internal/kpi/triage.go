@@ -348,6 +348,7 @@ type PRTriageVerdictRow struct {
 	IsConflict         bool      `json:"is_conflict"`
 	NeedsReview        bool      `json:"needs_review"`
 	CreatedAt          time.Time `json:"created_at"`
+	metricDate         time.Time
 }
 
 // TriageGroupDetail holds one report group's metadata, optional stored Markdown workflow summary,
@@ -475,8 +476,8 @@ func (s *Store) queryTriageSummaryByGroupUncached(ctx context.Context, groupID u
 			COALESCE(rg.gh_run_attempt, ''),
 			COALESCE(t.full_title, ''),
 			COALESCE(COALESCE(fs.merged_into_id, fs.id)::text, ''),
-			COALESCE(fs.error_class, ''),
-			COALESCE(fs.normalized_message, ''),
+			COALESCE(c.error_class, fs.error_class, ''),
+			COALESCE(c.normalized_message, fs.normalized_message, ''),
 			v.label,
 			COALESCE(v.decided_by, ''),
 			COALESCE(v.rule, ''),
@@ -490,6 +491,7 @@ func (s *Store) queryTriageSummaryByGroupUncached(ctx context.Context, groupID u
 		  JOIN report_groups rg ON rg.id = v.report_group_id
 		  LEFT JOIN tests t ON t.id = v.test_id
 		  LEFT JOIN failure_signatures fs ON fs.id = v.signature_id
+		  LEFT JOIN failure_signatures c ON c.id = fs.merged_into_id
 		 WHERE v.report_group_id = $1
 		   AND v.superseded_at IS NULL
 		 ORDER BY v.created_at DESC, v.id DESC
@@ -688,8 +690,8 @@ func (s *Store) queryTriageIndexUncached(
 			COALESCE(rg.gh_run_attempt, ''),
 			COALESCE(t.full_title, ''),
 			COALESCE(COALESCE(fs.merged_into_id, fs.id)::text, ''),
-			COALESCE(fs.error_class, ''),
-			COALESCE(fs.normalized_message, ''),
+			COALESCE(c.error_class, fs.error_class, ''),
+			COALESCE(c.normalized_message, fs.normalized_message, ''),
 			v.label,
 			COALESCE(v.decided_by, ''),
 			COALESCE(v.rule, ''),
@@ -698,12 +700,14 @@ func (s *Store) queryTriageIndexUncached(
 			COALESCE(v.summary, ''),
 			COALESCE(v.triage_url, ''),
 			(v.reused_from_id IS NOT NULL),
-			v.created_at
+			v.created_at,
+			gr.metric_date
 		  FROM verdicts v
 		  JOIN report_groups rg ON rg.id = v.report_group_id
 		  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
 		  LEFT JOIN tests t ON t.id = v.test_id
 		  LEFT JOIN failure_signatures fs ON fs.id = v.signature_id
+		  LEFT JOIN failure_signatures c ON c.id = fs.merged_into_id
 		 WHERE `+where.String()+`
 		 ORDER BY v.created_at DESC, v.id DESC
 	`, b.args...)
@@ -714,7 +718,7 @@ func (s *Store) queryTriageIndexUncached(
 
 	allRows := []PRTriageVerdictRow{}
 	for rows.Next() {
-		r, scanErr := scanPRTriageVerdictRow(rows)
+		r, scanErr := scanPRTriageVerdictRowWithMetricDate(rows)
 		if scanErr != nil {
 			return TriageIndexResponse{}, scanErr
 		}
@@ -852,7 +856,11 @@ func aggregateTriageIndexRows(allRows []PRTriageVerdictRow, metas []WeeklyBucket
 		}
 		classifyConfidenceBucket(r.Confidence, &res.dist)
 
-		wk := truncateToUTCWeekMonday(r.CreatedAt).Format("2006-01-02")
+		bucketTime := r.metricDate
+		if bucketTime.IsZero() {
+			bucketTime = r.CreatedAt
+		}
+		wk := truncateToUTCWeekMonday(bucketTime).Format("2006-01-02")
 		wBucket := weeklyMap[wk]
 		reason := nonEmptyOr(strings.TrimSpace(r.Rule), nonEmptyOr(strings.TrimSpace(r.DecidedBy), "ai"))
 		recordTriageOutcomeStats(r.Outcome, reason, wBucket, &res)
@@ -881,6 +889,14 @@ func aggregateTriageIndexRows(allRows []PRTriageVerdictRow, metas []WeeklyBucket
 			continue
 		}
 		res.isConflictKey[ck] = true
+		for i := range grp.unblocked {
+			grp.unblocked[i].IsConflict = true
+			grp.unblocked[i].NeedsReview = true
+		}
+		for i := range grp.blocked {
+			grp.blocked[i].IsConflict = true
+			grp.blocked[i].NeedsReview = true
+		}
 		var sigSummary string
 		if len(grp.unblocked) > 0 {
 			var errCls *string
@@ -1020,16 +1036,32 @@ func mapToSortedReasons(m map[string]int) []TriageReasonCount {
 }
 
 func scanPRTriageVerdictRow(rows pgx.Rows) (PRTriageVerdictRow, error) {
+	return scanPRTriageVerdictRowExtra(rows)
+}
+
+func scanPRTriageVerdictRowWithMetricDate(rows pgx.Rows) (PRTriageVerdictRow, error) {
+	var metricDate time.Time
+	r, err := scanPRTriageVerdictRowExtra(rows, &metricDate)
+	if err != nil {
+		return PRTriageVerdictRow{}, err
+	}
+	r.metricDate = metricDate
+	return r, nil
+}
+
+func scanPRTriageVerdictRowExtra(rows pgx.Rows, extra ...any) (PRTriageVerdictRow, error) {
 	var r PRTriageVerdictRow
 	var triageSummary, branch, runGroup, ghRunID, ghRunAttempt string
-	if err := rows.Scan(
+	dest := []any{
 		&r.ID, &r.ReportGroupID, &triageSummary,
 		&r.Repository, &r.PRNumber, &r.Lane, &r.CommitSHA,
 		&branch, &runGroup, &ghRunID, &ghRunAttempt,
 		&r.TestTitle, &r.SignatureID, &r.ErrorClass, &r.ErrorMessage,
 		&r.Label, &r.DecidedBy, &r.Rule, &r.Confidence, &r.Model,
 		&r.Summary, &r.TriageURL, &r.Reused, &r.CreatedAt,
-	); err != nil {
+	}
+	dest = append(dest, extra...)
+	if err := rows.Scan(dest...); err != nil {
 		return PRTriageVerdictRow{}, fmt.Errorf("scan pr triage verdict row: %w", err)
 	}
 	r.Summary = verdicts.RedactString(r.Summary)

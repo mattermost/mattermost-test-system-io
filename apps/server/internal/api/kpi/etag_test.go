@@ -34,6 +34,21 @@ func TestComputeETagAndIfNoneMatch(t *testing.T) {
 	if !IfNoneMatchMatches("*", e1) {
 		t.Fatal("wildcard * should match")
 	}
+	if !IfNoneMatchMatches(" * ", e1) {
+		t.Fatal("trimmed wildcard * should match")
+	}
+	if IfNoneMatchMatches(`"foreign,*,tag"`, e1) {
+		t.Fatal("comma and * inside quoted ETag must not match as wildcard")
+	}
+	if IfNoneMatchMatches(`"other", *`, e1) {
+		t.Fatal("* inside entity-tag list must not match as wildcard")
+	}
+	if !IfNoneMatchMatches(`"other,tag", "a,b"`, `"a,b"`) {
+		t.Fatal("quoted ETag containing comma should match")
+	}
+	if !IfNoneMatchMatches(`"other", W/"a,b"`, `"a,b"`) {
+		t.Fatal("weak quoted ETag containing comma should match")
+	}
 	if IfNoneMatchMatches(`"different"`, e1) {
 		t.Fatal("non-matching ETag should not match")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -375,5 +376,59 @@ func TestResolveCanonicalRepo_RejectsInvalidBytesWithoutDB(t *testing.T) {
 				t.Fatalf("mergeTargets(%q) unexpectedly matched repo override: %+v", tc.slug, merged[MetricMainPassRate])
 			}
 		})
+	}
+}
+
+func TestMergeTargets_RejectsNonFiniteThresholds(t *testing.T) {
+	dJan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dJun := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	rows := []TargetSpec{
+		{Metric: MetricMainPassRate, Repository: "", Direction: DirectionGTE, Threshold: 93.0, Unit: UnitPercent, MinSampleSize: 1, Label: "Finite global", EffectiveFrom: dJan},
+		{Metric: MetricMainPassRate, Repository: "mattermost/mattermost", Direction: DirectionGTE, Threshold: math.NaN(), Unit: UnitPercent, MinSampleSize: 1, Label: "NaN override", EffectiveFrom: dJun},
+		{Metric: MetricFirstTryTestRate, Repository: "mattermost/mattermost", Direction: DirectionGTE, Threshold: math.Inf(1), Unit: UnitPercent, MinSampleSize: 1, Label: "+Inf override", EffectiveFrom: dJun},
+		{Metric: MetricPRFalseRedRate, Repository: "mattermost/mattermost", Direction: DirectionLTE, Threshold: math.Inf(-1), Unit: UnitPercent, MinSampleSize: 1, Label: "-Inf override", EffectiveFrom: dJun},
+	}
+
+	got := mergeTargets(rows, "mattermost/mattermost", dJun)
+	if got[MetricMainPassRate].Threshold != 93.0 {
+		t.Fatalf("MainPassRate threshold = %v, want finite 93.0", got[MetricMainPassRate].Threshold)
+	}
+	if got[MetricFirstTryTestRate].Threshold != 99.0 {
+		t.Fatalf("FirstTryTestRate threshold = %v, want finite default 99.0", got[MetricFirstTryTestRate].Threshold)
+	}
+	if got[MetricPRFalseRedRate].Threshold != 5.0 {
+		t.Fatalf("PRFalseRedRate threshold = %v, want finite default 5.0", got[MetricPRFalseRedRate].Threshold)
+	}
+	if _, err := json.Marshal(got); err != nil {
+		t.Fatalf("json.Marshal(mergeTargets) failed: %v", err)
+	}
+}
+
+type captureQueryRowQuerier struct {
+	sql  string
+	args []any
+}
+
+func (q *captureQueryRowQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("unexpected Query call")
+}
+
+func (q *captureQueryRowQuerier) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	q.sql = sql
+	q.args = args
+	return stubRow{val: repoMattermostMobile}
+}
+
+func TestResolveCanonicalRepo_MobileAliasPrecedenceQuery(t *testing.T) {
+	q := &captureQueryRowQuerier{}
+	got, err := ResolveCanonicalRepo(context.Background(), q, "mobile")
+	if err != nil || got != repoMattermostMobile {
+		t.Fatalf("ResolveCanonicalRepo(mobile) = (%q, %v), want (%s, nil)", got, err, repoMattermostMobile)
+	}
+	if len(q.args) < 3 || q.args[2] != repoMattermostMobile {
+		t.Fatalf("expected explicit alias arg %q, got %v", repoMattermostMobile, q.args)
+	}
+	if !strings.Contains(q.sql, "lower(repository) = $3") {
+		t.Fatalf("expected SQL ORDER BY to prioritize explicit alias $3, got:\n%s", q.sql)
 	}
 }

@@ -24,6 +24,15 @@ func TestRunPanel_SuccessTimeoutAndErrors(t *testing.T) {
 		t.Fatalf("timedOut = %+v, want PANEL_TIMEOUT TimedOut=true", timedOut)
 	}
 
+	// Late nil-error return after deadline expiration must still classify as PANEL_TIMEOUT.
+	lateNil := RunPanel(t.Context(), 20*time.Millisecond, func(ctx context.Context) (int, error) {
+		<-ctx.Done()
+		return 42, nil
+	})
+	if lateNil.Data != nil || lateNil.Error == nil || lateNil.Error.Code != "PANEL_TIMEOUT" || !lateNil.Error.TimedOut {
+		t.Fatalf("lateNil = %+v, want PANEL_TIMEOUT TimedOut=true", lateNil)
+	}
+
 	// Overloaded
 	overloaded := RunPanel(t.Context(), 50*time.Millisecond, func(context.Context) (int, error) {
 		return 0, ErrOverloaded

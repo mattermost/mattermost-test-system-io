@@ -803,14 +803,14 @@ func (s *Store) computeMetricTopReasons(ctx context.Context, stage string, f Fil
 	return out, nil
 }
 
-func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage string, f FilterParams) ([]MetricFailedRunRow, error) {
+func buildMetricFailedRunsQuery(metric, stage string, f FilterParams) (string, []any) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
 	var where strings.Builder
 	orderBy := "gr.group_created_at DESC, gr.report_group_id DESC"
 	if metric == MetricPRRunTimeP50Ms {
-		fmt.Fprintf(&where, "gr.stage = 'pr' AND gr.has_orchestration = true AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0 AND gr.metric_date >= %s AND gr.metric_date <= %s", fromPH, toPH)
+		fmt.Fprintf(&where, "gr.stage = 'pr' AND gr.is_completed = true AND gr.has_orchestration = true AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0 AND gr.metric_date >= %s AND gr.metric_date <= %s", fromPH, toPH)
 		orderBy = "gr.total_duration_ms DESC, gr.group_created_at DESC, gr.report_group_id DESC"
 	} else {
 		fmt.Fprintf(&where, "gr.is_red = true AND gr.metric_date >= %s AND gr.metric_date <= %s", fromPH, toPH)
@@ -822,7 +822,7 @@ func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage strin
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	query := `
 		SELECT
 			gr.report_group_id,
 			gr.repository,
@@ -840,10 +840,16 @@ func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage strin
 			gr.total_duration_ms
 		  FROM kpi_group_rollups gr
 		  JOIN report_groups rg ON rg.id = gr.report_group_id
-		 WHERE `+where.String()+`
-		 ORDER BY `+orderBy+`
+		 WHERE ` + where.String() + `
+		 ORDER BY ` + orderBy + `
 		 LIMIT 20
-	`, b.args...)
+	`
+	return query, b.args
+}
+
+func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage string, f FilterParams) ([]MetricFailedRunRow, error) {
+	query, args := buildMetricFailedRunsQuery(metric, stage, f)
+	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("metric failed runs: %w", err)
 	}
@@ -887,7 +893,7 @@ func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage strin
 	return out, rows.Err()
 }
 
-func (s *Store) computeMetricRetriedTests(ctx context.Context, f FilterParams) ([]MetricRetriedTestRow, error) {
+func buildMetricRetriedTestsQuery(f FilterParams) (string, []any) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -896,7 +902,14 @@ func (s *Store) computeMetricRetriedTests(ctx context.Context, f FilterParams) (
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	reportGroupJoin := ""
+	if f.Platform != "" {
+		platPH := b.add(f.Platform)
+		reportGroupJoin = "\n\t\t  JOIN report_groups rg ON rg.id = gr.report_group_id"
+		fmt.Fprintf(&where, " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = %s", platPH)
+	}
+
+	query := `
 		SELECT
 			tc.test_id::text,
 			t.full_title,
@@ -904,16 +917,22 @@ func (s *Store) computeMetricRetriedTests(ctx context.Context, f FilterParams) (
 			COUNT(*)::integer AS retry_count,
 			COUNT(DISTINCT gr.report_group_id)::integer AS runs_count,
 			COALESCE(ARRAY_AGG(DISTINCT gr.lane ORDER BY gr.lane), '{}'::text[]) AS lanes
-		  FROM kpi_group_rollups gr
+		  FROM kpi_group_rollups gr` + reportGroupJoin + `
 		  JOIN reports r ON r.report_group_id = gr.report_group_id
 		  JOIN suites s ON s.report_id = r.id
 		  JOIN test_cases tc ON tc.suite_id = s.id
 		  JOIN tests t ON t.id = tc.test_id
-		 WHERE `+where.String()+`
+		 WHERE ` + where.String() + `
 		 GROUP BY tc.test_id, t.full_title, gr.repository
 		 ORDER BY retry_count DESC, runs_count DESC, tc.test_id ASC
 		 LIMIT 15
-	`, b.args...)
+	`
+	return query, b.args
+}
+
+func (s *Store) computeMetricRetriedTests(ctx context.Context, f FilterParams) ([]MetricRetriedTestRow, error) {
+	query, args := buildMetricRetriedTestsQuery(f)
+	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("metric retried tests: %w", err)
 	}

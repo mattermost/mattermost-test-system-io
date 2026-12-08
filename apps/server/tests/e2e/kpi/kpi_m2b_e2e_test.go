@@ -213,7 +213,7 @@ func TestM2b_90DayMultiRepoOverviewLatencyAndEndpoints(t *testing.T) {
 		latencies = append(latencies, time.Since(start))
 	}
 	slices.Sort(latencies)
-	p95 := latencies[(iterations*95)/100]
+	p95 := latencies[(95*iterations+99)/100-1]
 	if p95 >= 300*time.Millisecond {
 		t.Fatalf("warm overview?window=90d p95 = %v, want < 300ms (max=%v)", p95, latencies[iterations-1])
 	}
@@ -359,6 +359,42 @@ func TestM2b_90DayMultiRepoOverviewLatencyAndEndpoints(t *testing.T) {
 	searchPages := getJSON[kpi.SearchResponse](t, env.ServerURL+"/api/v1/kpi/search?q=flaky")
 	if len(searchPages.Pages) == 0 || len(searchPages.Tests) == 0 {
 		t.Fatalf("expected page & test matches for search?q=flaky, got pages=%+v tests=%+v", searchPages.Pages, searchPages.Tests)
+	}
+
+	// Verify category search matches canonical category even when error_class is NULL and message lacks "infra",
+	// and verify repeated non-empty searches bypass kpiCache.
+	var infraNullSig uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, first_seen_at)
+		VALUES ($1, $2, NULL, 'connection refused on port 8065', 'e2e/boot.spec.ts:12', $3)
+		RETURNING id
+	`, strings.Repeat("a", 64), errorsig.AlgoVersion, time.Now().UTC()).Scan(&infraNullSig); err != nil {
+		t.Fatalf("insert infra null sig: %v", err)
+	}
+	searchInfra1 := getJSON[kpi.SearchResponse](t, cachedSrv.URL+"/api/v1/kpi/search?q=infra")
+	foundInfraSig := false
+	for _, sig := range searchInfra1.FailureSignatures {
+		if sig.SignatureID == infraNullSig.String() && sig.Category == "Infra" {
+			foundInfraSig = true
+			break
+		}
+	}
+	if !foundInfraSig {
+		t.Fatalf("expected search?q=infra to match NULL error_class Infra signature %s, got %+v", infraNullSig, searchInfra1.FailureSignatures)
+	}
+	uniqueInfraTitle := "InfraCacheBypassProbe_" + uuid.NewString()
+	_ = insertTest(t, ctx, env.Pool, kpiredesign.RepoWebServer, "playwright", "h:"+uniqueInfraTitle, uniqueInfraTitle)
+	searchBypass := getJSON[kpi.SearchResponse](t, cachedSrv.URL+"/api/v1/kpi/search?q="+url.QueryEscape(uniqueInfraTitle))
+	if len(searchBypass.Tests) != 1 {
+		t.Fatalf("expected non-empty search before seed miss to bypass cache? got %+v", searchBypass.Tests)
+	}
+	// Querying the same term again after inserting another record must also bypass cache.
+	uniqueInfraTitle2 := uniqueInfraTitle + "_second"
+	_ = insertTest(t, ctx, env.Pool, kpiredesign.RepoWebServer, "playwright", "h:"+uniqueInfraTitle2, uniqueInfraTitle2)
+	searchBypass2 := getJSON[kpi.SearchResponse](t, cachedSrv.URL+"/api/v1/kpi/search?q="+url.QueryEscape(uniqueInfraTitle))
+	if len(searchBypass2.Tests) != 2 {
+		t.Fatalf("expected repeated non-empty search on cached server to see newly inserted test (cache bypassed), got len=%d (%+v)",
+			len(searchBypass2.Tests), searchBypass2.Tests)
 	}
 
 	// Verify zero sentinel secret or error_context leak across all redesigned JSON responses.
@@ -578,8 +614,12 @@ func TestM2b_BulkheadColdCacheAndConcurrency(t *testing.T) {
 					errs <- fmt.Errorf("%s: %w", path, err)
 					return
 				}
-				body, _ := io.ReadAll(resp.Body)
+				body, readErr := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
+				if readErr != nil {
+					errs <- fmt.Errorf("%s: read body: %w", path, readErr)
+					return
+				}
 				if resp.StatusCode != http.StatusOK {
 					errs <- fmt.Errorf("%s: status=%d body=%s", path, resp.StatusCode, string(body))
 					return
@@ -587,7 +627,11 @@ func TestM2b_BulkheadColdCacheAndConcurrency(t *testing.T) {
 				var degCheck struct {
 					Degraded bool `json:"degraded"`
 				}
-				if err := json.Unmarshal(body, &degCheck); err == nil && degCheck.Degraded {
+				if err := json.Unmarshal(body, &degCheck); err != nil {
+					errs <- fmt.Errorf("%s: decode body: %w (body=%s)", path, err, string(body))
+					return
+				}
+				if degCheck.Degraded {
 					errs <- fmt.Errorf("%s: degraded=true body=%s", path, string(body))
 				}
 			}(p)

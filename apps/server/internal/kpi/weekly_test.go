@@ -2,6 +2,7 @@ package kpi
 
 import (
 	"math"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -134,14 +135,9 @@ func TestBuildWeeklyTrendPoints_EmptyWeekIsNilNotZero(t *testing.T) {
 
 	// Empty week 2026-11-16: HasActivity=false and EVERY metric/count pointer MUST be nil.
 	empty := pts[1]
-	if empty.HasActivity {
-		t.Fatalf("empty week HasActivity = true, want false")
-	}
-	if empty.MainPassRate != nil || empty.FirstTryTestRate != nil || empty.PRFalseRedRate != nil ||
-		empty.FlakyTestRate != nil || empty.FlakyTestCount != nil || empty.FlakyTestsTotal != nil ||
-		empty.E2EP50Ms != nil || empty.E2EP90Ms != nil || empty.RecurringFailuresCount != nil ||
-		empty.TriageCoverageRate != nil || empty.MainTestsTotal != nil || empty.MainLanesTotal != nil {
-		t.Fatalf("empty week must have all nil metrics, got %+v", empty)
+	wantEmpty := WeeklyTrendPoint{WeekStart: "2026-11-16"}
+	if !reflect.DeepEqual(empty, wantEmpty) {
+		t.Fatalf("empty week = %+v, want %+v", empty, wantEmpty)
 	}
 
 	// Week 1 checks

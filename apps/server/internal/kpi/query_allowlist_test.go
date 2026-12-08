@@ -59,7 +59,7 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 	badQ := url.Values{
 		"window":   {"999d"},
 		"stage":    {"bogus"},
-		"platform": {"atari"},
+		"platform": {"bad\x00plat"},
 		"sort":     {"drop_table"},
 		"limit":    {"500"},
 		"cursor":   {"!!!invalid!!!"},
@@ -100,7 +100,7 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 		t.Fatalf("empty AllowedSorts with DefaultSort = %+v, want Sort=%q and 1 notice", defaultSortRes, SortCreatedDesc)
 	}
 
-	// "all" / "ALL" platform normalizes silently to "" (no notice); unknown platform clears with notice.
+	// "all" / "ALL" platform normalizes silently to "" (no notice); custom platforms stay scoped (never widened to "").
 	allPlatRes := ParseKPIQuery(url.Values{"platform": {allAlias}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
 	if allPlatRes.Filters.Platform != "" || len(allPlatRes.Notices) != 0 {
 		t.Fatalf("platform=all -> %+v, want Platform=\"\" and 0 notices", allPlatRes)
@@ -109,9 +109,9 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 	if upperAllPlatRes.Filters.Platform != "" || len(upperAllPlatRes.Notices) != 0 {
 		t.Fatalf("platform=ALL -> %+v, want Platform=\"\" and 0 notices", upperAllPlatRes)
 	}
-	bbRes := ParseKPIQuery(url.Values{"platform": {"blackberry"}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
-	if bbRes.Filters.Platform != "" || len(bbRes.Notices) != 1 {
-		t.Fatalf("platform=blackberry -> %+v, want Platform=\"\" and 1 notice", bbRes)
+	customPlatRes := ParseKPIQuery(url.Values{"platform": {"Linux-ARM64"}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
+	if customPlatRes.Filters.Platform != "linux-arm64" || len(customPlatRes.Notices) != 0 {
+		t.Fatalf("platform=Linux-ARM64 -> %+v, want Platform=\"linux-arm64\" and 0 notices", customPlatRes)
 	}
 
 	// "all" / "ALL" repo normalizes silently to "" (no notice); other repos pass through unchanged for Store validation.
@@ -173,5 +173,17 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 				t.Fatalf("%s: expected cleared filters, got %+v", tc.name, got.Filters)
 			}
 		})
+	}
+}
+
+func TestSanitizeSearchQuery_ControlCharNotice(t *testing.T) {
+	var cleanNotices []string
+	if got := SanitizeSearchQuery("login", 128, &cleanNotices); got != "login" || len(cleanNotices) != 0 {
+		t.Fatalf("clean query = (%q, %v), want (\"login\", nil)", got, cleanNotices)
+	}
+
+	var ctrlNotices []string
+	if got := SanitizeSearchQuery("lo\tgin", 128, &ctrlNotices); got != "login" || len(ctrlNotices) != 1 {
+		t.Fatalf("control-char query = (%q, %v), want (\"login\", [notice])", got, ctrlNotices)
 	}
 }

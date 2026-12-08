@@ -576,25 +576,22 @@ func (s *Store) computeOverviewCards(
 		return OverviewCardsPanel{}, err
 	}
 
-	// Build 13-week trailing sparklines ending on f.CurToDate.
+	// Build 13-week trailing sparklines ending on f.CurToDate; omit sparklines if weekly trend fails
+	// so headline cards degrade independently and the weekly panel surfaces the error.
 	var sparkPoints []WeeklyTrendPoint
 	if trendLoader != nil {
-		unionPoints, wErr := trendLoader.load(f)
-		if wErr != nil {
-			return OverviewCardsPanel{}, wErr
+		if unionPoints, wErr := trendLoader.load(f); wErr == nil {
+			sparkPoints = sliceSparkPoints(unionPoints, f.CurToDate)
 		}
-		sparkPoints = sliceSparkPoints(unionPoints, f.CurToDate)
 	} else {
 		sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
 		sparkFilter := f
 		sparkFilter.CurFromDate = sparkFrom
-		var wErr error
-		sparkPoints, wErr = s.queryWeeklyTrendUncached(ctx, sparkFilter)
-		if wErr != nil {
-			return OverviewCardsPanel{}, wErr
-		}
-		if len(sparkPoints) > 13 {
-			sparkPoints = sparkPoints[len(sparkPoints)-13:]
+		if pts, wErr := s.queryWeeklyTrendUncached(ctx, sparkFilter); wErr == nil {
+			sparkPoints = pts
+			if len(sparkPoints) > 13 {
+				sparkPoints = sparkPoints[len(sparkPoints)-13:]
+			}
 		}
 	}
 	extractSpark := func(pick func(WeeklyTrendPoint) *float64) []*float64 {
@@ -963,7 +960,90 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 		return nil, err
 	}
 
+	// 5. Recurring failure canonical-signature counts grouped by (repository, week_start).
+	if err := populateWeeklyRecurringFailureCountsByRepo(ctx, q, f, metas, ensureRepo); err != nil {
+		return nil, err
+	}
+
 	return out, nil
+}
+
+func populateWeeklyRecurringFailureCountsByRepo(
+	ctx context.Context,
+	q dbQuerier,
+	f FilterParams,
+	metas []WeeklyBucketMeta,
+	ensureRepo func(string) weeklyTrendInputs,
+) error {
+	if len(metas) == 0 {
+		return nil
+	}
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
+		fromPH, toPH, b.appendSignatureExecFilters("m", f))
+
+	rows, err := q.Query(ctx, `
+		WITH RECURSIVE
+		window_sigs AS (
+			SELECT m.repository, m.metric_date, m.signature_id
+			  FROM kpi_daily_signature_metrics m
+			 WHERE `+where+`
+		),
+		distinct_sigs AS (
+			SELECT DISTINCT signature_id FROM window_sigs
+		),
+		sig_up AS (
+			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
+			  FROM failure_signatures fs
+			  JOIN distinct_sigs d ON d.signature_id = fs.id
+			UNION ALL
+			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
+			  FROM sig_up u
+			  JOIN failure_signatures p ON p.id = u.merged_into_id
+			 WHERE u.merged_into_id IS NOT NULL
+			   AND NOT (p.id = ANY(u.path))
+		),
+		terminal_up AS (
+			SELECT DISTINCT ON (start_id)
+			       start_id,
+			       cur_id,
+			       merged_into_id,
+			       path
+			  FROM sig_up
+			 ORDER BY start_id, depth DESC
+		),
+		sig_root AS (
+			SELECT start_id AS sig_id,
+			       `+canonicalRootExprSQL+` AS canonical_id
+			  FROM terminal_up
+		),
+		weekly_distinct AS (
+			SELECT DISTINCT
+			       ws.repository,
+			       date_trunc('week', ws.metric_date::timestamp)::date AS week_start,
+			       sr.canonical_id
+			  FROM window_sigs ws
+			  JOIN sig_root sr ON sr.sig_id = ws.signature_id
+		)
+		SELECT repository, to_char(week_start, 'YYYY-MM-DD'), COUNT(*)::integer
+		  FROM weekly_distinct
+		 GROUP BY repository, week_start
+	`, b.args...)
+	if err != nil {
+		return fmt.Errorf("weekly by repo recurring failures: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var repo, wk string
+		var cnt int
+		if err := rows.Scan(&repo, &wk, &cnt); err != nil {
+			return fmt.Errorf("scan weekly by repo recurring failures: %w", err)
+		}
+		ensureRepo(repo).failuresByWeek[wk] = cnt
+	}
+	return rows.Err()
 }
 
 func populateWeeklyFlakyRatesByRepo(
@@ -1432,7 +1512,9 @@ func (s *Store) computeOverviewTopFlaky(ctx context.Context, f FilterParams) (Ov
 		matchLanes[i] = lastLanesMap[flakyIdentityKey(active[i])]
 	}
 	if len(top) > 0 {
-		_ = s.populateFlakyLastRunURLs(ctx, s.Pool, f, top, matchLanes)
+		if err := s.populateFlakyLastRunURLs(ctx, s.Pool, f, top, matchLanes); err != nil {
+			return OverviewTopFlakyPanel{}, err
+		}
 	}
 
 	items := make([]OverviewTopFlakyItem, 0, limit)

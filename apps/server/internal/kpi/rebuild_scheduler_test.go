@@ -248,7 +248,7 @@ func TestRebuildScheduler_ResumesAfterDeadlineAndRetriesFailures(t *testing.T) {
 		if !errors.Is(err1, context.Canceled) {
 			t.Fatalf("pass 1 err = %v, want Canceled", err1)
 		}
-		if sum1.GroupsRebuilt != 2 || sched.resume == nil || sched.resume.cursor == nil || sched.resume.cursor.id != items[1].id {
+		if sum1.GroupsRebuilt != 2 || sched.resume == nil || sched.resume.scanCur == nil || sched.resume.scanCur.id != items[1].id {
 			t.Fatalf("pass 1 state unexpected: sum=%+v resume=%+v", sum1, sched.resume)
 		}
 
@@ -283,9 +283,12 @@ func TestRebuildScheduler_ResumesAfterDeadlineAndRetriesFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("does not advance continuation past failed group and preserves on SkippedLocked", func(t *testing.T) {
+	t.Run("advances scan cursor past failed group, retries separately, and preserves on SkippedLocked", func(t *testing.T) {
 		ctxFail, cancelFail := context.WithCancel(context.Background())
 		locked := false
+		var seen []uuid.UUID
+		failItem1 := true
+		cancelItem3 := true
 		sched := &RebuildScheduler{
 			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Window:    90 * 24 * time.Hour,
@@ -309,12 +312,19 @@ func TestRebuildScheduler_ResumesAfterDeadlineAndRetriesFailures(t *testing.T) {
 					return out, nil
 				},
 				refreshGroup: func(_ context.Context, groupID uuid.UUID) error {
+					seen = append(seen, groupID)
 					switch groupID {
 					case items[1].id:
-						return errors.New("transient error")
+						if failItem1 {
+							return errors.New("transient error")
+						}
+						return nil
 					case items[3].id:
-						cancelFail()
-						return context.Canceled
+						if cancelItem3 {
+							cancelFail()
+							return context.Canceled
+						}
+						return nil
 					default:
 						return nil
 					}
@@ -329,19 +339,207 @@ func TestRebuildScheduler_ResumesAfterDeadlineAndRetriesFailures(t *testing.T) {
 		if sum.GroupsFailed != 1 || sum.GroupsRebuilt != 2 {
 			t.Fatalf("sum = %+v, want 1 failed, 2 rebuilt", sum)
 		}
-		// Continuation must stop at items[0] so failed items[1] remains eligible for retry.
-		if sched.resume == nil || sched.resume.cursor == nil || sched.resume.cursor.id != items[0].id {
-			t.Fatalf("continuation cursor = %+v, want items[0] (%s)", sched.resume, items[0].id)
+		// Scan cursor must advance to items[2] (past failed items[1]), while items[1] is queued for retry.
+		if sched.resume == nil || sched.resume.scanCur == nil || sched.resume.scanCur.id != items[2].id {
+			t.Fatalf("scan cursor = %+v, want items[2] (%s)", sched.resume, items[2].id)
+		}
+		if len(sched.resume.retryPending) != 1 || sched.resume.retryPending[0].id != items[1].id {
+			t.Fatalf("retryPending = %+v, want [items[1]]", sched.resume.retryPending)
 		}
 
-		// SkippedLocked must preserve existing continuation.
+		// SkippedLocked must preserve both scanCur and retryPending.
 		locked = true
 		sumLocked, errLocked := sched.RunOnce(context.Background())
 		if errLocked != nil || !sumLocked.SkippedLocked {
 			t.Fatalf("locked RunOnce = (%+v, %v), want SkippedLocked", sumLocked, errLocked)
 		}
-		if sched.resume == nil || sched.resume.cursor == nil || sched.resume.cursor.id != items[0].id {
-			t.Fatalf("SkippedLocked wiped continuation: %+v", sched.resume)
+		if sched.resume == nil || sched.resume.scanCur == nil || sched.resume.scanCur.id != items[2].id || len(sched.resume.retryPending) != 1 {
+			t.Fatalf("SkippedLocked altered continuation: %+v", sched.resume)
+		}
+
+		// Next pass retries items[1] (now healthy) and resumes main scan at items[3] without re-scanning items[0] or items[2].
+		locked = false
+		failItem1 = false
+		cancelItem3 = false
+		seen = nil
+		sum2, err2 := sched.RunOnce(context.Background())
+		if err2 != nil || sum2.GroupsRebuilt != 2 || !slices.Equal(seen, []uuid.UUID{items[1].id, items[3].id}) {
+			t.Fatalf("pass 2 = (%+v, %v) seen=%v, want 2 rebuilt [items[1], items[3]]", sum2, err2, seen)
+		}
+		if sched.resume != nil {
+			t.Fatalf("expected continuation cleared after pass 2, got %+v", sched.resume)
+		}
+	})
+
+	t.Run("persistently failing group exhausts retry budget without starving older groups", func(t *testing.T) {
+		longItems := make([]rebuildCursor, 6)
+		for i := range longItems {
+			longItems[i] = rebuildCursor{
+				createdAt: baseTime.Add(-time.Duration(i+1) * time.Hour),
+				id:        uuid.MustParse("01900000-0000-7000-8000-00000000000" + string(rune('6'-i))),
+			}
+		}
+
+		var rebuiltIDs []uuid.UUID
+		var cancelAfter uuid.UUID
+		var passCancel context.CancelFunc
+
+		sched := &RebuildScheduler{
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Window:    90 * 24 * time.Hour,
+			BatchSize: 10,
+			Now:       func() time.Time { return baseTime },
+			deps: &rebuildPassDeps{
+				acquireLock: func(context.Context) (func(), bool, error) { return func() {}, true, nil },
+				fetchBatch: func(_ context.Context, _ RebuildOptions, cur *rebuildCursor, _ int) ([]rebuildCursor, error) {
+					var out []rebuildCursor
+					for _, it := range longItems {
+						if cur != nil && !it.createdAt.Before(cur.createdAt) && (!it.createdAt.Equal(cur.createdAt) || it.id.String() >= cur.id.String()) {
+							continue
+						}
+						out = append(out, it)
+					}
+					return out, nil
+				},
+				refreshGroup: func(_ context.Context, groupID uuid.UUID) error {
+					if groupID == longItems[1].id {
+						return errors.New("persistent group failure")
+					}
+					if groupID == cancelAfter {
+						passCancel()
+						return context.Canceled
+					}
+					rebuiltIDs = append(rebuiltIDs, groupID)
+					return nil
+				},
+			},
+		}
+
+		// Interruption points move forward across passes; persistent failure on longItems[1]
+		// never pins scanCur and is dropped after nightlyRebuildMaxRetries retries.
+		interruptAt := []uuid.UUID{longItems[3].id, longItems[4].id, longItems[5].id}
+		for passIdx, stopID := range interruptAt {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancelAfter = stopID
+			passCancel = cancel
+			_, err := sched.RunOnce(ctx)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("pass %d err = %v, want Canceled", passIdx+1, err)
+			}
+			if sched.resume == nil || sched.resume.scanCur == nil || sched.resume.scanCur.id != longItems[2+passIdx].id {
+				t.Fatalf("pass %d scanCur = %+v, want longItems[%d]", passIdx+1, sched.resume, 2+passIdx)
+			}
+		}
+
+		// After 3 retries (pass 2, 3, and now pass 4's retry), longItems[1] exhausts its budget and drops;
+		// longItems[5] completes and the scan finishes.
+		cancelAfter = uuid.Nil
+		sumFinal, errFinal := sched.RunOnce(context.Background())
+		if errFinal != nil {
+			t.Fatalf("final pass err = %v", errFinal)
+		}
+		if sumFinal.GroupsFailed != 1 || sumFinal.GroupsRebuilt != 1 || sched.resume != nil {
+			t.Fatalf("final pass unexpected: sum=%+v resume=%+v", sumFinal, sched.resume)
+		}
+		wantRebuilt := []uuid.UUID{longItems[0].id, longItems[2].id, longItems[3].id, longItems[4].id, longItems[5].id}
+		if !slices.Equal(rebuiltIDs, wantRebuilt) {
+			t.Fatalf("rebuiltIDs = %v, want all healthy groups %v", rebuiltIDs, wantRebuilt)
+		}
+	})
+
+	t.Run("retries transient failures at end of complete pass and preserves scanComplete on retry interruption", func(t *testing.T) {
+		var calls []uuid.UUID
+		item1Attempts := 0
+		sched := &RebuildScheduler{
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Window:    90 * 24 * time.Hour,
+			BatchSize: 2,
+			Now:       func() time.Time { return baseTime },
+			deps: &rebuildPassDeps{
+				acquireLock: func(context.Context) (func(), bool, error) { return func() {}, true, nil },
+				fetchBatch: func(_ context.Context, _ RebuildOptions, cur *rebuildCursor, batchSize int) ([]rebuildCursor, error) {
+					var out []rebuildCursor
+					for _, it := range items {
+						if cur != nil && !it.createdAt.Before(cur.createdAt) && (!it.createdAt.Equal(cur.createdAt) || it.id.String() >= cur.id.String()) {
+							continue
+						}
+						out = append(out, it)
+						if len(out) >= batchSize {
+							break
+						}
+					}
+					return out, nil
+				},
+				refreshGroup: func(_ context.Context, groupID uuid.UUID) error {
+					calls = append(calls, groupID)
+					if groupID == items[1].id {
+						item1Attempts++
+						if item1Attempts == 1 {
+							return errors.New("transient error during scan")
+						}
+					}
+					return nil
+				},
+			},
+		}
+
+		sum, err := sched.RunOnce(context.Background())
+		if err != nil {
+			t.Fatalf("RunOnce err = %v", err)
+		}
+		if sum.GroupsScanned != 5 || sum.GroupsRebuilt != 4 || sum.GroupsFailed != 1 || sched.resume != nil {
+			t.Fatalf("unexpected complete pass retry summary: sum=%+v resume=%+v", sum, sched.resume)
+		}
+		wantCalls := []uuid.UUID{items[0].id, items[1].id, items[2].id, items[3].id, items[1].id}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("calls = %v, want %v", calls, wantCalls)
+		}
+
+		// If end-of-pass retry is interrupted by context cancellation, resume must skip re-scanning batches
+		// and only finish retryPending.
+		fetchCalls := 0
+		item1Attempts = 0
+		ctxRetry, cancelRetry := context.WithCancel(context.Background())
+		sched.deps.fetchBatch = func(_ context.Context, _ RebuildOptions, cur *rebuildCursor, batchSize int) ([]rebuildCursor, error) {
+			fetchCalls++
+			var out []rebuildCursor
+			for _, it := range items {
+				if cur != nil && !it.createdAt.Before(cur.createdAt) && (!it.createdAt.Equal(cur.createdAt) || it.id.String() >= cur.id.String()) {
+					continue
+				}
+				out = append(out, it)
+				if len(out) >= batchSize {
+					break
+				}
+			}
+			return out, nil
+		}
+		sched.deps.refreshGroup = func(_ context.Context, groupID uuid.UUID) error {
+			if groupID == items[1].id {
+				item1Attempts++
+				if item1Attempts == 1 {
+					return errors.New("transient error during scan")
+				}
+				if item1Attempts == 2 {
+					cancelRetry()
+					return context.Canceled
+				}
+			}
+			return nil
+		}
+
+		_, errInt := sched.RunOnce(ctxRetry)
+		if !errors.Is(errInt, context.Canceled) {
+			t.Fatalf("interrupted end-of-pass retry err = %v, want Canceled", errInt)
+		}
+		if sched.resume == nil || !sched.resume.scanComplete || len(sched.resume.retryPending) != 1 || sched.resume.retryPending[0].id != items[1].id {
+			t.Fatalf("unexpected continuation after end-of-pass retry interruption: %+v", sched.resume)
+		}
+
+		fetchCallsBeforeResume := fetchCalls
+		sumResumed, errResumed := sched.RunOnce(context.Background())
+		if errResumed != nil || sumResumed.GroupsRebuilt != 1 || sched.resume != nil || fetchCalls != fetchCallsBeforeResume {
+			t.Fatalf("resumed end-of-pass retry = (%+v, %v) fetchDelta=%d resume=%+v", sumResumed, errResumed, fetchCalls-fetchCallsBeforeResume, sched.resume)
 		}
 	})
 }

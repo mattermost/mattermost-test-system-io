@@ -120,12 +120,12 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 		}
 	}
 
-	platform := strings.ToLower(sanitizeTextFilter("platform", q.Get("platform"), maxPlatformLen, &notices))
-	if platform == allAlias {
+	platform := sanitizeTextFilter("platform", q.Get("platform"), maxPlatformLen, &notices)
+	if strings.EqualFold(platform, allAlias) {
 		platform = ""
 	}
-	// Preserve sanitized platform filters even outside DefaultAllowedPlatforms so uploaded
-	// values like "linux-arm64" remain scoped instead of widening to all-platform aggregates.
+	// Preserve sanitized platform filters (including case) even outside DefaultAllowedPlatforms
+	// so uploaded values like "Linux-ARM64" remain scoped instead of widening to all-platform aggregates.
 	_ = opts.AllowedPlatforms
 
 	sortBy := strings.TrimSpace(q.Get("sort"))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,11 +18,20 @@ const (
 	defaultNightlyRebuildTimeout   = 10 * time.Minute
 	defaultNightlyRebuildBatchSize = 100
 	defaultNightlyRebuildSleep     = 50 * time.Millisecond
+	nightlyRebuildMaxRetries       = 3
+	maxNightlyRebuildRetryQueue    = 256
 )
 
+type failedRebuildGroup struct {
+	id      uuid.UUID
+	retries int
+}
+
 type rebuildContinuation struct {
-	since  *time.Time
-	cursor *rebuildCursor
+	since        *time.Time
+	scanCur      *rebuildCursor
+	scanComplete bool
+	retryPending []failedRebuildGroup
 }
 
 type rebuildPassDeps struct {
@@ -191,9 +201,13 @@ func (s *RebuildScheduler) RunOnce(ctx context.Context) (RebuildSummary, error) 
 
 	var since *time.Time
 	var startCur *rebuildCursor
+	var scanComplete bool
+	var retryPending []failedRebuildGroup
 	if s.resume != nil {
 		since = s.resume.since
-		startCur = s.resume.cursor
+		startCur = s.resume.scanCur
+		scanComplete = s.resume.scanComplete
+		retryPending = slices.Clone(s.resume.retryPending)
 	} else if s.Window > 0 {
 		t := s.now().Add(-s.Window)
 		since = &t
@@ -221,33 +235,54 @@ func (s *RebuildScheduler) RunOnce(ctx context.Context) (RebuildSummary, error) 
 	}
 	defer releaseLock()
 
-	cur := startCur
-	cleanCur := startCur
-	anyFailure := false
+	scanCur := startCur
+	if len(retryPending) > 0 {
+		retryPending, err = s.processSchedulerRetries(runCtx, logger, deps.refreshGroup, retryPending, &summary)
+		if err != nil {
+			return s.finishInterruptedPass(started, since, scanCur, scanComplete, retryPending, &summary, err)
+		}
+	}
 
-	for {
+	if !scanComplete {
+		fetchCur := scanCur
+		for {
+			if err := runCtx.Err(); err != nil {
+				return s.finishInterruptedPass(started, since, scanCur, false, retryPending, &summary, err)
+			}
+
+			batch, err := deps.fetchBatch(runCtx, opts, fetchCur, batchSize)
+			if err != nil {
+				return s.finishInterruptedPass(started, since, scanCur, false, retryPending, &summary, err)
+			}
+			if len(batch) == 0 {
+				break
+			}
+
+			summary.BatchesRun++
+			fetchCur, scanCur, retryPending, err = s.processSchedulerBatch(runCtx, logger, deps.refreshGroup, batch, fetchCur, scanCur, retryPending, &summary)
+			if err != nil {
+				return s.finishInterruptedPass(started, since, scanCur, false, retryPending, &summary, err)
+			}
+			if len(batch) < batchSize {
+				break
+			}
+			if err := sleepWithContext(runCtx, opts.Sleep); err != nil {
+				return s.finishInterruptedPass(started, since, scanCur, false, retryPending, &summary, err)
+			}
+		}
+		scanComplete = true
+	}
+
+	for len(retryPending) > 0 {
 		if err := runCtx.Err(); err != nil {
-			return s.finishInterruptedPass(started, since, cleanCur, &summary, err)
-		}
-
-		batch, err := deps.fetchBatch(runCtx, opts, cur, batchSize)
-		if err != nil {
-			return s.finishInterruptedPass(started, since, cleanCur, &summary, err)
-		}
-		if len(batch) == 0 {
-			break
-		}
-
-		summary.BatchesRun++
-		cur, cleanCur, anyFailure, err = s.processSchedulerBatch(runCtx, logger, deps.refreshGroup, batch, cur, cleanCur, anyFailure, &summary)
-		if err != nil {
-			return s.finishInterruptedPass(started, since, cleanCur, &summary, err)
-		}
-		if len(batch) < batchSize {
-			break
+			return s.finishInterruptedPass(started, since, scanCur, scanComplete, retryPending, &summary, err)
 		}
 		if err := sleepWithContext(runCtx, opts.Sleep); err != nil {
-			return s.finishInterruptedPass(started, since, cleanCur, &summary, err)
+			return s.finishInterruptedPass(started, since, scanCur, scanComplete, retryPending, &summary, err)
+		}
+		retryPending, err = s.processSchedulerRetries(runCtx, logger, deps.refreshGroup, retryPending, &summary)
+		if err != nil {
+			return s.finishInterruptedPass(started, since, scanCur, scanComplete, retryPending, &summary, err)
 		}
 	}
 
@@ -256,53 +291,105 @@ func (s *RebuildScheduler) RunOnce(ctx context.Context) (RebuildSummary, error) 
 	return summary, nil
 }
 
+func (s *RebuildScheduler) processSchedulerRetries(
+	ctx context.Context,
+	logger *slog.Logger,
+	refreshGroup func(context.Context, uuid.UUID) error,
+	pending []failedRebuildGroup,
+	summary *RebuildSummary,
+) ([]failedRebuildGroup, error) {
+	var remaining []failedRebuildGroup
+	for i, g := range pending {
+		if err := ctx.Err(); err != nil {
+			remaining = append(remaining, pending[i:]...)
+			return remaining, err
+		}
+		summary.GroupsScanned++
+		summary.LastGroupID = g.id.String()
+		if err := refreshGroup(ctx, g.id); err != nil {
+			if ctx.Err() != nil {
+				remaining = append(remaining, pending[i:]...)
+				return remaining, ctx.Err()
+			}
+			summary.GroupsFailed++
+			g.retries++
+			if g.retries < nightlyRebuildMaxRetries {
+				remaining = appendFailedRebuildGroup(remaining, g, logger)
+			} else {
+				logger.Warn("kpi rebuild: group exceeded retry budget; dropping",
+					slog.String("group_id", g.id.String()),
+					slog.Int("retries", g.retries),
+					slog.String("error", err.Error()))
+			}
+			continue
+		}
+		summary.GroupsRebuilt++
+	}
+	return remaining, nil
+}
+
 func (s *RebuildScheduler) processSchedulerBatch(
 	ctx context.Context,
 	logger *slog.Logger,
 	refreshGroup func(context.Context, uuid.UUID) error,
 	batch []rebuildCursor,
-	cur, cleanCur *rebuildCursor,
-	anyFailure bool,
+	fetchCur, scanCur *rebuildCursor,
+	retryPending []failedRebuildGroup,
 	summary *RebuildSummary,
-) (*rebuildCursor, *rebuildCursor, bool, error) {
+) (*rebuildCursor, *rebuildCursor, []failedRebuildGroup, error) {
 	for i := range batch {
 		if err := ctx.Err(); err != nil {
-			return cur, cleanCur, anyFailure, err
+			return fetchCur, scanCur, retryPending, err
 		}
 		item := batch[i]
 		summary.GroupsScanned++
 		summary.LastGroupID = item.id.String()
-		cur = &item
+		fetchCur = &item
 
 		if err := refreshGroup(ctx, item.id); err != nil {
 			if ctx.Err() != nil {
-				return cur, cleanCur, anyFailure, ctx.Err()
+				return fetchCur, scanCur, retryPending, ctx.Err()
 			}
 			summary.GroupsFailed++
-			anyFailure = true
+			scanCur = &item
+			retryPending = appendFailedRebuildGroup(retryPending, failedRebuildGroup{id: item.id}, logger)
 			logger.Warn("kpi rebuild: refresh group failed",
 				slog.String("group_id", item.id.String()),
 				slog.String("error", err.Error()))
 			continue
 		}
 		summary.GroupsRebuilt++
-		if !anyFailure {
-			cleanCur = &item
+		scanCur = &item
+	}
+	return fetchCur, scanCur, retryPending, nil
+}
+
+func appendFailedRebuildGroup(queue []failedRebuildGroup, g failedRebuildGroup, logger *slog.Logger) []failedRebuildGroup {
+	for _, existing := range queue {
+		if existing.id == g.id {
+			return queue
 		}
 	}
-	return cur, cleanCur, anyFailure, nil
+	if len(queue) >= maxNightlyRebuildRetryQueue {
+		logger.Warn("kpi rebuild: retry queue full; dropping failed group",
+			slog.String("group_id", g.id.String()))
+		return queue
+	}
+	return append(queue, g)
 }
 
 func (s *RebuildScheduler) finishInterruptedPass(
 	started time.Time,
 	since *time.Time,
-	cleanCur *rebuildCursor,
+	scanCur *rebuildCursor,
+	scanComplete bool,
+	retryPending []failedRebuildGroup,
 	summary *RebuildSummary,
 	err error,
 ) (RebuildSummary, error) {
 	var savedCur *rebuildCursor
-	if cleanCur != nil {
-		c := *cleanCur
+	if scanCur != nil {
+		c := *scanCur
 		savedCur = &c
 	}
 	var savedSince *time.Time
@@ -311,8 +398,10 @@ func (s *RebuildScheduler) finishInterruptedPass(
 		savedSince = &t
 	}
 	s.resume = &rebuildContinuation{
-		since:  savedSince,
-		cursor: savedCur,
+		since:        savedSince,
+		scanCur:      savedCur,
+		scanComplete: scanComplete,
+		retryPending: slices.Clone(retryPending),
 	}
 	s.finalizePassSummary(started, summary)
 	return *summary, err

@@ -499,34 +499,14 @@ func (h *Handlers) Grouped(w http.ResponseWriter, r *http.Request) {
 // computeGrouped is the cache miss path — runs the actual DB queries and
 // serializes the response body. Returned []byte is what gets cached.
 func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter, runFilters RunFilterParams) ([]byte, error) {
-	where := strings.Builder{}
-	where.WriteString("1=1")
-	countArgs := []any{}
-	repoFilter.appendSQL(&where, &countArgs, "repository")
-	branchFilter.appendSQL(&where, &countArgs)
-	runFilters.AppendSQL(&where, &countArgs, "report_groups")
+	countSQL, listSQL, countArgs, listArgs := buildGroupedRunsQueries(limit, offset, repoFilter, branchFilter, runFilters)
 
 	var total int
-	countSQL := "SELECT count(*) FROM report_groups WHERE " + where.String()
 	if err := h.Pool.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return nil, err
 	}
 
-	listArgs := append([]any{}, countArgs...)
-	listArgs = append(listArgs, limit, offset)
-	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
-	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
-
-	// id DESC is the stable tie-breaker: report_groups.id is a uuidv7,
-	// so within the same created_at it preserves creation order and
-	// keeps pagination boundaries deterministic across pages.
-	rows, err := h.Pool.Query(ctx, `
-		SELECT `+reportGroupSelectCols+`
-		  FROM report_groups
-		 WHERE `+where.String()+`
-		 ORDER BY created_at DESC, id DESC
-		 LIMIT `+limitPH+` OFFSET `+offsetPH+`
-	`, listArgs...)
+	rows, err := h.Pool.Query(ctx, listSQL, listArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -586,6 +566,78 @@ func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFi
 		Groups:  groups,
 		Notices: []string{},
 	})
+}
+
+func buildGroupedRunsQueries(limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter, runFilters RunFilterParams) (countSQL, listSQL string, countArgs, listArgs []any) {
+	where := strings.Builder{}
+	where.WriteString("1=1")
+	countArgs = []any{}
+	repoFilter.appendSQL(&where, &countArgs, "repository")
+	branchFilter.appendSQL(&where, &countArgs)
+
+	if !runFilters.Active() {
+		countSQL = "SELECT count(*) FROM report_groups WHERE " + where.String()
+		listArgs = append([]any{}, countArgs...)
+		listArgs = append(listArgs, limit, offset)
+		limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
+		offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
+		// id DESC is the stable tie-breaker: report_groups.id is a uuidv7,
+		// so within the same created_at it preserves creation order and
+		// keeps pagination boundaries deterministic across pages.
+		listSQL = `
+			SELECT ` + reportGroupSelectCols + `
+			  FROM report_groups
+			 WHERE ` + where.String() + `
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT ` + limitPH + ` OFFSET ` + offsetPH + `
+		`
+		return countSQL, listSQL, countArgs, listArgs
+	}
+
+	var havingSQL strings.Builder
+	runFilters.AppendHavingSQL(&havingSQL, &countArgs, "rg")
+
+	// Filter whole runs via GROUP BY run_key HAVING ... before loading every
+	// sibling group for those runs so mergeGroupedRunEntries never splits a mixed run.
+	runsCTE := `
+		WITH base_runs AS (
+			SELECT id, created_at, ` + runKeySQL + ` AS run_key
+			  FROM report_groups
+			 WHERE ` + where.String() + `
+		),
+		matched_runs AS (
+			SELECT br.run_key, max(br.created_at) AS run_at
+			  FROM base_runs br
+			  JOIN report_groups rg ON rg.id = br.id
+			 GROUP BY br.run_key` + havingSQL.String() + `
+		)`
+
+	countSQL = runsCTE + `
+		SELECT count(*) FROM matched_runs
+	`
+
+	listArgs = append([]any{}, countArgs...)
+	listArgs = append(listArgs, limit, offset)
+	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
+	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
+
+	listSQL = runsCTE + `,
+		paged AS (
+			SELECT run_key
+			  FROM matched_runs
+			 ORDER BY run_at DESC, run_key DESC
+			 LIMIT ` + limitPH + ` OFFSET ` + offsetPH + `
+		)
+		SELECT ` + reportGroupSelectCols + `
+		  FROM report_groups
+		 WHERE id IN (
+			SELECT br.id
+			  FROM base_runs br
+			  JOIN paged p ON p.run_key = br.run_key
+		 )
+		 ORDER BY created_at DESC, id DESC
+	`
+	return countSQL, listSQL, countArgs, listArgs
 }
 
 type groupedResponse struct {

@@ -129,6 +129,22 @@ func TestRunFilterParamsLaneAppendSQLAndCacheKey(t *testing.T) {
 	if string(gotA) == string(gotB) {
 		t.Fatalf("expected distinct cache entries per lane, got %q == %q", gotA, gotB)
 	}
+
+	gotIOS, err := c.get(t.Context(), 50, 0, "", "", RunFilterParams{Platform: "ios"}, func(context.Context) ([]byte, error) {
+		return []byte(`{"platform":"ios"}`), nil
+	})
+	if err != nil {
+		t.Fatalf("cache get platform=ios: %v", err)
+	}
+	gotAndroid, err := c.get(t.Context(), 50, 0, "", "", RunFilterParams{Platform: "android"}, func(context.Context) ([]byte, error) {
+		return []byte(`{"platform":"android"}`), nil
+	})
+	if err != nil {
+		t.Fatalf("cache get platform=android: %v", err)
+	}
+	if string(gotIOS) == string(gotAndroid) {
+		t.Fatalf("expected distinct cache entries per platform, got %q == %q", gotIOS, gotAndroid)
+	}
 }
 
 func TestRunFilterParamsStatusFailedAndFlakySQL(t *testing.T) {

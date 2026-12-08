@@ -359,8 +359,20 @@ type windowAggregateStats struct {
 	totalRunsAll     int
 }
 
+type prFalseRedQueryFn func(ctx context.Context, f FilterParams, fromDate, toDate, settledCutoff time.Time) (int, int, error)
+
 func (s *Store) queryWindowAggregateStats(
 	ctx context.Context,
+	f FilterParams,
+	fromDate, toDate, settledCutoff time.Time,
+) (windowAggregateStats, error) {
+	return s.queryWindowAggregateStatsWith(ctx, s.Pool, s.queryPRFalseRedRateForDates, f, fromDate, toDate, settledCutoff)
+}
+
+func (s *Store) queryWindowAggregateStatsWith(
+	ctx context.Context,
+	q dbQuerier,
+	prFalseRedFn prFalseRedQueryFn,
 	f FilterParams,
 	fromDate, toDate, settledCutoff time.Time,
 ) (windowAggregateStats, error) {
@@ -372,10 +384,10 @@ func (s *Store) queryWindowAggregateStats(
 	mTo := bm.add(toDate)
 	var mWhere strings.Builder
 	fmt.Fprintf(&mWhere, "m.metric_date >= %s AND m.metric_date <= %s", mFrom, mTo)
-	mWhere.WriteString(bm.appendCommonFilters("m", f, false))
+	mWhere.WriteString(bm.appendCommonFilters("m", f, true))
 	mWhere.WriteString(appendPlatformScope(bm, "m", f.Platform))
 
-	err := s.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT
 			COALESCE(SUM(m.attempt1_lanes_passed) FILTER (WHERE m.stage = 'main'), 0)::integer,
 			COALESCE(SUM(m.attempt1_lanes_total) FILTER (WHERE m.stage = 'main'), 0)::integer,
@@ -400,10 +412,10 @@ func (s *Store) queryWindowAggregateStats(
 	dTo := bd.add(toDate)
 	var dWhere strings.Builder
 	fmt.Fprintf(&dWhere, "m.stage = 'pr' AND m.metric_date >= %s AND m.metric_date <= %s", dFrom, dTo)
-	dWhere.WriteString(bd.appendCommonFilters("m", f, false))
+	dWhere.WriteString(bd.appendCommonFilters("m", f, true))
 	dWhere.WriteString(appendPlatformScope(bd, "m", f.Platform))
 
-	err = s.Pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		SELECT
 			PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d.val),
 			COUNT(d.val)::integer
@@ -416,16 +428,18 @@ func (s *Store) queryWindowAggregateStats(
 		return out, fmt.Errorf("overview duration agg: %w", err)
 	}
 
-	// 3. Settled PR false-red rate.
-	falseRed, settledRed, err := s.queryPRFalseRedRateForDates(ctx, f, fromDate, toDate, settledCutoff)
-	if err != nil {
-		return out, err
+	// 3. Settled PR false-red rate (intrinsically PR-stage; empty when another stage is requested).
+	if (f.Stage == "" || f.Stage == "pr") && prFalseRedFn != nil {
+		falseRed, settledRed, err := prFalseRedFn(ctx, f, fromDate, toDate, settledCutoff)
+		if err != nil {
+			return out, err
+		}
+		out.prFalseRedCount = falseRed
+		out.prSettledRed = settledRed
 	}
-	out.prFalseRedCount = falseRed
-	out.prSettledRed = settledRed
 
 	// 4. Flaky test rate.
-	fc, tt, _, err := s.queryFlakyRateAgg(ctx, s.Pool, f, fromDate, toDate)
+	fc, tt, _, err := s.queryFlakyRateAgg(ctx, q, f, fromDate, toDate)
 	if err != nil {
 		return out, err
 	}
@@ -437,6 +451,7 @@ func (s *Store) queryWindowAggregateStats(
 
 type sharedWeeklyTrend struct {
 	once      sync.Once
+	done      chan struct{}
 	parentCtx context.Context
 	timeout   time.Duration
 	fetch     func(context.Context, FilterParams) ([]WeeklyTrendPoint, error)
@@ -449,10 +464,15 @@ func newSharedWeeklyTrend(
 	timeout time.Duration,
 	fetch func(context.Context, FilterParams) ([]WeeklyTrendPoint, error),
 ) *sharedWeeklyTrend {
-	return &sharedWeeklyTrend{parentCtx: parentCtx, timeout: timeout, fetch: fetch}
+	return &sharedWeeklyTrend{
+		done:      make(chan struct{}),
+		parentCtx: parentCtx,
+		timeout:   timeout,
+		fetch:     fetch,
+	}
 }
 
-func (sh *sharedWeeklyTrend) load(f FilterParams) ([]WeeklyTrendPoint, error) {
+func (sh *sharedWeeklyTrend) load(ctx context.Context, f FilterParams) ([]WeeklyTrendPoint, error) {
 	sh.once.Do(func() {
 		sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
 		unionFrom := sparkFrom
@@ -464,11 +484,29 @@ func (sh *sharedWeeklyTrend) load(f FilterParams) ([]WeeklyTrendPoint, error) {
 		unionFilter := f
 		unionFilter.CurFromDate = unionFrom
 
-		wCtx, cancel := context.WithTimeout(sh.parentCtx, sh.timeout)
-		defer cancel()
-		sh.points, sh.err = sh.fetch(wCtx, unionFilter)
+		go func() {
+			defer close(sh.done)
+			defer func() {
+				if r := recover(); r != nil {
+					sh.err = fmt.Errorf("shared weekly trend panic: %v", r)
+				}
+			}()
+			wCtx, cancel := context.WithTimeout(sh.parentCtx, sh.timeout)
+			defer cancel()
+			sh.points, sh.err = sh.fetch(wCtx, unionFilter)
+		}()
 	})
-	return sh.points, sh.err
+	select {
+	case <-sh.done:
+		return sh.points, sh.err
+	default:
+	}
+	select {
+	case <-sh.done:
+		return sh.points, sh.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func needsW0LeftClip(f FilterParams) bool {
@@ -485,7 +523,7 @@ func needsW0LeftClip(f FilterParams) bool {
 }
 
 func (sh *sharedWeeklyTrend) loadOverall(ctx context.Context, f FilterParams, refNow time.Time) ([]WeeklyTrendPoint, error) {
-	unionPoints, err := sh.load(f)
+	unionPoints, err := sh.load(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -561,33 +599,58 @@ func (s *Store) computeOverviewCards(
 	refNow time.Time,
 	trendLoader *sharedWeeklyTrend,
 ) (OverviewCardsPanel, error) {
+	return s.computeOverviewCardsWith(ctx, s.Pool, s.queryPRFalseRedRateForDates, f, refNow, trendLoader)
+}
+
+func (s *Store) computeOverviewCardsWith(
+	ctx context.Context,
+	q dbQuerier,
+	prFalseRedFn prFalseRedQueryFn,
+	f FilterParams,
+	refNow time.Time,
+	trendLoader *sharedWeeklyTrend,
+) (OverviewCardsPanel, error) {
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
 	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
 	if err != nil {
 		return OverviewCardsPanel{}, err
 	}
 
-	cur, err := s.queryWindowAggregateStats(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
+	cur, err := s.queryWindowAggregateStatsWith(ctx, q, prFalseRedFn, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
 		return OverviewCardsPanel{}, err
 	}
-	prior, err := s.queryWindowAggregateStats(ctx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	prior, err := s.queryWindowAggregateStatsWith(ctx, q, prFalseRedFn, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
 		return OverviewCardsPanel{}, err
 	}
 
 	// Build 13-week trailing sparklines ending on f.CurToDate; omit sparklines if weekly trend fails
-	// so headline cards degrade independently and the weekly panel surfaces the error.
+	// or approaches the panel deadline so RunPanel preserves the already-computed headline cards.
+	sparkCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		margin := min(50*time.Millisecond, max(time.Millisecond, remaining/5))
+		if remaining <= margin {
+			cCtx, cancel := context.WithCancel(ctx)
+			cancel()
+			sparkCtx = cCtx
+		} else {
+			cCtx, cancel := context.WithDeadline(ctx, deadline.Add(-margin))
+			defer cancel()
+			sparkCtx = cCtx
+		}
+	}
 	var sparkPoints []WeeklyTrendPoint
 	if trendLoader != nil {
-		if unionPoints, wErr := trendLoader.load(f); wErr == nil {
+		if unionPoints, wErr := trendLoader.load(sparkCtx, f); wErr == nil {
 			sparkPoints = sliceSparkPoints(unionPoints, f.CurToDate)
 		}
 	} else {
 		sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
 		sparkFilter := f
 		sparkFilter.CurFromDate = sparkFrom
-		if pts, wErr := s.queryWeeklyTrendUncached(ctx, sparkFilter); wErr == nil {
+		if pts, wErr := s.queryWeeklyTrendUncached(sparkCtx, sparkFilter); wErr == nil {
 			sparkPoints = pts
 			if len(sparkPoints) > 13 {
 				sparkPoints = sparkPoints[len(sparkPoints)-13:]
@@ -890,7 +953,7 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 	dTo := bd.add(f.CurToDate)
 	var dWhere strings.Builder
 	fmt.Fprintf(&dWhere, "m.stage = 'pr' AND m.metric_date >= %s AND m.metric_date <= %s", dFrom, dTo)
-	dWhere.WriteString(bd.appendCommonFilters("m", f, false))
+	dWhere.WriteString(bd.appendCommonFilters("m", f, true))
 	dWhere.WriteString(appendPlatformScope(bd, "m", f.Platform))
 	dRows, err := q.Query(ctx, `
 		SELECT m.repository, `+wkExpr+` AS wk,
@@ -928,7 +991,7 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 	var fWhere strings.Builder
 	fmt.Fprintf(&fWhere, "gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.is_red = true AND gr.metric_date >= %s AND gr.metric_date <= %s AND gr.group_created_at < %s", fFrom, fTo, fCut)
 	fWhere.WriteString(appendE2ELanesFilter(bf, "gr", override))
-	fWhere.WriteString(bf.appendCommonFilters("gr", f, false))
+	fWhere.WriteString(bf.appendCommonFilters("gr", f, true))
 	fWhere.WriteString(appendPlatformScope(bf, "gr", f.Platform))
 	grWkExpr := fmt.Sprintf("to_char("+pgWeekStartExpr+", 'YYYY-MM-DD')", "gr", "gr")
 	fRows, err := q.Query(ctx, `
@@ -1262,7 +1325,7 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 	mTo := bm.add(f.CurToDate)
 	var mWhere strings.Builder
 	fmt.Fprintf(&mWhere, "m.metric_date >= %s AND m.metric_date <= %s", mFrom, mTo)
-	mWhere.WriteString(bm.appendCommonFilters("m", f, false))
+	mWhere.WriteString(bm.appendCommonFilters("m", f, true))
 	mWhere.WriteString(appendPlatformScope(bm, "m", f.Platform))
 
 	mRows, err := s.Pool.Query(ctx, `
@@ -1299,15 +1362,17 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 		return OverviewScorecardPanel{}, err
 	}
 
-	// 2. Duration by repo.
-	durByRepo, err := s.queryE2EDurationByRepo(ctx, f)
-	if err != nil {
-		return OverviewScorecardPanel{}, err
-	}
-	for repo, d := range durByRepo {
-		rb := ensure(repo)
-		rb.durP50Ms = d.P50Ms
-		rb.durSamples = d.SampleCount
+	// 2. Duration by repo (intrinsically PR-stage; empty when another stage is requested).
+	if f.Stage == "" || f.Stage == "pr" {
+		durByRepo, err := s.queryE2EDurationByRepo(ctx, f)
+		if err != nil {
+			return OverviewScorecardPanel{}, err
+		}
+		for repo, d := range durByRepo {
+			rb := ensure(repo)
+			rb.durP50Ms = d.P50Ms
+			rb.durSamples = d.SampleCount
+		}
 	}
 
 	// 3. PR false-red by repo.
@@ -1319,7 +1384,7 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 	var fWhere strings.Builder
 	fmt.Fprintf(&fWhere, "gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.is_red = true AND gr.metric_date >= %s AND gr.metric_date <= %s AND gr.group_created_at < %s", fFrom, fTo, fCut)
 	fWhere.WriteString(appendE2ELanesFilter(bf, "gr", override))
-	fWhere.WriteString(bf.appendCommonFilters("gr", f, false))
+	fWhere.WriteString(bf.appendCommonFilters("gr", f, true))
 	fWhere.WriteString(appendPlatformScope(bf, "gr", f.Platform))
 	fRows, err := s.Pool.Query(ctx, `
 		SELECT gr.repository,

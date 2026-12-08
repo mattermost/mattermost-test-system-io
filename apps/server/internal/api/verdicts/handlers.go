@@ -138,7 +138,7 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "verdicts must not be empty")
 		return
 	}
-	if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, sub, body.Repository); err != nil {
+	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, sub, body.Repository); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}

@@ -124,7 +124,6 @@ func (s *Store) RecordCompletion(
 
 		now := time.Now().UTC()
 		lateReport = isLateReportOrReleased(receivedAt, lease.Deadline, lease.ReleasedAt)
-
 		// Update the per-spec attempts rows.
 		if err := updateAttemptsForCompletionTx(ctx, tx, lease.ID, results, lateReport, now); err != nil {
 			return err

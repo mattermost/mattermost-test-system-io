@@ -641,10 +641,10 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 	})
 }
 
-// TestMigration000030BackfillsLeaseAndAttemptKinds rolls back to 000029, inserts
+// TestMigration000031BackfillsLeaseAndAttemptKinds rolls back to 000030, inserts
 // pre-existing rows covering fresh, reclaim, and retest histories (including a
-// mixed-batch lease), runs migration 000030 up, and asserts backfilled kinds.
-func TestMigration000030BackfillsLeaseAndAttemptKinds(t *testing.T) {
+// mixed-batch lease), runs migration 000031 up, and asserts backfilled kinds.
+func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	env, _ := startEnv(t, testenv.WithReaperDisabled())
 	ctx := context.Background()
 
@@ -660,7 +660,7 @@ func TestMigration000030BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	t.Cleanup(func() { _, _ = m.Close() })
 
 	if err := m.Steps(-1); err != nil {
-		t.Fatalf("migrate down 1 step (000030 -> 000029): %v", err)
+		t.Fatalf("migrate down 1 step (000031 -> 000030): %v", err)
 	}
 
 	runID := uuid.Must(uuid.NewV7())
@@ -728,7 +728,7 @@ func TestMigration000030BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	}
 
 	if err := m.Up(); err != nil {
-		t.Fatalf("migrate up (apply 000030): %v", err)
+		t.Fatalf("migrate up (apply 000031): %v", err)
 	}
 
 	wantAttempts := map[uuid.UUID]string{

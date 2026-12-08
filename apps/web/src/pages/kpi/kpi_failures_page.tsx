@@ -123,15 +123,20 @@ export default function KpiFailuresPage() {
   const searchInputId = React.useId();
   const sortSelectId = React.useId();
   const [searchDraft, setSearchDraft] = React.useState(activeQuery);
+  const lastPushedQueryRef = React.useRef(activeQuery);
 
   React.useEffect(() => {
-    setSearchDraft(activeQuery);
+    if (activeQuery !== lastPushedQueryRef.current) {
+      lastPushedQueryRef.current = activeQuery;
+      setSearchDraft(activeQuery);
+    }
   }, [activeQuery]);
 
   React.useEffect(() => {
     const trimmed = searchDraft.trim();
     if (trimmed === activeQuery) return;
     const handle = window.setTimeout(() => {
+      lastPushedQueryRef.current = trimmed;
       updateFilters({ q: trimmed || undefined });
     }, 250);
     return () => window.clearTimeout(handle);
@@ -381,12 +386,18 @@ export default function KpiFailuresPage() {
 
   // Without an explicit `state` in the URL, land on the first non-empty tab instead of an
   // empty Active tab. Writing it to the URL (replace) keeps the URL the source of truth.
+  // Also fall back to `active` if `state=new` was bookmarked/shared while history is too short.
   const hasExplicitState = failuresSearch.state !== undefined;
   // Only while this list is the current route: during navigation to a detail page the
   // search briefly lacks `state`, and a replace there would drop the new entry's state.
   const isOnListRoute = useRouterState({ select: (s) => s.location.pathname === '/kpi/failures' });
   React.useEffect(() => {
-    if (!isOnListRoute || hasExplicitState || !summary || activePatternCount > 0) return;
+    if (!isOnListRoute || !summary) return;
+    if (summary.history_too_short && activeState === 'new') {
+      updateFilters({ state: 'active' });
+      return;
+    }
+    if (hasExplicitState || activePatternCount > 0) return;
     const firstNonEmpty = (
       [
         ['new', summary.history_too_short ? 0 : summary.new_count],
@@ -395,7 +406,9 @@ export default function KpiFailuresPage() {
       ] as const
     ).find(([, count]) => count > 0)?.[0];
     if (firstNonEmpty) updateFilters({ state: firstNonEmpty });
-  }, [activePatternCount, hasExplicitState, isOnListRoute, summary, updateFilters]);
+  }, [activePatternCount, activeState, hasExplicitState, isOnListRoute, summary, updateFilters]);
+  const selectedTabState: KpiFailureState =
+    summary?.history_too_short && activeState === 'new' ? 'active' : activeState;
   const sharedRootCauses = data?.shared_root_causes ?? [];
   const errorTypeChips = data?.error_type_chips ?? [];
   const rows = data?.page.items ?? [];
@@ -450,7 +463,9 @@ export default function KpiFailuresPage() {
             role="search"
             onSubmit={(e) => {
               e.preventDefault();
-              updateFilters({ q: searchDraft.trim() || undefined });
+              const trimmed = searchDraft.trim();
+              lastPushedQueryRef.current = trimmed;
+              updateFilters({ q: trimmed || undefined });
             }}
             className="flex items-center gap-1.5"
           >
@@ -648,9 +663,9 @@ export default function KpiFailuresPage() {
           <CardHeader className="space-y-3">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <Tabs
-                value={activeState}
+                value={selectedTabState}
                 onValueChange={(next) => {
-                  if (next === activeState) return;
+                  if (next === selectedTabState) return;
                   // Active stays explicit so the empty-Active redirect above doesn't undo it.
                   updateFilters({ state: next });
                 }}

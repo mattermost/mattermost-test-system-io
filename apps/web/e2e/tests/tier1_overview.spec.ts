@@ -46,6 +46,7 @@ test.describe('Tier 1 — Overview Page Sections & Cards (F14–F21)', () => {
     const body = (await res.json()) as OverviewResponse;
     const rollup = body.cards.data?.health_rollup;
     expect(rollup).toBeDefined();
+    expect(rollup).not.toBeNull();
     if (!rollup) return;
     const total = rollup.on_track + rollup.at_risk + rollup.off_track + rollup.not_applicable;
     expect(total).toBe(5);
@@ -63,6 +64,7 @@ test.describe('Tier 1 — Overview Page Sections & Cards (F14–F21)', () => {
     const rollup = body.cards.data?.health_rollup;
     const cards = body.cards.data?.cards ?? [];
     expect(rollup).toBeDefined();
+    expect(rollup).not.toBeNull();
     expect(cards.length).toBe(5);
     if (!rollup) return;
     expect(cards.filter((c) => c.grade.status === 'on_track').length).toBe(rollup.on_track);
@@ -356,7 +358,9 @@ test.describe('Tier 1 — Overview Page Sections & Cards (F14–F21)', () => {
     const body = (await res.json()) as OverviewResponse;
     const triage = body.triage_summary.data;
     expect(triage).toBeDefined();
+    expect(triage).not.toBeNull();
     if (!triage) return;
+    // Live runs expect TestKpiRedesignLiveServer (TSIO_KPI_LIVE_SERVER=1) seeded with seeded-90d.
     expect(triage.triaged_prs).toBe(3);
     expect(triage.total_verdicts).toBeGreaterThanOrEqual(4);
     expect(triage.unblocked_count + triage.blocked_count).toBeLessThanOrEqual(

@@ -12,6 +12,7 @@ import {
   test,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 const SENTINEL_MARKER = 'tsio-sentinel-marker-do-not-leak-9f3a';
@@ -135,7 +136,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Flaky Tests, Test Detail, AI 
     expect(noMatchJson.page.total_count).toBe(0);
     expect(noMatchJson.page.has_next).toBe(false);
 
-    if (e2eMode === 'mock') {
+    if (USES_MOCK_SERVER) {
       for (const profile of ['empty-db', 'single-run'] as const) {
         const res = await request.get('/api/v1/kpi/flaky', {
           headers: profileHeaders(e2eMode, profile),
@@ -245,7 +246,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Flaky Tests, Test Detail, AI 
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     for (const profile of ['empty-db', 'single-run'] as const) {
       const res = await request.get('/api/v1/kpi/triage', {
         headers: profileHeaders(e2eMode, profile),
@@ -391,7 +392,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Flaky Tests, Test Detail, AI 
     e2eMode,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const emptyRes = await request.get('/api/v1/kpi/failures?state=all', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -431,7 +432,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Flaky Tests, Test Detail, AI 
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const listRes = await request.get('/api/v1/kpi/failures?state=all', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });

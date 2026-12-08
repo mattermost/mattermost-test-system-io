@@ -15,6 +15,7 @@ import {
   test,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 const SENTINEL_MARKER = 'tsio-sentinel-marker-do-not-leak-9f3a';
@@ -131,9 +132,8 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
 
   test('[F2] /kpi/prs redirect strips internal __profile test parameter from Location header in mock mode', async ({
     request,
-    e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Internal __profile parameter only exists in mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Internal __profile parameter only exists on mock server');
     const res = await request.get(`${ROUTES.KPI_PRS_LEGACY}?__profile=seeded-90d&window=30d`, {
       maxRedirects: 0,
     });
@@ -222,7 +222,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/search?q=MM-T3205', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -279,7 +279,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
     useProfile,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const apiRes = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -300,7 +300,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
     useProfile,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const apiRes = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -337,7 +337,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
     useProfile,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const apiRes = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });
@@ -538,7 +538,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/reports/grouped?event=pr&status=failed', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -579,8 +579,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Nav, Search, Breadcrumbs, Fre
         const kpisLink = page.locator('header nav').first().getByRole('link', { name: 'KPIs' });
         await expect(kpisLink).toBeVisible();
         const ariaCurrent = await kpisLink.getAttribute('aria-current');
-        const cls = (await kpisLink.getAttribute('class')) ?? '';
-        expect(ariaCurrent === 'page' || /active|bg-|text-/i.test(cls)).toBe(true);
+        expect(ariaCurrent).toBe('page');
       }
     });
 

@@ -12,6 +12,23 @@ const TONE_CLASSES: Record<GradePillTone, string> = {
   new: 'bg-[var(--kpi-nw-bg)] text-[var(--kpi-nw-fg)]',
 };
 
+const STATUS_LABELS: Record<GradePillTone, string> = {
+  on_track: 'On track',
+  at_risk: 'At risk',
+  off_track: 'Off track',
+  not_applicable: 'Not applicable',
+  new: 'New',
+};
+
+// Matches metric-only labels (e.g. "95.2%", "4m 30s", "—") that omit status words.
+const VALUE_ONLY_LABEL_RE =
+  /^(?:[—–-]|[+-]?\d[\d.,]*(?:\s*%|\s*(?:ms|s|sec|secs|m|min|mins|h|hr|hrs|d))?(?:\s+\d[\d.,]*\s*(?:ms|s|sec|secs|m|min|mins|h|hr|hrs|d))*)$/i;
+
+function needsStatusContext(label: string): boolean {
+  const trimmed = label.trim();
+  return trimmed.length === 0 || VALUE_ONLY_LABEL_RE.test(trimmed);
+}
+
 function GradeIcon({ status }: { status: GradePillTone }) {
   switch (status) {
     case 'on_track':
@@ -44,6 +61,7 @@ export type GradePillProps =
 export function GradePill(props: GradePillProps) {
   const status: GradePillTone = props.grade ? props.grade.status : props.status;
   const label = props.grade ? props.grade.label : props.label;
+  const includeStatusText = needsStatusContext(label);
 
   return (
     <span
@@ -55,6 +73,11 @@ export function GradePill(props: GradePillProps) {
       )}
     >
       <GradeIcon status={status} />
+      {includeStatusText && (
+        <span className="visually-hidden">
+          {label.trim() ? `${STATUS_LABELS[status]}: ` : STATUS_LABELS[status]}
+        </span>
+      )}
       <span>{label}</span>
     </span>
   );

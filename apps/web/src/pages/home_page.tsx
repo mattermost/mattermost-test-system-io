@@ -450,70 +450,78 @@ export function HomePage() {
             disabled={!selectedRepository}
             className="w-64 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {branchOptions.length !== 1 && <option value="">All branches</option>}
+            {!soleBranchOption && <option value="">All branches</option>}
             {branchOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
             ))}
           </select>
-          <select
-            aria-label="Filter by event"
-            value={selectedEvent}
-            onChange={(e) => setRunFilter('event', e.target.value)}
-            className="w-40 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
-          >
-            <option value="">All events</option>
-            <option value="pr">PR</option>
-            <option value="main">Main</option>
-            <option value="release">Release</option>
-            <option value="nightly">Nightly</option>
-            <option value="manual">Manual</option>
-            <option value="other">Other</option>
-          </select>
-          <select
-            aria-label="Filter by status"
-            value={selectedStatus}
-            onChange={(e) => setRunFilter('status', e.target.value)}
-            className="w-40 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
-          >
-            <option value="">All statuses</option>
-            <option value="failed">Failed</option>
-            <option value="passed">Passed</option>
-            <option value="flaky">Flaky</option>
-            <option value="in_progress">In progress</option>
-          </select>
-          <select
-            aria-label="Filter by cause"
-            value={selectedCause}
-            onChange={(e) => setRunFilter('cause', e.target.value)}
-            className="w-48 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
-          >
-            <option value="">All causes</option>
-            <option value="flaky_rerun">Flaky rerun</option>
-            <option value="shared_or_main">Shared or main issue</option>
-            <option value="pr_specific">PR-specific</option>
-          </select>
-          {selectedLane && (
-            <button
-              type="button"
-              onClick={() => setRunFilter('lane', '')}
-              aria-label={`Clear lane filter ${selectedLane}`}
-              className="inline-flex min-h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--kpi-text-primary)] hover:bg-[var(--kpi-bg-card)]"
-            >
-              <span className="text-[var(--kpi-text-muted)]">Lane:</span>
-              <span className="truncate font-mono">{selectedLane}</span>
-              <X className="h-3.5 w-3.5 shrink-0 text-[var(--kpi-text-muted)]" aria-hidden="true" />
-            </button>
+          {viewMode === 'grouped' && (
+            <>
+              <select
+                aria-label="Filter by event"
+                value={selectedEvent}
+                onChange={(e) => setRunFilter('event', e.target.value)}
+                className="w-40 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
+              >
+                <option value="">All events</option>
+                <option value="pr">PR</option>
+                <option value="main">Main</option>
+                <option value="release">Release</option>
+                <option value="nightly">Nightly</option>
+                <option value="manual">Manual</option>
+                <option value="other">Other</option>
+              </select>
+              <select
+                aria-label="Filter by status"
+                value={selectedStatus}
+                onChange={(e) => setRunFilter('status', e.target.value)}
+                className="w-40 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
+              >
+                <option value="">All statuses</option>
+                <option value="failed">Failed</option>
+                <option value="passed">Passed</option>
+                <option value="flaky">Flaky</option>
+                <option value="in_progress">In progress</option>
+              </select>
+              <select
+                aria-label="Filter by cause"
+                value={selectedCause}
+                onChange={(e) => setRunFilter('cause', e.target.value)}
+                className="w-48 max-w-full cursor-pointer rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-card)] px-3 py-1.5 text-sm text-[var(--kpi-text-primary)]"
+              >
+                <option value="">All causes</option>
+                <option value="flaky_rerun">Flaky rerun</option>
+                <option value="shared_or_main">Shared or main issue</option>
+                <option value="pr_specific">PR-specific</option>
+              </select>
+              {selectedLane && (
+                <button
+                  type="button"
+                  onClick={() => setRunFilter('lane', '')}
+                  aria-label={`Clear lane filter ${selectedLane}`}
+                  className="inline-flex min-h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--kpi-control-border)] bg-[var(--kpi-bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--kpi-text-primary)] hover:bg-[var(--kpi-bg-card)]"
+                >
+                  <span className="text-[var(--kpi-text-muted)]">Lane:</span>
+                  <span className="truncate font-mono">{selectedLane}</span>
+                  <X
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--kpi-text-muted)]"
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+            </>
           )}
           {(selectedRepository ||
             effectiveBranchFilter ||
-            selectedEvent ||
-            selectedStatus ||
-            selectedCause ||
-            selectedLane ||
-            selectedWindow ||
-            selectedSettled) && (
+            (viewMode === 'grouped' &&
+              (selectedEvent ||
+                selectedStatus ||
+                selectedCause ||
+                selectedLane ||
+                selectedWindow ||
+                selectedSettled))) && (
             <button
               type="button"
               onClick={clearAllFilters}
@@ -526,7 +534,10 @@ export function HomePage() {
       </section>
 
       <NoticeBanner
-        notices={[...urlFallbackNotices, ...(groupedData?.notices ?? [])]}
+        notices={[
+          ...urlFallbackNotices,
+          ...(viewMode === 'grouped' ? (groupedData?.notices ?? []) : []),
+        ]}
         className="mb-4"
       />
 

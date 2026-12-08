@@ -10,6 +10,7 @@ import {
   toggleTheme,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 function profileHeaders(
@@ -75,7 +76,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -93,7 +94,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -101,6 +102,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     const body = (await res.json()) as OverviewResponse;
     const rollup = body.cards.data?.health_rollup;
     expect(rollup).toBeDefined();
+    expect(rollup).not.toBeNull();
     if (!rollup) return;
     expect(rollup.not_applicable).toBeGreaterThanOrEqual(3);
     expect(rollup.on_track + rollup.at_risk + rollup.off_track + rollup.not_applicable).toBe(5);
@@ -110,7 +112,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });
@@ -133,6 +135,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     const rollup = body.cards.data?.health_rollup;
     const cards = body.cards.data?.cards ?? [];
     expect(rollup).toBeDefined();
+    expect(rollup).not.toBeNull();
     if (!rollup) return;
     expect(cards.filter((c) => c.grade.status === 'on_track').length).toBe(rollup.on_track);
     expect(cards.filter((c) => c.grade.status === 'at_risk').length).toBe(rollup.at_risk);
@@ -191,11 +194,11 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     }
   });
 
-  test('[F16] summary cards stack without horizontal overflow or overlap across 1440px, 1024px, and 390px', async ({
+  test('[F16] summary cards stack without horizontal overflow or overlap across 1440px, 1024px, 768px, and 390px', async ({
     page,
     gotoKpi,
   }) => {
-    for (const vp of [VIEWPORTS.desktop, VIEWPORTS.tablet, VIEWPORTS.mobile]) {
+    for (const vp of [VIEWPORTS.desktop, VIEWPORTS.tablet, VIEWPORTS.medium, VIEWPORTS.mobile]) {
       await page.setViewportSize(vp);
       await gotoKpi(ROUTES.KPI_OVERVIEW);
       const cardSelector = HAS_REAL_SPA ? 'main a[href^="/kpi/"]' : '#cards a.panel';
@@ -230,7 +233,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -245,7 +248,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -263,7 +266,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     useProfile,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const apiRes = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });
@@ -286,7 +289,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
 
   // F19 (5 boundary tests)
   test('[F19] empty-db mom_table returns empty months cleanly', async ({ request, e2eMode }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -300,7 +303,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -337,7 +340,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -351,7 +354,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -392,7 +395,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -409,7 +412,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -424,7 +427,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Overview Page Sections & Card
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });

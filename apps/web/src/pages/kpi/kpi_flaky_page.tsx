@@ -106,15 +106,20 @@ export default function KpiFlakyPage() {
   const searchInputId = React.useId();
   const sortSelectId = React.useId();
   const [searchDraft, setSearchDraft] = React.useState(activeQuery);
+  const lastPushedQueryRef = React.useRef(activeQuery);
 
   React.useEffect(() => {
-    setSearchDraft(activeQuery);
+    if (activeQuery !== lastPushedQueryRef.current) {
+      lastPushedQueryRef.current = activeQuery;
+      setSearchDraft(activeQuery);
+    }
   }, [activeQuery]);
 
   React.useEffect(() => {
     const trimmed = searchDraft.trim();
     if (trimmed === activeQuery) return;
     const handle = window.setTimeout(() => {
+      lastPushedQueryRef.current = trimmed;
       updateFilters({ q: trimmed || undefined });
     }, 250);
     return () => window.clearTimeout(handle);
@@ -431,7 +436,9 @@ export default function KpiFlakyPage() {
             role="search"
             onSubmit={(e) => {
               e.preventDefault();
-              updateFilters({ q: searchDraft.trim() || undefined });
+              const trimmed = searchDraft.trim();
+              lastPushedQueryRef.current = trimmed;
+              updateFilters({ q: trimmed || undefined });
             }}
             className="flex items-center gap-1.5"
           >

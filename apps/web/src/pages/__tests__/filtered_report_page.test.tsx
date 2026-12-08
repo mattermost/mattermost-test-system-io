@@ -20,8 +20,23 @@ const useConsolidatedResultsMock = vi.fn();
 const useReportDetailMock = vi.fn();
 const useReportSuitesMock = vi.fn();
 const useOrchestrationRunMock = vi.fn();
+const useOrchestrationRunsMock = vi.fn();
 const fetchReportDetailMock = vi.fn();
 const fetchReportSuitesMock = vi.fn();
+const globalOrchestrationListeners = new Set<(event: unknown) => void>();
+
+vi.mock('@/services/websocket', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/websocket')>();
+  return {
+    ...actual,
+    onGlobalOrchestrationEvent: (listener: (event: unknown) => void) => {
+      globalOrchestrationListeners.add(listener);
+      return () => {
+        globalOrchestrationListeners.delete(listener);
+      };
+    },
+  };
+});
 
 vi.mock('@/services/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/api')>();
@@ -31,6 +46,7 @@ vi.mock('@/services/api', async (importOriginal) => {
     useReportDetail: (...args: unknown[]) => useReportDetailMock(...args),
     useReportSuites: (...args: unknown[]) => useReportSuitesMock(...args),
     useOrchestrationRun: (...args: unknown[]) => useOrchestrationRunMock(...args),
+    useOrchestrationRuns: (...args: unknown[]) => useOrchestrationRunsMock(...args),
     fetchReportDetail: (...args: unknown[]) => fetchReportDetailMock(...args),
     fetchReportSuites: (...args: unknown[]) => fetchReportSuitesMock(...args),
     useClientConfig: () => ({ data: { search_min_length: 2 } }),
@@ -143,11 +159,14 @@ describe('FilteredReportPage', () => {
     useReportDetailMock.mockReset();
     useReportSuitesMock.mockReset();
     useOrchestrationRunMock.mockReset();
+    useOrchestrationRunsMock.mockReset();
     fetchReportDetailMock.mockReset();
     fetchReportSuitesMock.mockReset();
+    globalOrchestrationListeners.clear();
 
     useReportDetailMock.mockReturnValue({ data: undefined });
     useReportSuitesMock.mockReturnValue({ data: emptySuites(), isLoading: false });
+    useOrchestrationRunsMock.mockReturnValue({ data: undefined, refetch: vi.fn() });
   });
 
   it('hides tabs by default and renders the combine body when the report group has data', async () => {
@@ -371,5 +390,65 @@ describe('FilteredReportPage', () => {
     expect(useOrchestrationRunMock).toHaveBeenLastCalledWith(expect.anything(), {
       enabled: true,
     });
+  });
+
+  it('polls candidate runs and refreshes on matching orchestration WS events when opened with explicit gh_run_id and no reports yet', async () => {
+    const refetchMock = vi.fn();
+    useConsolidatedResultsMock.mockReturnValue({
+      data: emptyConsolidated(),
+      isLoading: false,
+      error: null,
+    });
+    useOrchestrationRunsMock.mockReturnValue({ data: [], refetch: refetchMock });
+    useOrchestrationRunMock.mockReturnValue({ data: null });
+
+    await renderPage({ search: '?gh_run_id=99999' });
+
+    expect(screen.getByText('No matching reports')).toBeInTheDocument();
+    expect(useOrchestrationRunMock).toHaveBeenLastCalledWith(expect.anything(), {
+      enabled: false,
+    });
+
+    // Non-matching WS event should not trigger refetch.
+    for (const listener of globalOrchestrationListeners) {
+      listener({
+        type: 'orchestration.run.started',
+        identity: {
+          repository: 'mattermost/mattermost',
+          commit_sha: 'abcdef0123456789abcdef0123456789abcdef01',
+          gh_run_id: '11111',
+          name: 'playwright-e2e',
+        },
+      });
+    }
+    expect(refetchMock).not.toHaveBeenCalled();
+
+    // Matching WS event triggers immediate refetch.
+    for (const listener of globalOrchestrationListeners) {
+      listener({
+        type: 'orchestration.run.started',
+        identity: {
+          repository: 'mattermost/mattermost',
+          commit_sha: 'abcdef0123456789abcdef0123456789abcdef01',
+          gh_run_id: '99999',
+          name: 'playwright-e2e',
+        },
+      });
+    }
+    expect(refetchMock).toHaveBeenCalledTimes(1);
+
+    // Bounded 5s polling also refreshes candidate runs when waiting for explicit gh_run_id.
+    refetchMock.mockClear();
+    vi.useFakeTimers();
+    try {
+      const { unmount } = await renderPage({ search: '?gh_run_id=99999' });
+      vi.advanceTimersByTime(5000);
+      expect(refetchMock).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5000 * 12);
+      expect(refetchMock).toHaveBeenCalledTimes(12);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

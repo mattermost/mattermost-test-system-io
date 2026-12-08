@@ -6,26 +6,42 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 
+const MODULE_LOAD_ERROR_PATTERNS = [
+  /failed to fetch dynamically imported module/i,
+  /importing a module script failed/i,
+  /error loading dynamically imported module/i,
+  /loading (?:css )?chunk .+ failed/i,
+  /unable to preload css/i,
+];
+
+function isModuleLoadError(error: KpiPanelError | Error): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'ChunkLoadError') return true;
+  return MODULE_LOAD_ERROR_PATTERNS.some((pattern) => pattern.test(error.message));
+}
+
 interface PanelBoundaryState {
   caughtError: Error | null;
+  resetKey: number;
 }
 
 class PanelErrorBoundary extends React.Component<
   {
     onReset?: () => void;
+    onReload?: () => void;
     title?: string;
     children: React.ReactNode;
   },
   PanelBoundaryState
 > {
-  state: PanelBoundaryState = { caughtError: null };
+  state: PanelBoundaryState = { caughtError: null, resetKey: 0 };
 
-  static getDerivedStateFromError(error: Error): PanelBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<PanelBoundaryState> {
     return { caughtError: error };
   }
 
   private handleReset = () => {
-    this.setState({ caughtError: null });
+    this.setState((prev) => ({ caughtError: null, resetKey: prev.resetKey + 1 }));
     this.props.onReset?.();
   };
 
@@ -36,10 +52,11 @@ class PanelErrorBoundary extends React.Component<
           title={this.props.title}
           error={this.state.caughtError}
           onRetry={this.handleReset}
+          onReload={this.props.onReload}
         />
       );
     }
-    return this.props.children;
+    return <React.Fragment key={this.state.resetKey}>{this.props.children}</React.Fragment>;
   }
 }
 
@@ -47,13 +64,22 @@ export interface PanelErrorStateProps {
   title?: string;
   error: KpiPanelError | Error;
   onRetry?: () => void;
+  onReload?: () => void;
   className?: string;
 }
 
-export function PanelErrorState({ title, error, onRetry, className }: PanelErrorStateProps) {
+export function PanelErrorState({
+  title,
+  error,
+  onRetry,
+  onReload,
+  className,
+}: PanelErrorStateProps) {
   const isPanelErr = !(error instanceof Error);
   const timedOut = isPanelErr && error.timed_out;
+  const moduleLoadFailed = isModuleLoadError(error);
   const message = error.message || 'Unable to load this section.';
+  const handleReload = onReload ?? (() => window.location.reload());
 
   return (
     <Card
@@ -78,11 +104,18 @@ export function PanelErrorState({ title, error, onRetry, className }: PanelError
             <p className="text-xs opacity-90">{message}</p>
           </div>
         </div>
-        {onRetry && (
-          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+        {moduleLoadFailed ? (
+          <Button type="button" variant="outline" size="sm" onClick={handleReload}>
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            Retry
+            Reload page
           </Button>
+        ) : (
+          onRetry && (
+            <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry
+            </Button>
+          )
         )}
       </CardContent>
     </Card>
@@ -95,6 +128,7 @@ export interface PanelBoundaryProps {
   error?: KpiPanelError | Error | null;
   skeleton?: React.ReactNode;
   onRetry?: () => void;
+  onReload?: () => void;
   className?: string;
   children: React.ReactNode;
 }
@@ -105,6 +139,7 @@ export function PanelBoundary({
   error = null,
   skeleton,
   onRetry,
+  onReload,
   className,
   children,
 }: PanelBoundaryProps) {
@@ -128,11 +163,19 @@ export function PanelBoundary({
   }
 
   if (error) {
-    return <PanelErrorState title={title} error={error} onRetry={onRetry} className={className} />;
+    return (
+      <PanelErrorState
+        title={title}
+        error={error}
+        onRetry={onRetry}
+        onReload={onReload}
+        className={className}
+      />
+    );
   }
 
   return (
-    <PanelErrorBoundary title={title} onReset={onRetry}>
+    <PanelErrorBoundary title={title} onReset={onRetry} onReload={onReload}>
       {children}
     </PanelErrorBoundary>
   );

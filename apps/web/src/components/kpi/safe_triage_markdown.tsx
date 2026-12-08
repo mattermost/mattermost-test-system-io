@@ -47,11 +47,14 @@ function renderInlineNodes(
           );
         }
         const target = splitPathAndSearch(node.href);
+        const hashIdx = node.href.indexOf('#');
+        const hash = hashIdx !== -1 ? node.href.slice(hashIdx + 1) : '';
         return (
           <Link
             key={key}
             to={target.pathname}
             search={target.search}
+            hash={hash || undefined}
             className="font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
           >
             {node.label}

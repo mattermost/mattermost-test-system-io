@@ -989,7 +989,7 @@ function buildSeeded90d(): ProfileDataset {
     {
       token: 'interactive_dialog',
       label: 'interactive dialog',
-      signature_count: 3,
+      signature_count: 2,
       total_occurrences: 72,
       signature_ids: [
         SEEDED_IDS.SIGNATURES.INTERACTIVE_DIALOG_1,
@@ -1000,7 +1000,7 @@ function buildSeeded90d(): ProfileDataset {
     {
       token: 'channel_attr',
       label: 'channel attr',
-      signature_count: 2,
+      signature_count: 1,
       total_occurrences: 27,
       signature_ids: [SEEDED_IDS.SIGNATURES.CHANNEL_ATTR_API],
       sample_summary: 'Channel attribute API returned 500 Internal Server Error',
@@ -1008,7 +1008,7 @@ function buildSeeded90d(): ProfileDataset {
     {
       token: 'server_boot',
       label: 'server boot',
-      signature_count: 2,
+      signature_count: 1,
       total_occurrences: 22,
       signature_ids: [SEEDED_IDS.SIGNATURES.UPSTREAM_REFUSED],
       sample_summary: 'upstream connection refused during app boot',

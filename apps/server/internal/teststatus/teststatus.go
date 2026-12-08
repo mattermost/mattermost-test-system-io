@@ -51,21 +51,21 @@ const (
 type AttemptClass int
 
 const (
-	// ClassFail covers failed, timedOut, interrupted, unknown, empty, and any unrecognized status.
+	// ClassFail covers failed, timedOut, interrupted, unknown, and any unrecognized non-blank status.
 	ClassFail AttemptClass = iota
 	// ClassPass covers passed and flaky.
 	ClassPass
-	// ClassSkip covers skipped and pending.
+	// ClassSkip covers skipped, pending, and a blank status.
 	ClassSkip
 )
 
 // ClassifyAttempt maps a single attempt status string to ClassPass, ClassSkip,
-// or ClassFail (fail-closed for unknown or empty values).
+// or ClassFail (fail-closed for unrecognized non-blank values; a blank status is skipped).
 func ClassifyAttempt(status string) AttemptClass {
 	switch status {
 	case Passed, Flaky:
 		return ClassPass
-	case Skipped, Pending:
+	case Skipped, Pending, "":
 		return ClassSkip
 	default:
 		return ClassFail
@@ -77,7 +77,7 @@ func IsPass(status string) bool {
 	return ClassifyAttempt(status) == ClassPass
 }
 
-// IsSkip reports whether status classifies as skipped (skipped or pending).
+// IsSkip reports whether status classifies as skipped (skipped, pending, or blank).
 func IsSkip(status string) bool {
 	return ClassifyAttempt(status) == ClassSkip
 }

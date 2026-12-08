@@ -17,7 +17,7 @@ func TestClassifyAttempt(t *testing.T) {
 		{TimedOut, ClassFail},
 		{Interrupted, ClassFail},
 		{"unknown", ClassFail},
-		{"", ClassFail},
+		{"", ClassSkip},
 		{"PASSED", ClassFail},
 		{"bogus", ClassFail},
 	}
@@ -45,7 +45,8 @@ func TestTestVerdict(t *testing.T) {
 		{"single timedOut", []string{TimedOut}, false, Failed},
 		{"single interrupted", []string{Interrupted}, false, Failed},
 		{"single unknown", []string{"unknown"}, false, Failed},
-		{"single empty", []string{""}, false, Failed},
+		{"single empty", []string{""}, false, Skipped},
+		{"empty and passed", []string{"", Passed}, false, Passed},
 		{"single skipped", []string{Skipped}, false, Skipped},
 		{"single pending", []string{Pending}, false, Skipped},
 		{"skipped and pending", []string{Skipped, Pending}, false, Skipped},

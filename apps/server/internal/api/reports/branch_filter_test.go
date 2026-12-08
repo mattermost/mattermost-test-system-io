@@ -124,3 +124,23 @@ func TestResolveRunStage(t *testing.T) {
 		})
 	}
 }
+
+func TestRunContextNormalizeStage(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{"upper", "PR", RunStagePR},
+		{"padded mixed", " Nightly ", RunStageNightly},
+		{"already canonical", RunStageManual, RunStageManual},
+		{"empty", "  ", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := RunContext{Stage: tt.in}
+			c.Normalize()
+			if c.Stage != tt.want {
+				t.Fatalf("Normalize(%q).Stage = %q, want %q", tt.in, c.Stage, tt.want)
+			}
+		})
+	}
+}

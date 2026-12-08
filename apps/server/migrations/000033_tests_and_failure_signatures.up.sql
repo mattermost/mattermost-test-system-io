@@ -1,3 +1,5 @@
+SET lock_timeout = '5s';
+
 CREATE TABLE tests (
     id            uuid        PRIMARY KEY DEFAULT uuidv7(),
     repository    text        NOT NULL,
@@ -28,3 +30,5 @@ CREATE TABLE failure_signatures (
 ALTER TABLE test_cases
     ADD COLUMN test_id      uuid REFERENCES tests(id),
     ADD COLUMN signature_id uuid REFERENCES failure_signatures(id);
+
+RESET lock_timeout;

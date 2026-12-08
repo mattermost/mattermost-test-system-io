@@ -140,6 +140,27 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 	}
 }
 
+func TestCountStatuses_CrossProjectDoesNotHideFailure(t *testing.T) {
+	chr := "chromium"
+	ff := "firefox"
+	passed, failed, skipped, flaky, unique := countStatuses([]ExtractedCase{
+		// chromium passes, firefox fails -> failed (not flaky)
+		{Title: "login", FullTitle: "s > login", Project: &chr, Status: StatusPassed, RetryCount: 0},
+		{Title: "login", FullTitle: "s > login", Project: &ff, Status: StatusFailed, RetryCount: 0},
+		// chromium retries and passes (flaky), firefox fails -> failed
+		{Title: "save", FullTitle: "s > save", Project: &chr, Status: StatusFailed, RetryCount: 0},
+		{Title: "save", FullTitle: "s > save", Project: &chr, Status: StatusPassed, RetryCount: 1},
+		{Title: "save", FullTitle: "s > save", Project: &ff, Status: StatusFailed, RetryCount: 0},
+		// chromium retries and passes (flaky), firefox passes -> flaky
+		{Title: "edit", FullTitle: "s > edit", Project: &chr, Status: StatusFailed, RetryCount: 0},
+		{Title: "edit", FullTitle: "s > edit", Project: &chr, Status: StatusPassed, RetryCount: 1},
+		{Title: "edit", FullTitle: "s > edit", Project: &ff, Status: StatusPassed, RetryCount: 0},
+	}, teststatus.RuleShared)
+	if passed != 0 || failed != 2 || skipped != 0 || flaky != 1 || unique != 3 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 0/2/0/1/3", passed, failed, skipped, flaky, unique)
+	}
+}
+
 func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 	body := []byte(`{
 		"suites": [{
@@ -228,9 +249,20 @@ func TestExtractPlaywright_MinimalBackwardCompat(t *testing.T) {
 	if len(suites) != 1 || len(suites[0].Cases) != 1 {
 		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
 	}
-	c := suites[0].Cases[0]
-	if c.Project != nil || len(c.Tags) != 0 || len(c.Annotations) != 0 || c.ErrorStack != nil {
+	if c := suites[0].Cases[0]; c.Project != nil || len(c.Tags) != 0 || len(c.Annotations) != 0 || c.ErrorStack != nil {
 		t.Errorf("unexpected metadata on minimal payload: %+v", c)
+	}
+}
+
+func TestExtractPlaywright_StackOnlyErrorFallback(t *testing.T) {
+	seq := 0
+	suites := extractPlaywright([]byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[{"status":"unexpected","results":[{"status":"failed","retry":0,"errors":[{"message":"","stack":"Error: stack only\n    at a.spec.ts:5:1"}]}]}]}]}]}`), &seq, teststatus.RuleShared)
+	if len(suites) != 1 || len(suites[0].Cases) != 1 {
+		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
+	}
+	c := suites[0].Cases[0]
+	if c.ErrorMessage == nil || *c.ErrorMessage != "Error: stack only\n    at a.spec.ts:5:1" {
+		t.Errorf("error_message = %v, want stack fallback", c.ErrorMessage)
 	}
 }
 

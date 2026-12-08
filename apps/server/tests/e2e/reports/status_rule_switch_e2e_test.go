@@ -340,8 +340,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 
 	// Assert default (legacy) vs shared on orchestration/status & reports/{id}.
 	assertOrchAndReports(env.ServerURL, counts{Passed: 2, Failed: 5, Flaky: 0, Skipped: 1, Total: 8})
-	// Shared counts the blank-status case as failed (SEC-11512).
-	assertOrchAndReports(sharedSrv.URL, counts{Passed: 1, Failed: 3, Flaky: 1, Skipped: 2, Total: 7})
+	// Shared counts the blank-status case as skipped (matching Go teststatus.TestVerdict).
+	assertOrchAndReports(sharedSrv.URL, counts{Passed: 1, Failed: 2, Flaky: 1, Skipped: 3, Total: 7})
 
 	// Assert Home projection shared PassRate = 90 (vs legacy 60 checked above).
 	homeShared, err := reports.LoadHomePageDataWithRule(ctx, env.Pool, 50, 0, defaultRepository, "", teststatus.RuleShared)
@@ -381,8 +381,7 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRunPage shared: %v", err)
 	}
-	// SSR is Go-classified: blank status = skipped (SEC-11512). The SQL counts above
-	// still treat blank as failed until the tsio_test_verdict migration at the top of the stack.
+	// SSR is Go-classified: blank status = skipped, matching SQL tsio_test_verdict.
 	if sharedPage.TestPassed != 1 || sharedPage.TestFailed != 2 || sharedPage.TestFlaky != 1 ||
 		sharedPage.TestSkipped != 3 || sharedPage.TestTotal != 7 || sharedPage.PassRate != "50" {
 		t.Fatalf("shared SSR counts = %d/%d/%d/%d/%d rate=%q, want 1/2/1/3/7 rate=50",
@@ -450,8 +449,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if r, ok := findStatic(homeOrchLeg.Static, orchRunID); !ok || r.Total != 8 || r.Passed != 2 || r.Failed != 5 || r.Flaky != 0 || r.Skipped != 1 || r.PassRate == nil || *r.PassRate != 25 {
 		t.Fatalf("legacy orch home static = (%+v, %v), want 2/5/0/1/8 rate=25", r, ok)
 	}
-	if r, ok := findStatic(homeOrchShr.Static, orchRunID); !ok || r.Total != 7 || r.Passed != 1 || r.Failed != 3 || r.Flaky != 1 || r.Skipped != 2 || r.PassRate == nil || *r.PassRate != 40 {
-		t.Fatalf("shared orch home static = (%+v, %v), want 1/3/1/2/7 rate=40", r, ok)
+	if r, ok := findStatic(homeOrchShr.Static, orchRunID); !ok || r.Total != 7 || r.Passed != 1 || r.Failed != 2 || r.Flaky != 1 || r.Skipped != 3 || r.PassRate == nil || *r.PassRate != 50 {
+		t.Fatalf("shared orch home static = (%+v, %v), want 1/2/1/3/7 rate=50", r, ok)
 	}
 
 	// Verify HTML Home/Repo page builders and HTTP handlers apply rule to both uploaded and orch rows.
@@ -480,16 +479,16 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if r, ok := findRow(homeHTMLLeg.StaticRuns, orchRunID); !ok || r.Total != 8 || r.PassRate != "28.5" {
 		t.Fatalf("legacy html home orch row = (%+v, %v), want total=8 rate=28.5", r, ok)
 	}
-	if r, ok := findRow(homeHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "40" {
-		t.Fatalf("shared html home orch row = (%+v, %v), want total=7 rate=40", r, ok)
+	if r, ok := findRow(homeHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "50" {
+		t.Fatalf("shared html home orch row = (%+v, %v), want total=7 rate=50", r, ok)
 	}
 
 	repoHTMLShr, err := htmlpage.BuildRepoPageWithRule(ctx, env.Pool, htmlpage.SiteInfo{}, defaultRepository, 50, 0, "", teststatus.RuleShared)
 	if err != nil {
 		t.Fatalf("BuildRepoPageWithRule(shared): %v", err)
 	}
-	if r, ok := findRow(repoHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "40" {
-		t.Fatalf("shared html repo orch row = (%+v, %v), want total=7 rate=40", r, ok)
+	if r, ok := findRow(repoHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "50" {
+		t.Fatalf("shared html repo orch row = (%+v, %v), want total=7 rate=50", r, ok)
 	}
 
 	// Verify live in-progress orchestration run switches counts and pass rate on BuildHomeLiveRowsWithRule & ServeHomeLiveFragment.

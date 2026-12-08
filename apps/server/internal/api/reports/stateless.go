@@ -730,8 +730,8 @@ func upsertReportGroup(
 		                                       AND EXCLUDED.total_reports_expected IS NOT NULL
 		                                      THEN now() ELSE report_groups.last_upload_at END,
 		                stage = CASE
-		                    WHEN ($20 AND EXCLUDED.stage <> 'other')
-		                      OR (report_groups.stage = 'other' AND EXCLUDED.stage <> 'other')
+		                    WHEN $20 THEN EXCLUDED.stage
+		                    WHEN report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
 		                    THEN EXCLUDED.stage
 		                    ELSE report_groups.stage
 		                END,

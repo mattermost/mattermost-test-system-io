@@ -23,6 +23,10 @@ const (
 	maxNormalizedRunes = 500
 	maxSampleRunes     = 1000
 
+	// ponytail: raw input capped at 64 KiB and first line at 16 KiB before regex passes; tokens, the top frame and the first meaningful line past the cap are dropped (e.g. a stack after a huge Received: value); raise only if a real signal sits that deep.
+	maxRawBytes  = 64 << 10
+	maxLineBytes = 16 << 10
+
 	phUUID = "<uuid>"
 	phHex  = "<hex>"
 	phNum  = "<num>"
@@ -145,6 +149,7 @@ func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 	if firstLine == "" {
 		firstLine = firstMeaningfulLine(in.ErrorStack, true)
 	}
+	firstLine = capBytes(firstLine, maxLineBytes)
 
 	if strings.EqualFold(firstLine, fallbackSpecDidNotRun) {
 		sig := Signature{
@@ -188,7 +193,7 @@ func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 // normalizes dynamic tokens while keeping stable selectors, collapses
 // whitespace, and truncates to 500 UTF-8 runes.
 func NormalizeMessage(raw string) string {
-	line := firstMeaningfulLine(raw, true)
+	line := capBytes(firstMeaningfulLine(raw, true), maxLineBytes)
 	if line == "" {
 		return ""
 	}
@@ -596,8 +601,15 @@ func hashSignature(sig Signature, includeTopFrame bool) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func capBytes(s string, limit int) string {
+	if len(s) > limit {
+		return s[:limit]
+	}
+	return s
+}
+
 func stripANSI(s string) string {
-	s = strings.ToValidUTF8(s, "")
+	s = strings.ToValidUTF8(capBytes(s, maxRawBytes), "")
 	s = strings.ReplaceAll(s, "\x00", "")
 	s = ansiOSCRE.ReplaceAllString(s, "")
 	s = ansiCSIRE.ReplaceAllString(s, "")

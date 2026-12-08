@@ -179,8 +179,8 @@ func seedReportGroupTx(ctx context.Context, tx pgx.Tx, identity CompositeIdentit
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
 		DO UPDATE SET updated_at = now(),
 		              stage = CASE
-		                  WHEN ($18 AND EXCLUDED.stage <> 'other')
-		                    OR (report_groups.stage = 'other' AND EXCLUDED.stage <> 'other')
+		                  WHEN $18 THEN EXCLUDED.stage
+		                  WHEN report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
 		                  THEN EXCLUDED.stage
 		                  ELSE report_groups.stage
 		              END,

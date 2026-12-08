@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -269,9 +270,10 @@ type RunContext struct {
 	Edition       string `json:"edition,omitempty"`
 }
 
-// Normalize trims leading and trailing whitespace from every context field.
+// Normalize trims leading and trailing whitespace from every context field
+// and lowercases Stage.
 func (c *RunContext) Normalize() {
-	c.Stage = strings.TrimSpace(c.Stage)
+	c.Stage = strings.ToLower(strings.TrimSpace(c.Stage))
 	c.EventName = strings.TrimSpace(c.EventName)
 	c.BaseRef = strings.TrimSpace(c.BaseRef)
 	c.HeadRef = strings.TrimSpace(c.HeadRef)
@@ -281,14 +283,11 @@ func (c *RunContext) Normalize() {
 	c.Edition = strings.TrimSpace(c.Edition)
 }
 
+var runStages = []string{RunStagePR, RunStageMain, RunStageRelease, RunStageNightly, RunStageManual, RunStageOther}
+
 // IsValidRunStage reports whether s is a valid report_groups.stage value.
 func IsValidRunStage(s string) bool {
-	switch s {
-	case RunStagePR, RunStageMain, RunStageRelease, RunStageNightly, RunStageManual, RunStageOther:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(runStages, s)
 }
 
 // ResolveRunStage resolves the canonical stage from an explicit stage,

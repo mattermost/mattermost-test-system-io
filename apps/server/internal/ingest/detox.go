@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type detoxReport struct {
@@ -36,7 +38,7 @@ type detoxTestResult struct {
 // extractDetox parses a Detox (Jest) JSON report. Jest reports per-file with
 // a nested ancestorTitles describe chain; we group by the joined chain into
 // one ExtractedSuite per unique chain within a file.
-func extractDetox(body []byte, seq *int) []ExtractedSuite {
+func extractDetox(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite {
 	var r detoxReport
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil
@@ -87,7 +89,7 @@ func extractDetox(body []byte, seq *int) []ExtractedSuite {
 			c := ExtractedCase{
 				Title:        t.Title,
 				FullTitle:    t.FullName,
-				Status:       detoxStatus(t.Status),
+				Status:       detoxStatus(t.Status, rule),
 				DurationMs:   dur,
 				RetryCount:   len(t.RetryReasons),
 				ErrorMessage: errMsg,
@@ -123,7 +125,7 @@ func extractDetox(body []byte, seq *int) []ExtractedSuite {
 	return out
 }
 
-func detoxStatus(s string) string {
+func detoxStatus(s string, rule teststatus.Rule) string {
 	switch s {
 	case StatusPassed:
 		return StatusPassed
@@ -138,7 +140,10 @@ func detoxStatus(s string) string {
 	case cypressStatePending, StatusSkipped, "todo":
 		return StatusSkipped
 	default:
-		return StatusFailed
+		if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+			return StatusFailed
+		}
+		return s
 	}
 }
 

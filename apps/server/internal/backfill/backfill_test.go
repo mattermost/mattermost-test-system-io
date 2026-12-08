@@ -14,6 +14,7 @@ import (
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestOptionsNormalize(t *testing.T) {
@@ -21,7 +22,7 @@ func TestOptionsNormalize(t *testing.T) {
 	if err := o.normalize(); err != nil {
 		t.Fatalf("normalize zero options: %v", err)
 	}
-	if o.BatchSize != DefaultBatchSize || o.Sleep == nil || o.Logger == nil {
+	if o.BatchSize != DefaultBatchSize || o.Sleep == nil || o.Logger == nil || o.StatusRule != teststatus.RuleShared {
 		t.Fatalf("defaults not applied: %+v", o)
 	}
 	since := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -171,23 +172,39 @@ func TestIsObjectNotFound(t *testing.T) {
 
 func TestNeedsBackfill(t *testing.T) {
 	id := uuid.New()
-	if needsBackfill(nil, false) || needsBackfill(nil, true) {
+	stack, project := "err\n\tat a.ts:1:1", "chromium"
+	if needsBackfill(nil, false, true, "playwright") || needsBackfill(nil, true, false, "playwright") {
 		t.Fatal("empty report should not need backfill")
 	}
 	done := []dbCase{
-		{Status: "passed", TestID: &id},
-		{Status: "failed", TestID: &id, SignatureID: &id},
+		{Status: "passed", TestID: &id, Project: &project, Tags: []byte(`["@a"]`), Annotations: []byte(`[{}]`)},
+		{Status: "failed", TestID: &id, SignatureID: &id, ErrorStack: &stack, Project: &project, Tags: []byte(`["@a"]`), Annotations: []byte(`[{}]`)},
 	}
-	if needsBackfill(done, false) {
+	if needsBackfill(done, false, true, "playwright") {
 		t.Fatal("fully populated report should not need backfill")
 	}
-	if !needsBackfill(done, true) {
+	if !needsBackfill(done, true, false, "playwright") {
 		t.Fatal("force=true should need backfill when cases exist")
 	}
-	if !needsBackfill([]dbCase{{Status: "passed", TestID: nil}}, false) {
+	if !needsBackfill([]dbCase{{Status: "passed", TestID: nil}}, false, false, "playwright") {
 		t.Fatal("missing test_id should need backfill")
 	}
-	if !needsBackfill([]dbCase{{Status: "failed", TestID: &id, SignatureID: nil}}, false) {
+	if !needsBackfill([]dbCase{{Status: "failed", TestID: &id, SignatureID: nil}}, false, false, "playwright") {
 		t.Fatal("failing case missing signature_id should need backfill")
+	}
+	// Passing Cypress case with empty S3 fields does not trigger S3 enrichment; failing one without stack does.
+	cyPass := []dbCase{{Status: "passed", TestID: &id, Tags: []byte("[]"), Annotations: []byte("[]")}}
+	if needsBackfill(cyPass, false, true, "cypress") {
+		t.Fatal("passing cypress case should not trigger S3 enrichment")
+	}
+	cyFailNoStack := []dbCase{{Status: "timedOut", TestID: &id, SignatureID: &id}}
+	if needsBackfill(cyFailNoStack, false, false, "cypress") {
+		t.Fatal("s3Enrich=false should not trigger S3 enrichment")
+	}
+	if !needsBackfill(cyFailNoStack, false, true, "cypress") {
+		t.Fatal("s3Enrich=true should trigger for failing case without error_stack")
+	}
+	if !needsBackfill(cyPass, false, true, "playwright") {
+		t.Fatal("s3Enrich=true should trigger for playwright case missing project/tags/annotations")
 	}
 }

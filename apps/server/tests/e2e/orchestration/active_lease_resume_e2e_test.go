@@ -4,8 +4,12 @@
 package orchestratione2e
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
 // TestCheckoutWhileActiveLeaseResumesLease asserts that a worker checking out
@@ -74,5 +78,42 @@ func TestCheckoutWhileActiveLeaseResumesLease(t *testing.T) {
 	}
 	if dispatchSeqOf(t, thirdUnits[0].(map[string]any)) == firstSeq {
 		t.Fatalf("third checkout returned the SAME unit seq=%d", firstSeq)
+	}
+}
+
+// TestCheckoutDoesNotResumeOverdueLease asserts an overdue lease is never
+// handed back, even while another transaction (a concurrent expiry) holds it
+// so this checkout's own lazy expiry skips it.
+func TestCheckoutDoesNotResumeOverdueLease(t *testing.T) {
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
+
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin",
+		beginRunBody([]string{"tests/a.spec.ts", "tests/b.spec.ts"}, map[string]any{
+			"lease_timeout_ms": 300,
+		})), http.StatusCreated)
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("playwright-shard-A", "job-overdue-A", 1)), http.StatusOK)
+	time.Sleep(500 * time.Millisecond)
+
+	ctx := context.Background()
+	tx, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		SELECT id FROM leases WHERE gh_job_id = 'job-overdue-A' AND released_at IS NULL FOR UPDATE
+	`); err != nil {
+		t.Fatalf("lock lease: %v", err)
+	}
+
+	resp := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("playwright-shard-A", "job-overdue-A", 1))
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("checkout with overdue lease: status = %d, want 409; body=%s",
+			resp.StatusCode, readBodyString(resp))
+	}
+	if code := errorCode(t, resp); code != "WORKER_HAS_ACTIVE_LEASE" {
+		t.Fatalf("error code = %q, want WORKER_HAS_ACTIVE_LEASE", code)
 	}
 }

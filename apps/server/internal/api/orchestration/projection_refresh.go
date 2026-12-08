@@ -37,6 +37,10 @@ type ProjectionRefresher struct {
 	mu      sync.Mutex
 	pending map[string]orchdomain.CompositeIdentity
 	armed   bool
+	closed  bool
+	timer   *time.Timer
+	// flushMu serializes flushes so Close waits for one in flight.
+	flushMu sync.Mutex
 	// refresh overrides refreshIdentity in tests.
 	refresh func(identity orchdomain.CompositeIdentity)
 }
@@ -52,9 +56,15 @@ func (p *ProjectionRefresher) Request(identity orchdomain.CompositeIdentity) {
 	p.armLocked()
 }
 
+// RefreshNow refreshes the run's summary inline, for terminal transitions
+// whose event clients reload on.
+func (p *ProjectionRefresher) RefreshNow(ctx context.Context, identity orchdomain.CompositeIdentity) {
+	refreshIdentity(ctx, p.Pool, p.Logger, identity)
+}
+
 // armLocked schedules a flush unless one is already scheduled. Caller holds mu.
 func (p *ProjectionRefresher) armLocked() {
-	if p.armed {
+	if p.armed || p.closed {
 		return
 	}
 	p.armed = true
@@ -62,11 +72,27 @@ func (p *ProjectionRefresher) armLocked() {
 	if interval <= 0 {
 		interval = DefaultProjectionRefreshInterval
 	}
-	time.AfterFunc(interval, p.flush)
+	p.timer = time.AfterFunc(interval, p.flush)
+}
+
+// Close stops scheduling and runs any pending refreshes now. Call before the
+// pool closes; later requests are dropped.
+func (p *ProjectionRefresher) Close() {
+	p.mu.Lock()
+	p.closed = true
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.armed = false
+	p.mu.Unlock()
+	p.flush()
 }
 
 // flush refreshes every pending run, then re-arms if more arrived meanwhile.
 func (p *ProjectionRefresher) flush() {
+	p.flushMu.Lock()
+	defer p.flushMu.Unlock()
+
 	p.mu.Lock()
 	batch := p.pending
 	p.pending = nil

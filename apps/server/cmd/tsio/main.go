@@ -115,6 +115,8 @@ func run() error {
 	orchestrationStore := &orchestration.Store{Pool: pool, Logger: logger}
 	orchestrationPublisher := &orchestration.Publisher{Hub: hub, Logger: logger}
 	projectionRefresher := &orchapi.ProjectionRefresher{Pool: pool, Logger: logger}
+	// Deferred before reaper.Stop so it runs after it, and before pool.Close.
+	defer projectionRefresher.Close()
 	reaper := &orchestration.Reaper{
 		Store:     orchestrationStore,
 		Publisher: orchestrationPublisher,
@@ -122,6 +124,7 @@ func run() error {
 		OnActivity: func(_ context.Context, identity orchestration.CompositeIdentity) {
 			projectionRefresher.Request(identity)
 		},
+		OnTimedOut: projectionRefresher.RefreshNow,
 	}
 	if err := reaper.Start(ctx); err != nil {
 		// Log and continue: the reaper is a backstop for lease expiration;

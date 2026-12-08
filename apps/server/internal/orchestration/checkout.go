@@ -394,8 +394,9 @@ func dispatchRetestUnitsTx(
 	return out, nil
 }
 
-// ActiveLeaseForWorker returns the worker's unreleased lease on the run with
-// the units it still holds, or (nil, nil, false, nil) when it has none. Lets
+// ActiveLeaseForWorker returns the worker's unreleased, not yet overdue lease
+// on the run with the units it still holds, or (nil, nil, false, nil) when it
+// has none. An overdue lease is about to be reclaimed, so it is never resumed. Lets
 // checkout hand a worker back a lease whose response it never received.
 // isRetest is inferred: a retest lease re-leases units that already failed.
 func (s *Store) ActiveLeaseForWorker(ctx context.Context, runID uuid.UUID, ghJobID string) (*Lease, []*DispatchUnit, bool, error) {
@@ -405,6 +406,7 @@ func (s *Store) ActiveLeaseForWorker(ctx context.Context, runID uuid.UUID, ghJob
 		       auth_oidc_subject, auth_api_key_id
 		  FROM leases
 		 WHERE run_id = $1 AND gh_job_id = $2 AND released_at IS NULL
+		   AND deadline > now()
 	`, runID, ghJobID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, false, nil

@@ -58,3 +58,21 @@ func TestProjectionRefresherCollapsesRequests(t *testing.T) {
 		t.Fatalf("refreshes of run 1 = %d, want 2", again)
 	}
 }
+
+func TestProjectionRefresherCloseRunsPending(t *testing.T) {
+	var got []string
+	p := &ProjectionRefresher{
+		Interval: time.Hour,
+		refresh:  func(i orchdomain.CompositeIdentity) { got = append(got, i.GHRunID) },
+	}
+	p.Request(orchdomain.CompositeIdentity{GHRunID: "1"})
+	p.Close()
+	if len(got) != 1 || got[0] != "1" {
+		t.Fatalf("refreshes after Close = %v, want [1]", got)
+	}
+	p.Request(orchdomain.CompositeIdentity{GHRunID: "2"})
+	time.Sleep(20 * time.Millisecond)
+	if len(got) != 1 {
+		t.Fatalf("request after Close ran: %v", got)
+	}
+}

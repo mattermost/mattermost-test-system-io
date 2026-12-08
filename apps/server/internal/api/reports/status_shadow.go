@@ -112,7 +112,9 @@ type OrchRunShadowDelta struct {
 	Changed      bool             `json:"changed"`
 }
 
-// ReportGroupShadowDelta records legacy vs shared JSON/home pass rate for one report group.
+// ReportGroupShadowDelta records derived legacy vs shared pass rates for one report group
+// (computed from summed shard reports when shard cases exist, else orchestration attempts,
+// else report_groups.test_stats_json).
 type ReportGroupShadowDelta struct {
 	GroupID        uuid.UUID    `json:"group_id"`
 	Repository     string       `json:"repository"`
@@ -138,7 +140,7 @@ type OrchShadowSection struct {
 	Rows         []OrchRunShadowDelta `json:"rows"`
 }
 
-// ReportGroupShadowSection summarizes report group JSON pass-rate comparison results.
+// ReportGroupShadowSection summarizes derived report-group pass-rate comparison results.
 type ReportGroupShadowSection struct {
 	Checked int                      `json:"checked"`
 	Changed int                      `json:"changed"`
@@ -156,6 +158,16 @@ type StatusShadowReport struct {
 // CompareStatusRules compares legacy vs shared read-time semantics across recent
 // orchestration_runs and report_groups inside a single READ ONLY transaction
 // with a 30s statement timeout. It never scans suites or test_cases.
+//
+// Scope notes:
+//   - report_groups reports derived pass rates: (passed+flaky)*100/total under
+//     legacy vs teststatus.PassRatePercent under shared. Counts come from
+//     summed shard reports when shard cases exist, else orchestration_runs
+//     attempts (when linked), else report_groups.test_stats_json. GET
+//     /api/v1/reports returns raw test_stats and separate orchestration.tests
+//     without computing this fallback pass-rate field, while SSR home pages
+//     prefer orchestration_runs counts whenever tests > 0 (covered above).
+//   - Write-time shard ingest uses canonical shared rules.
 func CompareStatusRules(ctx context.Context, pool *pgxpool.Pool, opts StatusShadowOpts) (StatusShadowReport, error) {
 	if pool == nil {
 		return StatusShadowReport{}, errors.New("status shadow: nil pool")

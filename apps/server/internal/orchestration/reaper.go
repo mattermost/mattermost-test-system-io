@@ -315,50 +315,60 @@ func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireL
 
 		// Reset only units still pointing at THIS lease and still in 'leased'
 		// state — a previously-re-leased or finalized unit must not be
-		// disturbed. Retest leases restore completed_fail; fresh/reclaim leases
-		// return units to pending. Run counters are recounted from dispatch_units.
-		var (
-			resetRows pgx.Rows
-		)
-		if lease.Kind == LeaseKindRetest {
-			resetRows, err = tx.Query(ctx, `
-				UPDATE dispatch_units
-				   SET state = 'completed_fail',
-				       outcome_set_at = $2,
-				       current_lease_id = NULL,
-				       updated_at = now()
-				 WHERE current_lease_id = $1
-				   AND state = 'leased'
-				RETURNING id
-			`, leaseID, now)
-		} else {
-			resetRows, err = tx.Query(ctx, `
-				UPDATE dispatch_units
-				   SET state = 'pending',
-				       current_lease_id = NULL,
-				       updated_at = now()
-				 WHERE current_lease_id = $1
-				   AND state = 'leased'
-				RETURNING id
-			`, leaseID)
-		}
+		// disturbed. Lock rows in dispatch_seq order before updating so
+		// concurrent /complete transactions (which lock FOR UPDATE OF du
+		// ORDER BY du.dispatch_seq) cannot deadlock. Retest leases restore
+		// completed_fail; fresh/reclaim leases return units to pending. Run
+		// counters are recounted from dispatch_units.
+		lockRows, err := tx.Query(ctx, `
+			SELECT id
+			  FROM dispatch_units
+			 WHERE current_lease_id = $1
+			   AND state = 'leased'
+			 ORDER BY dispatch_seq
+			 FOR UPDATE
+		`, leaseID)
 		if err != nil {
-			return fmt.Errorf("reclaim leased units: %w", err)
+			return fmt.Errorf("lock reclaimed units: %w", err)
 		}
 		var reclaimed []uuid.UUID
-		for resetRows.Next() {
+		for lockRows.Next() {
 			var id uuid.UUID
-			if err := resetRows.Scan(&id); err != nil {
-				resetRows.Close()
+			if err := lockRows.Scan(&id); err != nil {
+				lockRows.Close()
 				return err
 			}
 			reclaimed = append(reclaimed, id)
 		}
-		resetRows.Close()
-		if err := resetRows.Err(); err != nil {
+		lockRows.Close()
+		if err := lockRows.Err(); err != nil {
 			return err
 		}
 		if len(reclaimed) > 0 {
+			if lease.Kind == LeaseKindRetest {
+				if _, err := tx.Exec(ctx, `
+					UPDATE dispatch_units
+					   SET state = 'completed_fail',
+					       outcome_set_at = $2,
+					       current_lease_id = NULL,
+					       updated_at = now()
+					 WHERE id = ANY($1)
+					   AND state = 'leased'
+				`, reclaimed, now); err != nil {
+					return fmt.Errorf("reclaim leased retest units: %w", err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					UPDATE dispatch_units
+					   SET state = 'pending',
+					       current_lease_id = NULL,
+					       updated_at = now()
+					 WHERE id = ANY($1)
+					   AND state = 'leased'
+				`, reclaimed); err != nil {
+					return fmt.Errorf("reset reclaimed units: %w", err)
+				}
+			}
 			if err := recountRunCountersTx(ctx, tx, lease.RunID, false); err != nil {
 				return err
 			}

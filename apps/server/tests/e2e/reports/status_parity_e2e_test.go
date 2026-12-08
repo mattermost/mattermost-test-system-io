@@ -166,6 +166,21 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	if err := env.Pool.QueryRow(ctx, `SELECT tsio_test_verdict(NULL::text[], true)`).Scan(&nullVerdict); err != nil || nullVerdict != nil {
 		t.Fatalf("SQL tsio_test_verdict(NULL, true) = (%v, %v), want (nil, nil)", nullVerdict, err)
 	}
+	for _, blankCase := range []struct {
+		attempts []string
+		want     string
+	}{
+		{[]string{""}, teststatus.Skipped},
+		{[]string{"", teststatus.Passed}, teststatus.Passed},
+	} {
+		var got string
+		if err := env.Pool.QueryRow(ctx, `SELECT tsio_test_verdict($1::text[])`, blankCase.attempts).Scan(&got); err != nil {
+			t.Fatalf("SQL tsio_test_verdict(%v): %v", blankCase.attempts, err)
+		}
+		if got != blankCase.want {
+			t.Fatalf("SQL tsio_test_verdict(%v) = %q, want %q", blankCase.attempts, got, blankCase.want)
+		}
+	}
 
 	// 3. Orchestration begin -> checkout -> complete (with empty-spec + edge test_cases).
 	postAPI := func(path string, body any) (int, []byte) {
@@ -561,16 +576,17 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	}
 	var vOrchStatus struct {
 		Tests struct {
-			Passed int `json:"passed"`
-			Failed int `json:"failed"`
-			Total  int `json:"total"`
+			Passed  int `json:"passed"`
+			Failed  int `json:"failed"`
+			Skipped int `json:"skipped"`
+			Total   int `json:"total"`
 		} `json:"tests"`
 	}
 	if err := json.Unmarshal(vStatusRaw, &vOrchStatus); err != nil {
 		t.Fatalf("unmarshal v-check orchestration/status: %v", err)
 	}
-	if vOrchStatus.Tests.Passed != 1 || vOrchStatus.Tests.Failed != 0 || vOrchStatus.Tests.Total != 3 {
-		t.Fatalf("v-check orchestration/status tests = %+v, want passed=1 failed=0 total=3", vOrchStatus.Tests)
+	if vOrchStatus.Tests.Passed != 1 || vOrchStatus.Tests.Failed != 0 || vOrchStatus.Tests.Skipped != 2 || vOrchStatus.Tests.Total != 3 {
+		t.Fatalf("v-check orchestration/status tests = %+v, want passed=1 failed=0 skipped=2 total=3", vOrchStatus.Tests)
 	}
 	vDetailResp, err := http.Get(env.ServerURL + "/api/v1/reports/" + vBegin.ReportID)
 	if err != nil {
@@ -584,16 +600,29 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	var vDetail struct {
 		Orchestration struct {
 			Tests struct {
-				Passed int `json:"passed"`
-				Failed int `json:"failed"`
-				Total  int `json:"total"`
+				Passed  int `json:"passed"`
+				Failed  int `json:"failed"`
+				Skipped int `json:"skipped"`
+				Total   int `json:"total"`
 			} `json:"tests"`
 		} `json:"orchestration"`
 	}
 	if err := json.Unmarshal(vDetailRaw, &vDetail); err != nil {
 		t.Fatalf("unmarshal v-check reports/{id}: %v", err)
 	}
-	if vDetail.Orchestration.Tests.Passed != 1 || vDetail.Orchestration.Tests.Failed != 0 || vDetail.Orchestration.Tests.Total != 3 {
-		t.Fatalf("v-check reports/{id} orchestration.tests = %+v, want passed=1 failed=0 total=3", vDetail.Orchestration.Tests)
+	if vDetail.Orchestration.Tests.Passed != 1 || vDetail.Orchestration.Tests.Failed != 0 || vDetail.Orchestration.Tests.Skipped != 2 || vDetail.Orchestration.Tests.Total != 3 {
+		t.Fatalf("v-check reports/{id} orchestration.tests = %+v, want passed=1 failed=0 skipped=2 total=3", vDetail.Orchestration.Tests)
+	}
+	vPage, vRedir, err := htmlpage.BuildRunPage(ctx, env.Pool, orchStore, htmlpage.SiteInfo{}, defaultRepository, branch, commitSHA, runName, htmlpage.RunPageOpts{
+		GHRunID:      vRunID,
+		GHRunAttempt: runAttempt,
+		StatusRule:   teststatus.RuleShared,
+	})
+	if err != nil || len(vRedir) != 0 {
+		t.Fatalf("v-check BuildRunPage = (%v, %v), want nil err/redir", err, vRedir)
+	}
+	if vPage.TestPassed != 1 || vPage.TestFailed != 0 || vPage.TestSkipped != 2 || vPage.TestTotal != 3 {
+		t.Fatalf("v-check SSR RunPage counts = %d/%d/%d/%d, want 1/0/2/3",
+			vPage.TestPassed, vPage.TestFailed, vPage.TestSkipped, vPage.TestTotal)
 	}
 }

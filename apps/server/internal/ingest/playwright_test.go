@@ -100,14 +100,26 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
 		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
 	})
-	if passed != 1 || failed != 3 || skipped != 1 || flaky != 1 || unique != 6 {
-		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/3/1/1/6", passed, failed, skipped, flaky, unique)
+	if passed != 1 || failed != 2 || skipped != 2 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/2/1/6", passed, failed, skipped, flaky, unique)
 	}
 	if got := mapPlaywrightStatus("pending"); got != StatusSkipped {
 		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)
 	}
 	if got := mapPlaywrightStatus("unknown"); got != StatusFailed {
 		t.Fatalf("mapPlaywrightStatus(unknown) = %q, want failed", got)
+	}
+	if got := mapPlaywrightStatus(""); got != StatusSkipped {
+		t.Fatalf("mapPlaywrightStatus(blank) = %q, want skipped", got)
+	}
+	if got := mapPlaywrightStatus("bogus"); got != StatusFailed {
+		t.Fatalf("mapPlaywrightStatus(bogus) = %q, want failed", got)
+	}
+	if got := detoxStatus(""); got != StatusSkipped {
+		t.Fatalf("detoxStatus(blank) = %q, want skipped", got)
+	}
+	if got := cypressStatus(cypressTest{}); got != StatusSkipped {
+		t.Fatalf("cypressStatus(blank) = %q, want skipped", got)
 	}
 	if got := detoxStatus("unknown"); got != StatusFailed {
 		t.Fatalf("detoxStatus(unknown) = %q, want failed", got)

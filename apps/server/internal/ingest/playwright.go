@@ -221,7 +221,7 @@ func mapPlaywrightStatus(resultStatus string) string {
 		return StatusFailed
 	case StatusFlaky:
 		return StatusFlaky
-	case StatusSkipped, cypressStatePending:
+	case "", StatusSkipped, cypressStatePending:
 		return StatusSkipped
 	case "timedOut":
 		return StatusTimedOut

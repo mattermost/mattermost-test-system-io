@@ -135,7 +135,7 @@ func detoxStatus(s string) string {
 		return StatusTimedOut
 	case StatusInterrupted:
 		return StatusInterrupted
-	case cypressStatePending, StatusSkipped, "todo":
+	case "", cypressStatePending, StatusSkipped, "todo":
 		return StatusSkipped
 	default:
 		return StatusFailed

@@ -160,7 +160,7 @@ func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
 	}
 	got := aggregateUnitTests(unit)
 	if got["spec > pass"] != statusPassed || got["spec > flaky"] != statusFlaky ||
-		got["spec > pend"] != statusSkipped || got["spec > unk"] != statusFailed || got["spec > nostatus"] != statusFailed || len(got) != 5 {
+		got["spec > pend"] != statusSkipped || got["spec > unk"] != statusFailed || got["spec > nostatus"] != statusSkipped || len(got) != 5 {
 		t.Fatalf("aggregateUnitTests = %v", got)
 	}
 

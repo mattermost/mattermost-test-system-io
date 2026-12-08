@@ -62,7 +62,10 @@ type Options struct {
 	SkipS3         bool
 	SkipStage      bool
 	SkipCases      bool
-	Logger         *slog.Logger
+	// StatusRule must match the server's TSIO_STATUS_RULE: extracted statuses
+	// are matched against the ingested ones by status.
+	StatusRule teststatus.Rule
+	Logger     *slog.Logger
 }
 
 // Summary reports what Run scanned and changed (or would change on DryRun).
@@ -400,9 +403,9 @@ func (r *runner) loadExtracted(ctx context.Context, rep reportRow) ([]extCase, e
 			return nil, fmt.Errorf("read s3 %s: %w", key, err)
 		}
 		r.sum.S3FilesParsed++
-		s, _, _ := ingest.Extract(rep.Framework, body, &seq)
+		s, _, _ := ingest.Extract(rep.Framework, body, &seq, r.opts.StatusRule)
 		if len(s) == 0 {
-			s, _, _ = ingest.Extract("", body, &seq)
+			s, _, _ = ingest.Extract("", body, &seq, r.opts.StatusRule)
 		}
 		if len(s) == 0 {
 			r.opts.Logger.Warn("s3 json yielded no suites", "report_id", rep.ID, "object_key", key)

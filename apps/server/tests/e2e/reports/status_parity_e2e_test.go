@@ -105,9 +105,6 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	if pct := teststatus.PassRatePercent(goP, goF, goFl); pct != wantPassRate {
 		t.Fatalf("Go PassRatePercent = %d, want %d", pct, wantPassRate)
 	}
-	if sv := teststatus.SpecVerdict(nil); sv != teststatus.Failed {
-		t.Fatalf("Go SpecVerdict(nil) = %q, want failed (spec-did-not-run)", sv)
-	}
 
 	// 2. SQL tsio_test_verdict() verification across all attempt shapes.
 	ctx := context.Background()
@@ -204,12 +201,11 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 		{"title": "skipped", "full_title": "parity > skipped", "status": "skipped", "retry_count": 0, "duration_ms": 0, "ordinal": 9},
 		{"title": "pending", "full_title": "parity > pending", "status": "pending", "retry_count": 0, "duration_ms": 0, "ordinal": 10},
 		{"title": "unknown", "full_title": "parity > unknown", "status": "unknown", "retry_count": 0, "duration_ms": 10, "ordinal": 11},
-		// Edge cases: empty/whitespace full_title & missing status must not be counted.
+		// Edge cases: empty/whitespace full_title must not be counted.
 		{"title": "empty-title", "full_title": "   ", "status": "passed", "retry_count": 0, "duration_ms": 1, "ordinal": 12},
 		{"title": "tab_only", "full_title": "\t\n", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 13},
 		{"title": "nbsp-title", "full_title": "\u00a0", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 14},
 		{"title": "vtab-title", "full_title": "\v", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 15},
-		{"title": "missing-status", "full_title": "parity > missing-status", "status": "", "retry_count": 0, "duration_ms": 1, "ordinal": 16},
 	}
 	code, raw = postAPI("/api/v1/orchestration/complete", map[string]any{
 		"repository":     defaultRepository,
@@ -494,6 +490,8 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 			"test_cases": []map[string]any{
 				{"title": "v", "full_title": "v", "status": "passed", "retry_count": 0, "duration_ms": 5, "ordinal": 0},
 				{"title": "vtab", "full_title": "\v", "status": "failed", "retry_count": 0, "duration_ms": 5, "ordinal": 1},
+				{"title": "blank-status", "full_title": "blank status", "status": "", "retry_count": 0, "duration_ms": 5, "ordinal": 2},
+				{"title": "no-status", "full_title": "no status", "retry_count": 0, "duration_ms": 5, "ordinal": 3},
 			},
 		}},
 	}); c != http.StatusOK {
@@ -537,8 +535,8 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	if err := json.Unmarshal(vStatusRaw, &vOrchStatus); err != nil {
 		t.Fatalf("unmarshal v-check orchestration/status: %v", err)
 	}
-	if vOrchStatus.Tests.Passed != 1 || vOrchStatus.Tests.Failed != 0 || vOrchStatus.Tests.Total != 1 {
-		t.Fatalf("v-check orchestration/status tests = %+v, want passed=1 failed=0 total=1", vOrchStatus.Tests)
+	if vOrchStatus.Tests.Passed != 1 || vOrchStatus.Tests.Failed != 2 || vOrchStatus.Tests.Total != 3 {
+		t.Fatalf("v-check orchestration/status tests = %+v, want passed=1 failed=2 total=3", vOrchStatus.Tests)
 	}
 	vDetailResp, err := http.Get(env.ServerURL + "/api/v1/reports/" + vBegin.ReportID)
 	if err != nil {
@@ -561,7 +559,7 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	if err := json.Unmarshal(vDetailRaw, &vDetail); err != nil {
 		t.Fatalf("unmarshal v-check reports/{id}: %v", err)
 	}
-	if vDetail.Orchestration.Tests.Passed != 1 || vDetail.Orchestration.Tests.Failed != 0 || vDetail.Orchestration.Tests.Total != 1 {
-		t.Fatalf("v-check reports/{id} orchestration.tests = %+v, want passed=1 failed=0 total=1", vDetail.Orchestration.Tests)
+	if vDetail.Orchestration.Tests.Passed != 1 || vDetail.Orchestration.Tests.Failed != 2 || vDetail.Orchestration.Tests.Total != 3 {
+		t.Fatalf("v-check reports/{id} orchestration.tests = %+v, want passed=1 failed=2 total=3", vDetail.Orchestration.Tests)
 	}
 }

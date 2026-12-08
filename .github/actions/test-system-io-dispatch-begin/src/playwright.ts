@@ -99,14 +99,8 @@ export function readPlaywrightSpecConfig(
   ]) {
     const cfgPath = path.join(playwrightDir, name);
     if (!fs.existsSync(cfgPath)) continue;
-    const raw = fs.readFileSync(cfgPath, "utf8");
-    // Strip nested blocks that carry their own testMatch (per-project
-    // overrides under `projects: [...]`) or noise that would mislead the
-    // top-level scan (`use: { ... }`).
-    const text = stripBlocks(raw, [
-      [/\bprojects\s*:\s*\[/, "[", "]"],
-      [/\buse\s*:\s*\{/, "{", "}"],
-    ]);
+    const raw = stripJSComments(fs.readFileSync(cfgPath, "utf8"));
+    const text = topLevelConfigBody(raw);
     const dirVal = extractStringProp(text, "testDir");
     if (dirVal) testDirRel = dirVal;
     const matchVal = extractStringOrArrayProp(text, "testMatch");
@@ -147,49 +141,311 @@ function matchesFile(abs: string, patterns: FilePattern[]): boolean {
   });
 }
 
+function topLevelConfigOpenIdx(raw: string): number | null {
+  const m =
+    /\b(?:export\s+default\b[^{;]*|module\.exports\s*=\s*(?:[A-Za-z_$][\w$]*\s*\(\s*)?)\{/.exec(
+      raw,
+    );
+  return m ? m.index + m[0].length - 1 : null;
+}
+
 /**
- * The source text of the `projects: [...]` entry named `project`, or null when
- * there is none. The name is matched with nested blocks (`use: {...}`) left out.
+ * Return the direct properties of the top-level Playwright config object
+ * (nested `{ ... }` blocks such as `use`, `expect`, `metadata`, and project
+ * objects inside `projects` are collapsed to `{}`).
  */
-function findProjectBody(raw: string, project: string): string | null {
-  const m = /\bprojects\s*:\s*\[/.exec(raw);
-  if (!m) return null;
+function topLevelConfigBody(raw: string): string {
+  const openIdx = topLevelConfigOpenIdx(raw);
+  if (openIdx !== null) {
+    return extractDirectObjectBody(raw, openIdx).body;
+  }
+  return stripBlocks(raw, [
+    [/\bprojects\s*:\s*\[/, "[", "]"],
+    [/\buse\s*:\s*\{/, "{", "}"],
+  ]);
+}
+
+/**
+ * Extract the direct properties of the `{ ... }` object starting at `openIdx`,
+ * skipping string/template/regex literals and replacing nested `{ ... }` blocks
+ * with `{}` so property scans never read inside `metadata: {...}` or `use: {...}`.
+ */
+function extractDirectObjectBody(src: string, openIdx: number): { body: string; closeIdx: number } {
+  let body = "";
   let depth = 0;
-  let start = 0;
-  let topLevel = "";
-  for (let i = m.index + m[0].length; i < raw.length; i++) {
-    const ch = raw[i]!;
+  let i = openIdx;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = ch;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const end = scanRegexLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = "/";
+      i = end;
+      continue;
+    }
     if (ch === "{") {
-      if (++depth === 1) {
-        start = i + 1;
-        topLevel = "";
-      }
+      depth++;
+      if (depth === 2) body += "{}";
+      lastSig = "{";
+      i++;
       continue;
     }
     if (ch === "}") {
-      if (--depth === 0 && extractStringProp(topLevel, "name") === project) {
-        return raw.slice(start, i);
-      }
+      depth--;
+      if (depth === 0) return { body, closeIdx: i };
+      lastSig = "}";
+      i++;
       continue;
     }
-    if (depth === 0 && ch === "]") break;
-    if (depth === 1) topLevel += ch;
+    if (depth === 1) body += ch;
+    if (ch !== " " && ch !== "\t" && ch !== "\r") lastSig = ch;
+    i++;
+  }
+  return { body, closeIdx: src.length - 1 };
+}
+
+function scanQuotedLiteral(src: string, start: number): number {
+  const quote = src[start]!;
+  let j = start + 1;
+  while (j < src.length) {
+    if (src[j] === "\\") {
+      j += 2;
+      continue;
+    }
+    if (src[j] === quote) return j + 1;
+    j++;
+  }
+  return j;
+}
+
+function scanRegexLiteral(src: string, start: number): number {
+  let j = start + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const rc = src[j]!;
+    if (rc === "\\") {
+      j += 2;
+      continue;
+    }
+    if (rc === "[") inClass = true;
+    else if (rc === "]" && inClass) inClass = false;
+    else if (rc === "/" && !inClass) {
+      j++;
+      while (j < src.length && /[dgimsuvy]/.test(src[j]!)) j++;
+      return j;
+    } else if (rc === "\n") {
+      return j;
+    }
+    j++;
+  }
+  return j;
+}
+
+function skipWs(src: string, idx: number, endIdx: number): number {
+  let i = idx;
+  while (i < endIdx && (src[i] === " " || src[i] === "\t" || src[i] === "\r" || src[i] === "\n")) {
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Locate the value start index (past `:` and whitespace) for a direct property
+ * `key` (unquoted or single/double quoted) inside `src[startIdx..endIdx)`,
+ * skipping string, template, and regex literals as well as nested `{}` / `[]`.
+ */
+function findObjectPropValueStart(
+  src: string,
+  startIdx: number,
+  endIdx: number,
+  key: string,
+): number | null {
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let atKeyPos = true;
+  let lastSig = "";
+  let i = startIdx;
+
+  while (i < endIdx) {
+    const ch = src[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      if (ch === "\n") lastSig = "\n";
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const litEnd = scanQuotedLiteral(src, i);
+      if (braceDepth === 0 && bracketDepth === 0 && atKeyPos) {
+        const ws = skipWs(src, litEnd, endIdx);
+        if (ws < endIdx && src[ws] === ":") {
+          if (src.slice(i + 1, litEnd - 1) === key) {
+            return skipWs(src, ws + 1, endIdx);
+          }
+          atKeyPos = false;
+          lastSig = ":";
+          i = ws + 1;
+          continue;
+        }
+      }
+      atKeyPos = false;
+      lastSig = ch;
+      i = litEnd;
+      continue;
+    }
+    if (ch === "`") {
+      const litEnd = scanQuotedLiteral(src, i);
+      atKeyPos = false;
+      lastSig = ch;
+      i = litEnd;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const litEnd = scanRegexLiteral(src, i);
+      atKeyPos = false;
+      lastSig = "/";
+      i = litEnd;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      atKeyPos = false;
+      lastSig = "{";
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) braceDepth--;
+      atKeyPos = false;
+      lastSig = "}";
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      atKeyPos = false;
+      lastSig = "[";
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      if (bracketDepth > 0) bracketDepth--;
+      atKeyPos = false;
+      lastSig = "]";
+      i++;
+      continue;
+    }
+    if (braceDepth === 0 && bracketDepth === 0) {
+      if (ch === "," || ch === ";") {
+        atKeyPos = true;
+        lastSig = ch;
+        i++;
+        continue;
+      }
+      if (atKeyPos && /[A-Za-z_$]/.test(ch)) {
+        let idEnd = i + 1;
+        while (idEnd < endIdx && /[A-Za-z0-9_$]/.test(src[idEnd]!)) idEnd++;
+        const ws = skipWs(src, idEnd, endIdx);
+        if (ws < endIdx && src[ws] === ":") {
+          if (src.slice(i, idEnd) === key) {
+            return skipWs(src, ws + 1, endIdx);
+          }
+          atKeyPos = false;
+          lastSig = ":";
+          i = ws + 1;
+          continue;
+        }
+        atKeyPos = false;
+        lastSig = src[idEnd - 1]!;
+        i = idEnd;
+        continue;
+      }
+    }
+    atKeyPos = false;
+    lastSig = ch;
+    i++;
   }
   return null;
 }
 
-// A string literal (groups 1-2) or a regex literal (groups 3-4), then whitespace and an optional comma.
+/**
+ * The direct properties of the `projects: [...]` entry named `project`, or null
+ * when there is none. Nested blocks (`use: {...}`, `metadata: {...}`) are omitted.
+ */
+function findProjectBody(raw: string, project: string): string | null {
+  const openIdx = topLevelConfigOpenIdx(raw);
+  let arrayStart: number | null = null;
+  let searchEnd = raw.length;
+  if (openIdx !== null) {
+    const { closeIdx } = extractDirectObjectBody(raw, openIdx);
+    searchEnd = closeIdx;
+    arrayStart = findObjectPropValueStart(raw, openIdx + 1, closeIdx, "projects");
+  } else {
+    arrayStart = findObjectPropValueStart(raw, 0, raw.length, "projects");
+  }
+  if (arrayStart === null || raw[arrayStart] !== "[") return null;
+
+  let i = arrayStart + 1;
+  let bracketDepth = 1;
+  let lastSig = "[";
+  while (i < searchEnd) {
+    const ch = raw[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i = scanQuotedLiteral(raw, i);
+      lastSig = ch;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      i = scanRegexLiteral(raw, i);
+      lastSig = "/";
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      lastSig = "[";
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+      lastSig = "]";
+      i++;
+      continue;
+    }
+    if (ch === "{" && bracketDepth === 1) {
+      const obj = extractDirectObjectBody(raw, i);
+      if (extractStringProp(obj.body, "name") === project) {
+        return obj.body;
+      }
+      lastSig = "}";
+      i = obj.closeIdx + 1;
+      continue;
+    }
+    if (ch !== " " && ch !== "\t" && ch !== "\r") lastSig = ch;
+    i++;
+  }
+  return null;
+}
+
+// A string literal (groups 1-2) or a regex literal (groups 3-4).
 const PATTERN_LITERAL =
-  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))\s*,?/y;
+  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))/y;
 
 /**
  * The patterns of `key` in text: undefined when the key is absent, null when its
  * value isn't a string or regex literal or an array of them.
  */
 function extractPatternProp(text: string, key: string): FilePattern[] | null | undefined {
-  const m = new RegExp(`\\b${key}\\s*:\\s*`).exec(text);
-  if (!m) return undefined;
-  let pos = m.index + m[0].length;
+  let pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return undefined;
   const isArray = text[pos] === "[";
   if (isArray) pos++;
   const out: FilePattern[] = [];
@@ -203,9 +459,99 @@ function extractPatternProp(text: string, key: string): FilePattern[] | null | u
       return null;
     }
     pos = PATTERN_LITERAL.lastIndex;
-    if (!isArray) return out;
+    if (!isArray) {
+      return /^\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+    }
+    const ws = /^\s*/.exec(text.slice(pos));
+    pos += ws ? ws[0].length : 0;
+    if (text[pos] === ",") {
+      pos++;
+      continue;
+    }
+    break;
   }
-  return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
+  return isArray && /^\s*\]\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+}
+
+/**
+ * Strip JS/TS `//` and `/* ... *\/` comments while keeping string, template,
+ * and regex literals intact so URLs or globs inside literals are preserved.
+ */
+function stripJSComments(src: string): string {
+  let out = "";
+  let i = 0;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (src[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += src.slice(i, j);
+      lastSig = quote;
+      i = j;
+      continue;
+    }
+    if (ch === "/") {
+      const next = src[i + 1];
+      if (next === "/") {
+        const nl = src.indexOf("\n", i + 2);
+        if (nl === -1) break;
+        out += "\n";
+        lastSig = "\n";
+        i = nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const end = src.indexOf("*/", i + 2);
+        if (end === -1) break;
+        out += " ";
+        i = end + 2;
+        continue;
+      }
+      if (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig)) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < src.length) {
+          const rc = src[j]!;
+          if (rc === "\\") {
+            j += 2;
+            continue;
+          }
+          if (rc === "[") inClass = true;
+          else if (rc === "]" && inClass) inClass = false;
+          else if (rc === "/" && !inClass) {
+            j++;
+            while (j < src.length && /[dgimsuvy]/.test(src[j]!)) j++;
+            break;
+          } else if (rc === "\n") {
+            break;
+          }
+          j++;
+        }
+        out += src.slice(i, j);
+        lastSig = "/";
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    if (ch !== " " && ch !== "\t" && ch !== "\r") {
+      lastSig = ch;
+    }
+    i++;
+  }
+  return out;
 }
 
 /**
@@ -240,20 +586,22 @@ function stripBlocks(
 }
 
 function extractStringProp(text: string, key: string): string | null {
-  const re = new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`);
-  const m = re.exec(text);
-  return m ? m[1]! : null;
+  const pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return null;
+  const m = /^(['"`])([^'"`]+)\1(?=\s*(?:,|}|$))/.exec(text.slice(pos));
+  return m ? m[2]! : null;
 }
 
 function extractStringOrArrayProp(text: string, key: string): string[] {
-  const arrayRe = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`);
-  const arr = arrayRe.exec(text);
-  if (arr) {
-    const inner = arr[1] ?? "";
+  const pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return [];
+  const rest = text.slice(pos);
+  if (rest[0] === "[") {
+    const close = rest.indexOf("]");
+    if (close === -1) return [];
+    const inner = rest.slice(1, close);
     return [...inner.matchAll(/['"`]([^'"`]+)['"`]/g)].map((m) => m[1]!);
   }
-  const stringRe = new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`);
-  const str = stringRe.exec(text);
-  if (str) return [str[1]!];
-  return [];
+  const str = /^(['"`])([^'"`]+)\1(?=\s*(?:,|}|$))/.exec(rest);
+  return str ? [str[2]!] : [];
 }

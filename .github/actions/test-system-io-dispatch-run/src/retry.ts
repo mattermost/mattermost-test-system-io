@@ -48,10 +48,12 @@ export function serverErrorRetryDelay(
   elapsedMs: number,
   random: () => number = Math.random,
   budgetMs = SERVER_ERROR_RETRY_BUDGET_MS,
+  stopAtDeadline = false,
 ): number | null {
   if (elapsedMs >= budgetMs) return null;
-  const ms = backoffMs(attempt, 1_000, 30_000, 500, random);
-  return Math.min(ms, budgetMs - elapsedMs);
+  const ms = Math.min(backoffMs(attempt, 1_000, 30_000, 500, random), budgetMs - elapsedMs);
+  if (stopAtDeadline && elapsedMs + ms >= budgetMs) return null;
+  return ms;
 }
 
 /** Wait between checkouts while the server still records this worker's lease (2s doubling, capped at 30s). */

@@ -18,6 +18,12 @@ ALTER TABLE attempts
 --   1. First attempt on a unit -> 'fresh'
 --   2. Prior attempt expired or prior lease expired -> 'reclaim'
 --   3. Otherwise (prior attempt completed without expiry) -> 'retest'
+--
+-- Historical backfill limitation: pre-000031 attempts rows have no separate
+-- monotonic sequence column, and PostgreSQL 18.3 uuidv7() guarantees
+-- monotonicity only within a single backend. Cross-backend backward system
+-- clock steps between checkouts on different connections can still reverse
+-- id ordering for historical rows.
 WITH ordered AS (
     SELECT a.id,
            ROW_NUMBER() OVER (

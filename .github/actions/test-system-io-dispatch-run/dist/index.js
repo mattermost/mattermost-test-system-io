@@ -24724,7 +24724,9 @@ function withoutDiagnosticText(result) {
 }
 function warnSuperseded(ids, warn) {
   if (!ids || ids.length === 0) return;
-  warn(`result for unit(s) ${ids.join(", ")} not applied (unit re-leased or already finalized)`);
+  warn(
+    `result for unit(s) ${ids.join(", ")} not applied (unit no longer owned by the reporting lease)`
+  );
 }
 
 // src/playwright.ts

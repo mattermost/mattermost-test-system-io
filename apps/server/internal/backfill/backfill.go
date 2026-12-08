@@ -62,11 +62,10 @@ type Options struct {
 	SkipS3         bool
 	SkipStage      bool
 	SkipCases      bool
-	// StatusRule must match the server's TSIO_STATUS_RULE: extracted statuses
-	// are matched against the ingested ones by status. Backfill applies
-	// one TSIO_STATUS_RULE to all history: reports ingested under the
-	// other rule silently skip enrichment for rule-dependent statuses
-	// (flaky, unknown, timedOut, interrupted).
+	// StatusRule controls S3 case extraction. Ingestion always extracts with
+	// teststatus.RuleShared so stored test_cases.status values (including
+	// timedOut, interrupted, and flaky) are canonical; unset defaults to
+	// teststatus.RuleShared.
 	StatusRule teststatus.Rule
 	Logger     *slog.Logger
 }
@@ -138,6 +137,9 @@ func (o *Options) normalize() error {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.StatusRule == "" {
+		o.StatusRule = teststatus.RuleShared
 	}
 	cp, err := loadCheckpoint(o.CheckpointFile)
 	if err != nil {
@@ -329,7 +331,7 @@ func (r *runner) backfillReport(ctx context.Context, rep reportRow) error {
 	if err != nil {
 		return err
 	}
-	if !needsBackfill(cases, r.opts.Force) {
+	if !needsBackfill(cases, r.opts.Force, !r.opts.SkipS3 && r.store != nil, rep.Framework) {
 		r.sum.ReportsSkipped++
 		return nil
 	}
@@ -353,12 +355,17 @@ func (r *runner) backfillReport(ctx context.Context, rep reportRow) error {
 	return nil
 }
 
-func needsBackfill(cases []dbCase, force bool) bool {
+func needsBackfill(cases []dbCase, force, s3Enrich bool, framework string) bool {
 	if force {
 		return len(cases) > 0
 	}
 	for _, c := range cases {
 		if c.TestID == nil || (c.SignatureID == nil && teststatus.IsFail(c.Status)) {
+			return true
+		}
+		if s3Enrich && ((teststatus.IsFail(c.Status) && deref(c.ErrorStack) == "") ||
+			((framework == "playwright" || framework == "") &&
+				(deref(c.Project) == "" || emptyJSON(c.Tags) || emptyJSON(c.Annotations)))) {
 			return true
 		}
 	}

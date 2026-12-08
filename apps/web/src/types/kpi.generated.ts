@@ -329,7 +329,7 @@ export interface paths {
           content: {
             'application/json': {
               user: components['schemas']['AuthUser'];
-              can_refresh?: boolean;
+              can_refresh: boolean;
             };
           };
         };
@@ -370,6 +370,15 @@ export interface paths {
           content?: never;
         };
         401: components['responses']['Unauthorized'];
+        /** @description `CONFLICT`: the refresh token was rotated moments ago by a concurrent request (e.g. another tab). Nothing is revoked and no cookies are set; retry with the updated cookie. */
+        409: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
       };
     };
     delete?: never;
@@ -724,6 +733,7 @@ export interface paths {
         401: components['responses']['Unauthorized'];
         403: components['responses']['Forbidden'];
         404: components['responses']['NotFound'];
+        413: components['responses']['PayloadTooLarge'];
       };
     };
     delete?: never;
@@ -784,6 +794,7 @@ export interface paths {
         401: components['responses']['Unauthorized'];
         403: components['responses']['Forbidden'];
         404: components['responses']['NotFound'];
+        413: components['responses']['PayloadTooLarge'];
       };
     };
     delete?: never;
@@ -1461,9 +1472,12 @@ export interface paths {
      *     No lease_id is exposed; the orchestrator looks up the worker's
      *     lease by (run, gh_job_id) on the matching /complete call.
      *
-     *     A worker MAY hold at most one active lease per run at a time:
-     *     attempting checkout while an active lease already exists for this
-     *     worker returns 409.
+     *     A worker MAY hold at most one active lease per run at a time.
+     *     Checkout from a worker that already holds an active lease returns
+     *     that same lease (200, `resumed: true`), so a worker whose checkout
+     *     response was lost picks its units back up instead of waiting out
+     *     the lease. A resumed checkout resets the run's idle timer; the
+     *     lease keeps its deadline.
      *
      *     If there is no work right now, returns 200 with `units: []` and
      *     `queue_empty: true`. The worker MUST consult `retry_after_ms`:
@@ -1761,6 +1775,7 @@ export interface paths {
      *     active verdicts for the same `(report_group_id, test_id, signature_id)` target
      *     are replayed idempotently if identical or superseded otherwise. When
      *     `report_group_id` is omitted or `null`, each item inserts a new verdict.
+     *     The total serialized request body is capped at 4 MiB (returns `413` if exceeded).
      */
     post: {
       parameters: {
@@ -2163,7 +2178,12 @@ export interface paths {
       };
       cookie?: never;
     };
-    /** Get deterministic test state (flaky, new, known, or fixed) and summary metadata */
+    /**
+     * Get deterministic test state (flaky, new, known, or fixed) and summary metadata
+     * @description `window` sets the flaky/new state window, capped at 14 days; a longer
+     *     `window` only widens the `fixed` lookback (at least 90 days).
+     *     `total_commits` and `total_runs` are all-time.
+     */
     get: operations['getTestState'];
     put?: never;
     post?: never;
@@ -2708,6 +2728,11 @@ export interface components {
        */
       retry_after_ms?: number;
       /**
+       * @description True when the response returns the worker's existing active lease
+       *     rather than a newly issued one (see the operation description).
+       */
+      resumed?: boolean;
+      /**
        * @description True when the dispatched units came from the retest queue (i.e.
        *     previously failed units, re-leased per the retest_on_fail
        *     configuration). Surfaced so workers can log this distinctly and so
@@ -2850,11 +2875,13 @@ export interface components {
       components['schemas']['WorkerIdentity'];
     CompleteResponse: {
       accepted: boolean;
-      /** @description True if the report was received after the lease deadline. */
+      /** @description True if the report was received after the lease deadline or after the lease was already released. */
       late_report: boolean;
       /**
-       * @description Empty when the report was late and unit ownership had moved or unit
-       *     state was already terminal.
+       * @description Units whose dispatch state was transitioned by this report.
+       *     Excludes units whose outcomes were skipped (for example because
+       *     ownership moved to another lease or the unit state was already
+       *     terminal).
        */
       unit_states_changed?: {
         /** Format: uuid */
@@ -3002,7 +3029,7 @@ export interface components {
       error_message?: string | null;
       /** Format: date-time */
       reported_at?: string | null;
-      /** @description True if the worker reported after the lease deadline. */
+      /** @description True if the worker reported after the lease deadline or after the lease was already released. */
       late_report: boolean;
       /** @description True once the reaper marked the lease expired (persists through any later late report). */
       expired: boolean;
@@ -3033,6 +3060,7 @@ export interface components {
       model?: string | null;
       /** @description Optional HTTP/HTTPS link to the triage run (without credentials, query parameters, or secrets) */
       triage_url?: string | null;
+      /** @description Optional structured diagnostic context (serialized JSON must not exceed 65,536 bytes / 64 KiB; secrets are redacted server-side). */
       error_context?: {
         [key: string]: unknown;
       } | null;
@@ -3239,8 +3267,8 @@ export interface components {
       e2e_duration: components['schemas']['KPIE2EDurationSummary'];
       weekly_series: components['schemas']['KPIWeeklyPoint'][];
       pr_false_red: components['schemas']['KPIPRFalseRedSummary'];
-      recurring_failures: components['schemas']['KPIRecurringFailuresSummary'];
-      triage?: components['schemas']['KPITriageSummary'];
+      recurring_failures: components['schemas']['KPIRecurringFailuresSummary'] | null;
+      triage?: components['schemas']['KPITriageSummary'] | null;
     };
     KPIPagination: {
       page: number;
@@ -3312,8 +3340,8 @@ export interface components {
       delta_pp: number | null;
       settled_red_lanes: number;
       settled_false_red_lanes: number;
-      prior_settled_red_lanes?: number;
-      prior_settled_false_red_lanes?: number;
+      prior_settled_red_lanes: number;
+      prior_settled_false_red_lanes: number;
       unsettled_red_lanes: number;
       reason_mix: components['schemas']['KPIPRFalseRedReasonMix'];
       by_lane: components['schemas']['KPIPRFalseRedLaneRow'][];
@@ -3370,8 +3398,8 @@ export interface components {
       delta_pp: number | null;
       settled_red_lanes: number;
       settled_false_red_lanes: number;
-      prior_settled_red_lanes?: number;
-      prior_settled_false_red_lanes?: number;
+      prior_settled_red_lanes: number;
+      prior_settled_false_red_lanes: number;
       unsettled_red_lanes: number;
       still_red_lanes: number;
       reason_mix: components['schemas']['KPIPRFalseRedReasonMix'];
@@ -3544,7 +3572,7 @@ export interface components {
       last_seen_at: string | null;
       first_seen: components['schemas']['KPIFailureFirstSeen'];
       latest_run_url?: string;
-      latest_verdict: components['schemas']['KPIFailureVerdict'];
+      latest_verdict: components['schemas']['KPIFailureVerdict'] | null;
       daily_series: components['schemas']['KPIFailureDailyPoint'][];
       affected_tests: components['schemas']['KPIFailureAffectedTest'][];
       affected_tests_truncated: boolean;
@@ -4620,10 +4648,13 @@ export interface operations {
         content?: never;
       };
       /**
-       * @description Run is not in_progress (already completed or timed_out), OR the
-       *     worker (gh_job_id) already holds an active lease on this run.
-       *     The error body distinguishes the two cases via `code`:
-       *     `RUN_NOT_IN_PROGRESS` vs. `WORKER_HAS_ACTIVE_LEASE`.
+       * @description Run is not in_progress (already completed or timed_out, also
+       *     when it timed out while a lease was being resumed), OR the
+       *     worker (gh_job_id) holds an unreleased lease that could not be
+       *     returned: it was released while the request ran, or it is
+       *     overdue and another request is expiring it. Retry after a
+       *     short wait. The error body distinguishes the two cases via
+       *     `code`: `RUN_NOT_IN_PROGRESS` vs. `WORKER_HAS_ACTIVE_LEASE`.
        */
       409: {
         headers: {

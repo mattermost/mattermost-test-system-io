@@ -51,7 +51,7 @@ From [infra/lib/config.ts](../../infra/lib/config.ts) and [migrations/000028_sui
 - **Production DB:** AWS RDS PostgreSQL (`db.m7g.large`: 2 vCPU, 8 GiB RAM, 100 GiB encrypted gp3 storage, **Multi-AZ**). Multi-AZ provides a synchronous standby for failover only—**it does not serve read queries**.
 - **App tier:** 2 ECS Fargate tasks (`1 vCPU / 2 GiB RAM` each). Staging uses an ephemeral 512 MiB ECS Postgres container and **cannot** be used to benchmark KPI query latency.
 - **Scale:** `suites` already has **~5M+ rows** (implying tens of millions of `test_cases` rows), and full-table/wide-window scans on `suites`/`test_cases` recently caused 60s ALB 504s (fixed by PR #133).
-- **Migration numbering:** `000028_suites_report_file_idx` is already merged on `main`. All Phase 0–2 migrations below are renumbered starting at `000029`.
+- **Migration numbering:** `000028_suites_report_file_idx` and `000029_dispatch_units_current_lease_idx` are already merged on `main`. All Phase 0–2 migrations below are renumbered starting at `000030`.
 - **Consequence for KPIs:** Do **not** serve 30d/90d KPI endpoints from live joins over raw `test_cases`. Use pre-aggregated daily/per-group rollup tables (`kpi_daily_*`) from day one, following the incremental projection pattern in [projection.go](../../apps/server/internal/api/reports/projection.go). Add an RDS Read Replica only if ad-hoc SQL or direct Grafana SQL access is enabled later.
 
 ---
@@ -63,9 +63,9 @@ From [infra/lib/config.ts](../../infra/lib/config.ts) and [migrations/000028_sui
 
 | Jira | Scope | Migration / Status |
 |---|---|---|
-| **SEC-11512** | Single canonical status rule in Go (`internal/teststatus`) with a SQL twin `tsio_test_verdict()`. Used by ingest, rollups, JSON pass rate, run pages, orchestration, and the Playwright worker. | Draft `[built]` · Renumber to `000031` |
-| **SEC-11510** | Ingest fidelity: decode Cypress retry attempts (`retry_count`, `flaky`, `estack` kept). Store Playwright `project`, `tags`, `annotations`, and error stacks. *(Note: Playwright `ingest/playwright.go` and Detox `ingest/detox.go` PR #122 already store per-attempt retries `[verified]`.)* | Draft `[built]` · Renumber to `000029` |
-| **SEC-11513** | Lease & attempt kinds (`fresh`, `reclaim`, `retest`), backfilled. Late-report guard: a unit is finalized only when `current_lease_id` matches the reporting lease (`FOR UPDATE`, lease locked first in reaper order). Late workers receive `200` with `late_report: true` and `superseded_unit_ids`. | Draft `[built]` · Renumber to `000030` |
+| **SEC-11512** | Single canonical status rule in Go (`internal/teststatus`) with a SQL twin `tsio_test_verdict()`. Used by ingest, rollups, JSON pass rate, run pages, orchestration, and the Playwright worker. | Draft `[built]` · Renumber to `000032` |
+| **SEC-11510** | Ingest fidelity: decode Cypress retry attempts (`retry_count`, `flaky`, `estack` kept). Store Playwright `project`, `tags`, `annotations`, and error stacks. *(Note: Playwright `ingest/playwright.go` and Detox `ingest/detox.go` PR #122 already store per-attempt retries `[verified]`.)* | Draft `[built]` · Renumber to `000030` |
+| **SEC-11513** | Lease & attempt kinds (`fresh`, `reclaim`, `retest`), backfilled. Late-report guard: a unit is finalized only when `current_lease_id` matches the reporting lease (`FOR UPDATE`, lease locked first in reaper order). Late workers receive `200` with `late_report: true` and `superseded_unit_ids`. | Draft `[built]` · Renumber to `000031` |
 | **SEC-11505** | *Platform prerequisite:* `openapi.yaml` contract test failing in both directions (upload routes opt out of body validation so runtime stays unchanged). | Draft `[built]` |
 | **SEC-11518** | *Platform prerequisite:* Single minimum-role table per route; CI OIDC/API tokens restricted to `begin`/`register` (and later `/verdicts`) for their own repository. `TSIO_AUTHZ_MODE=off\|log-only\|enforce`. | Draft `[built]` |
 | **SEC-11525** | `TSIO_STATUS_RULE=legacy\|shared` toggle (default `legacy`) on read-time paths (JSON pass rate, orchestration counts, run page) plus a shadow comparison script over recent runs before flipping default to `shared`. | Not built `[guess]` |
@@ -102,7 +102,7 @@ Before freezing `algo_version = 1`, sample production failures across Playwright
 - Failures with no usable error text by framework (especially Detox and Maestro).
 - Golden test corpus for the normalizer.
 
-### 2.3 Test Identity & Failure Signature (`SEC-11519`, Migration `000032+`)
+### 2.3 Test Identity & Failure Signature (`SEC-11519`, Migration `000034`)
 
 ```sql
 CREATE TABLE tests (

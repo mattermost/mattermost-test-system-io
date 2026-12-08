@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,14 +18,13 @@ import (
 
 const (
 	failureHistoryMaxDays         = 365
-	maxSignatureMergeHops         = 32
 	maxFailureDetailAffectedTests = 100
 )
 
 // canonicalRootExprSQL resolves the canonical signature UUID from a terminal sig_up row:
 // - acyclic root (merged_into_id IS NULL): cur_id
 // - cycle closed (merged_into_id = ANY(path)): minimum UUID strictly among cycle members
-// - hop-limit fallback: cur_id
+// - defensive fallback: cur_id
 const canonicalRootExprSQL = `CASE
 	WHEN merged_into_id IS NULL THEN cur_id
 	WHEN merged_into_id = ANY(path) THEN (
@@ -50,25 +48,6 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 
 func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, bool, error) {
 
-	fam, found, err := s.loadSignatureFamilyByID(ctx, sigID)
-	if err != nil {
-		return FailureDetailResponse{}, false, err
-	}
-	if !found {
-		return FailureDetailResponse{}, false, ErrNotFound
-	}
-
-	firstSeen, err := s.loadFailureFirstSeen(ctx, fam.FirstSeenAt, fam.FirstSeenGroupID)
-	if err != nil {
-		return FailureDetailResponse{}, false, err
-	}
-
-	curToDay := utcDayNum(f.CurToDate)
-	curFromDay := utcDayNum(f.CurFromDate)
-	historyFrom := failureHistoryStart(f)
-
-	// Occurrence counts and distinct group counts are read from one snapshot so a rollup
-	// refresh between the two reads cannot make them disagree.
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -77,6 +56,23 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		return FailureDetailResponse{}, false, fmt.Errorf("begin failure detail read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	fam, found, err := s.loadSignatureFamilyByID(ctx, tx, sigID)
+	if err != nil {
+		return FailureDetailResponse{}, false, err
+	}
+	if !found {
+		return FailureDetailResponse{}, false, ErrNotFound
+	}
+
+	firstSeen, err := s.loadFailureFirstSeen(ctx, tx, fam.FirstSeenAt, fam.FirstSeenGroupID)
+	if err != nil {
+		return FailureDetailResponse{}, false, err
+	}
+
+	curToDay := utcDayNum(f.CurToDate)
+	curFromDay := utcDayNum(f.CurFromDate)
+	historyFrom := failureHistoryStart(f)
 
 	metrics, err := s.loadDailySignatureMetrics(ctx, tx, fam.MemberIDs, historyFrom, f.CurToDate, f)
 	if err != nil {
@@ -104,8 +100,6 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	if err != nil {
 		return FailureDetailResponse{}, false, err
 	}
-	// Release the snapshot connection before loaders that acquire their own pool connection.
-	_ = tx.Rollback(ctx)
 	gs := groupStats[fam.CanonicalID]
 	if gs == nil {
 		gs = newFailureGroupStats()
@@ -126,7 +120,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	}
 
 	testList := mapKeysUUID(acc.historyTestIDs)
-	execRows, err := s.loadDailyTestExecutions(ctx, testList, historyFrom, f.CurToDate, f)
+	execRows, err := s.loadDailyTestExecutions(ctx, tx, testList, historyFrom, f.CurToDate, f)
 	if err != nil {
 		return FailureDetailResponse{}, false, err
 	}
@@ -151,7 +145,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	winRunsByDay := collectRunsForTests(acc.windowTestIDs, winExecByTestDay)
 	var firstSeenBoundDay *int64
 	if hasScopeFilters(f) {
-		scopedFirst, err := s.loadScopedFirstSeenDays(ctx, memberToCanon, f.CurToDate, f)
+		scopedFirst, err := s.loadScopedFirstSeenDays(ctx, tx, memberToCanon, f.CurToDate, f)
 		if err != nil {
 			return FailureDetailResponse{}, false, err
 		}
@@ -165,15 +159,15 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, curToDay, firstSeenBoundDay)
 
 	windowTestList := mapKeysUUID(acc.windowTestIDs)
-	affectedTests, err := s.loadAffectedTestsMetadata(ctx, windowTestList, testGroupCount, testWinRuns, testWinFails, gs.testLastSeen)
+	affectedTests, err := s.loadAffectedTestsMetadata(ctx, tx, windowTestList, testGroupCount, testWinRuns, testWinFails, gs.testLastSeen)
 	if err != nil {
 		return FailureDetailResponse{}, false, err
 	}
-	latestVerdict, err := s.loadLatestFailureVerdict(ctx, fam.MemberIDs, f)
+	latestVerdict, err := s.loadLatestFailureVerdict(ctx, tx, fam.MemberIDs, f)
 	if err != nil {
 		return FailureDetailResponse{}, false, err
 	}
-	latestRunURL, shouldCache := s.resolveFailureLatestRunURL(ctx, s.Pool, sigID, fam.MemberIDs, f)
+	latestRunURL, shouldCache := s.resolveFailureLatestRunURL(ctx, tx, sigID, fam.MemberIDs, f)
 
 	var lastSeenPtr *time.Time
 	if acc.hasLastSeen {
@@ -232,7 +226,16 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 }
 
 func (s *Store) queryRecurringFailuresSummary(ctx context.Context, f FilterParams) (*RecurringFailuresSummary, error) {
-	_, summary, err := s.computeRecurringFailures(ctx, f)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin recurring failures summary read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, summary, err := s.computeRecurringFailures(ctx, tx, f, false)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +274,6 @@ func (s *Store) queryWeeklyRecurringFailureCounts(ctx context.Context, f FilterP
 			  JOIN failure_signatures p ON p.id = u.merged_into_id
 			 WHERE u.merged_into_id IS NOT NULL
 			   AND NOT (p.id = ANY(u.path))
-			   AND u.depth < `+strconv.Itoa(maxSignatureMergeHops)+`
 		),
 		terminal_up AS (
 			SELECT DISTINCT ON (start_id)
@@ -500,8 +502,8 @@ func computeWindowRates(
 	}
 }
 
-func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([]RecurringFailureRow, RecurringFailuresSummary, error) {
-	canonMap, memberToCanon, allMemberIDs, err := s.loadActiveCanonicalFamilies(ctx, f)
+func (s *Store) computeRecurringFailures(ctx context.Context, q dbQuerier, f FilterParams, includeDetails bool) ([]RecurringFailureRow, RecurringFailuresSummary, error) {
+	canonMap, memberToCanon, allMemberIDs, err := s.loadActiveCanonicalFamilies(ctx, q, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
@@ -513,17 +515,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 	curFromDay := utcDayNum(f.CurFromDate)
 	historyFrom := failureHistoryStart(f)
 
-	// Same single snapshot as failure detail: occurrence and distinct group counts must agree.
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		return nil, RecurringFailuresSummary{}, fmt.Errorf("begin recurring failures read tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	metrics, err := s.loadDailySignatureMetrics(ctx, tx, allMemberIDs, historyFrom, f.CurToDate, f)
+	metrics, err := s.loadDailySignatureMetrics(ctx, q, allMemberIDs, historyFrom, f.CurToDate, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
@@ -544,38 +536,42 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 		}
 	}
 
-	groupStats, err := s.loadFailureGroupStats(ctx, tx, memberToCanon, f.CurFromDate, f)
-	if err != nil {
-		return nil, RecurringFailuresSummary{}, err
-	}
-	_ = tx.Rollback(ctx)
-	for cid, gs := range groupStats {
-		if acc := accums[cid]; acc != nil {
-			acc.windowGroups = len(gs.window)
-			acc.group7d = distinctGroups7d(gs.byDay, curFromDay, curToDay)
+	if includeDetails {
+		groupStats, err := s.loadFailureGroupStats(ctx, q, memberToCanon, f.CurFromDate, f)
+		if err != nil {
+			return nil, RecurringFailuresSummary{}, err
+		}
+		for cid, gs := range groupStats {
+			if acc := accums[cid]; acc != nil {
+				acc.windowGroups = len(gs.window)
+				acc.group7d = distinctGroups7d(gs.byDay, curFromDay, curToDay)
+			}
 		}
 	}
 
-	execRows, err := s.loadDailyTestExecutions(ctx, mapKeysUUID(allTestIDSet), historyFrom, f.CurToDate, f)
+	execRows, err := s.loadDailyTestExecutions(ctx, q, mapKeysUUID(allTestIDSet), historyFrom, f.CurToDate, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
 	execByTestDay := groupExecRunsByTestDay(execRows)
 
-	verdictLabels, err := s.loadLatestVerdictLabelsBatch(ctx, memberToCanon, f)
+	verdictLabels, err := s.loadLatestVerdictLabelsBatch(ctx, q, memberToCanon, f)
 	if err != nil {
 		return nil, RecurringFailuresSummary{}, err
 	}
 
 	var scopedFirstDays map[uuid.UUID]int64
 	if hasScopeFilters(f) {
-		scopedFirstDays, err = s.loadScopedFirstSeenDays(ctx, memberToCanon, f.CurToDate, f)
+		scopedFirstDays, err = s.loadScopedFirstSeenDays(ctx, q, memberToCanon, f.CurToDate, f)
 		if err != nil {
 			return nil, RecurringFailuresSummary{}, err
 		}
 	}
 
-	rows := make([]RecurringFailureRow, 0, len(accums))
+	var rows []RecurringFailureRow
+	if includeDetails {
+		rows = make([]RecurringFailureRow, 0, len(accums))
+	}
 	var summary RecurringFailuresSummary
 	for cid, acc := range accums {
 		if acc.windowOcc <= 0 {
@@ -600,7 +596,9 @@ func (s *Store) computeRecurringFailures(ctx context.Context, f FilterParams) ([
 			labelPtr = &l
 		}
 		recordSummaryState(&summary, acc.windowOcc, rates.state, labelPtr != nil)
-		rows = append(rows, buildRecurringFailureRow(cid, acc, rates, curToDay, labelPtr))
+		if includeDetails {
+			rows = append(rows, buildRecurringFailureRow(cid, acc, rates, curToDay, labelPtr))
+		}
 	}
 	return rows, summary, nil
 }
@@ -874,6 +872,7 @@ func buildAffectedRepos(
 
 func (s *Store) loadActiveCanonicalFamilies(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 ) (map[uuid.UUID]*canonicalSigInfo, map[uuid.UUID]uuid.UUID, []uuid.UUID, error) {
 	b := &sqlFilterBuilder{}
@@ -882,7 +881,7 @@ func (s *Store) loadActiveCanonicalFamilies(
 	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
 		fromPH, toPH, b.appendSignatureExecFilters("m", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH RECURSIVE
 		active_sigs AS (
 			SELECT DISTINCT m.signature_id
@@ -899,7 +898,6 @@ func (s *Store) loadActiveCanonicalFamilies(
 			  JOIN failure_signatures p ON p.id = u.merged_into_id
 			 WHERE u.merged_into_id IS NOT NULL
 			   AND NOT (p.id = ANY(u.path))
-			   AND u.depth < `+strconv.Itoa(maxSignatureMergeHops)+`
 		),
 		terminal_up AS (
 			SELECT DISTINCT ON (start_id)
@@ -917,14 +915,13 @@ func (s *Store) loadActiveCanonicalFamilies(
 			SELECT DISTINCT canonical_id FROM distinct_roots
 		),
 		family AS (
-			SELECT r.canonical_id, r.canonical_id AS member_id, ARRAY[r.canonical_id] AS path, 0 AS depth
+			SELECT r.canonical_id, r.canonical_id AS member_id, ARRAY[r.canonical_id] AS path
 			  FROM unique_roots r
 			UNION ALL
-			SELECT fam.canonical_id, c.id AS member_id, fam.path || c.id, fam.depth + 1
+			SELECT fam.canonical_id, c.id AS member_id, fam.path || c.id
 			  FROM family fam
 			  JOIN failure_signatures c ON c.merged_into_id = fam.member_id
 			 WHERE NOT (c.id = ANY(fam.path))
-			   AND fam.depth < `+strconv.Itoa(maxSignatureMergeHops)+`
 		)
 		SELECT DISTINCT
 		       fam.canonical_id,
@@ -1013,8 +1010,8 @@ type signatureFamilyDetail struct {
 	MergedSignatureIDs    []string
 }
 
-func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (signatureFamilyDetail, bool, error) {
-	rows, err := s.Pool.Query(ctx, `
+func (s *Store) loadSignatureFamilyByID(ctx context.Context, q dbQuerier, sigID uuid.UUID) (signatureFamilyDetail, bool, error) {
+	rows, err := q.Query(ctx, `
 		WITH RECURSIVE
 		seed AS (
 			SELECT id, merged_into_id
@@ -1031,7 +1028,6 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 			  JOIN failure_signatures p ON p.id = u.merged_into_id
 			 WHERE u.merged_into_id IS NOT NULL
 			   AND NOT (p.id = ANY(u.path))
-			   AND u.depth < `+strconv.Itoa(maxSignatureMergeHops)+`
 		),
 		terminal_up AS (
 			SELECT cur_id, merged_into_id, path
@@ -1044,14 +1040,13 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 			  FROM terminal_up
 		),
 		family AS (
-			SELECT r.canonical_id, r.canonical_id AS member_id, ARRAY[r.canonical_id] AS path, 0 AS depth
+			SELECT r.canonical_id, r.canonical_id AS member_id, ARRAY[r.canonical_id] AS path
 			  FROM root r
 			UNION ALL
-			SELECT fam.canonical_id, c.id AS member_id, fam.path || c.id, fam.depth + 1
+			SELECT fam.canonical_id, c.id AS member_id, fam.path || c.id
 			  FROM family fam
 			  JOIN failure_signatures c ON c.merged_into_id = fam.member_id
 			 WHERE NOT (c.id = ANY(fam.path))
-			   AND fam.depth < `+strconv.Itoa(maxSignatureMergeHops)+`
 		)
 		SELECT DISTINCT
 		       req.merged_into_id::text,
@@ -1143,7 +1138,7 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, sigID uuid.UUID) (s
 	return out, true, nil
 }
 
-func (s *Store) loadFailureFirstSeen(ctx context.Context, firstSeenAt time.Time, groupID *uuid.UUID) (FailureFirstSeen, error) {
+func (s *Store) loadFailureFirstSeen(ctx context.Context, q dbQuerier, firstSeenAt time.Time, groupID *uuid.UUID) (FailureFirstSeen, error) {
 	fs := FailureFirstSeen{
 		FirstSeenAt: firstSeenAt,
 	}
@@ -1157,7 +1152,7 @@ func (s *Store) loadFailureFirstSeen(ctx context.Context, firstSeenAt time.Time,
 		repo, lane, rawBranch, runGroup, commitSHA, ghRunID, ghRunAttempt string
 		prNum                                                             *int
 	)
-	err := s.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT repository, name, COALESCE(branch, ''), COALESCE(run_group, ''), commit_sha,
 		       COALESCE(gh_run_id, ''), COALESCE(gh_run_attempt, ''), gh_pr_number
 		  FROM report_groups
@@ -1239,6 +1234,7 @@ func hasScopeFilters(f FilterParams) bool {
 
 func (s *Store) loadScopedFirstSeenDays(
 	ctx context.Context,
+	q dbQuerier,
 	memberToCanon map[uuid.UUID]uuid.UUID,
 	toDate time.Time,
 	f FilterParams,
@@ -1256,7 +1252,7 @@ func (s *Store) loadScopedFirstSeenDays(
 	where := fmt.Sprintf("m.signature_id = ANY(%s) AND m.metric_date <= %s AND m.occurrence_count > 0%s",
 		sigPH, toPH, b.appendSignatureExecFilters("m", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT m.signature_id, MIN(m.metric_date)
 		  FROM kpi_daily_signature_metrics m
 		 WHERE `+where+`
@@ -1445,6 +1441,7 @@ func (s *Store) loadFailureGroupStats(
 
 func (s *Store) loadDailyTestExecutions(
 	ctx context.Context,
+	q dbQuerier,
 	testIDs []uuid.UUID,
 	fromDate, toDate time.Time,
 	f FilterParams,
@@ -1459,7 +1456,7 @@ func (s *Store) loadDailyTestExecutions(
 	where := fmt.Sprintf("e.test_id = ANY(%s) AND e.metric_date >= %s AND e.metric_date <= %s%s",
 		testPH, fromPH, toPH, b.appendSignatureExecFilters("e", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT e.test_id, e.metric_date, e.repository,
 		       COALESCE(SUM(e.run_count), 0)::integer,
 		       COALESCE(SUM(e.fail_count), 0)::integer
@@ -1485,6 +1482,7 @@ func (s *Store) loadDailyTestExecutions(
 
 func (s *Store) loadAffectedTestsMetadata(
 	ctx context.Context,
+	q dbQuerier,
 	testIDs []uuid.UUID,
 	groupCounts map[uuid.UUID]int,
 	runCounts map[uuid.UUID]int,
@@ -1510,7 +1508,7 @@ func (s *Store) loadAffectedTestsMetadata(
 		})
 		selected = selected[:maxFailureDetailAffectedTests]
 	}
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT id, test_key, zephyr_key, file, full_title, repository, framework
 		  FROM tests
 		 WHERE id = ANY($1)
@@ -1585,6 +1583,7 @@ func appendVerdictScopeFilters(b *sqlFilterBuilder, f FilterParams) string {
 
 func (s *Store) loadLatestVerdictLabelsBatch(
 	ctx context.Context,
+	q dbQuerier,
 	memberToCanon map[uuid.UUID]uuid.UUID,
 	f FilterParams,
 ) (map[uuid.UUID]string, error) {
@@ -1604,7 +1603,7 @@ func (s *Store) loadLatestVerdictLabelsBatch(
 	scopeWhere := appendVerdictScopeFilters(b, f)
 
 	// error_context is deliberately omitted from SELECT so it can never leak.
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH sig_map AS (
 			SELECT * FROM UNNEST(`+sigPH+`::uuid[], `+canonPH+`::uuid[]) AS m(sig_id, canonical_id)
 		)
@@ -1635,6 +1634,7 @@ func (s *Store) loadLatestVerdictLabelsBatch(
 
 func (s *Store) loadLatestFailureVerdict(
 	ctx context.Context,
+	q dbQuerier,
 	memberIDs []uuid.UUID,
 	f FilterParams,
 ) (*FailureVerdict, error) {
@@ -1647,7 +1647,7 @@ func (s *Store) loadLatestFailureVerdict(
 
 	// error_context is deliberately omitted from SELECT so it can never leak.
 	var v FailureVerdict
-	err := s.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT v.id::text, v.label, v.decided_by, v.rule, v.confidence::float8,
 		       v.summary, v.model, v.triage_url, v.created_at
 		  FROM verdicts v
@@ -2026,12 +2026,21 @@ func (s *Store) queryFailuresIndexUncached(
 	cur failuresCursor,
 	hasCur bool,
 ) (FailuresIndexResponse, error) {
-	cov, err := s.queryLaneCoverage(ctx, f, "", true, nil)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return FailuresIndexResponse{}, fmt.Errorf("begin failures index read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	cov, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
 	if err != nil {
 		return FailuresIndexResponse{}, err
 	}
 
-	allRows, baseSum, err := s.computeRecurringFailures(ctx, f)
+	allRows, baseSum, err := s.computeRecurringFailures(ctx, tx, f, true)
 	if err != nil {
 		return FailuresIndexResponse{}, err
 	}
@@ -2040,7 +2049,7 @@ func (s *Store) queryFailuresIndexUncached(
 	eb := &sqlFilterBuilder{}
 	eWhere := "m.occurrence_count > 0" + eb.appendSignatureExecFilters("m", f)
 	var minMetricDate *time.Time
-	if err := s.Pool.QueryRow(ctx, `SELECT MIN(m.metric_date) FROM kpi_daily_signature_metrics m WHERE `+eWhere, eb.args...).Scan(&minMetricDate); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT MIN(m.metric_date) FROM kpi_daily_signature_metrics m WHERE `+eWhere, eb.args...).Scan(&minMetricDate); err != nil {
 		return FailuresIndexResponse{}, fmt.Errorf("failures min metric date: %w", err)
 	}
 	if minMetricDate == nil {

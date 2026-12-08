@@ -49,11 +49,11 @@ Alongside (`SEC-11520`): triage coverage, verdict reuse rate, label mix, run com
 ## Phased Delivery & Jira Ticket Adjustments
 
 ### Phase 0: Data Trust & Platform Prerequisites (9–13.5 eng-days)
-*Note: A first draft of the first five tickets exists in a scratch workspace (unreviewed, unmerged). Renumber draft migrations from `000028–000030` to `000029–000031` because `000028_suites_report_file_idx` is already merged on `main`.*
+*Note: A first draft of the first five tickets exists in a scratch workspace (unreviewed, unmerged). Renumber draft migrations from `000028–000030` to `000030–000032` because `000028_suites_report_file_idx` and `000029_dispatch_units_current_lease_idx` are already merged on `main`.*
 
-- **`SEC-11512`** — Use one pass/fail rule everywhere (`2–3 d`) *(Migration `000031`; track follow-ups for cross-shard verdicts, retest-by-kind, web UI parity)*
-- **`SEC-11510`** — Store Cypress retries and Playwright project, tags and stack (`2–3 d`) *(Migration `000029`; Playwright & Detox retries already exist on `main`)*
-- **`SEC-11513`** — Mark retest runs and block late reports (`1–2 d`) *(Migration `000030`)*
+- **`SEC-11512`** — Use one pass/fail rule everywhere (`2–3 d`) *(Migration `000032`; track follow-ups for cross-shard verdicts, retest-by-kind, web UI parity)*
+- **`SEC-11510`** — Store Cypress retries and Playwright project, tags and stack (`2–3 d`) *(Migration `000030`; Playwright & Detox retries already exist on `main`)*
+- **`SEC-11513`** — Mark retest runs and block late reports (`1–2 d`) *(Migration `000031`)*
 - **`SEC-11505`** — *[Platform Prerequisite]* Fix `openapi.yaml` to match real routes (`1 d`)
 - **`SEC-11518`** — *[Platform Prerequisite]* Enforce roles and tie the CI token to its repo (`1.5–2 d`)
 - **`SEC-11525`** — Add `TSIO_STATUS_RULE` switch and before/after shadow comparison on recent runs (`1.5–2.5 d, guess`)
@@ -61,7 +61,7 @@ Alongside (`SEC-11520`): triage coverage, verdict reuse rate, label mix, run com
 ### Phase 1: Facts & Backfill (8.5–13.5 eng-days)
 - **`SEC-11507`** — Add run context: `stage`, `branch`, `platform`, `versions`, and `apps` mapping (`2.5–3.5 d`)
 - **`SEC-11524`** — Validate error signature rule on real production failures (`1–2 d, guess`) — **Decides whether `top_frame` is hashed in `algo_version = 1`**
-- **`SEC-11519`** — Add `tests` (`test_id`), `failure_signatures` (`signature_id`), and `merged_into_id` (`3–5 d, guess`) *(Migration `000032+`)*
+- **`SEC-11519`** — Add `tests` (`test_id`), `failure_signatures` (`signature_id`), and `merged_into_id` (`3–5 d, guess`) *(Migration `000034`)*
 - **`SEC-11506`** — Backfill old reports from S3 via `tsioctl` (`2–3 d, guess`)
   - **Update scope:** Verify RDS `db.m7g.large` free storage / enable `maxAllocatedStorage` autoscaling first; throttle batch rate; build `test_cases(test_id)` and `test_cases(signature_id)` indexes with `CREATE INDEX CONCURRENTLY` outside migrations (matching `000028`).
 
@@ -91,6 +91,6 @@ Alongside (`SEC-11520`): triage coverage, verdict reuse rate, label mix, run com
 2. **Resolved signature hashing conflict:** Aligned both docs so `top_frame` is always stored and its inclusion in the `algo_version = 1` hash is explicitly gated on `SEC-11524`.
 3. **Upgraded KPI query architecture for prod RDS (`db.m7g.large`):** Replaced "live SQL views, materialize only if slow" with **pre-aggregated daily/group rollup tables from day one** (protecting live CI ingest from 504s/OLTP contention and unblocking `tsioctl orchestration prune`).
 4. **Added RDS backfill guardrails to `SEC-11506`:** Storage check / autoscaling, throttled S3 re-parse batches, and out-of-transaction `CREATE INDEX CONCURRENTLY` (matching `000028`).
-5. **Fixed migration collision with `main`:** Shifted Phase 0 migrations from `000028–000030` to `000029–000031` (`000028` already merged in PR #133).
+5. **Fixed migration collision with `main`:** Shifted Phase 0 migrations from `000028–000030` to `000030–000032` (`000028` merged in PR #133, `000029` merged in PR #162).
 6. **Updated codebase facts verified on `main`:** Confirmed `total_duration_ms` is already wall-clock (`last_test_at - begin_at`, orchestrated runs only), Detox retries are already stored (PR #122), and Detox/Maestro orchestration already exists (`000025`, `000026`).
 7. **Clarified TSIO vs Grafana vs MCP roles:** TSIO serves QA/devs + owns facts/rollups/REST APIs; Grafana serves CEO/CTO/VPs via a 6-panel scorecard over `/api/v1/kpi/*`; MCP (`SEC-11504`) stays deferred until REST contracts settle.

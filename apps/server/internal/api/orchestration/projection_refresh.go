@@ -2,41 +2,163 @@ package orchestration
 
 import (
 	"context"
+	"log/slog"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	orchdomain "github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // projectionRefreshTimeout bounds a detached projection refresh.
 const projectionRefreshTimeout = 10 * time.Second
+
+// DefaultProjectionRefreshInterval is how long a requested refresh waits so
+// a burst of checkouts and completes on one run collapses into one refresh.
+const DefaultProjectionRefreshInterval = 5 * time.Second
 
 // detachedCtx survives client disconnect so a committed write still refreshes its projection.
 func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), projectionRefreshTimeout)
 }
 
-func (h *Handlers) refreshReportGroupProjection(ctx context.Context, identity orchdomain.CompositeIdentity) {
-	if h.Pool == nil {
+// ProjectionRefresher refreshes report-group summaries off the request path.
+// Requests for the same run within Interval collapse into one refresh, and
+// refreshes run one at a time, so they hold at most one pool connection.
+type ProjectionRefresher struct {
+	Pool           *pgxpool.Pool
+	Logger         *slog.Logger
+	Interval       time.Duration
+	StatusRule     teststatus.Rule
+	KPIInvalidator kpi.CacheInvalidator
+
+	mu      sync.Mutex
+	pending map[string]orchdomain.CompositeIdentity
+	armed   bool
+	closed  bool
+	timer   *time.Timer
+	// flushMu serializes flushes so Close waits for one in flight.
+	flushMu sync.Mutex
+	// refresh overrides refreshIdentity in tests.
+	refresh func(identity orchdomain.CompositeIdentity)
+}
+
+// Request schedules a refresh of the run's report-group summary.
+func (p *ProjectionRefresher) Request(identity orchdomain.CompositeIdentity) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending == nil {
+		p.pending = map[string]orchdomain.CompositeIdentity{}
+	}
+	p.pending[identityKey(identity)] = identity
+	p.armLocked()
+}
+
+// RefreshNow refreshes the run's summary inline, for terminal transitions
+// whose event clients reload on.
+func (p *ProjectionRefresher) RefreshNow(ctx context.Context, identity orchdomain.CompositeIdentity) {
+	refreshIdentity(ctx, p.Pool, p.Logger, p.StatusRule, p.KPIInvalidator, identity)
+}
+
+// armLocked schedules a flush unless one is already scheduled. Caller holds mu.
+func (p *ProjectionRefresher) armLocked() {
+	if p.armed || p.closed {
+		return
+	}
+	p.armed = true
+	interval := p.Interval
+	if interval <= 0 {
+		interval = DefaultProjectionRefreshInterval
+	}
+	p.timer = time.AfterFunc(interval, p.flush)
+}
+
+// Close stops scheduling and runs any pending refreshes now. Call before the
+// pool closes; later requests are dropped.
+func (p *ProjectionRefresher) Close() {
+	p.mu.Lock()
+	p.closed = true
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.armed = false
+	p.mu.Unlock()
+	p.flush()
+}
+
+// flush refreshes every pending run, then re-arms if more arrived meanwhile.
+func (p *ProjectionRefresher) flush() {
+	p.flushMu.Lock()
+	defer p.flushMu.Unlock()
+
+	p.mu.Lock()
+	batch := p.pending
+	p.pending = nil
+	p.mu.Unlock()
+
+	for _, identity := range batch {
+		if p.refresh != nil {
+			p.refresh(identity)
+			continue
+		}
+		refreshIdentity(context.Background(), p.Pool, p.Logger, p.StatusRule, p.KPIInvalidator, identity)
+	}
+
+	p.mu.Lock()
+	p.armed = false
+	if len(p.pending) > 0 {
+		p.armLocked()
+	}
+	p.mu.Unlock()
+}
+
+// identityKey joins the fields that name a run.
+func identityKey(i orchdomain.CompositeIdentity) string {
+	return strings.Join([]string{i.Repository, i.CommitSHA, i.GHRunID, i.Name, i.GHRunAttempt}, "\x00")
+}
+
+// refreshIdentity resolves the run's report group and refreshes its summary.
+func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, statusRule teststatus.Rule, kpiInvalidator kpi.CacheInvalidator, identity orchdomain.CompositeIdentity) {
+	if pool == nil {
 		return
 	}
 	ctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	groupID, err := reports.GroupIDForOrchestrationIdentity(ctx, h.Pool,
+	groupID, err := reports.GroupIDForOrchestrationIdentity(ctx, pool,
 		identity.Repository, identity.CommitSHA, identity.GHRunID, identity.Name, identity.GHRunAttempt)
 	if err != nil || groupID == uuid.Nil {
-		if err != nil && h.Logger != nil {
-			h.Logger.Warn("resolve report group for projection refresh failed",
+		if err != nil && logger != nil {
+			logger.Warn("resolve report group for projection refresh failed",
 				"error", err.Error())
 		}
 		return
 	}
-	reports.RefreshGroupSummaryBestEffortWithRule(ctx, h.Pool, h.Logger, groupID, h.StatusRule)
-	if h.KPIInvalidator != nil {
-		h.KPIInvalidator.InvalidateCache()
+	reports.RefreshGroupSummaryBestEffortWithRule(ctx, pool, logger, groupID, statusRule)
+	if kpiInvalidator != nil {
+		kpiInvalidator.InvalidateCache()
 	}
+}
+
+// refreshReportGroupProjection refreshes now; used where freshness matters
+// (run begin, run completion) and the call is rare.
+func (h *Handlers) refreshReportGroupProjection(ctx context.Context, identity orchdomain.CompositeIdentity) {
+	refreshIdentity(ctx, h.Pool, h.Logger, h.StatusRule, h.KPIInvalidator, identity)
+}
+
+// requestReportGroupProjection refreshes in the background when a
+// ProjectionRefresher is wired, otherwise now.
+func (h *Handlers) requestReportGroupProjection(ctx context.Context, identity orchdomain.CompositeIdentity) {
+	if h.Refresher != nil {
+		h.Refresher.Request(identity)
+		return
+	}
+	h.refreshReportGroupProjection(ctx, identity)
 }
 
 func (h *Handlers) refreshReportGroupProjectionByID(ctx context.Context, groupID uuid.UUID) {

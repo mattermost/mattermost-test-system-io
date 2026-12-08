@@ -1,4 +1,4 @@
--- Restores the 000031 tsio_test_verdict body and the 000036 kpi_test_results view.
+-- Restores the 000032 tsio_test_verdict body and the 000037 kpi_test_results view.
 CREATE OR REPLACE FUNCTION tsio_test_verdict(statuses text[], framework_flaky boolean DEFAULT false) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     SELECT CASE

@@ -56,7 +56,7 @@ func TestKpiRedesignFixtures(t *testing.T) {
 			}
 		}
 
-		// Verify 000040_kpi_targets seeded metrics & effective_from match E2E constants.
+		// Verify 000041_kpi_targets seeded metrics & effective_from match E2E constants.
 		if manifest.HasKpiTargets {
 			rows, err := env.Pool.Query(ctx, `SELECT metric, effective_from::text FROM kpi_targets WHERE repository = ''`)
 			if err != nil {

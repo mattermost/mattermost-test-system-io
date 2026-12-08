@@ -137,6 +137,11 @@ func detoxStatus(s string, rule teststatus.Rule) string {
 		return StatusTimedOut
 	case StatusInterrupted:
 		return StatusInterrupted
+	case "":
+		if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+			return StatusSkipped
+		}
+		return s
 	case cypressStatePending, StatusSkipped, "todo":
 		return StatusSkipped
 	default:

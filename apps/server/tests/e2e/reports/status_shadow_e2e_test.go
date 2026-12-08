@@ -70,7 +70,7 @@ func TestStatusShadow_PostgresDeltasAndFilters(t *testing.T) {
 		return runID
 	}
 
-	// Run A (repo-a): flaky-only, pending, unknown, blank full_title, empty status (failed under shared), skipped, passed, failed.
+	// Run A (repo-a): flaky-only, pending, unknown, blank full_title, empty status (skipped under shared), skipped, passed, failed.
 	runAID := insertRunWithCases(repoA, "run-edge", "101", now.Add(-1*time.Minute), []map[string]any{
 		{"full_title": "t > passed", "status": "passed"},
 		{"full_title": "t > flaky", "status": "flaky"},
@@ -126,7 +126,7 @@ func TestStatusShadow_PostgresDeltasAndFilters(t *testing.T) {
 
 	// Report group 3 (repo-a): shardless orchestration-backed group linked to runAID,
 	// with stale shared-rule counts cached in test_stats_json. Shadow comparison must
-	// compute rule-specific counts from attempts (25% legacy vs 40% shared, +15pp).
+	// compute rule-specific counts from attempts (25% legacy vs 50% shared, +25pp).
 	var groupCID uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
 		INSERT INTO report_groups
@@ -157,13 +157,13 @@ func TestStatusShadow_PostgresDeltasAndFilters(t *testing.T) {
 	gotA := byRun[runAID]
 	if !gotA.Changed ||
 		gotA.Legacy.Passed != 2 || gotA.Legacy.Failed != 5 || gotA.Legacy.Flaky != 0 || gotA.Legacy.Skipped != 1 || gotA.Legacy.Total != 8 ||
-		gotA.Shared.Passed != 1 || gotA.Shared.Failed != 3 || gotA.Shared.Flaky != 1 || gotA.Shared.Skipped != 2 || gotA.Shared.Total != 7 {
+		gotA.Shared.Passed != 1 || gotA.Shared.Failed != 2 || gotA.Shared.Flaky != 1 || gotA.Shared.Skipped != 3 || gotA.Shared.Total != 7 {
 		t.Fatalf("runA = %+v", gotA)
 	}
 	if gotA.Legacy.PassRate == nil || *gotA.Legacy.PassRate != 25 ||
-		gotA.Shared.PassRate == nil || *gotA.Shared.PassRate != 40 ||
-		gotA.Delta.PassRate == nil || *gotA.Delta.PassRate != 15 {
-		t.Fatalf("runA pass rates = legacy:%v shared:%v delta:%v, want 25/40/+15",
+		gotA.Shared.PassRate == nil || *gotA.Shared.PassRate != 50 ||
+		gotA.Delta.PassRate == nil || *gotA.Delta.PassRate != 25 {
+		t.Fatalf("runA pass rates = legacy:%v shared:%v delta:%v, want 25/50/+25",
 			gotA.Legacy.PassRate, gotA.Shared.PassRate, gotA.Delta.PassRate)
 	}
 	gotB := byRun[runBID]
@@ -194,9 +194,9 @@ func TestStatusShadow_PostgresDeltasAndFilters(t *testing.T) {
 	grpC := byGrp[groupCID]
 	if !grpC.Changed || grpC.Stats.Total != 8 ||
 		grpC.LegacyPassRate == nil || *grpC.LegacyPassRate != 25 ||
-		grpC.SharedPassRate == nil || *grpC.SharedPassRate != 40 ||
-		grpC.DeltaPassRate == nil || *grpC.DeltaPassRate != 15 {
-		t.Fatalf("groupC shardless orch = %+v, want total=8 25/40/+15", grpC)
+		grpC.SharedPassRate == nil || *grpC.SharedPassRate != 50 ||
+		grpC.DeltaPassRate == nil || *grpC.DeltaPassRate != 25 {
+		t.Fatalf("groupC shardless orch = %+v, want total=8 25/50/+25", grpC)
 	}
 
 	// Verify --repo filter and --limit bounding.

@@ -128,6 +128,29 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 			t.Fatalf("SQL tsio_test_verdict(%v, %v) = %v, want %q", ft.attempts, ft.frameworkFlaky, sqlVerdict, ft.wantVerdict)
 		}
 	}
+	blankCases := []struct {
+		name     string
+		sqlArray string
+		attempts []string
+	}{
+		{"empty string", `ARRAY['']::text[]`, []string{""}},
+		{"null", `ARRAY[NULL]::text[]`, []string{""}},
+		{"empty and passed", `ARRAY['','passed']::text[]`, []string{"", "passed"}},
+		{"null and passed", `ARRAY[NULL,'passed']::text[]`, []string{"", "passed"}},
+		{"empty and failed", `ARRAY['','failed']::text[]`, []string{"", "failed"}},
+		{"empty and flaky", `ARRAY['','flaky']::text[]`, []string{"", "flaky"}},
+		{"unknown", `ARRAY['unknown']::text[]`, []string{"unknown"}},
+	}
+	for _, bc := range blankCases {
+		var sqlVerdict *string
+		if err := env.Pool.QueryRow(ctx, `SELECT tsio_test_verdict(`+bc.sqlArray+`)`).Scan(&sqlVerdict); err != nil {
+			t.Fatalf("SQL tsio_test_verdict %s: %v", bc.name, err)
+		}
+		if want := teststatus.TestVerdict(bc.attempts, false); sqlVerdict == nil || *sqlVerdict != want {
+			t.Fatalf("SQL tsio_test_verdict %s = %v, Go = %q", bc.name, sqlVerdict, want)
+		}
+	}
+
 	// Verify framework_flaky=true promotes a single 'passed' attempt to 'flaky', matching Go TestVerdict.
 	var fwFlakyVerdict *string
 	if err := env.Pool.QueryRow(ctx, `SELECT tsio_test_verdict(ARRAY['passed'], true)`).Scan(&fwFlakyVerdict); err != nil || fwFlakyVerdict == nil || *fwFlakyVerdict != teststatus.Flaky {
@@ -546,8 +569,8 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	if err := json.Unmarshal(vStatusRaw, &vOrchStatus); err != nil {
 		t.Fatalf("unmarshal v-check orchestration/status: %v", err)
 	}
-	if vOrchStatus.Tests.Passed != 1 || vOrchStatus.Tests.Failed != 2 || vOrchStatus.Tests.Total != 3 {
-		t.Fatalf("v-check orchestration/status tests = %+v, want passed=1 failed=2 total=3", vOrchStatus.Tests)
+	if vOrchStatus.Tests.Passed != 1 || vOrchStatus.Tests.Failed != 0 || vOrchStatus.Tests.Total != 3 {
+		t.Fatalf("v-check orchestration/status tests = %+v, want passed=1 failed=0 total=3", vOrchStatus.Tests)
 	}
 	vDetailResp, err := http.Get(env.ServerURL + "/api/v1/reports/" + vBegin.ReportID)
 	if err != nil {
@@ -570,7 +593,7 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	if err := json.Unmarshal(vDetailRaw, &vDetail); err != nil {
 		t.Fatalf("unmarshal v-check reports/{id}: %v", err)
 	}
-	if vDetail.Orchestration.Tests.Passed != 1 || vDetail.Orchestration.Tests.Failed != 2 || vDetail.Orchestration.Tests.Total != 3 {
-		t.Fatalf("v-check reports/{id} orchestration.tests = %+v, want passed=1 failed=2 total=3", vDetail.Orchestration.Tests)
+	if vDetail.Orchestration.Tests.Passed != 1 || vDetail.Orchestration.Tests.Failed != 0 || vDetail.Orchestration.Tests.Total != 3 {
+		t.Fatalf("v-check reports/{id} orchestration.tests = %+v, want passed=1 failed=0 total=3", vDetail.Orchestration.Tests)
 	}
 }

@@ -24573,7 +24573,7 @@ function createBearerProvider(opts) {
   const sleep3 = opts.sleep ?? defaultSleep;
   const log = opts.log ?? ((m) => info(m));
   const attempts = opts.attempts ?? OIDC_MINT_ATTEMPTS;
-  const backoffMs = opts.backoffMs ?? OIDC_MINT_BACKOFF_MS;
+  const backoffMs2 = opts.backoffMs ?? OIDC_MINT_BACKOFF_MS;
   let cachedToken = null;
   let cachedTokenMintedAt = 0;
   let inflight = null;
@@ -24590,7 +24590,7 @@ function createBearerProvider(opts) {
             `OIDC token mint failed (${klass}, attempt ${attempt}/${attempts}): ${msg}` + (/ACTIONS_ID_TOKEN_REQUEST|Error Code\s*:\s*40[13]/.test(msg) ? " \u2014 the job needs `permissions: id-token: write`" : "")
           );
         }
-        const delayMs = backoffMs[attempt - 1] ?? backoffMs[backoffMs.length - 1] ?? 0;
+        const delayMs = backoffMs2[attempt - 1] ?? backoffMs2[backoffMs2.length - 1] ?? 0;
         log(
           `OIDC token mint attempt ${attempt}/${attempts} failed (transient): ${msg}; retrying in ${delayMs}ms`
         );
@@ -30477,6 +30477,24 @@ async function postJSON(cfg, urlPath, body) {
   return { status: res.status, body: parsed };
 }
 
+// src/retry.ts
+var SERVER_ERROR_RETRY_BUDGET_MS = 5 * 6e4;
+function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
+  const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
+  return exp + Math.floor(random() * jitterMs);
+}
+function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS) {
+  if (elapsedMs >= budgetMs) return null;
+  const ms = backoffMs(attempt, 1e3, 3e4, 500, random);
+  return Math.min(ms, budgetMs - elapsedMs);
+}
+function activeLeaseWaitMs(attempt, random = Math.random) {
+  return backoffMs(attempt, 2e3, 3e4, 1e3, random);
+}
+function shouldLogActiveLeaseWait(attempt) {
+  return attempt % 10 === 0;
+}
+
 // src/main.ts
 var PRODUCTION_URL = "https://test-io.test.mattermost.com";
 var STAGING_URL = "https://staging-test-io.test.mattermost.com";
@@ -30656,6 +30674,7 @@ async function drain(cfg) {
   let leasesHeld = 0;
   let idlePolls = 0;
   let unitsLeft = null;
+  let activeLeaseWaits = 0;
   while (true) {
     if (deadlineReached(cfg.deadlineAt, Date.now())) {
       warning(
@@ -30671,10 +30690,17 @@ async function drain(cfg) {
       batch_size: checkoutBatchSize
     });
     if (checkout.status === 409 && checkout.body?.error === "WORKER_HAS_ACTIVE_LEASE") {
-      info("active lease still recorded; waiting");
-      await sleep2(2e3);
+      const waitMs = activeLeaseWaitMs(activeLeaseWaits);
+      if (shouldLogActiveLeaseWait(activeLeaseWaits)) {
+        info(
+          `active lease still recorded; waiting ${waitMs}ms (wait ${activeLeaseWaits + 1})`
+        );
+      }
+      activeLeaseWaits += 1;
+      await sleep2(waitMs);
       continue;
     }
+    activeLeaseWaits = 0;
     if (checkout.status === 409 && checkout.body?.error === "RUN_NOT_IN_PROGRESS") {
       info("run no longer in_progress; exiting");
       break;
@@ -30954,8 +30980,8 @@ async function resolveJobId(token, ghJobName) {
   return { id: String(m.id), name: m.name };
 }
 async function postJSON2(cfg, urlPath, body) {
-  const delays = [500, 1500, 4e3];
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  const startedAt = Date.now();
+  for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
@@ -30966,10 +30992,10 @@ async function postJSON2(cfg, urlPath, body) {
       });
     });
     const text = await res.text();
-    if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
-      const ms = delays[attempt] + Math.floor(Math.random() * 250);
+    const ms = res.status >= 500 && res.status < 600 ? serverErrorRetryDelay(attempt, Date.now() - startedAt) : null;
+    if (ms !== null) {
       warning(
-        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
+        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
       );
       await sleep2(ms);
       continue;
@@ -30988,7 +31014,6 @@ async function postJSON2(cfg, urlPath, body) {
       sentAt
     };
   }
-  return { status: 0, body: null };
 }
 function sleep2(ms) {
   return new Promise((r) => setTimeout(r, ms));

@@ -45,6 +45,7 @@ import { uniqueName } from "./shard";
 import { LEASE_DEADLINE_MESSAGE } from "./spawn";
 import { LEASE_TIMEOUT_LABEL, leaseEndsAt, withinLease, type LeaseBudget } from "./lease";
 import { uploadShard, type UploadConfig } from "./upload";
+import { activeLeaseWaitMs, serverErrorRetryDelay, shouldLogActiveLeaseWait } from "./retry";
 import type {
   CheckoutResponseBody,
   CompleteResponseBody,
@@ -334,6 +335,8 @@ async function drain(cfg: DrainConfig): Promise<number> {
   // Units not yet done by any worker, from the latest counts snapshot. Only
   // used for the deadline log line.
   let unitsLeft: number | null = null;
+  // Consecutive WORKER_HAS_ACTIVE_LEASE responses; reset on any other checkout answer.
+  let activeLeaseWaits = 0;
   while (true) {
     if (deadlineReached(cfg.deadlineAt, Date.now())) {
       core.warning(
@@ -354,11 +357,20 @@ async function drain(cfg: DrainConfig): Promise<number> {
 
     // The Test System IO Error envelope uses `{error, message}` — the Go `Code`
     // field is JSON-tagged as "error". Match on `body.error`, not `body.code`.
+    // Older servers answer 409 while a lease is still recorded (e.g. a checkout whose response was
+    // lost); newer ones hand the same lease back. Back off so waiting workers don't load the server.
     if (checkout.status === 409 && checkout.body?.error === "WORKER_HAS_ACTIVE_LEASE") {
-      core.info("active lease still recorded; waiting");
-      await sleep(2000);
+      const waitMs = activeLeaseWaitMs(activeLeaseWaits);
+      if (shouldLogActiveLeaseWait(activeLeaseWaits)) {
+        core.info(
+          `active lease still recorded; waiting ${waitMs}ms (wait ${activeLeaseWaits + 1})`,
+        );
+      }
+      activeLeaseWaits += 1;
+      await sleep(waitMs);
       continue;
     }
+    activeLeaseWaits = 0;
     if (checkout.status === 409 && checkout.body?.error === "RUN_NOT_IN_PROGRESS") {
       core.info("run no longer in_progress; exiting");
       break;
@@ -755,8 +767,8 @@ async function postJSON<T>(
   urlPath: string,
   body: Record<string, unknown>,
 ): Promise<PostResponse<T>> {
-  const delays = [500, 1500, 4000];
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  const startedAt = Date.now();
+  for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
@@ -767,10 +779,14 @@ async function postJSON<T>(
       });
     });
     const text = await res.text();
-    if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
-      const ms = delays[attempt]! + Math.floor(Math.random() * 250);
+    // Retry 5xx with backoff for a bounded budget, so a briefly overloaded server doesn't end the worker.
+    const ms =
+      res.status >= 500 && res.status < 600
+        ? serverErrorRetryDelay(attempt, Date.now() - startedAt)
+        : null;
+    if (ms !== null) {
       core.warning(
-        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); ` +
+        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); ` +
           `retrying in ${ms}ms. body=${text.slice(0, 200)}`,
       );
       await sleep(ms);
@@ -791,8 +807,6 @@ async function postJSON<T>(
       sentAt,
     };
   }
-  // Unreachable: the loop above either returns or continues with `attempt < delays.length`.
-  return { status: 0, body: null };
 }
 
 /** Resolves after ms milliseconds. */

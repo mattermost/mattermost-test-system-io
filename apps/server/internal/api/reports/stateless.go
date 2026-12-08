@@ -40,6 +40,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // ---------- request/response bodies ----------
@@ -687,12 +688,12 @@ func upsertReportGroup(
 		INSERT INTO report_groups (
 			framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
 			gh_pr_number, total_reports_expected, environment_metadata,
-			stage, event_name, base_ref, head_ref, platform, server_version, app_version, edition
+			stage, stage_explicit, event_name, base_ref, head_ref, platform, server_version, app_version, edition
 		)
 		VALUES (
 			$1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,
 			$9,$10,NULLIF($11::text,'')::jsonb,
-			$12,NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,'')
+			$12,$20,NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,'')
 		)
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
 		  DO UPDATE SET updated_at = now(),
@@ -711,10 +712,11 @@ func upsertReportGroup(
 		                                      THEN now() ELSE report_groups.last_upload_at END,
 		                stage = CASE
 		                    WHEN $20 THEN EXCLUDED.stage
-		                    WHEN report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
+		                    WHEN NOT report_groups.stage_explicit AND report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
 		                    THEN EXCLUDED.stage
 		                    ELSE report_groups.stage
 		                END,
+		                stage_explicit = report_groups.stage_explicit OR $20,
 		                event_name = COALESCE(NULLIF(report_groups.event_name, ''), EXCLUDED.event_name),
 		                base_ref = COALESCE(NULLIF(report_groups.base_ref, ''), EXCLUDED.base_ref),
 		                head_ref = COALESCE(NULLIF(report_groups.head_ref, ''), EXCLUDED.head_ref),
@@ -841,9 +843,11 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 			}
 			continue
 		}
-		suites, ps, pe := ingest.Extract(framework, body, &seq, h.StatusRule)
+		// Write-time shard ingest stays on canonical shared rules regardless of
+		// TSIO_STATUS_RULE so stored test_cases.status values remain lossless.
+		suites, ps, pe := ingest.Extract(framework, body, &seq, teststatus.RuleShared)
 		if len(suites) == 0 {
-			suites, ps, pe = ingest.Extract("", body, &seq, h.StatusRule)
+			suites, ps, pe = ingest.Extract("", body, &seq, teststatus.RuleShared)
 		}
 		allSuites = append(allSuites, suites...)
 		reportStart = earlier(reportStart, ps)
@@ -857,7 +861,7 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 	// dashboard for the same file.
 	allSuites = ingest.MergeSuitesByFile(allSuites)
 
-	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd, h.StatusRule)
+	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd, teststatus.RuleShared)
 	if err != nil {
 		return 0, fmt.Errorf("consolidate: %w", err)
 	}

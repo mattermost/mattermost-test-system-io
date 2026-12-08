@@ -89,14 +89,13 @@ var (
 	// Selector patterns protected before replacing numbers/hex so stable test IDs,
 	// roles, CSS IDs/classes, and nth selectors remain intact.
 	attrSelectorRE          = regexp.MustCompile(`\[[A-Za-z_:][A-Za-z0-9_.:-]*(?:[~|^$*]?=(?:"[^"]*"|'[^']*'|[^\]]*))?\]`)
-	dataAttrRE              = regexp.MustCompile(`\b(?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*')`)
+	dataAttrRE              = regexp.MustCompile(`(^|[^A-Za-z0-9_-])((?:(?:data-(?:testid|cy|test|qa)|testID|accessibilityLabel)\s*[:=]|id\s*=)\s*(?:"[^"]*"|'[^']*'))`)
 	locatorCallRE           = regexp.MustCompile(`\b(?:getByTestId|getByRole|getByText|getByLabel|getByPlaceholder|locator|by\.id|by\.text|by\.label)\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\))*\)`)
 	nthSelectorRE           = regexp.MustCompile(`(?::nth-(?:child|of-type)|\.nth)\(\d+\)`)
 	cssIdentTokenRE         = regexp.MustCompile(`(^|[\s(,:'">+~\x00])((?:(?:a|abbr|article|aside|button|canvas|code|dd|details|dialog|div|dl|dt|em|fieldset|figure|footer|form|h[1-6]|header|i|iframe|img|input|label|li|main|nav|ol|optgroup|option|p|pre|section|select|small|span|strong|summary|svg|table|tbody|td|textarea|tfoot|th|thead|tr|ul|video))?(?:[#.][A-Za-z_-][A-Za-z0-9_-]*)+)`)
 	selectorMarkerRE        = regexp.MustCompile(`\x00SEL([0-9]+)\x00`)
 	syntheticPromiseFrameRE = regexp.MustCompile(`^at\s+(?:async\s+)?Promise\.[A-Za-z0-9_$]+\s+\(index\s+\d+\)$`)
 	atParenLocRE            = regexp.MustCompile(`(?:^(?:node:.*|.*[./\\>].*):\d+(?::\d+)?$|^(?:Unknown Source|Native Method|native|index \d+|<anonymous>)$)`)
-	nativeParenLocRE        = regexp.MustCompile(`\((?:Native Method|native|<anonymous>)\)$`)
 	nodeFrameLocRE          = regexp.MustCompile(`^node:\S+:\d+(?::\d+)?$`)
 	calleeAliasRE           = regexp.MustCompile(`\s+\[as [^\]]+\]$`)
 	nodeModulesPathRE       = regexp.MustCompile(`(?:^|[/\\(\s])node_modules[/\\]`)
@@ -145,11 +144,12 @@ func Compute(in Input) Signature {
 // TopFrame inside the SHA-256 fingerprint for split/merge evaluation.
 func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 	topFrame := ExtractTopFrame(in.ErrorStack, in.ErrorMessage)
-	firstLine := firstMeaningfulLine(in.ErrorMessage, true)
-	if firstLine == "" {
-		firstLine = firstMeaningfulLine(in.ErrorStack, true)
+	firstLine := capBytes(firstMeaningfulLine(in.ErrorMessage, true), maxLineBytes)
+	norm := NormalizeMessage(firstLine)
+	if norm == "" {
+		firstLine = capBytes(firstMeaningfulLine(in.ErrorStack, true), maxLineBytes)
+		norm = NormalizeMessage(firstLine)
 	}
-	firstLine = capBytes(firstLine, maxLineBytes)
 
 	if strings.EqualFold(firstLine, fallbackSpecDidNotRun) {
 		sig := Signature{
@@ -163,7 +163,7 @@ func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 		return sig
 	}
 
-	if firstLine == "" {
+	if norm == "" {
 		fb := fallbackForEmpty(in.Status, in.Framework)
 		sig := Signature{
 			AlgoVersion:       AlgoVersion,
@@ -176,7 +176,6 @@ func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
 	}
 
 	errClass := ExtractErrorClass(firstLine)
-	norm := NormalizeMessage(firstLine)
 
 	sig := Signature{
 		AlgoVersion:       AlgoVersion,
@@ -210,7 +209,13 @@ func NormalizeMessage(raw string) string {
 
 	s := locatorCallRE.ReplaceAllStringFunc(line, protect)
 	s = attrSelectorRE.ReplaceAllStringFunc(s, protect)
-	s = dataAttrRE.ReplaceAllStringFunc(s, protect)
+	s = dataAttrRE.ReplaceAllStringFunc(s, func(m string) string {
+		parts := dataAttrRE.FindStringSubmatch(m)
+		if len(parts) != 3 {
+			return m
+		}
+		return parts[1] + protect(parts[2])
+	})
 	s = nthSelectorRE.ReplaceAllStringFunc(s, protect)
 	s = cssIdentTokenRE.ReplaceAllStringFunc(s, func(m string) string {
 		parts := cssIdentTokenRE.FindStringSubmatch(m)
@@ -284,57 +289,85 @@ func ExtractErrorClass(firstLine string) string {
 }
 
 // ExtractTopFrame finds the first non-runtime application stack frame from
-// stack, falling back to msg lines (including frame-only messages).
+// stack, falling back to msg lines (including frame-only messages) and only
+// using native callbacks when neither contains an application frame.
 func ExtractTopFrame(stack, msg string) string {
-	if frame := scanLinesForFrame(stack); frame != "" {
-		return frame
+	stackApp, stackNative := scanLinesForFrame(stack)
+	if stackApp != "" {
+		return stackApp
 	}
-	return scanLinesForFrame(msg)
+	msgApp, msgNative := scanLinesForFrame(msg)
+	if msgApp != "" {
+		return msgApp
+	}
+	if stackNative != "" {
+		return stackNative
+	}
+	return msgNative
 }
 
-func scanLinesForFrame(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
+func scanLinesForFrame(raw string) (appFrame, nativeFrame string) {
+	if raw == "" {
+		return "", ""
 	}
 	cleaned := strings.ReplaceAll(stripANSI(raw), "\r\n", "\n")
+	if strings.TrimSpace(cleaned) == "" {
+		return "", ""
+	}
 	lines := strings.Split(cleaned, "\n")
-	native := ""
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || isRuntimeFrame(line) {
 			continue
 		}
-		if isFrameLine(line) {
-			if nativeParenLocRE.MatchString(line) {
-				if native == "" {
-					native = normalizeFrame(line)
-				}
-				continue
-			}
-			return normalizeFrame(line)
+		ok, isNative := classifyFrame(line)
+		if !ok {
+			continue
 		}
+		if isNative {
+			if nativeFrame == "" {
+				nativeFrame = normalizeFrame(line)
+			}
+			continue
+		}
+		return normalizeFrame(line), ""
 	}
-	return native
+	return "", nativeFrame
 }
 
 func isFrameLine(line string) bool {
+	ok, _ := classifyFrame(line)
+	return ok
+}
+
+func isNativeLoc(loc string) bool {
+	return loc == "<anonymous>" || loc == "Native Method" || loc == "native"
+}
+
+func classifyFrame(line string) (isFrame, isNative bool) {
 	if strings.HasPrefix(line, "at ") {
 		rest := strings.TrimSpace(strings.TrimPrefix(line, "at "))
 		if isAtBareFrame(rest) || nodeFrameLocRE.MatchString(rest) {
-			return true
+			return true, false
 		}
 		prefix, loc, suffix := splitFrame(rest)
 		normLoc := strings.ReplaceAll(loc, `\`, "/")
 		if suffix == ")" {
 			callee := strings.TrimSpace(strings.TrimSuffix(prefix, "("))
-			return isValidAtCallee(callee) && (isBareFrame(loc) || isBareFrame(normLoc) || atParenLocRE.MatchString(loc))
+			if !isValidAtCallee(callee) {
+				return false, false
+			}
+			if isNativeLoc(loc) {
+				return true, true
+			}
+			return isBareFrame(loc) || isBareFrame(normLoc) || atParenLocRE.MatchString(loc), false
 		}
 		if prefix != "" {
-			return isValidAtCallee(strings.TrimSpace(prefix)) && (isBareFrame(loc) || isBareFrame(normLoc))
+			return isValidAtCallee(strings.TrimSpace(prefix)) && (isBareFrame(loc) || isBareFrame(normLoc)), false
 		}
-		return loc != rest && (isBareFrame(loc) || isBareFrame(normLoc))
+		return loc != rest && (isBareFrame(loc) || isBareFrame(normLoc)), false
 	}
-	return isBareFrame(line)
+	return isBareFrame(line), false
 }
 
 func isValidAtCallee(callee string) bool {
@@ -618,10 +651,13 @@ func stripANSI(s string) string {
 }
 
 func firstMeaningfulLine(raw string, skipFrames bool) string {
-	if strings.TrimSpace(raw) == "" {
+	if raw == "" {
 		return ""
 	}
 	cleaned := strings.ReplaceAll(stripANSI(raw), "\r\n", "\n")
+	if strings.TrimSpace(cleaned) == "" {
+		return ""
+	}
 	lines := strings.Split(cleaned, "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)

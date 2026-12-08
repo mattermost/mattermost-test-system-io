@@ -60,6 +60,9 @@ func TestCompleteGate(t *testing.T) {
 	if resp.Header.Get("Retry-After") == "" {
 		t.Fatal("missing Retry-After header")
 	}
+	if !resp.Close {
+		t.Fatal("expected Connection: close on 503 SERVER_BUSY")
+	}
 
 	releaseHeld()
 	for range slots {

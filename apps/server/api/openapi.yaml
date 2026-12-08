@@ -364,7 +364,7 @@ paths:
       - $ref: '#/components/parameters/UploadID'
     post:
       tags: [reports]
-      summary: Stream Playwright/Cypress/Detox result JSON files
+      summary: Stream Playwright/Cypress/Detox/Maestro result files
       description: |
         Send files in multipart parts named `files`. The handler stores each
         accepted part under its relative filename regardless of the field name.
@@ -955,9 +955,11 @@ paths:
 
         Late reports (received after the lease deadline or after the lease was
         already released) are accepted and recorded on the corresponding attempts.
-        They do NOT change unit state if the unit's active ownership has moved
-        to another lease or the unit has already finalized; any such unit IDs are
-        returned in `superseded_unit_ids`.
+        Whether or not a report arrived late, `/complete` skips any unit no
+        longer leased to the reporting lease (for example, reset to `pending`
+        after expiry, re-leased to another worker, or already finalized); unit
+        state is preserved and those unit IDs are returned in
+        `superseded_unit_ids`.
 
         Reports from a worker that never had a lease issued for this run
         (no matching (run, gh_job_id) row in `leases`) are rejected with 404.
@@ -1953,9 +1955,25 @@ components:
         app_version: { type: string, nullable: true }
         edition: { type: string, nullable: true }
 
+    RunContextRequest:
+      type: object
+      properties:
+        stage:
+          type: string
+          pattern: '^\s*(?:[Pp][Rr]|[Mm][Aa][Ii][Nn]|[Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Nn][Ii][Gg][Hh][Tt][Ll][Yy]|[Mm][Aa][Nn][Uu][Aa][Ll]|[Oo][Tt][Hh][Ee][Rr]|)\s*$'
+          nullable: true
+          description: "Run stage (case- and whitespace-insensitive; normalized by the handler to pr, main, release, nightly, manual, or other)."
+        event_name: { type: string, nullable: true }
+        base_ref: { type: string, nullable: true }
+        head_ref: { type: string, nullable: true }
+        platform: { type: string, nullable: true }
+        server_version: { type: string, nullable: true }
+        app_version: { type: string, nullable: true }
+        edition: { type: string, nullable: true }
+
     ReportGroupKey:
       allOf:
-        - $ref: '#/components/schemas/RunContext'
+        - $ref: '#/components/schemas/RunContextRequest'
         - type: object
           required: [repository, commit, gh_run_id, framework, name]
           properties:
@@ -2098,7 +2116,7 @@ components:
     BeginRunRequest:
       allOf:
         - $ref: '#/components/schemas/CompositeIdentity'
-        - $ref: '#/components/schemas/RunContext'
+        - $ref: '#/components/schemas/RunContextRequest'
         - type: object
           required: [dispatch_units, total_reports_expected]
           properties:

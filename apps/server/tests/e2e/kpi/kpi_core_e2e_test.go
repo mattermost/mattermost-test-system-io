@@ -1636,17 +1636,48 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	if summary.RecurringFailures == nil || *summary.RecurringFailures != failResp.Summary {
 		t.Fatalf("summary.recurring_failures = %+v, want %+v", summary.RecurringFailures, failResp.Summary)
 	}
-	nonZeroWeek := false
+	mondayOf := func(dayOffset int) string {
+		d := today.AddDate(0, 0, dayOffset)
+		u := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
+		offset := (int(u.Weekday()) + 6) % 7 // Monday = 0, Sunday = 6
+		return u.AddDate(0, 0, -offset).Format("2006-01-02")
+	}
+	wantWeeklyCanon := map[string]map[uuid.UUID]struct{}{}
+	for _, seed := range []struct {
+		dayOffset int
+		canonID   uuid.UUID
+	}{
+		{-20, sigCanon},
+		{-12, sigResurf},
+		{-10, sigQuiet},
+		{-9, sigLow},
+		{-2, sigCanon},
+		{-1, sigResurf},
+	} {
+		wk := mondayOf(seed.dayOffset)
+		if wantWeeklyCanon[wk] == nil {
+			wantWeeklyCanon[wk] = map[uuid.UUID]struct{}{}
+		}
+		wantWeeklyCanon[wk][seed.canonID] = struct{}{}
+	}
+	hasEmptyWeek := false
+	hasNonZeroWeek := false
 	for _, wp := range summary.WeeklySeries {
 		if wp.RecurringFailuresCount == nil {
 			t.Fatalf("weekly_series[%s].recurring_failures_count is nil", wp.WeekStart)
 		}
-		if *wp.RecurringFailuresCount > 0 {
-			nonZeroWeek = true
+		want := len(wantWeeklyCanon[wp.WeekStart])
+		if *wp.RecurringFailuresCount != want {
+			t.Fatalf("weekly_series[%s].recurring_failures_count = %d, want %d", wp.WeekStart, *wp.RecurringFailuresCount, want)
+		}
+		if want == 0 {
+			hasEmptyWeek = true
+		} else {
+			hasNonZeroWeek = true
 		}
 	}
-	if !nonZeroWeek {
-		t.Fatal("expected at least one week with recurring_failures_count > 0")
+	if !hasEmptyWeek || !hasNonZeroWeek {
+		t.Fatalf("expected both an empty week and a non-zero week in weekly_series: %+v", summary.WeeklySeries)
 	}
 }
 

@@ -88,7 +88,12 @@ inputs:
       logs `deadline reached after N min; stopped leasing; M units left for
       other workers`. Empty disables the deadline (the default). Playwright and
       Cypress only; Detox and Maestro runs are not killed at the deadline (they
-      still stop leasing).
+      still stop leasing). It also caps when orchestration calls may schedule
+      another retry after a 5xx (up to 5 minutes without it): checkout stops at
+      the deadline; /complete and no-work keep 10 seconds past it. A retry
+      already sent still runs to its response, so leave headroom. Set it
+      whenever the step has a `timeout-minutes`: otherwise a long server outage
+      can outlast the step before the shard uploads.
     required: false
     default: ""
 

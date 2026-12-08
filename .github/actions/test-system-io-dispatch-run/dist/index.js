@@ -24573,7 +24573,7 @@ function createBearerProvider(opts) {
   const sleep3 = opts.sleep ?? defaultSleep;
   const log = opts.log ?? ((m) => info(m));
   const attempts = opts.attempts ?? OIDC_MINT_ATTEMPTS;
-  const backoffMs = opts.backoffMs ?? OIDC_MINT_BACKOFF_MS;
+  const backoffMs2 = opts.backoffMs ?? OIDC_MINT_BACKOFF_MS;
   let cachedToken = null;
   let cachedTokenMintedAt = 0;
   let inflight = null;
@@ -24590,7 +24590,7 @@ function createBearerProvider(opts) {
             `OIDC token mint failed (${klass}, attempt ${attempt}/${attempts}): ${msg}` + (/ACTIONS_ID_TOKEN_REQUEST|Error Code\s*:\s*40[13]/.test(msg) ? " \u2014 the job needs `permissions: id-token: write`" : "")
           );
         }
-        const delayMs = backoffMs[attempt - 1] ?? backoffMs[backoffMs.length - 1] ?? 0;
+        const delayMs = backoffMs2[attempt - 1] ?? backoffMs2[backoffMs2.length - 1] ?? 0;
         log(
           `OIDC token mint attempt ${attempt}/${attempts} failed (transient): ${msg}; retrying in ${delayMs}ms`
         );
@@ -30516,6 +30516,37 @@ async function postJSON(cfg, urlPath, body) {
   return { status: res.status, body: parsed };
 }
 
+// src/retry.ts
+var SERVER_ERROR_RETRY_BUDGET_MS = 5 * 6e4;
+var MIN_SERVER_ERROR_RETRY_BUDGET_MS = 1e4;
+function isRetryableServerStatus(status) {
+  return status >= 500 && status < 600 && status !== 501 && status !== 505;
+}
+function serverErrorRetryBudget(now, deadlineAt, minMs = MIN_SERVER_ERROR_RETRY_BUDGET_MS) {
+  if (deadlineAt === null || deadlineAt === void 0) return SERVER_ERROR_RETRY_BUDGET_MS;
+  const left = deadlineAt - now;
+  return Math.max(minMs, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+}
+function clampToDeadline(ms, now, deadlineAt) {
+  if (deadlineAt === null || deadlineAt === void 0) return ms;
+  return Math.max(0, Math.min(ms, deadlineAt - now));
+}
+function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
+  const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
+  return exp + Math.floor(random() * jitterMs);
+}
+function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS) {
+  if (elapsedMs >= budgetMs) return null;
+  const ms = backoffMs(attempt, 1e3, 3e4, 500, random);
+  return Math.min(ms, budgetMs - elapsedMs);
+}
+function activeLeaseWaitMs(attempt, random = Math.random) {
+  return backoffMs(attempt, 2e3, 3e4, 1e3, random);
+}
+function shouldLogActiveLeaseWait(attempt) {
+  return attempt % 10 === 0;
+}
+
 // src/main.ts
 var PRODUCTION_URL = "https://test-io.test.mattermost.com";
 var STAGING_URL = "https://staging-test-io.test.mattermost.com";
@@ -30664,11 +30695,14 @@ async function run() {
       if (!drainErr) drainErr = e;
     }
   } else if (ranNoWork(leasesHeld, drainErr)) {
-    await recordNoWork((urlPath, body) => postJSON2({ baseURL, audience }, urlPath, body), {
-      ...compositeIdentity,
-      gh_job_name: resolvedJobName,
-      gh_job_id: ghJobId
-    });
+    await recordNoWork(
+      (urlPath, body) => postJSON2({ baseURL, audience, deadlineAt }, urlPath, body),
+      {
+        ...compositeIdentity,
+        gh_job_name: resolvedJobName,
+        gh_job_id: ghJobId
+      }
+    );
   }
   if (drainErr) throw drainErr;
 }
@@ -30696,6 +30730,7 @@ async function drain(cfg) {
   let leasesHeld = 0;
   let idlePolls = 0;
   let unitsLeft = null;
+  let activeLeaseWaits = 0;
   while (true) {
     if (deadlineReached(cfg.deadlineAt, Date.now())) {
       warning(
@@ -30704,17 +30739,38 @@ async function drain(cfg) {
       break;
     }
     const checkoutBatchSize = cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
-    const checkout = await postJSON2(cfg, "/api/v1/orchestration/checkout", {
-      ...cfg.compositeIdentity,
-      gh_job_name: cfg.ghJobName,
-      gh_job_id: cfg.ghJobId,
-      batch_size: checkoutBatchSize
-    });
+    const checkout = await postJSON2(
+      cfg,
+      "/api/v1/orchestration/checkout",
+      {
+        ...cfg.compositeIdentity,
+        gh_job_name: cfg.ghJobName,
+        gh_job_id: cfg.ghJobId,
+        batch_size: checkoutBatchSize
+      },
+      { stopAtDeadline: true }
+    );
+    const emptyCheckout = checkout.status === 200 && (checkout.body?.units?.length ?? 0) === 0;
+    if (emptyCheckout && deadlineReached(cfg.deadlineAt, Date.now())) {
+      warning("deadline reached during checkout; stopped leasing");
+      break;
+    }
     if (checkout.status === 409 && checkout.body?.error === "WORKER_HAS_ACTIVE_LEASE") {
-      info("active lease still recorded; waiting");
-      await sleep2(2e3);
+      const waitMs = clampToDeadline(
+        activeLeaseWaitMs(activeLeaseWaits),
+        Date.now(),
+        cfg.deadlineAt
+      );
+      if (shouldLogActiveLeaseWait(activeLeaseWaits)) {
+        info(
+          `active lease still recorded; waiting ${waitMs}ms (wait ${activeLeaseWaits + 1})`
+        );
+      }
+      activeLeaseWaits += 1;
+      await sleep2(waitMs);
       continue;
     }
+    activeLeaseWaits = 0;
     if (checkout.status === 409 && checkout.body?.error === "RUN_NOT_IN_PROGRESS") {
       info("run no longer in_progress; exiting");
       break;
@@ -30993,10 +31049,15 @@ async function resolveJobId(token, ghJobName) {
   const m = matches[0];
   return { id: String(m.id), name: m.name };
 }
-async function postJSON2(cfg, urlPath, body) {
+async function postJSON2(cfg, urlPath, body, opts = {}) {
   const payload = typeof body === "string" ? body : JSON.stringify(body);
-  const delays = [500, 1500, 4e3];
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  const startedAt = Date.now();
+  const budgetMs = serverErrorRetryBudget(
+    startedAt,
+    cfg.deadlineAt,
+    opts.stopAtDeadline ? 0 : void 0
+  );
+  for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
@@ -31007,12 +31068,16 @@ async function postJSON2(cfg, urlPath, body) {
       });
     });
     const text = await res.text();
-    if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
+    const elapsedMs = Date.now() - startedAt;
+    let ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs) : null;
+    if (ms !== null) {
       const retryAfterSec = Number(res.headers.get("retry-after"));
-      const retryAfterMs = Number.isFinite(retryAfterSec) ? Math.min(retryAfterSec * 1e3, 3e4) : 0;
-      const ms = Math.max(delays[attempt], retryAfterMs) + Math.floor(Math.random() * 250);
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        const retryAfterMs = Math.min(retryAfterSec * 1e3, 3e4) + Math.floor(Math.random() * 250);
+        ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
+      }
       warning(
-        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
+        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
       );
       await sleep2(ms);
       continue;
@@ -31031,7 +31096,6 @@ async function postJSON2(cfg, urlPath, body) {
       sentAt
     };
   }
-  return { status: 0, body: null };
 }
 function sleep2(ms) {
   return new Promise((r) => setTimeout(r, ms));

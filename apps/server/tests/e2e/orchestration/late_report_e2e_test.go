@@ -224,6 +224,10 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 	if len(attempts) != 2 || attempts[0].(map[string]any)["kind"] != "fresh" || attempts[1].(map[string]any)["kind"] != "reclaim" {
 		t.Fatalf("unexpected attempts kinds: %+v", attempts)
 	}
+	durations, _ := statBody["durations"].(map[string]any)
+	if durations == nil || jsonNumberInt(t, durations["retest_unit_count"]) != 0 {
+		t.Fatalf("reclaim attempt must not count as retest; durations = %+v", durations)
+	}
 
 	// Look up leaseB ID for DB ownership assertion.
 	var leaseAID, leaseBID uuid.UUID
@@ -291,6 +295,72 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 	if len(changesB) != 1 || changesB[0].(map[string]any)["new_state"] != "completed_pass" {
 		t.Fatalf("worker B unit_states_changed = %v, want completed_pass", changesB)
 	}
+}
+
+// TestLastTestAtIncludesReclaimAttempt verifies a reclaimed unit that finishes
+// last drives last_test_at on both /orchestration/status and the report detail
+// endpoint, even though a reclaim attempt is not a retest.
+func TestLastTestAtIncludesReclaimAttempt(t *testing.T) {
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
+	ctx := context.Background()
+
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin",
+		beginRunBody([]string{"tests/last.spec.ts"}, map[string]any{
+			"lease_timeout_ms": 10_000,
+			"idle_timeout_ms":  60_000,
+		})), http.StatusCreated)
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("playwright-shard-A", "job-last-A", 1)), http.StatusOK)
+	if _, err := env.Pool.Exec(ctx,
+		`UPDATE leases SET deadline = now() - interval '1 second' WHERE gh_job_id = 'job-last-A'`); err != nil {
+		t.Fatalf("expire A lease: %v", err)
+	}
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("playwright-shard-B", "job-last-B", 1)), http.StatusOK)
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/complete",
+		completeBody("playwright-shard-B", "job-last-B", passResults([]string{"tests/last.spec.ts"}))), http.StatusOK)
+
+	var want time.Time
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT reported_at FROM attempts
+		 WHERE run_id = $1 AND kind = 'reclaim' AND reported_at IS NOT NULL
+	`, runUUID(t, env, identity(nil))).Scan(&want); err != nil {
+		t.Fatalf("query reclaim attempt reported_at: %v", err)
+	}
+
+	assertLastTestAt := func(where string, durations map[string]any) {
+		t.Helper()
+		raw, _ := durations["last_test_at"].(string)
+		got, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil || !got.Equal(want) {
+			t.Fatalf("%s last_test_at = %q, want %s (reclaim attempt reported_at)", where, raw, want.Format(time.RFC3339Nano))
+		}
+		if n := jsonNumberInt(t, durations["retest_unit_count"]); n != 0 {
+			t.Fatalf("%s retest_unit_count = %d, want 0 (reclaim is not a retest)", where, n)
+		}
+	}
+
+	statBody := expectStatus(t, getJSON(t, env, tok, statusURL(identity(nil))), http.StatusOK)
+	statDur, _ := statBody["durations"].(map[string]any)
+	if statDur == nil {
+		t.Fatalf("/status durations missing: %+v", statBody)
+	}
+	assertLastTestAt("/status", statDur)
+
+	var groupID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT id FROM report_groups
+		 WHERE repository = $1 AND commit_sha = $2 AND gh_run_id = $3 AND name = $4 AND gh_run_attempt = $5
+	`, defaultRepository, defaultCommit, defaultGHRunID, defaultName, defaultRunAttempt).Scan(&groupID); err != nil {
+		t.Fatalf("query report_group: %v", err)
+	}
+	detail := expectStatus(t, getJSON(t, env, tok, "/api/v1/reports/"+groupID.String()), http.StatusOK)
+	orch, _ := detail["orchestration"].(map[string]any)
+	detailDur, _ := orch["durations"].(map[string]any)
+	if detailDur == nil {
+		t.Fatalf("report detail orchestration.durations missing: %+v", detail)
+	}
+	assertLastTestAt("report detail", detailDur)
 }
 
 // TestLateReportSupersededWhileReclaimedLeaseActive_Race uses barrier-synchronized

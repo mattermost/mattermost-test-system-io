@@ -51,3 +51,9 @@ function withoutDiagnosticText<T extends { error_message?: string; error_stack?:
   const { error_message: _message, error_stack: _stack, ...remaining } = result;
   return remaining;
 }
+
+/** Warn when the server skipped units that were re-leased or already finalized. */
+export function warnSuperseded(ids: string[] | undefined, warn: (message: string) => void): void {
+  if (!ids || ids.length === 0) return;
+  warn(`result for unit(s) ${ids.join(", ")} not applied (unit re-leased or already finalized)`);
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -148,5 +149,25 @@ func TestToHomeStaticRun(t *testing.T) {
 	}
 	if row.PassRate == nil || *row.PassRate != rate {
 		t.Fatalf("pass rate=%v want %d", row.PassRate, rate)
+	}
+}
+
+func TestBuildHomeStaticRunsQueries_SelectsWholeRunsOnFilter(t *testing.T) {
+	countSQL, listSQL, countArgs, listArgs := buildHomeStaticRunsQueries(
+		25, 0, "mattermost/mattermost", "", RunFilterParams{Status: runStatusFailed},
+	)
+	if len(countArgs) != 1 || len(listArgs) != 3 {
+		t.Fatalf("unexpected arg counts: count=%v list=%v", countArgs, listArgs)
+	}
+	if !strings.Contains(countSQL, "matched_runs") || !strings.Contains(countSQL, "HAVING BOOL_OR(") {
+		t.Fatalf("expected run-level matched_runs HAVING in countSQL:\n%s", countSQL)
+	}
+	if !strings.Contains(listSQL, "JOIN paged p ON p.run_key = br.run_key") {
+		t.Fatalf("expected listSQL to reload all base_runs groups for paged run_keys:\n%s", listSQL)
+	}
+	// base_runs itself must NOT filter by status before run grouping.
+	baseSection := strings.Split(listSQL, "matched_runs AS")[0]
+	if strings.Contains(baseSection, "is_red") || strings.Contains(baseSection, "failed_cases") {
+		t.Fatalf("status predicate must not filter base_runs before grouping:\n%s", baseSection)
 	}
 }

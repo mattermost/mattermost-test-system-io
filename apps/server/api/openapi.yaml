@@ -1375,12 +1375,17 @@ paths:
           required: false
           schema: { type: string }
           description: Highlighted KPI metric (`main_pass_rate`, `first_try_test_rate`, `pr_false_red_rate`, `flaky_test_rate`, `pr_run_time_p50_ms` or slug alias). Invalid values fall back with a notice.
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: 'Overview KPI payload (panels degrade independently with `degraded: true`)'
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIOverviewResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/metrics/{metric}:
     parameters:
@@ -1401,12 +1406,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Metric detail payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/kpi/main-pass:
@@ -1422,12 +1432,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Main pass rate metric detail payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/first-try:
     get:
@@ -1442,12 +1457,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: First-try pass rate metric detail payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/run-time:
     get:
@@ -1462,12 +1482,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: PR run time metric detail payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIMetricDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/repos/{repo}:
     parameters:
@@ -1487,12 +1512,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Repository KPI detail payload (unknown slugs safely fall back with `notices`)
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIRepoDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/repos/{owner}/{repo}:
     parameters:
@@ -1517,12 +1547,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Repository KPI detail payload (unknown repos safely fall back with `notices`)
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIRepoDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/summary:
     get:
@@ -1538,12 +1573,17 @@ paths:
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
         - $ref: '#/components/parameters/KpiSort'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Pre-aggregated KPI summary
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPISummaryResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/flaky:
     get:
@@ -1567,12 +1607,17 @@ paths:
         - $ref: '#/components/parameters/KpiQuery'
         - $ref: '#/components/parameters/KpiCursor'
         - $ref: '#/components/parameters/KpiLimit'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Flaky test index payload with keyset CursorPage
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIFlakyIndexResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/tests/{id}:
     parameters:
@@ -1593,12 +1638,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Test KPI detail payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPITestDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -1621,12 +1671,17 @@ paths:
           description: Verdict outcome filter (`all`, `unblocked`, `blocked`, `needs_review`). Invalid values fall back to `all` with a notice.
         - $ref: '#/components/parameters/KpiCursor'
         - $ref: '#/components/parameters/KpiLimit'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: AI triage index payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPITriageIndexResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/triage/{id}:
     parameters:
@@ -1640,12 +1695,18 @@ paths:
       summary: Get single report group AI triage summary and active verdicts
       operationId: kpiTriageDetail
       security: []
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Report group AI triage detail
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPITriageGroupDetail' }
+        '304': { $ref: '#/components/responses/NotModified' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -1669,12 +1730,17 @@ paths:
           description: Cause attribution filter (`flaky_rerun`, `shared_or_main`, `pr_specific`). Invalid values clear with a notice.
         - $ref: '#/components/parameters/KpiCursor'
         - $ref: '#/components/parameters/KpiLimit'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: PR false-red drill-down payload
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIFalseRedResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/prs/red:
     get:
@@ -1692,12 +1758,17 @@ paths:
         - $ref: '#/components/parameters/KpiSort'
         - $ref: '#/components/parameters/KpiPage'
         - $ref: '#/components/parameters/KpiLimit'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Red PR E2E lanes and settled lower-bound false-red rate
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIPRRedResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/failures:
     get:
@@ -1731,12 +1802,17 @@ paths:
         - $ref: '#/components/parameters/KpiQuery'
         - $ref: '#/components/parameters/KpiCursor'
         - $ref: '#/components/parameters/KpiLimit'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Recurring failure index payload with keyset CursorPage
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIFailuresIndexResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/kpi/failures/{id}:
     parameters:
@@ -1757,12 +1833,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Recurring failure signature details
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPIFailureDetailResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -1775,12 +1856,17 @@ paths:
       parameters:
         - $ref: '#/components/parameters/KpiQuery'
         - $ref: '#/components/parameters/KpiLimit'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Grouped KPI search matches
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KPISearchResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
 
   /api/v1/tests/{id}/state:
     parameters:
@@ -1805,12 +1891,17 @@ paths:
         - $ref: '#/components/parameters/KpiLane'
         - $ref: '#/components/parameters/KpiPlatform'
         - $ref: '#/components/parameters/KpiWindow'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
           description: Test state and summary metadata
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/CacheControl' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TestStateResponse' }
+        '304': { $ref: '#/components/responses/NotModified' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -1911,6 +2002,22 @@ components:
       required: false
       schema: { type: string }
       description: Search query string (max 128 chars; truncated/sanitized with a notice).
+    IfNoneMatch:
+      in: header
+      name: If-None-Match
+      required: false
+      schema: { type: string }
+      description: Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches.
+
+  headers:
+    ETag:
+      required: false
+      schema: { type: string }
+      description: Strong quoted SHA-256 entity tag emitted when HTTP caching is enabled and the response is not degraded.
+    CacheControl:
+      required: false
+      schema: { type: string }
+      description: '`public, max-age=<ttl>, stale-while-revalidate=60` when cacheable, or `no-store` when degraded or caching is disabled.'
 
   schemas:
     HealthStatus:
@@ -5136,6 +5243,11 @@ components:
           description: Human-readable message suitable for direct display.
 
   responses:
+    NotModified:
+      description: Not Modified (empty body; `If-None-Match` matched the current `ETag`)
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Cache-Control: { $ref: '#/components/headers/CacheControl' }
     BadRequest:
       description: Invalid request
       content:

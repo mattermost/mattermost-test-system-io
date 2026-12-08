@@ -27,20 +27,43 @@ func IfNoneMatchMatches(headerVal, etag string) bool {
 	if headerVal == "" || etag == "" {
 		return false
 	}
+	if strings.TrimSpace(headerVal) == "*" {
+		return true
+	}
 	normTarget := normalizeETagTag(etag)
 	if normTarget == "" {
 		return false
 	}
-	for part := range strings.SplitSeq(headerVal, ",") {
+	for _, part := range splitETagList(headerVal) {
 		tag := strings.TrimSpace(part)
-		if tag == "*" {
-			return true
+		if tag == "" {
+			continue
 		}
 		if normalizeETagTag(tag) == normTarget {
 			return true
 		}
 	}
 	return false
+}
+
+// splitETagList splits an If-None-Match header value on commas outside quoted entity-tags.
+func splitETagList(s string) []string {
+	var parts []string
+	inQuotes := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			inQuotes = !inQuotes
+		case ',':
+			if !inQuotes {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
 }
 
 func normalizeETagTag(tag string) string {

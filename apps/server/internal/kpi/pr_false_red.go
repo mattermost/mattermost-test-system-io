@@ -1133,6 +1133,23 @@ func (s *Store) QueryFalseRed(
 	return res, nil
 }
 
+func falseRedReportsHref(f FilterParams, repo, cause string) string {
+	href := "/reports?event=pr&status=failed"
+	if cause != "" {
+		href += "&cause=" + url.QueryEscape(cause)
+	}
+	if repo != "" {
+		href += "&repository=" + url.QueryEscape(repo)
+	}
+	if f.Lane != "" {
+		href += "&lane=" + url.QueryEscape(f.Lane)
+	}
+	if f.Window != "" {
+		href += "&window=" + url.QueryEscape(f.Window)
+	}
+	return href + "&settled=1"
+}
+
 func (s *Store) queryFalseRedUncached(
 	ctx context.Context,
 	f FilterParams,
@@ -1190,17 +1207,6 @@ func (s *Store) queryFalseRedUncached(
 		}
 		return float64(n) * 100.0 / float64(mixTotal)
 	}
-	reportsHref := func(cause string) string {
-		href := "/reports?event=pr&status=failed&cause=" + url.QueryEscape(cause)
-		if f.Repo != "" {
-			href += "&repository=" + url.QueryEscape(f.Repo)
-		}
-		if f.Window != "" {
-			href += "&window=" + url.QueryEscape(f.Window)
-		}
-		return href + "&settled=1"
-	}
-
 	attribution := []FalseRedAttributionCard{
 		{
 			Cause:       CauseFlakyRerun,
@@ -1209,7 +1215,7 @@ func (s *Store) queryFalseRedUncached(
 			Description: "Same PR & commit passed on CI rerun without new commits",
 			Count:       curAgg.reasonMix.WentGreenOnRerun,
 			Share:       shareOf(curAgg.reasonMix.WentGreenOnRerun),
-			ReportsHref: reportsHref(CauseFlakyRerun),
+			ReportsHref: falseRedReportsHref(f, f.Repo, CauseFlakyRerun),
 		},
 		{
 			Cause:       CauseSharedOrMain,
@@ -1218,16 +1224,16 @@ func (s *Store) queryFalseRedUncached(
 			Description: "Every failing signature also failed on main or ≥3 other PRs within ±24h",
 			Count:       curAgg.reasonMix.FailingElsewhere,
 			Share:       shareOf(curAgg.reasonMix.FailingElsewhere),
-			ReportsHref: reportsHref(CauseSharedOrMain),
+			ReportsHref: falseRedReportsHref(f, f.Repo, CauseSharedOrMain),
 		},
 		{
 			Cause:       CausePRSpecific,
 			Reason:      ReasonOther,
 			Label:       "PR-specific",
-			Description: "Failure only seen on this PR (not shared on main or ≥3 other PRs)",
+			Description: "Settled red lane that did not go green on rerun and does not meet the shared-failure rule",
 			Count:       curAgg.reasonMix.Other,
 			Share:       shareOf(curAgg.reasonMix.Other),
-			ReportsHref: reportsHref(CausePRSpecific),
+			ReportsHref: falseRedReportsHref(f, f.Repo, CausePRSpecific),
 		},
 	}
 
@@ -1319,37 +1325,49 @@ func (s *Store) queryFalseRedByRepo(
 	}
 	defer rows.Close()
 
-	out := []FalseRedRepoRow{}
+	type scannedRepoRow struct {
+		row                  FalseRedRepoRow
+		priorSettledRed      int
+		priorSettledFalseRed int
+	}
+	scanned := []scannedRepoRow{}
 	for rows.Next() {
-		var r FalseRedRepoRow
-		var priorSettledRed, priorSettledFalseRed int
+		var item scannedRepoRow
 		if err := rows.Scan(
-			&r.Repository,
-			&r.SettledRedLanes, &r.SettledFalseRedLanes, &r.UnsettledRedLanes,
-			&r.WentGreenOnRerun, &r.FailingElsewhere, &r.Other,
-			&priorSettledRed, &priorSettledFalseRed,
+			&item.row.Repository,
+			&item.row.SettledRedLanes, &item.row.SettledFalseRedLanes, &item.row.UnsettledRedLanes,
+			&item.row.WentGreenOnRerun, &item.row.FailingElsewhere, &item.row.Other,
+			&item.priorSettledRed, &item.priorSettledFalseRed,
 		); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("scan false-red by repo: %w", err)
 		}
-		if r.SettledRedLanes == 0 && r.UnsettledRedLanes == 0 {
+		if item.row.SettledRedLanes == 0 && item.row.UnsettledRedLanes == 0 {
 			continue
 		}
+		scanned = append(scanned, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	out := make([]FalseRedRepoRow, 0, len(scanned))
+	for _, item := range scanned {
+		r := item.row
 		r.DisplayName = RepoDisplayName(r.Repository)
 		r.FalseRedRate = pctPtr(r.SettledFalseRedLanes, r.SettledRedLanes)
-		priorRate := pctPtr(priorSettledFalseRed, priorSettledRed)
+		priorRate := pctPtr(item.priorSettledFalseRed, item.priorSettledRed)
 		targets, tErr := s.ResolveTargets(ctx, r.Repository, refNow)
 		if tErr != nil {
 			targets = DefaultTargets()
 		}
-		r.Grade = GradeWithCounts(MetricPRFalseRedRate, r.FalseRedRate, targets[MetricPRFalseRedRate], r.SettledFalseRedLanes, r.SettledRedLanes, r.SettledRedLanes, priorRate, priorSettledRed, 0, "")
-		r.ReportsHref = "/reports?event=pr&status=failed&repository=" + url.QueryEscape(r.Repository)
-		if f.Window != "" {
-			r.ReportsHref += "&window=" + url.QueryEscape(f.Window)
-		}
-		r.ReportsHref += "&settled=1"
+		r.Grade = GradeWithCounts(MetricPRFalseRedRate, r.FalseRedRate, targets[MetricPRFalseRedRate], r.SettledFalseRedLanes, r.SettledRedLanes, r.SettledRedLanes, priorRate, item.priorSettledRed, 0, "")
+		r.ReportsHref = falseRedReportsHref(f, r.Repository, "")
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) queryFalseRedKeysetRows(
@@ -1627,9 +1645,15 @@ func (s *Store) queryFalseRedKeysetRows(
 
 func (s *Store) enrichFalseRedGroupTests(ctx context.Context, items []RedPRLaneRow) error {
 	groupIDs := make([]uuid.UUID, 0, len(items))
+	platforms := make([]string, 0, len(items))
 	for _, item := range items {
 		if id, err := uuid.Parse(item.ReportGroupID); err == nil {
 			groupIDs = append(groupIDs, id)
+			plat := ""
+			if item.Platform != nil {
+				plat = *item.Platform
+			}
+			platforms = append(platforms, plat)
 		}
 	}
 	if len(groupIDs) == 0 {
@@ -1637,36 +1661,51 @@ func (s *Store) enrichFalseRedGroupTests(ctx context.Context, items []RedPRLaneR
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		WITH group_tests AS (
-			SELECT DISTINCT gs.report_group_id, tid
-			  FROM kpi_group_signature_rollups gs
+		WITH req AS (
+			SELECT DISTINCT group_id, platform
+			  FROM UNNEST($1::uuid[], $2::text[]) AS r(group_id, platform)
+		),
+		group_tests AS (
+			SELECT DISTINCT req.group_id, req.platform, tid
+			  FROM req
+			  JOIN kpi_group_signature_rollups gs
+			    ON gs.report_group_id = req.group_id
 			 CROSS JOIN LATERAL UNNEST(gs.affected_test_ids) AS tid
-			 WHERE gs.report_group_id = ANY($1)
-			   AND gs.has_failed_test = true
+			 WHERE gs.has_failed_test = true
+			   AND (req.platform = '' OR gs.platform = req.platform)
 		)
-		SELECT gt.report_group_id::text, t.id::text, t.full_title, t.file
+		SELECT gt.group_id::text, gt.platform, t.id::text, t.full_title, t.file
 		  FROM group_tests gt
 		  JOIN tests t ON t.id = gt.tid
 		 ORDER BY t.full_title ASC
-	`, groupIDs)
+	`, groupIDs, platforms)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 
-	byGroup := map[string][]FalseRedTestRef{}
+	type groupPlatKey struct {
+		gid  string
+		plat string
+	}
+	byGroup := map[groupPlatKey][]FalseRedTestRef{}
 	for rows.Next() {
-		var gid string
+		var gid, plat string
 		var ref FalseRedTestRef
-		if err := rows.Scan(&gid, &ref.TestID, &ref.FullTitle, &ref.File); err != nil {
+		if err := rows.Scan(&gid, &plat, &ref.TestID, &ref.FullTitle, &ref.File); err != nil {
 			return err
 		}
-		if len(byGroup[gid]) < 5 {
-			byGroup[gid] = append(byGroup[gid], ref)
+		k := groupPlatKey{gid: gid, plat: plat}
+		if len(byGroup[k]) < 5 {
+			byGroup[k] = append(byGroup[k], ref)
 		}
 	}
 	for i := range items {
-		items[i].FlakyTests = byGroup[items[i].ReportGroupID]
+		plat := ""
+		if items[i].Platform != nil {
+			plat = *items[i].Platform
+		}
+		items[i].FlakyTests = byGroup[groupPlatKey{gid: items[i].ReportGroupID, plat: plat}]
 	}
 	return rows.Err()
 }

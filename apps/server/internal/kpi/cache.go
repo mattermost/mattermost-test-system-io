@@ -12,6 +12,7 @@ import (
 const (
 	defaultKPICacheMaxEntries = 512
 	defaultKPIFlightTimeout   = 10 * time.Second
+	maxInvalidationRetries    = 2
 )
 
 // CacheInvalidator invalidates cached KPI read responses after rollup mutations.
@@ -82,6 +83,7 @@ func (c *kpiCache) getConditional(
 	key string,
 	compute func(context.Context) (any, bool, error),
 ) (any, error) {
+	invalidationRetries := 0
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -100,8 +102,9 @@ func (c *kpiCache) getConditional(
 				e.active++
 				e.waiters.Add(1)
 				c.mu.Unlock()
-				val, retry, err := c.waitEntry(ctx, key, e, true)
+				val, retry, err := c.waitEntry(ctx, key, e, true, invalidationRetries < maxInvalidationRetries)
 				if retry {
+					invalidationRetries++
 					continue
 				}
 				return val, err
@@ -172,8 +175,9 @@ func (c *kpiCache) getConditional(
 			c.mu.Unlock()
 		}()
 
-		val, retry, err := c.waitEntry(ctx, key, e, false)
+		val, retry, err := c.waitEntry(ctx, key, e, false, invalidationRetries < maxInvalidationRetries)
 		if retry {
+			invalidationRetries++
 			continue
 		}
 		return val, err
@@ -185,6 +189,7 @@ func (c *kpiCache) waitEntry(
 	key string,
 	e *kpiCacheEntry,
 	isFollower bool,
+	allowInvalidationRetry bool,
 ) (any, bool, error) {
 	select {
 	case <-e.done:
@@ -194,12 +199,21 @@ func (c *kpiCache) waitEntry(
 		c.mu.Lock()
 		curGen := c.gen
 		if e.gen != curGen {
-			// Cache was invalidated while this flight was running; retry iteratively for fresh data.
+			// Cache was invalidated while this flight was running; retry up to the bounded limit.
 			if cur, ok := c.entries[key]; ok && cur == e {
 				c.deleteEntryLocked(key, e)
 			}
+			if allowInvalidationRetry {
+				c.mu.Unlock()
+				return nil, true, nil
+			}
+			err := e.err
+			val := e.val
 			c.mu.Unlock()
-			return nil, true, nil
+			if err != nil {
+				return nil, false, err
+			}
+			return val, false, nil
 		}
 		if e.err != nil {
 			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil {

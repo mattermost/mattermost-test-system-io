@@ -149,7 +149,7 @@ ALTER TABLE test_cases
 - **Production RDS guardrails (mandatory):**
   1. Check RDS free storage and enable RDS `maxAllocatedStorage` (storage autoscaling) before adding `error_stack`, `test_id`, `signature_id`, and indexes across tens of millions of `test_cases` rows.
   2. Throttle backfill batch size and sleep intervals so `db.m7g.large` CPU/IOPS do not starve live CI ingestion.
-  3. Because `golang-migrate` wraps migrations in a single transaction, **never put `CREATE INDEX CONCURRENTLY` inside a migration file**. Run concurrent index builds manually before deploying the migration and verify `pg_index.indisvalid`, matching [000028_suites_report_file_idx.up.sql](../../apps/server/migrations/000028_suites_report_file_idx.up.sql) `[verified]`.
+  3. Because `golang-migrate` wraps migrations in a single transaction, **never put `CREATE INDEX CONCURRENTLY` inside a migration file**. For new columns (`test_cases.test_id`, `test_cases.signature_id`), deploy the migration that adds the columns (with `NOT VALID` foreign keys) **first** — PostgreSQL rejects index builds on columns that do not yet exist — then run `CREATE INDEX CONCURRENTLY` manually and verify `pg_index.indisvalid` before any index-validating migration runs (matching [000028_suites_report_file_idx.up.sql](../../apps/server/migrations/000028_suites_report_file_idx.up.sql) `[verified]`).
 
 ---
 

@@ -167,7 +167,7 @@ func TestQAFixes_V3_And_V5_RootCauseAndSearchFiltering(t *testing.T) {
 	}
 
 	// V3: member summary must contain the cluster token.
-	t1, t2 := uuid.New(), uuid.New()
+	t1, t2, t3 := uuid.New(), uuid.New(), uuid.New()
 	clusters := map[string]*tokenAccum{}
 	rowMatch := RecurringFailureRow{
 		SignatureID:       "s-match",
@@ -175,6 +175,13 @@ func TestQAFixes_V3_And_V5_RootCauseAndSearchFiltering(t *testing.T) {
 		ShortSummary:      "Error: interactive_dialog missing field",
 		affectedTestIDs:   []uuid.UUID{t1},
 		OccurrenceCount:   3,
+	}
+	rowMatch2 := RecurringFailureRow{
+		SignatureID:       "s-match-2",
+		NormalizedMessage: "Error: interactive_dialog submit failed",
+		ShortSummary:      "Error: interactive_dialog submit failed",
+		affectedTestIDs:   []uuid.UUID{t3},
+		OccurrenceCount:   2,
 	}
 	rowMismatch := RecurringFailureRow{
 		SignatureID:       "s-mismatch",
@@ -187,6 +194,13 @@ func TestQAFixes_V3_And_V5_RootCauseAndSearchFiltering(t *testing.T) {
 	recordTokenClusters(clusters, []string{"interactive_dialog"}, rowMismatch)
 	if len(buildTopSharedRootCauses(clusters)) != 0 {
 		t.Fatalf("expected cluster with mismatched summary to be excluded")
+	}
+	recordTokenClusters(clusters, []string{"interactive_dialog"}, rowMatch2)
+	gotCauses := buildTopSharedRootCauses(clusters)
+	if len(gotCauses) != 1 || gotCauses[0].Token != "interactive_dialog" ||
+		!reflect.DeepEqual(gotCauses[0].SignatureIDs, []string{"s-match", "s-match-2"}) ||
+		gotCauses[0].DistinctTestCount != 2 || gotCauses[0].TotalOccurrences != 5 {
+		t.Fatalf("positive control cluster mismatch (rowMismatch must be excluded): %+v", gotCauses)
 	}
 
 	// V5: normalized search text matches rendered summaries and excludes unrelated text.

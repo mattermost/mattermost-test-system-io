@@ -829,3 +829,127 @@ func TestResolveTargets_SharedCacheHitAndNoDeadlock(t *testing.T) {
 		t.Fatal("mutating ResolveTargets result leaked into shared cache")
 	}
 }
+
+func TestKPICache_BoundedInvalidationRetriesDuringSlowQuery(t *testing.T) {
+	t.Run("returns completed result without caching after retry bound", func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute, QueryTimeout: 2 * time.Second, CacheMaxEntries: 8}
+
+		attemptStarted := make(chan int, 10)
+		releaseAttempt := make(chan struct{}, 10)
+		var calls atomic.Int32
+
+		type result struct {
+			val int
+			err error
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		resCh := make(chan result, 1)
+		go func() {
+			v, err := cachedQuery(ctx, s, "bounded-inv", func(fctx context.Context) (int, error) {
+				n := int(calls.Add(1))
+				if n <= maxInvalidationRetries+1 {
+					attemptStarted <- n
+					select {
+					case <-releaseAttempt:
+					case <-fctx.Done():
+						return 0, fctx.Err()
+					}
+				}
+				return n * 100, nil
+			})
+			resCh <- result{val: v, err: err}
+		}()
+
+		for wantAttempt := 1; wantAttempt <= maxInvalidationRetries+1; wantAttempt++ {
+			select {
+			case got := <-attemptStarted:
+				if got != wantAttempt {
+					t.Fatalf("attempt = %d, want %d", got, wantAttempt)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatalf("timed out waiting for attempt %d", wantAttempt)
+			}
+			// Simulate projection refresh invalidating cache during every in-flight attempt.
+			s.InvalidateCache()
+			releaseAttempt <- struct{}{}
+		}
+
+		var res result
+		select {
+		case res = <-resCh:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("cachedQuery did not return promptly after maxInvalidationRetries")
+		}
+		wantVal := (maxInvalidationRetries + 1) * 100
+		if res.err != nil || res.val != wantVal {
+			t.Fatalf("got (%d, %v), want (%d, nil)", res.val, res.err, wantVal)
+		}
+		if got := int(calls.Load()); got != maxInvalidationRetries+1 {
+			t.Fatalf("calls = %d, want %d", got, maxInvalidationRetries+1)
+		}
+
+		// Stale result from invalidated flight must not remain cached; next call computes fresh.
+		c := s.getCache()
+		c.mu.Lock()
+		_, cached := c.entries["bounded-inv"]
+		c.mu.Unlock()
+		if cached {
+			t.Fatal("invalidated final attempt must not remain in cache")
+		}
+
+		vNext, err := cachedQuery(t.Context(), s, "bounded-inv", func(context.Context) (int, error) {
+			return int(calls.Add(1)) * 100, nil
+		})
+		wantNext := (maxInvalidationRetries + 2) * 100
+		if err != nil || vNext != wantNext {
+			t.Fatalf("follow-up got (%d, %v), want (%d, nil)", vNext, err, wantNext)
+		}
+	})
+
+	t.Run("returns flight error when retry bound exhausted", func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute, QueryTimeout: 2 * time.Second, CacheMaxEntries: 8}
+		boom := errors.New("db err on final attempt")
+		attemptStarted := make(chan int, 10)
+		releaseAttempt := make(chan struct{}, 10)
+		var calls atomic.Int32
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := cachedQuery(ctx, s, "bounded-inv-err", func(fctx context.Context) (int, error) {
+				n := int(calls.Add(1))
+				attemptStarted <- n
+				select {
+				case <-releaseAttempt:
+				case <-fctx.Done():
+					return 0, fctx.Err()
+				}
+				return 0, boom
+			})
+			errCh <- err
+		}()
+
+		for wantAttempt := 1; wantAttempt <= maxInvalidationRetries+1; wantAttempt++ {
+			select {
+			case <-attemptStarted:
+			case <-time.After(500 * time.Millisecond):
+				t.Fatalf("timed out waiting for error attempt %d", wantAttempt)
+			}
+			s.InvalidateCache()
+			releaseAttempt <- struct{}{}
+		}
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want boom", err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("cachedQuery did not return error promptly after maxInvalidationRetries")
+		}
+	})
+}

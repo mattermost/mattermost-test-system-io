@@ -52,6 +52,7 @@ func (r *fakeRows) Scan(dest ...any) error {
 }
 
 type fakeRepoTrendQuerier struct {
+	commitActivitySQL  string
 	commitActivityArgs []any
 }
 
@@ -66,6 +67,7 @@ func (q *fakeRepoTrendQuerier) Query(_ context.Context, sql string, args ...any)
 
 	case strings.Contains(sql, "FROM kpi_test_commit_outcomes c") && !strings.Contains(sql, "week_windows"):
 		// Step 1b: strict [CurFromDate, CurToDate] commit activity — active on 2026-10-26 and 2026-11-09, NOT 2026-11-02.
+		q.commitActivitySQL = sql
 		q.commitActivityArgs = append([]any(nil), args...)
 		return &fakeRows{data: [][]any{
 			{repoDesktop, "2026-10-26"},
@@ -85,6 +87,15 @@ func (q *fakeRepoTrendQuerier) Query(_ context.Context, sql string, args ...any)
 			{repoDesktop, "2026-11-02", 0, 1}, // trailing spillover from 2026-10-26
 			{repoDesktop, "2026-11-09", 1, 4},
 			{repoMattermost, "2026-10-26", 0, 5},
+		}}, nil
+
+	case strings.Contains(sql, "FROM kpi_daily_signature_metrics m"):
+		// Step 5: canonical recurring failure counts per repo/week.
+		return &fakeRows{data: [][]any{
+			{repoDesktop, "2026-10-26", 2},
+			{repoDesktop, "2026-11-02", 1}, // inactive gap week must still keep RecurringFailuresCount=nil
+			{repoDesktop, "2026-11-09", 1},
+			{repoMattermost, "2026-10-26", 3},
 		}}, nil
 
 	default:
@@ -120,7 +131,10 @@ func TestQueryWeeklyTrendInputsByRepo_EmptyGapWeekIgnoresTrailingFlakyLookback(t
 		t.Fatalf("queryWeeklyTrendInputsByRepoQ: %v", err)
 	}
 
-	// Verify commit-activity query strictly bounded by [CurFromDate, CurToDate].
+	// Verify commit-activity query strictly and inclusively bounded by [CurFromDate, CurToDate].
+	if !strings.Contains(q.commitActivitySQL, "c.metric_date >= $1") || !strings.Contains(q.commitActivitySQL, "c.metric_date <= $2") {
+		t.Fatalf("commit activity query must use inclusive >= $1 and <= $2 bounds, got: %s", q.commitActivitySQL)
+	}
 	if len(q.commitActivityArgs) < 2 {
 		t.Fatalf("expected >= 2 args for commit activity query, got %v", q.commitActivityArgs)
 	}
@@ -138,13 +152,16 @@ func TestQueryWeeklyTrendInputsByRepo_EmptyGapWeekIgnoresTrailingFlakyLookback(t
 		t.Fatalf("unexpected desktop series: %+v", desktop)
 	}
 
-	// Week 1 (2026-10-26): active with 0% flaky rate (0/2 tests).
+	// Week 1 (2026-10-26): active with 0% flaky rate (0/2 tests) and 2 recurring failures.
 	w1 := desktop.Series[0]
 	if !w1.HasActivity || w1.FlakyTestRate == nil || *w1.FlakyTestRate != 0.0 {
 		t.Fatalf("w1 = %+v, want HasActivity=true and FlakyTestRate=0.0", w1)
 	}
+	if w1.RecurringFailuresCount == nil || *w1.RecurringFailuresCount != 2 {
+		t.Fatalf("w1 RecurringFailuresCount = %v, want 2", w1.RecurringFailuresCount)
+	}
 
-	// Gap week (2026-11-02): must remain inactive with nil flaky_test_rate despite 14d trailing lookback.
+	// Gap week (2026-11-02): must remain inactive with nil flaky_test_rate and nil recurring_failures_count.
 	gap := desktop.Series[1]
 	if gap.WeekStart != "2026-11-02" {
 		t.Fatalf("gap WeekStart = %q, want 2026-11-02", gap.WeekStart)
@@ -152,15 +169,18 @@ func TestQueryWeeklyTrendInputsByRepo_EmptyGapWeekIgnoresTrailingFlakyLookback(t
 	if gap.HasActivity {
 		t.Fatalf("gap week HasActivity = true, want false (%+v)", gap)
 	}
-	if gap.FlakyTestRate != nil || gap.FlakyTestCount != nil || gap.FlakyTestsTotal != nil {
-		t.Fatalf("gap week flaky metrics must be nil, got rate=%v count=%v total=%v",
-			gap.FlakyTestRate, gap.FlakyTestCount, gap.FlakyTestsTotal)
+	if gap.FlakyTestRate != nil || gap.FlakyTestCount != nil || gap.FlakyTestsTotal != nil || gap.RecurringFailuresCount != nil {
+		t.Fatalf("gap week metrics must be nil, got rate=%v count=%v total=%v rec=%v",
+			gap.FlakyTestRate, gap.FlakyTestCount, gap.FlakyTestsTotal, gap.RecurringFailuresCount)
 	}
 
-	// Week 3 (2026-11-09): commit-outcome-only week stays active with 25% flaky rate (1/4 tests).
+	// Week 3 (2026-11-09): commit-outcome-only week stays active with 25% flaky rate (1/4 tests) and 1 recurring failure.
 	w3 := desktop.Series[2]
 	if !w3.HasActivity || w3.FlakyTestRate == nil || *w3.FlakyTestRate != 25.0 {
 		t.Fatalf("w3 = %+v, want HasActivity=true and FlakyTestRate=25.0", w3)
+	}
+	if w3.RecurringFailuresCount == nil || *w3.RecurringFailuresCount != 1 {
+		t.Fatalf("w3 RecurringFailuresCount = %v, want 1", w3.RecurringFailuresCount)
 	}
 }
 

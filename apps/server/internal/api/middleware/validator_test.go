@@ -636,3 +636,51 @@ func TestValidator413LogsBodySize(t *testing.T) {
 		}
 	})
 }
+
+func TestValidatorAllowsNormalizedStageForms(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+
+	var called bool
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	post := func(path string, fields map[string]any) int {
+		called = false
+		req := httptest.NewRequest(http.MethodPost, testHost+path, strings.NewReader(mustJSON(t, fields)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for _, stage := range []string{"PR", " Nightly ", "other", ""} {
+		if code := post("/api/v1/reports/begin", map[string]any{
+			"repository": "o/r", "commit": "abcdef1", "gh_run_id": "1",
+			"framework": "playwright", "name": "n", "total_reports_expected": 1,
+			"stage": stage,
+		}); code != http.StatusNoContent || !called {
+			t.Fatalf("reports/begin stage=%q: code=%d called=%v, want 204/true", stage, code, called)
+		}
+		if code := post("/api/v1/orchestration/begin", map[string]any{
+			"repository": "o/r", "commit_sha": "abcdef1", "gh_run_id": "1",
+			"framework": "playwright", "name": "n", "total_reports_expected": 1,
+			"dispatch_units": []map[string]any{{"spec_path": "a.spec.ts"}},
+			"stage":          stage,
+		}); code != http.StatusNoContent || !called {
+			t.Fatalf("orchestration/begin stage=%q: code=%d called=%v, want 204/true", stage, code, called)
+		}
+	}
+
+	if code := post("/api/v1/reports/begin", map[string]any{
+		"repository": "o/r", "commit": "abcdef1", "gh_run_id": "1",
+		"framework": "playwright", "name": "n", "total_reports_expected": 1,
+		"stage": "bogus",
+	}); code != http.StatusBadRequest || called {
+		t.Fatalf("reports/begin stage=bogus: code=%d called=%v, want 400/false", code, called)
+	}
+}

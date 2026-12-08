@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"net/http"
 	"strings"
 	"sync"
@@ -154,8 +155,7 @@ func TestIngestTestIDsAndFailureSignatures_AllFrameworks(t *testing.T) {
 	              "duration": 100,
 	              "retry": 0,
 	              "errors": [{
-	                "message": "TimeoutError: waiting for locator('[data-testid=\"send\"]').click() exceeded 30000ms",
-	                "stack": "TimeoutError: waiting for locator('[data-testid=\"send\"]').click() exceeded 30000ms\n    at /home/runner/work/mattermost/mattermost/e2e/login.spec.ts:14:5"
+	                "message": "TimeoutError: waiting for locator('[data-testid=\"send\"]').click() exceeded 30000ms\n    at /home/runner/work/mattermost/mattermost/e2e/login.spec.ts:14:5"
 	              }]
 	            }]
 	          },
@@ -176,8 +176,7 @@ func TestIngestTestIDsAndFailureSignatures_AllFrameworks(t *testing.T) {
 	            "duration": 90,
 	            "retry": 0,
 	            "errors": [{
-	              "message": "TimeoutError: waiting for locator('[data-testid=\"send\"]').click() exceeded 15000ms",
-	              "stack": "TimeoutError: waiting for locator('[data-testid=\"send\"]').click() exceeded 15000ms\n    at /home/runner/work/mattermost/mattermost/e2e/home.spec.ts:99:7"
+	              "message": "TimeoutError: waiting for locator('[data-testid=\"send\"]').click() exceeded 15000ms\n    at /home/runner/work/mattermost/mattermost/e2e/home.spec.ts:99:7"
 	            }]
 	          }]
 	        }]
@@ -482,7 +481,7 @@ func TestConsolidate_ConcurrentSharedTestsAndSignatures(t *testing.T) {
 				FilePath:  &file,
 				StartTime: &now,
 				Cases:     cases,
-			}}, &now, &now)
+			}}, &now, &now, teststatus.RuleShared)
 			errs <- err
 		}(i)
 	}
@@ -696,7 +695,7 @@ func TestConsolidate_ConcurrentSignatureAttributionNoDeadlock(t *testing.T) {
 			<-start
 			_, err := ingest.Consolidate(ctx, env.Pool, reportIDs[idx], []ingest.ExtractedSuite{{
 				Title: "AttrConc", FilePath: &file, StartTime: &now, Cases: cases,
-			}}, &now, &now)
+			}}, &now, &now, teststatus.RuleShared)
 			errs <- err
 		}(i)
 	}
@@ -812,7 +811,7 @@ func TestIngestTestIDsAndFailureSignatures_SanitizesNULAndInvalidUTF8(t *testing
 			ErrorStack:   &badStack,
 			Sequence:     0,
 		}},
-	}}, &now, &now); err != nil {
+	}}, &now, &now, teststatus.RuleShared); err != nil {
 		t.Fatalf("Consolidate with raw NUL/invalid UTF-8 failed: %v", err)
 	}
 
@@ -914,7 +913,7 @@ func TestIngestTestIDsAndFailureSignatures_SanitizesNULAndInvalidUTF8(t *testing
 				Sequence:  1,
 			},
 		},
-	}}, &now, &now)
+	}}, &now, &now, teststatus.RuleShared)
 	if err != nil {
 		t.Fatalf("Consolidate regression case failed: %v", err)
 	}
@@ -970,7 +969,7 @@ func TestIngestTestIDsAndFailureSignatures_SanitizesNULAndInvalidUTF8(t *testing
 			{Title: "nul passed", FullTitle: "StatusSuite > nul passed", Status: "pas\x00sed", Sequence: 0},
 			{Title: "nul timedOut", FullTitle: "StatusSuite > nul timedOut", Status: "timed\x00Out", Sequence: 1},
 		},
-	}}, &now, &now); err != nil {
+	}}, &now, &now, teststatus.RuleShared); err != nil {
 		t.Fatalf("Consolidate NUL status cases failed: %v", err)
 	}
 	var sigCountAfter, bogusPassSigs int
@@ -1137,7 +1136,7 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 	})
 
 	// The deferred trigger fires at Commit, after case insert and attribution ran.
-	if _, err := ingest.Consolidate(ctx, env.Pool, report1, suites, &now, &now); err == nil ||
+	if _, err := ingest.Consolidate(ctx, env.Pool, report1, suites, &now, &now, teststatus.RuleShared); err == nil ||
 		!strings.Contains(err.Error(), "simulated phase-2 insert failure") {
 		t.Fatalf("Consolidate err = %v, want simulated phase-2 insert failure", err)
 	}
@@ -1172,7 +1171,7 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 	if _, err := env.Pool.Exec(ctx, `DROP TRIGGER trg_fail_phase2_case_insert ON test_cases`); err != nil {
 		t.Fatalf("drop phase-2 failure trigger: %v", err)
 	}
-	if _, err := ingest.Consolidate(ctx, env.Pool, report2, suites, &now, &now); err != nil {
+	if _, err := ingest.Consolidate(ctx, env.Pool, report2, suites, &now, &now, teststatus.RuleShared); err != nil {
 		t.Fatalf("retry Consolidate on report2 failed: %v", err)
 	}
 	if err := env.Pool.QueryRow(ctx, `
@@ -1187,7 +1186,7 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 	}
 
 	// A subsequent group hitting the same signature must not overwrite first_seen_report_group_id.
-	if _, err := ingest.Consolidate(ctx, env.Pool, report3, suites, &now, &now); err != nil {
+	if _, err := ingest.Consolidate(ctx, env.Pool, report3, suites, &now, &now, teststatus.RuleShared); err != nil {
 		t.Fatalf("Consolidate on report3 failed: %v", err)
 	}
 	if err := env.Pool.QueryRow(ctx, `

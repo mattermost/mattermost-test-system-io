@@ -105,7 +105,9 @@ func statusOf(t *testing.T, c net.Conn) int {
 }
 
 func TestCompleteGateStalledBodyFreesSlot(t *testing.T) {
+	admitted := make(chan struct{}, 2)
 	h := completeGate(1, 3*time.Second, 200*time.Millisecond)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		admitted <- struct{}{}
 		if _, err := io.ReadAll(r.Body); err != nil {
 			w.WriteHeader(http.StatusRequestTimeout)
 			return
@@ -117,7 +119,7 @@ func TestCompleteGateStalledBodyFreesSlot(t *testing.T) {
 
 	stalled := rawComplete(t, srv.Listener.Addr().String(), 1000, 10)
 	defer stalled.Close()
-	time.Sleep(50 * time.Millisecond)
+	<-admitted // the stalled request holds the only slot, deadline set
 	second := rawComplete(t, srv.Listener.Addr().String(), 5, 5)
 	if got := statusOf(t, second); got != http.StatusOK {
 		t.Fatalf("second complete status = %d, want 200 (stalled body held the slot)", got)

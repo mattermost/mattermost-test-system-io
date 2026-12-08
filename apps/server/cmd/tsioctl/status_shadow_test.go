@@ -157,7 +157,7 @@ func TestRenderStatusShadowReport(t *testing.T) {
 	for _, want := range []string{
 		"ORCHESTRATION RUNS: checked=2 changed=1 delta(passed=-1 failed=+0 flaky=+1 skipped=+0 total=+0)",
 		"pw-changed",
-		"REPORT GROUPS (JSON PASS RATE): checked=1 changed=1",
+		"REPORT GROUPS (DERIVED PASS RATE): checked=1 changed=1",
 		"60%",
 		"90%",
 		"+30pp",

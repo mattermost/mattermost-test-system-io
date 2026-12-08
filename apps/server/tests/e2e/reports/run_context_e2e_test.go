@@ -523,4 +523,49 @@ func TestRunContext_StageNormalizeAndExplicitOverride(t *testing.T) {
 	if got := stageOf("st-other-o"); got != "other" {
 		t.Fatalf("orchestration/begin explicit other stored stage = %q, want other", got)
 	}
+
+	// Explicit stage="other" at begin must NOT be overwritten by a subsequent
+	// /reports/register carrying event_name="pull_request" (without stage).
+	orchExplicitOther := map[string]any{
+		"repository": "mattermost/mattermost", "commit_sha": "ffffffffffffffff",
+		"gh_run_id": "st-explicit-other-orch", "gh_run_attempt": "1", "framework": "playwright",
+		"name": "pw-stage", "branch": "feat/something", "total_reports_expected": 1,
+		"stage": "other", "dispatch_units": []map[string]any{{"spec_path": "a.spec.ts"}},
+	}
+	if code, body := postJSON("/api/v1/orchestration/begin", orchExplicitOther); code != http.StatusCreated {
+		t.Fatalf("explicit other orch/begin status=%d body=%s", code, body)
+	}
+	if code, body := postJSON("/api/v1/reports/register", map[string]any{
+		"repository": "mattermost/mattermost", "commit": "ffffffffffffffff",
+		"gh_run_id": "st-explicit-other-orch", "gh_run_attempt": "1", "framework": "playwright",
+		"name": "pw-stage", "branch": "feat/something", "gh_job_id": "job-explicit-other",
+		"event_name": "pull_request", "json_files": []any{}, "screenshots": []any{},
+	}); code != http.StatusOK {
+		t.Fatalf("register after explicit other status=%d body=%s", code, body)
+	}
+	if got := stageOf("st-explicit-other-orch"); got != "other" {
+		t.Fatalf("explicit other after pull_request register = %q, want other", got)
+	}
+
+	// Conversely, an inferred stage="other" (no explicit stage, empty branch/event)
+	// MUST still upgrade when /reports/register provides event_name="pull_request".
+	if code, body := postJSON("/api/v1/orchestration/begin", map[string]any{
+		"repository": "mattermost/mattermost", "commit_sha": "ffffffffffffffff",
+		"gh_run_id": "st-inferred-other-orch", "gh_run_attempt": "1", "framework": "playwright",
+		"name": "pw-stage", "branch": "", "total_reports_expected": 1,
+		"dispatch_units": []map[string]any{{"spec_path": "a.spec.ts"}},
+	}); code != http.StatusCreated {
+		t.Fatalf("inferred other orch/begin status=%d body=%s", code, body)
+	}
+	if code, body := postJSON("/api/v1/reports/register", map[string]any{
+		"repository": "mattermost/mattermost", "commit": "ffffffffffffffff",
+		"gh_run_id": "st-inferred-other-orch", "gh_run_attempt": "1", "framework": "playwright",
+		"name": "pw-stage", "branch": "", "gh_job_id": "job-inferred-other",
+		"event_name": "pull_request", "json_files": []any{}, "screenshots": []any{},
+	}); code != http.StatusOK {
+		t.Fatalf("register after inferred other status=%d body=%s", code, body)
+	}
+	if got := stageOf("st-inferred-other-orch"); got != "pr" {
+		t.Fatalf("inferred other after pull_request register = %q, want pr", got)
+	}
 }

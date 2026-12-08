@@ -168,28 +168,36 @@ func extractCypressError(t cypressTest) (errMsg, errStack *string) {
 		stack = firstNonEmpty(t.Err.Estack, t.Err.Stack)
 	}
 	if msg == "" || stack == "" {
+		var candidates []*cypressError
 		for _, raw := range t.Attempts {
 			var a cypressAttempt
 			if err := json.Unmarshal(raw, &a); err != nil {
 				continue
 			}
 			for _, candidate := range []*cypressError{a.Err, a.Error} {
-				if candidate == nil {
-					continue
+				if candidate != nil {
+					candidates = append(candidates, candidate)
 				}
-				if msg == "" {
-					msg = candidate.Message
-				}
-				if stack == "" {
-					stack = firstNonEmpty(candidate.Estack, candidate.Stack)
-				}
-				if msg != "" && stack != "" {
+			}
+		}
+		switch {
+		case msg == "" && stack == "":
+			for _, c := range candidates {
+				cs := firstNonEmpty(c.Estack, c.Stack)
+				if c.Message != "" || cs != "" {
+					msg, stack = c.Message, cs
 					break
 				}
 			}
-			if msg != "" && stack != "" {
-				break
+			if msg != "" && stack == "" {
+				stack = pickAttemptStack(candidates, msg)
+			} else if stack != "" && msg == "" {
+				msg = pickAttemptMessage(candidates, stack)
 			}
+		case msg != "":
+			stack = pickAttemptStack(candidates, msg)
+		case stack != "":
+			msg = pickAttemptMessage(candidates, stack)
 		}
 	}
 	if fullMsg := firstNonEmpty(msg, stack); fullMsg != "" {
@@ -199,6 +207,40 @@ func extractCypressError(t cypressTest) (errMsg, errStack *string) {
 		errStack = &stack
 	}
 	return errMsg, errStack
+}
+
+func pickAttemptStack(candidates []*cypressError, msg string) string {
+	var untagged string
+	for _, c := range candidates {
+		cs := firstNonEmpty(c.Estack, c.Stack)
+		if cs == "" {
+			continue
+		}
+		if c.Message == msg {
+			return cs
+		}
+		if c.Message == "" && untagged == "" {
+			untagged = cs
+		}
+	}
+	return untagged
+}
+
+func pickAttemptMessage(candidates []*cypressError, stack string) string {
+	var untagged string
+	for _, c := range candidates {
+		if c.Message == "" {
+			continue
+		}
+		cs := firstNonEmpty(c.Estack, c.Stack)
+		if cs == stack {
+			return c.Message
+		}
+		if cs == "" && untagged == "" {
+			untagged = c.Message
+		}
+	}
+	return untagged
 }
 
 func cypressStatus(t cypressTest, rule teststatus.Rule) string {

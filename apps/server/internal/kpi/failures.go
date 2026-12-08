@@ -2052,6 +2052,8 @@ func (s *Store) queryFailuresIndexUncached(
 	if err := tx.QueryRow(ctx, `SELECT MIN(m.metric_date) FROM kpi_daily_signature_metrics m WHERE `+eWhere, eb.args...).Scan(&minMetricDate); err != nil {
 		return FailuresIndexResponse{}, fmt.Errorf("failures min metric date: %w", err)
 	}
+	// Release the snapshot connection before the options loader acquires one from the pool.
+	_ = tx.Rollback(ctx)
 	if minMetricDate == nil {
 		historyTooShort = true
 	} else {

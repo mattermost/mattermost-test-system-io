@@ -243,30 +243,31 @@ type expireLeaseOutcome struct {
 }
 
 // expireOneLease releases one lease as 'expired', flips its leased units back
-// to 'pending', and updates the run's counters. No-op if the lease is already
-// released.
+// to 'pending', and updates the run's counters. No-op (nil outcome) if the
+// lease is already released or another transaction holds it.
+//
+// Lock order (shared with checkout, complete and markRunTimedOut): lease,
+// then dispatch_units, then the orchestration_runs row.
 func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireLeaseOutcome, error) {
 	var outcome *expireLeaseOutcome
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
-		// Lock + check the lease.
+		// SKIP LOCKED: every polling worker on the run sweeps the same overdue
+		// leases; only one needs to expire each, the rest move on.
 		row := tx.QueryRow(ctx, `
 			SELECT id, run_id, gh_job_name, gh_job_id, unit_ids,
 			       issued_at, deadline, released_at, release_reason,
 			       auth_oidc_subject, auth_api_key_id
 			  FROM leases
-			 WHERE id = $1
-			 FOR UPDATE
+			 WHERE id = $1 AND released_at IS NULL
+			 FOR UPDATE SKIP LOCKED
 		`, leaseID)
 		lease, err := scanLeaseRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUnknownLease
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("load lease: %w", err)
-		}
-		if lease.ReleasedAt != nil {
-			return nil
 		}
 
 		now := time.Now().UTC()
@@ -361,6 +362,17 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 	var outcome *runTimedOutOutcome
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Lock open leases before the run row: expireOneLease and complete
+		// hold a lease while they update the run, so the reverse order deadlocks.
+		if _, err := tx.Exec(ctx, `
+			SELECT id FROM leases
+			 WHERE run_id = $1 AND released_at IS NULL
+			 ORDER BY id
+			 FOR UPDATE
+		`, runID); err != nil {
+			return fmt.Errorf("lock run leases: %w", err)
+		}
+
 		var status string
 		err := tx.QueryRow(ctx, `
 			SELECT status FROM orchestration_runs WHERE id = $1 FOR UPDATE
@@ -429,16 +441,31 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 			return fmt.Errorf("abandon active units: %w", err)
 		}
 
+		// Counters are recomputed from the units so a run whose counters
+		// drifted still satisfies orchestration_runs_counts_ck and closes.
 		if _, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs
+			UPDATE orchestration_runs r
 			   SET status = 'timed_out',
 			       terminal_at = $2,
 			       pending_count = 0,
 			       leased_count = 0,
-			       abandoned_count = abandoned_count + $3,
+			       completed_pass_count = u.pass,
+			       completed_fail_count = u.fail,
+			       completed_skipped_count = u.skipped,
+			       abandoned_count = u.abandoned,
+			       total_units = u.total,
 			       updated_at = now()
-			 WHERE id = $1 AND status = 'in_progress'
-		`, runID, now, abandoned); err != nil {
+			  FROM (
+			      SELECT COUNT(*) FILTER (WHERE state = 'completed_pass')    AS pass,
+			             COUNT(*) FILTER (WHERE state = 'completed_fail')    AS fail,
+			             COUNT(*) FILTER (WHERE state = 'completed_skipped') AS skipped,
+			             COUNT(*) FILTER (WHERE state = 'abandoned')         AS abandoned,
+			             COUNT(*)                                            AS total
+			        FROM dispatch_units
+			       WHERE run_id = $1
+			  ) u
+			 WHERE r.id = $1 AND r.status = 'in_progress'
+		`, runID, now); err != nil {
 			return fmt.Errorf("transition run timed_out: %w", err)
 		}
 

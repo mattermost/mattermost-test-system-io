@@ -14,7 +14,6 @@ type playwrightReport struct {
 type playwrightSuite struct {
 	Title  string            `json:"title"`
 	File   string            `json:"file"`
-	Tags   []string          `json:"tags"`
 	Specs  []playwrightSpec  `json:"specs"`
 	Suites []playwrightSuite `json:"suites"`
 }
@@ -27,7 +26,6 @@ type playwrightSpec struct {
 
 type playwrightTest struct {
 	ProjectName string                 `json:"projectName"`
-	Tags        []string               `json:"tags"`
 	Annotations []json.RawMessage      `json:"annotations"`
 	Results     []playwrightTestResult `json:"results"`
 	Status      string                 `json:"status"`
@@ -46,7 +44,6 @@ type playwrightTestResult struct {
 
 type playwrightError struct {
 	Message string `json:"message"`
-	Stack   string `json:"stack"`
 }
 
 type playwrightAttachment struct {
@@ -99,7 +96,7 @@ func walkPlaywrightSuite(
 	if ancestorPrefix != "" {
 		fullPrefix = ancestorPrefix + " > " + title
 	}
-	suiteTags := mergeTags(ancestorTags, s.Tags)
+	suiteTags := mergeTags(ancestorTags)
 
 	var cases []ExtractedCase
 	for _, spec := range s.Specs {
@@ -109,7 +106,7 @@ func walkPlaywrightSuite(
 				p := t.ProjectName
 				project = &p
 			}
-			tags := mergeTags(suiteTags, spec.Tags, t.Tags)
+			tags := mergeTags(suiteTags, spec.Tags)
 			for _, res := range t.Results {
 				tc := ExtractedCase{
 					Title:       spec.Title,
@@ -131,12 +128,8 @@ func walkPlaywrightSuite(
 					pwErr = res.Error
 				}
 				if pwErr != nil {
-					if msg := firstNonEmpty(pwErr.Message, pwErr.Stack); msg != "" {
+					if msg := pwErr.Message; msg != "" {
 						tc.ErrorMessage = &msg
-					}
-					if pwErr.Stack != "" {
-						stk := pwErr.Stack
-						tc.ErrorStack = &stk
 					}
 				}
 				if res.StartTime != "" {

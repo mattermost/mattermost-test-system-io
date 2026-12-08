@@ -246,7 +246,7 @@ func countStatuses(cases []ExtractedCase, rule teststatus.Rule) (passed, failed,
 	byTitle := make(map[string]*group, len(cases))
 	order := make([]string, 0, len(cases))
 	for _, c := range cases {
-		if strings.TrimSpace(c.FullTitle) == "" || c.Status == "" {
+		if strings.TrimSpace(c.FullTitle) == "" {
 			continue
 		}
 		g, ok := byTitle[c.FullTitle]

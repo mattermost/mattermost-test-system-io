@@ -5,15 +5,8 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-};
 var __commonJS = (cb, mod) => function __require() {
   return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
-};
-var __export = (target, all) => {
-  for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
@@ -19508,181 +19501,6 @@ var require_fast_content_type_parse = __commonJS({
   }
 });
 
-// src/spawn.ts
-var spawn_exports = {};
-__export(spawn_exports, {
-  DEADLINE_MESSAGE: () => DEADLINE_MESSAGE,
-  LEASE_DEADLINE_MESSAGE: () => LEASE_DEADLINE_MESSAGE,
-  OutputTail: () => OutputTail,
-  deadlineInterruptedResults: () => deadlineInterruptedResults,
-  deadlineLease: () => deadlineLease,
-  spawnWithDeadline: () => spawnWithDeadline,
-  writeDeadlineReport: () => writeDeadlineReport
-});
-function spawnWithDeadline(command, args, opts) {
-  return new Promise((resolve3) => {
-    const capture = opts.captureTailBytes !== void 0 && opts.captureTailBytes > 0;
-    const child = (0, import_node_child_process.spawn)(command, args, {
-      cwd: opts.cwd,
-      env: opts.env,
-      stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
-      detached: opts.timeoutMs !== void 0 && process.platform !== "win32"
-    });
-    let settled = false;
-    let timedOut = false;
-    let timer;
-    let graceTimer;
-    const tail = new OutputTail(opts.captureTailBytes ?? 0);
-    const sinks = opts.outputSinks ?? { stdout: process.stdout, stderr: process.stderr };
-    const pendingDrains = [];
-    const forward = (src, sink) => {
-      if (!src) return;
-      let paused = false;
-      const resume = () => {
-        paused = false;
-        src.resume();
-      };
-      pendingDrains.push(() => sink.removeListener("drain", resume));
-      src.on("data", (chunk) => {
-        tail.push(chunk);
-        if (!sink.write(chunk) && !paused) {
-          paused = true;
-          src.pause();
-          sink.once("drain", resume);
-        }
-      });
-    };
-    if (capture) {
-      forward(child.stdout, sinks.stdout);
-      forward(child.stderr, sinks.stderr);
-    }
-    const finish = (outcome) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (graceTimer) clearTimeout(graceTimer);
-      if (capture) {
-        for (const remove of pendingDrains) remove();
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        outcome.outputTail = tail.toString();
-      }
-      resolve3(outcome);
-    };
-    const killGroup = () => {
-      if (child.pid == null) return;
-      try {
-        if (process.platform === "win32") {
-          child.kill("SIGKILL");
-        } else {
-          process.kill(-child.pid, "SIGKILL");
-        }
-      } catch {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-        }
-      }
-    };
-    if (opts.timeoutMs !== void 0) {
-      timer = setTimeout(
-        () => {
-          timedOut = true;
-          killGroup();
-        },
-        Math.max(0, opts.timeoutMs)
-      );
-    }
-    child.on("error", (error2) => finish({ status: null, signal: null, error: error2, timedOut }));
-    child.on("close", (status, signal) => finish({ status, signal, timedOut }));
-    child.on("exit", (status, signal) => {
-      if (timer) clearTimeout(timer);
-      if (capture) {
-        graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
-      }
-    });
-  });
-}
-function deadlineInterruptedResults(specPaths, durationMs, message = DEADLINE_MESSAGE) {
-  return specPaths.map((spec_path) => ({
-    spec_path,
-    status: "interrupted",
-    actual_duration_ms: durationMs,
-    test_cases: [],
-    error_message: message
-  }));
-}
-function writeDeadlineReport(opts) {
-  const start = new Date(opts.startedAt).toISOString();
-  const end = new Date(opts.endedAt).toISOString();
-  const duration = Math.max(0, opts.endedAt - opts.startedAt);
-  const killedAtDeadline = { reason: opts.message ?? DEADLINE_MESSAGE, specs: opts.specPaths };
-  const report = opts.framework === "playwright" ? {
-    config: {},
-    suites: [],
-    errors: [],
-    stats: { startTime: start, duration, expected: 0, unexpected: 0, flaky: 0, skipped: 0 },
-    killedAtDeadline
-  } : {
-    stats: { suites: 0, tests: 0, passes: 0, pending: 0, failures: 0, start, end, duration },
-    results: [],
-    killedAtDeadline
-  };
-  fs2.mkdirSync(path.dirname(opts.jsonPath), { recursive: true });
-  fs2.writeFileSync(opts.jsonPath, JSON.stringify(report));
-}
-function deadlineLease(opts) {
-  const jsonPath = opts.framework === "playwright" ? path.join(opts.iterDir, "results", "reporter", "results.json") : path.join(opts.iterDir, "killed-at-deadline.json");
-  writeDeadlineReport({ ...opts, jsonPath });
-  return {
-    invocation: {
-      specPath: opts.specPaths[0],
-      iterDir: opts.iterDir,
-      playwrightJsonPath: jsonPath
-    },
-    results: deadlineInterruptedResults(
-      opts.specPaths,
-      Math.max(0, opts.endedAt - opts.startedAt),
-      opts.message
-    )
-  };
-}
-var import_node_child_process, fs2, path, PIPE_CLOSE_GRACE_MS, OutputTail, DEADLINE_MESSAGE, LEASE_DEADLINE_MESSAGE;
-var init_spawn = __esm({
-  "src/spawn.ts"() {
-    "use strict";
-    import_node_child_process = require("child_process");
-    fs2 = __toESM(require("fs"));
-    path = __toESM(require("path"));
-    PIPE_CLOSE_GRACE_MS = 2e3;
-    OutputTail = class {
-      maxBytes;
-      chunks = [];
-      size = 0;
-      constructor(maxBytes) {
-        this.maxBytes = maxBytes;
-      }
-      push(chunk) {
-        if (this.maxBytes <= 0) return;
-        this.chunks.push(chunk);
-        this.size += chunk.length;
-        while (this.size - this.chunks[0].length >= this.maxBytes) {
-          this.size -= this.chunks.shift().length;
-        }
-      }
-      toString() {
-        const all = Buffer.concat(this.chunks);
-        const start = Math.max(0, all.length - this.maxBytes);
-        let i = start;
-        while (i < all.length && i - start < 4 && (all[i] & 192) === 128) i++;
-        return all.subarray(i).toString("utf8");
-      }
-    };
-    DEADLINE_MESSAGE = "killed at worker deadline (deadline-minutes); spec did not finish in this worker";
-    LEASE_DEADLINE_MESSAGE = "killed at the unit's lease deadline (lease-timeout-ms); spec did not finish in this worker";
-  }
-});
-
 // node_modules/@actions/core/lib/command.js
 var os = __toESM(require("os"), 1);
 
@@ -24891,32 +24709,197 @@ function withoutDiagnosticText(result) {
   const { error_message: _message, error_stack: _stack, ...remaining } = result;
   return remaining;
 }
+function warnSuperseded(ids, warn) {
+  if (!ids || ids.length === 0) return;
+  warn(`result for unit(s) ${ids.join(", ")} not applied (unit re-leased or already finalized)`);
+}
 
 // src/playwright.ts
 var fs3 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
+
+// src/spawn.ts
+var import_node_child_process = require("child_process");
+var fs2 = __toESM(require("fs"));
+var path = __toESM(require("path"));
+var PIPE_CLOSE_GRACE_MS = 2e3;
+function spawnWithDeadline(command, args, opts) {
+  return new Promise((resolve3) => {
+    const capture = opts.captureTailBytes !== void 0 && opts.captureTailBytes > 0;
+    const child = (0, import_node_child_process.spawn)(command, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
+      detached: opts.timeoutMs !== void 0 && process.platform !== "win32"
+    });
+    let settled = false;
+    let timedOut = false;
+    let timer;
+    let graceTimer;
+    const tail = new OutputTail(opts.captureTailBytes ?? 0);
+    const sinks = opts.outputSinks ?? { stdout: process.stdout, stderr: process.stderr };
+    const pendingDrains = [];
+    const forward = (src, sink) => {
+      if (!src) return;
+      let paused = false;
+      const resume = () => {
+        paused = false;
+        src.resume();
+      };
+      pendingDrains.push(() => sink.removeListener("drain", resume));
+      src.on("data", (chunk) => {
+        tail.push(chunk);
+        if (!sink.write(chunk) && !paused) {
+          paused = true;
+          src.pause();
+          sink.once("drain", resume);
+        }
+      });
+    };
+    if (capture) {
+      forward(child.stdout, sinks.stdout);
+      forward(child.stderr, sinks.stderr);
+    }
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (capture) {
+        for (const remove of pendingDrains) remove();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        outcome.outputTail = tail.toString();
+      }
+      resolve3(outcome);
+    };
+    const killGroup = () => {
+      if (child.pid == null) return;
+      try {
+        if (process.platform === "win32") {
+          child.kill("SIGKILL");
+        } else {
+          process.kill(-child.pid, "SIGKILL");
+        }
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+      }
+    };
+    if (opts.timeoutMs !== void 0) {
+      timer = setTimeout(
+        () => {
+          timedOut = true;
+          killGroup();
+        },
+        Math.max(0, opts.timeoutMs)
+      );
+    }
+    child.on("error", (error2) => finish({ status: null, signal: null, error: error2, timedOut }));
+    child.on("close", (status, signal) => finish({ status, signal, timedOut }));
+    child.on("exit", (status, signal) => {
+      if (timer) clearTimeout(timer);
+      if (capture) {
+        graceTimer = setTimeout(() => finish({ status, signal, timedOut }), PIPE_CLOSE_GRACE_MS);
+      }
+    });
+  });
+}
+var OutputTail = class {
+  maxBytes;
+  chunks = [];
+  size = 0;
+  constructor(maxBytes) {
+    this.maxBytes = maxBytes;
+  }
+  push(chunk) {
+    if (this.maxBytes <= 0) return;
+    this.chunks.push(chunk);
+    this.size += chunk.length;
+    while (this.size - this.chunks[0].length >= this.maxBytes) {
+      this.size -= this.chunks.shift().length;
+    }
+  }
+  toString() {
+    const all = Buffer.concat(this.chunks);
+    const start = Math.max(0, all.length - this.maxBytes);
+    let i = start;
+    while (i < all.length && i - start < 4 && (all[i] & 192) === 128) i++;
+    return all.subarray(i).toString("utf8");
+  }
+};
+var DEADLINE_MESSAGE = "killed at worker deadline (deadline-minutes); spec did not finish in this worker";
+var LEASE_DEADLINE_MESSAGE = "killed at the unit's lease deadline (lease-timeout-ms); spec did not finish in this worker";
+function deadlineInterruptedResults(specPaths, durationMs, message = DEADLINE_MESSAGE) {
+  return specPaths.map((spec_path) => ({
+    spec_path,
+    status: "interrupted",
+    actual_duration_ms: durationMs,
+    test_cases: [],
+    error_message: message
+  }));
+}
+function writeDeadlineReport(opts) {
+  const start = new Date(opts.startedAt).toISOString();
+  const end = new Date(opts.endedAt).toISOString();
+  const duration = Math.max(0, opts.endedAt - opts.startedAt);
+  const killedAtDeadline = { reason: opts.message ?? DEADLINE_MESSAGE, specs: opts.specPaths };
+  const report = opts.framework === "playwright" ? {
+    config: {},
+    suites: [],
+    errors: [],
+    stats: { startTime: start, duration, expected: 0, unexpected: 0, flaky: 0, skipped: 0 },
+    killedAtDeadline
+  } : {
+    stats: { suites: 0, tests: 0, passes: 0, pending: 0, failures: 0, start, end, duration },
+    results: [],
+    killedAtDeadline
+  };
+  fs2.mkdirSync(path.dirname(opts.jsonPath), { recursive: true });
+  fs2.writeFileSync(opts.jsonPath, JSON.stringify(report));
+}
+function deadlineLease(opts) {
+  const jsonPath = opts.framework === "playwright" ? path.join(opts.iterDir, "results", "reporter", "results.json") : path.join(opts.iterDir, "killed-at-deadline.json");
+  writeDeadlineReport({ ...opts, jsonPath });
+  return {
+    invocation: {
+      specPath: opts.specPaths[0],
+      iterDir: opts.iterDir,
+      playwrightJsonPath: jsonPath
+    },
+    results: deadlineInterruptedResults(
+      opts.specPaths,
+      Math.max(0, opts.endedAt - opts.startedAt),
+      opts.message
+    )
+  };
+}
+
+// src/playwright.ts
 async function runUnit(cfg, iterationSeq, specPaths) {
   const iterDir = path2.join(cfg.workerArtifacts, `iter-${iterationSeq}`);
   fs3.mkdirSync(iterDir, { recursive: true });
   const args = ["playwright", "test", `--project=${cfg.playwrightProject}`, "--no-deps"];
   if (cfg.playwrightRetries > 0) args.push(`--retries=${cfg.playwrightRetries}`);
   args.push(...specPaths);
-  const { DEADLINE_MESSAGE: DEADLINE_MESSAGE2, deadlineLease: deadlineLease2, spawnWithDeadline: spawnWithDeadline2 } = await Promise.resolve().then(() => (init_spawn(), spawn_exports));
+  fs3.rmSync(cfg.resultsDir, { recursive: true, force: true });
   const startedAt = Date.now();
-  const child = await spawnWithDeadline2("npx", args, {
+  const child = await spawnWithDeadline("npx", args, {
     cwd: cfg.playwrightDir,
     env: { ...process.env, PW_SNAPSHOT_ENABLE: "true" },
     timeoutMs: cfg.timeoutMs
   });
   const durationMs = Date.now() - startedAt;
-  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE2;
+  const killMessage = cfg.timeoutMessage ?? DEADLINE_MESSAGE;
   info(
     `playwright exit ${child.status} in ${Math.round(durationMs / 1e3)}s` + (child.timedOut ? ` (${killMessage})` : "") + (child.error ? ` error=${child.error.message}` : "")
   );
   if (child.timedOut) {
     warning(`playwright ${killMessage}; reporting interrupted for ${specPaths.join(", ")}`);
     return {
-      ...deadlineLease2({
+      ...deadlineLease({
         framework: "playwright",
         iterDir,
         specPaths,
@@ -24927,15 +24910,24 @@ async function runUnit(cfg, iterationSeq, specPaths) {
       screenshots: []
     };
   }
-  if (!fs3.existsSync(cfg.resultsDir)) {
-    throw new Error(`results dir missing after playwright run: ${cfg.resultsDir}`);
-  }
   const archivedResults = path2.join(iterDir, "results");
-  fs3.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
   const playwrightJsonPath = path2.join(archivedResults, "reporter", "results.json");
-  if (!fs3.existsSync(playwrightJsonPath)) {
-    throw new Error(`playwright results.json missing: ${playwrightJsonPath}`);
+  if (!fs3.existsSync(path2.join(cfg.resultsDir, "reporter", "results.json"))) {
+    const message = `playwright produced no results.json (exit ${child.status})`;
+    warning(`${message}; reporting failed for ${specPaths.join(", ")}`);
+    return {
+      invocation: { specPath: specPaths[0], iterDir: archivedResults, playwrightJsonPath },
+      results: specPaths.map((p) => ({
+        spec_path: p,
+        status: "failed",
+        actual_duration_ms: durationMs,
+        error_message: message,
+        test_cases: []
+      })),
+      screenshots: []
+    };
   }
+  fs3.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
   const json = JSON.parse(fs3.readFileSync(playwrightJsonPath, "utf8"));
   const results = [];
   const screenshots = [];
@@ -25029,6 +25021,19 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
   }
   for (const s of json.suites || []) visit(s, [], "");
   if (cases.length === 0) {
+    const errors = json.errors || [];
+    if (errors.length > 0 && errors.every((e) => e.message?.includes("No tests found"))) {
+      return {
+        result: {
+          spec_path: specPath,
+          status: "skipped",
+          actual_duration_ms: 0,
+          error_message: "excluded by project (no tests found)",
+          test_cases: []
+        },
+        screenshots: []
+      };
+    }
     return {
       result: {
         spec_path: specPath,
@@ -25078,7 +25083,6 @@ function mapStatus(s) {
 // src/cypress.ts
 var fs4 = __toESM(require("fs"));
 var path3 = __toESM(require("path"));
-init_spawn();
 async function runUnit2(cfg, iterationSeq, specPaths) {
   const iterDir = path3.join(cfg.workerArtifacts, `iter-${iterationSeq}`);
   fs4.mkdirSync(iterDir, { recursive: true });
@@ -29506,7 +29510,6 @@ var XMLParser = class {
 };
 
 // src/maestro.ts
-init_spawn();
 var MAESTRO_OUTPUT_TAIL_BYTES = 4096;
 async function runUnit4(cfg, iterationSeq, specPaths) {
   const specPath = specPaths[0];
@@ -30109,7 +30112,6 @@ function redactJSONText(text, needles) {
 }
 
 // src/hooks.ts
-init_spawn();
 var HOOK_OUTPUT_TAIL_BYTES = 4096;
 async function runUnitHook(kind, command, ctx, extraEnv = {}) {
   const env = {
@@ -30431,9 +30433,6 @@ function uniqueName(name, used) {
   used.add(out);
   return out;
 }
-
-// src/main.ts
-init_spawn();
 
 // src/lease.ts
 var LEASE_MARGIN_MS = 3e4;
@@ -30870,6 +30869,7 @@ async function drain(cfg) {
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
     }
+    warnSuperseded(completeRes.body?.superseded_unit_ids, warning);
     const transitions = (completeRes.body?.unit_states_changed || []).map((c) => c.new_state).join(",");
     info(
       `reported (${results.map((r) => r.status).join(",")}) \u2192 ${transitions || "(no transition)"}` + formatDiagnostics(completeRes.body || {})

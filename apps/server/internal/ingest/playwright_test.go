@@ -102,8 +102,8 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
 		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
 	}, teststatus.RuleShared)
-	if passed != 1 || failed != 2 || skipped != 1 || flaky != 1 || unique != 5 {
-		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/1/1/5", passed, failed, skipped, flaky, unique)
+	if passed != 1 || failed != 3 || skipped != 1 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/3/1/1/6", passed, failed, skipped, flaky, unique)
 	}
 	if got := mapPlaywrightStatus("pending", teststatus.RuleShared); got != StatusSkipped {
 		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)
@@ -124,16 +124,16 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 		"suites": [{
 			"title": "auth.spec.ts",
 			"file": "auth.spec.ts",
-			"tags": ["@auth"],
+			"tags": ["@suite-file"],
 			"suites": [{
 				"title": "Login",
-				"tags": ["@smoke", "@auth"],
+				"tags": ["@suite-nested"],
 				"specs": [{
 					"title": "logs in",
-					"tags": ["@fast", "@smoke"],
+					"tags": ["smoke", "fast"],
 					"tests": [{
 						"projectName": "chromium",
-						"tags": ["@p0", "@fast"],
+						"tags": ["@test-level"],
 						"annotations": [
 							{"type": "issue", "description": "SEC-1"},
 							{"type": "slow"}
@@ -147,12 +147,13 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 									{"description": "SEC-1", "type": "issue"},
 									{"type": "retry-note", "description": "first"}
 								],
-								"errors": [{"message": "boom", "stack": "Error: boom\n    at auth.spec.ts:10:3"}]
+								"errors": [{"message": "Error: boom\n    at auth.spec.ts:10:3", "stack": "Error: boom\n    at auth.spec.ts:10:3", "location": {"file": "auth.spec.ts", "line": 10, "column": 3}}]
 							},
 							{
 								"status": "failed",
 								"retry": 1,
-								"error": {"message": "singular boom", "stack": "Error: singular boom\n    at auth.spec.ts:12:3"}
+								"errors": [{"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}],
+								"error": {"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}
 							}
 						]
 					}]
@@ -167,7 +168,7 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 		t.Fatalf("got %d suites, want 1 suite with 2 cases", len(suites))
 	}
 
-	wantTags := []string{"@auth", "@smoke", "@fast", "@p0"}
+	wantTags := []string{"smoke", "fast"}
 	for i, c := range suites[0].Cases {
 		if c.Project == nil || *c.Project != "chromium" {
 			t.Errorf("case %d: project = %v, want chromium", i, c.Project)
@@ -181,22 +182,22 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 	if len(c0.Annotations) != 3 {
 		t.Errorf("case 0: annotations len = %d, want 3 (deduped test + result): %s", len(c0.Annotations), c0.Annotations)
 	}
-	if c0.ErrorMessage == nil || *c0.ErrorMessage != "boom" {
-		t.Errorf("case 0: error_message = %v, want boom", c0.ErrorMessage)
+	if c0.ErrorMessage == nil || *c0.ErrorMessage != "Error: boom\n    at auth.spec.ts:10:3" {
+		t.Errorf("case 0: error_message = %v, want boom message", c0.ErrorMessage)
 	}
-	if c0.ErrorStack == nil || *c0.ErrorStack != "Error: boom\n    at auth.spec.ts:10:3" {
-		t.Errorf("case 0: error_stack = %v, want stack", c0.ErrorStack)
+	if c0.ErrorStack != nil {
+		t.Errorf("case 0: error_stack = %v, want nil", *c0.ErrorStack)
 	}
 
 	c1 := suites[0].Cases[1]
 	if len(c1.Annotations) != 2 {
 		t.Errorf("case 1: annotations len = %d, want 2", len(c1.Annotations))
 	}
-	if c1.ErrorMessage == nil || *c1.ErrorMessage != "singular boom" {
+	if c1.ErrorMessage == nil || *c1.ErrorMessage != "Error: singular boom\n    at auth.spec.ts:12:3" {
 		t.Errorf("case 1: error_message = %v, want singular boom", c1.ErrorMessage)
 	}
-	if c1.ErrorStack == nil || *c1.ErrorStack != "Error: singular boom\n    at auth.spec.ts:12:3" {
-		t.Errorf("case 1: error_stack = %v, want singular stack", c1.ErrorStack)
+	if c1.ErrorStack != nil {
+		t.Errorf("case 1: error_stack = %v, want nil", *c1.ErrorStack)
 	}
 }
 

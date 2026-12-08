@@ -587,7 +587,7 @@ func aggregateUnitTests(u orchestration.UnitView, rule teststatus.Rule) map[stri
 	for _, a := range u.Attempts {
 		for _, tc := range parseAttemptTests(a.TestCases) {
 			if shared {
-				if strings.TrimSpace(tc.FullTitle) == "" || tc.Status == "" {
+				if strings.TrimSpace(tc.FullTitle) == "" {
 					continue
 				}
 			} else if tc.FullTitle == "" {
@@ -771,7 +771,7 @@ func buildUnitTestRows(u orchestration.UnitView, parentNum int, rule teststatus.
 	for attemptIdx, a := range u.Attempts {
 		for _, tc := range parseAttemptTests(a.TestCases) {
 			if shared {
-				if strings.TrimSpace(tc.FullTitle) == "" || tc.Status == "" {
+				if strings.TrimSpace(tc.FullTitle) == "" {
 					continue
 				}
 			} else if tc.FullTitle == "" {

@@ -10,7 +10,10 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
 
-const maxRunLaneLen = 256
+const (
+	maxRunLaneLen     = 256
+	maxRunPlatformLen = 64
+)
 
 // RunFilterParams holds allowlisted run filters for /api/v1/reports/grouped and /reports.
 type RunFilterParams struct {
@@ -18,6 +21,7 @@ type RunFilterParams struct {
 	Status   string
 	Cause    string
 	Lane     string
+	Platform string
 	Window   string
 	Settled  bool
 	E2ELanes []string
@@ -53,6 +57,7 @@ func ParseRunFilterParamsWithNotices(q url.Values) (RunFilterParams, []string) {
 		kpi.AppendNoticeUnique(&notices, fmt.Sprintf("invalid cause %q; cleared", rawCause))
 	}
 	lane := normalizeLaneFilter(q.Get("lane"), &notices)
+	platform := normalizePlatformFilter(q.Get("platform"), &notices)
 	rawWindow := strings.TrimSpace(q.Get("window"))
 	window := normalizeWindowFilter(rawWindow)
 	if rawWindow != "" && window == "" {
@@ -64,12 +69,13 @@ func ParseRunFilterParamsWithNotices(q url.Values) (RunFilterParams, []string) {
 		kpi.AppendNoticeUnique(&notices, fmt.Sprintf("invalid settled %q; cleared", rawSettled))
 	}
 	return RunFilterParams{
-		Event:   event,
-		Status:  status,
-		Cause:   cause,
-		Lane:    lane,
-		Window:  window,
-		Settled: settled,
+		Event:    event,
+		Status:   status,
+		Cause:    cause,
+		Lane:     lane,
+		Platform: platform,
+		Window:   window,
+		Settled:  settled,
 	}, notices
 }
 
@@ -134,6 +140,26 @@ func normalizeLaneFilter(raw string, notices *[]string) string {
 	return val
 }
 
+func normalizePlatformFilter(raw string, notices *[]string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return ""
+	}
+	if !utf8.ValidString(val) || kpi.HasASCIIControlChar(val) {
+		kpi.AppendNoticeUnique(notices, "invalid platform parameter; cleared")
+		return ""
+	}
+	if utf8.RuneCountInString(val) > maxRunPlatformLen {
+		kpi.AppendNoticeUnique(notices, fmt.Sprintf("platform exceeds %d characters; cleared", maxRunPlatformLen))
+		return ""
+	}
+	low := strings.ToLower(val)
+	if low == "all" {
+		return ""
+	}
+	return low
+}
+
 func normalizeWindowFilter(raw string) string {
 	v := strings.ToLower(strings.TrimSpace(raw))
 	if _, ok := kpi.WindowDays(v); ok {
@@ -155,9 +181,9 @@ func normalizeBoolFilter(raw string) (bool, bool) {
 	}
 }
 
-// Active reports whether any of event, status, cause, lane, window, or settled filters are set.
+// Active reports whether any of event, status, cause, lane, platform, window, or settled filters are set.
 func (f RunFilterParams) Active() bool {
-	return f.Event != "" || f.Status != "" || f.Cause != "" || f.Lane != "" || f.Window != "" || f.Settled
+	return f.Event != "" || f.Status != "" || f.Cause != "" || f.Lane != "" || strings.TrimSpace(f.Platform) != "" || f.Window != "" || f.Settled
 }
 
 func sqlColAccessor(alias string) func(string) string {
@@ -185,10 +211,102 @@ func inProgressSQLExpr(col func(string) string) string {
 		col("repository"), col("commit_sha"), col("gh_run_id"), col("name"), col("gh_run_attempt"))
 }
 
-func failedSQLExpr(col func(string) string) string {
+func effectiveReportPlatformExpr(col func(string) string) string {
+	return fmt.Sprintf("lower(COALESCE(NULLIF(r.platform, ''), NULLIF(%s, ''), ''))", col("platform"))
+}
+
+func platformMatchSQLExpr(col func(string) string, platPH string) string {
+	return fmt.Sprintf(`(
+		EXISTS (
+			SELECT 1 FROM reports r
+			 WHERE r.report_group_id = %s
+			   AND %s = %s
+		)
+		OR (
+			NOT EXISTS (SELECT 1 FROM reports r WHERE r.report_group_id = %s)
+			AND lower(COALESCE(%s, '')) = %s
+		)
+	)`, col("id"), effectiveReportPlatformExpr(col), platPH, col("id"), col("platform"), platPH)
+}
+
+func failedSQLExpr(col func(string) string, platPH string) string {
 	inProgressExpr := inProgressSQLExpr(col)
 	rollupCurrent := fmt.Sprintf(`(%s IS NOT NULL AND %s >= %s)`,
 		col("kpi_rollups_refreshed_at"), col("kpi_rollups_version"), col("kpi_summary_version"))
+	if platPH != "" {
+		effPlat := effectiveReportPlatformExpr(col)
+		rollupCurrentPlat := fmt.Sprintf(`(%s AND EXISTS (
+			SELECT 1 FROM kpi_group_rollups gr
+			 WHERE gr.report_group_id = %s
+			   AND gr.is_all_platforms = false
+			   AND lower(gr.platform) = %s
+		))`, rollupCurrent, col("id"), platPH)
+		rollupMissingOrStale := fmt.Sprintf(`(%s IS NULL OR %s < %s OR NOT EXISTS (
+			SELECT 1 FROM kpi_group_rollups gr
+			 WHERE gr.report_group_id = %s
+			   AND gr.is_all_platforms = false
+			   AND lower(gr.platform) = %s
+		))`, col("kpi_rollups_refreshed_at"), col("kpi_rollups_version"), col("kpi_summary_version"), col("id"), platPH)
+		singlePlatformGroup := fmt.Sprintf(`NOT EXISTS (
+			SELECT 1 FROM reports r
+			 WHERE r.report_group_id = %s
+			   AND %s <> %s
+		)`, col("id"), effPlat, platPH)
+
+		return fmt.Sprintf(`(
+			%s
+			AND NOT (%s)
+			AND (
+				(
+					%s
+					AND (
+						EXISTS (
+							SELECT 1 FROM kpi_group_rollups gr
+							 WHERE gr.report_group_id = %s
+							   AND gr.is_all_platforms = false
+							   AND lower(gr.platform) = %s
+							   AND gr.is_red = true
+						)
+						OR (%s AND %s = 'incomplete')
+					)
+				)
+				OR (
+					%s
+					AND (
+						(
+							%s
+							AND (
+								%s = 'incomplete'
+								OR COALESCE(%s->>'status' = 'timed_out', false)
+								OR COALESCE((%s->'counts'->>'abandoned')::int, 0) > 0
+								OR COALESCE((%s->'counts'->>'completed_fail')::int, 0) > 0
+							)
+						)
+						OR (
+							EXISTS (SELECT 1 FROM reports r WHERE r.report_group_id = %s)
+							AND EXISTS (
+								SELECT 1 FROM reports r
+								 WHERE r.report_group_id = %s
+								   AND %s = %s
+								   AND r.failed_cases > 0
+							)
+						)
+						OR (
+							NOT EXISTS (SELECT 1 FROM reports r WHERE r.report_group_id = %s)
+							AND COALESCE((%s->>'failed')::int, (%s->>'Failed')::int, 0) > 0
+						)
+					)
+				)
+			)
+		)`, platformMatchSQLExpr(col, platPH), inProgressExpr,
+			rollupCurrentPlat, col("id"), platPH, singlePlatformGroup, col("status"),
+			rollupMissingOrStale,
+			singlePlatformGroup, col("status"), col("orchestration_json"),
+			col("orchestration_json"), col("orchestration_json"),
+			col("id"), col("id"), effPlat, platPH,
+			col("id"), col("test_stats_json"), col("test_stats_json"))
+	}
+
 	rollupMissingOrStale := fmt.Sprintf(`(%s IS NULL OR %s < %s OR NOT EXISTS (
 		SELECT 1 FROM kpi_group_rollups gr
 		 WHERE gr.report_group_id = %s
@@ -229,7 +347,65 @@ func failedSQLExpr(col func(string) string) string {
 		col("test_stats_json"), col("id"))
 }
 
-func flakySQLExpr(col func(string) string) string {
+func flakySQLExpr(col func(string) string, platPH string) string {
+	if platPH != "" {
+		effPlat := effectiveReportPlatformExpr(col)
+		rollupCurrent := fmt.Sprintf(`(%s IS NOT NULL AND %s >= %s)`,
+			col("kpi_rollups_refreshed_at"), col("kpi_rollups_version"), col("kpi_summary_version"))
+		return fmt.Sprintf(`(
+			%s
+			AND (
+				(
+					%s
+					AND EXISTS (
+						SELECT 1 FROM kpi_group_rollups gr
+						 WHERE gr.report_group_id = %s
+						   AND gr.is_all_platforms = false
+						   AND lower(gr.platform) = %s
+					)
+					AND EXISTS (
+						SELECT 1 FROM kpi_group_rollups gr
+						 WHERE gr.report_group_id = %s
+						   AND gr.is_all_platforms = false
+						   AND lower(gr.platform) = %s
+						   AND gr.tests_flaky > 0
+					)
+				)
+				OR (
+					(
+						%s IS NULL OR %s < %s OR NOT EXISTS (
+							SELECT 1 FROM kpi_group_rollups gr
+							 WHERE gr.report_group_id = %s
+							   AND gr.is_all_platforms = false
+							   AND lower(gr.platform) = %s
+						)
+					)
+					AND (
+						(
+							EXISTS (SELECT 1 FROM reports r WHERE r.report_group_id = %s)
+							AND EXISTS (
+								SELECT 1 FROM reports r
+								 WHERE r.report_group_id = %s
+								   AND %s = %s
+								   AND r.flaky_cases > 0
+							)
+						)
+						OR (
+							NOT EXISTS (SELECT 1 FROM reports r WHERE r.report_group_id = %s)
+							AND (
+								COALESCE((%s->>'flaky')::int, (%s->>'Flaky')::int, 0) > 0
+								OR COALESCE((%s->'tests'->>'flaky')::int, 0) > 0
+							)
+						)
+					)
+				)
+			)
+		)`, platformMatchSQLExpr(col, platPH),
+			rollupCurrent, col("id"), platPH, col("id"), platPH,
+			col("kpi_rollups_refreshed_at"), col("kpi_rollups_version"), col("kpi_summary_version"), col("id"), platPH,
+			col("id"), col("id"), effPlat, platPH,
+			col("id"), col("test_stats_json"), col("test_stats_json"), col("orchestration_json"))
+	}
 	return fmt.Sprintf(`(
 		COALESCE((%s->>'flaky')::int, (%s->>'Flaky')::int, 0) > 0
 		OR COALESCE((%s->'tests'->>'flaky')::int, 0) > 0
@@ -239,7 +415,7 @@ func flakySQLExpr(col func(string) string) string {
 	)`, col("test_stats_json"), col("test_stats_json"), col("orchestration_json"), col("test_stats_json"), col("id"))
 }
 
-func (f RunFilterParams) causeSettledSQLExpr(args *[]any, col func(string) string) string {
+func (f RunFilterParams) causeSettledSQLExpr(args *[]any, col func(string) string, platPH string) string {
 	var extra strings.Builder
 	if f.Settled {
 		cutoffPH := fmt.Sprintf("$%d", len(*args)+1)
@@ -252,17 +428,21 @@ func (f RunFilterParams) causeSettledSQLExpr(args *[]any, col func(string) strin
 		}
 	}
 	extra.WriteString(kpi.AppendE2ELanesSQL(args, "gr", f.E2ELanes))
+	platformScope := "gr.is_all_platforms = true"
+	if platPH != "" {
+		platformScope = "gr.is_all_platforms = false AND lower(gr.platform) = " + platPH
+	}
 	return fmt.Sprintf(`EXISTS (
 		SELECT 1 FROM kpi_group_rollups gr
 		 WHERE gr.report_group_id = %s
-		   AND gr.is_all_platforms = true
+		   AND %s
 		   AND gr.gh_pr_number IS NOT NULL
 		   AND gr.gh_pr_number > 0
 		   AND gr.is_red = true%s
-	)`, col("id"), extra.String())
+	)`, col("id"), platformScope, extra.String())
 }
 
-// AppendSQL appends parameterized SQL predicates for event, status, cause, and lane on report_groups.
+// AppendSQL appends parameterized SQL predicates for event, status, cause, lane, and platform on report_groups.
 func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string) {
 	col := sqlColAccessor(alias)
 
@@ -278,8 +458,15 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 		fmt.Fprintf(b, " AND %s = %s", col("name"), ph)
 	}
 
+	platPH := ""
+	if plat := strings.ToLower(strings.TrimSpace(f.Platform)); plat != "" {
+		platPH = fmt.Sprintf("$%d", len(*args)+1)
+		*args = append(*args, plat)
+		b.WriteString(" AND " + platformMatchSQLExpr(col, platPH))
+	}
+
 	inProgressExpr := inProgressSQLExpr(col)
-	failedExpr := failedSQLExpr(col)
+	failedExpr := failedSQLExpr(col, platPH)
 
 	switch f.Status {
 	case runStatusInProgress:
@@ -287,7 +474,7 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 	case runStatusFailed:
 		b.WriteString(" AND " + failedExpr)
 	case runStatusFlaky:
-		fmt.Fprintf(b, " AND NOT %s AND NOT %s AND %s", inProgressExpr, failedExpr, flakySQLExpr(col))
+		fmt.Fprintf(b, " AND NOT %s AND NOT %s AND %s", inProgressExpr, failedExpr, flakySQLExpr(col, platPH))
 	case runStatusPassed:
 		fmt.Fprintf(b, " AND NOT %s AND NOT %s", inProgressExpr, failedExpr)
 	}
@@ -304,7 +491,7 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 	}
 
 	if f.Settled || f.Cause != "" {
-		b.WriteString(" AND " + f.causeSettledSQLExpr(args, col))
+		b.WriteString(" AND " + f.causeSettledSQLExpr(args, col, platPH))
 	}
 }
 
@@ -326,8 +513,18 @@ func (f RunFilterParams) AppendHavingSQL(b *strings.Builder, args *[]any, alias 
 		conds = append(conds, fmt.Sprintf("BOOL_OR(%s = %s)", col("name"), ph))
 	}
 
+	platPH := ""
+	if plat := strings.ToLower(strings.TrimSpace(f.Platform)); plat != "" {
+		platPH = fmt.Sprintf("$%d", len(*args)+1)
+		*args = append(*args, plat)
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", platformMatchSQLExpr(col, platPH)))
+	}
+
 	inProgressExpr := inProgressSQLExpr(col)
-	failedExpr := failedSQLExpr(col)
+	if platPH != "" {
+		inProgressExpr = fmt.Sprintf("(%s AND %s)", platformMatchSQLExpr(col, platPH), inProgressExpr)
+	}
+	failedExpr := failedSQLExpr(col, platPH)
 
 	switch f.Status {
 	case runStatusInProgress:
@@ -336,7 +533,7 @@ func (f RunFilterParams) AppendHavingSQL(b *strings.Builder, args *[]any, alias 
 		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", failedExpr))
 	case runStatusFlaky:
 		conds = append(conds, fmt.Sprintf("(NOT BOOL_OR(%s) AND NOT BOOL_OR(%s) AND BOOL_OR(%s))",
-			inProgressExpr, failedExpr, flakySQLExpr(col)))
+			inProgressExpr, failedExpr, flakySQLExpr(col, platPH)))
 	case runStatusPassed:
 		conds = append(conds, fmt.Sprintf("(NOT BOOL_OR(%s) AND NOT BOOL_OR(%s))",
 			inProgressExpr, failedExpr))
@@ -354,7 +551,7 @@ func (f RunFilterParams) AppendHavingSQL(b *strings.Builder, args *[]any, alias 
 	}
 
 	if f.Settled || f.Cause != "" {
-		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", f.causeSettledSQLExpr(args, col)))
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", f.causeSettledSQLExpr(args, col, platPH)))
 	}
 
 	if len(conds) > 0 {

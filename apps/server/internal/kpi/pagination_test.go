@@ -16,12 +16,10 @@ type testKeysetCursor struct {
 }
 
 func testSliceFlakyCursorPage(filtered []FlakyTestRow, cur flakyCursor, hasCur bool, f FilterParams) ([]FlakyTestRow, *string, *string, bool, int) {
-	p := sliceCursorPage(
-		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
-		func(r FlakyTestRow) bool { return flakyRowBeforeCursor(r, cur, f.Sort) },
-		func(r FlakyTestRow) bool { return flakyRowAfterCursor(r, cur, f.Sort) },
-		func(r FlakyTestRow, dir string) flakyCursor { return makeFlakyCursor(f.Sort, r, dir) },
-	)
+	p, err := sliceFlakyCursorPage(filtered, cur, hasCur, f)
+	if err != nil {
+		panic(fmt.Sprintf("sliceFlakyCursorPage: %v", err))
+	}
 	return p.Items, p.NextCursor, p.PrevCursor, p.HasNext, p.TotalCount
 }
 
@@ -305,14 +303,65 @@ func TestKeysetPagination_SortNameAscAndCursorSize(t *testing.T) {
 		t.Fatalf("expected compact non-name flaky cursor, got len=%d", len(*fnCompact))
 	}
 
-	// If EncodeCursor fails (e.g. >maxCursorLen under SortNameAsc), has_next MUST be cleared to false.
+	// Oversized FullTitle (> 3,072 bytes) under SortNameAsc must still produce bounded cursors
+	// and paginate bidirectionally without falsely ending pagination.
+	sharedPrefix := strings.Repeat("Q", 3500)
 	flakyOversized := []FlakyTestRow{
-		{TestID: "50000000-0000-4000-8000-000000000001", LastFlakyAt: baseTime, FullTitle: "A_" + hugeTitle},
-		{TestID: "50000000-0000-4000-8000-000000000002", LastFlakyAt: baseTime, FullTitle: "B_" + hugeTitle},
+		{TestID: "50000000-0000-4000-8000-000000000001", LastFlakyAt: baseTime, FullTitle: sharedPrefix + "_A"},
+		{TestID: "50000000-0000-4000-8000-000000000002", LastFlakyAt: baseTime, FullTitle: sharedPrefix + "_B"},
+		{TestID: "50000000-0000-4000-8000-000000000003", LastFlakyAt: baseTime, FullTitle: sharedPrefix + "_C"},
 	}
-	op, on, _, ohn, _ := testSliceFlakyCursorPage(flakyOversized, flakyCursor{}, false, FilterParams{Sort: SortNameAsc, Limit: 1})
-	if len(op) != 1 || on != nil || ohn {
-		t.Fatalf("expected hasNext=false when EncodeCursor fails, got len=%d next=%v hasNext=%v", len(op), on, ohn)
+	op1, on1, opr1, ohn1, _ := testSliceFlakyCursorPage(flakyOversized, flakyCursor{}, false, FilterParams{Sort: SortNameAsc, Limit: 1})
+	if len(op1) != 1 || op1[0].TestID != flakyOversized[0].TestID || !ohn1 || on1 == nil || opr1 != nil {
+		t.Fatalf("oversized SortNameAsc p1 unexpected: len=%d next=%v prev=%v hasNext=%v", len(op1), on1, opr1, ohn1)
+	}
+	if len(*on1) > maxCursorLen {
+		t.Fatalf("oversized SortNameAsc cursor len = %d > max %d", len(*on1), maxCursorLen)
+	}
+	oc2, err := DecodeCursor[flakyCursor](*on1)
+	if err != nil {
+		t.Fatalf("DecodeCursor oversized SortNameAsc p1 next: %v", err)
+	}
+	op2, on2, opr2, ohn2, _ := testSliceFlakyCursorPage(flakyOversized, oc2, true, FilterParams{Sort: SortNameAsc, Limit: 1})
+	if len(op2) != 1 || op2[0].TestID != flakyOversized[1].TestID || !ohn2 || on2 == nil || opr2 == nil {
+		t.Fatalf("oversized SortNameAsc p2 unexpected: len=%d items=%v next=%v prev=%v hasNext=%v", len(op2), op2, on2, opr2, ohn2)
+	}
+	ocBack1, err := DecodeCursor[flakyCursor](*opr2)
+	if err != nil {
+		t.Fatalf("DecodeCursor oversized SortNameAsc p2 prev: %v", err)
+	}
+	op1Back, _, opr1Back, ohn1Back, _ := testSliceFlakyCursorPage(flakyOversized, ocBack1, true, FilterParams{Sort: SortNameAsc, Limit: 1})
+	if len(op1Back) != 1 || op1Back[0].TestID != flakyOversized[0].TestID || !ohn1Back || opr1Back != nil {
+		t.Fatalf("oversized SortNameAsc p1 backtrack unexpected: len=%d items=%v prev=%v hasNext=%v", len(op1Back), op1Back, opr1Back, ohn1Back)
+	}
+
+	// If EncodeCursor still fails, sliceCursorPageErr must return an error rather than
+	// falsely signaling end-of-list (has_next: false) or dropping prev_cursor.
+	type hugeCursor struct {
+		Pad string `json:"pad"`
+		Dir string `json:"dir,omitempty"`
+	}
+	rows3 := []int{1, 2, 3}
+	if _, err := sliceCursorPageErr(
+		rows3, false, false, 1,
+		func(r int) bool { return r < 1 },
+		func(r int) bool { return r > 1 },
+		func(_ int, dir string) hugeCursor { return hugeCursor{Pad: strings.Repeat("X", 4000), Dir: dir} },
+	); err == nil {
+		t.Fatal("expected sliceCursorPageErr to return error when NextCursor exceeds maxCursorLen")
+	}
+	if _, err := sliceCursorPageErr(
+		rows3, true, false, 2,
+		func(r int) bool { return r < 2 },
+		func(r int) bool { return r > 1 },
+		func(_ int, dir string) hugeCursor {
+			if dir == cursorDirPrev {
+				return hugeCursor{Pad: strings.Repeat("X", 4000), Dir: dir}
+			}
+			return hugeCursor{Pad: "ok", Dir: dir}
+		},
+	); err == nil {
+		t.Fatal("expected sliceCursorPageErr to return error when PrevCursor exceeds maxCursorLen")
 	}
 }
 

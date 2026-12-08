@@ -953,3 +953,133 @@ func TestKPICache_BoundedInvalidationRetriesDuringSlowQuery(t *testing.T) {
 		}
 	})
 }
+
+func TestKPIBulkhead_RetainsSlotUntilDetachedNestedSQLFinishes(t *testing.T) {
+	t.Run("first caller timeout keeps slot until shared nested SQL finishes", func(t *testing.T) {
+		s := &Store{
+			CacheTTL:             time.Minute,
+			QueryTimeout:         2 * time.Second,
+			CacheMaxEntries:      8,
+			MaxConcurrentQueries: 2,
+		}
+
+		sqlStarted := make(chan struct{})
+		releaseSQL := make(chan struct{})
+		var sqlCalls atomic.Int32
+
+		ctx1, cancel1 := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel1()
+
+		req1Err := make(chan error, 1)
+		go func() {
+			_, err := s.withBulkhead(ctx1, func(bCtx context.Context) (any, error) {
+				return cachedQueryNoBulkhead(bCtx, s, "targets:shared", func(context.Context) (int, error) {
+					if sqlCalls.Add(1) == 1 {
+						close(sqlStarted)
+						<-releaseSQL
+					}
+					return 77, nil
+				})
+			})
+			req1Err <- err
+		}()
+
+		select {
+		case <-sqlStarted:
+		case <-time.After(time.Second):
+			close(releaseSQL)
+			t.Fatal("timed out waiting for nested SQL to start")
+		}
+
+		// Second outer request acquires the second bulkhead slot and joins the same flight,
+		// keeping the detached SQL flight alive after req1 times out.
+		type res2 struct {
+			val int
+			err error
+		}
+		req2Ch := make(chan res2, 1)
+		go func() {
+			raw, err := s.withBulkhead(t.Context(), func(bCtx context.Context) (any, error) {
+				return cachedQueryNoBulkhead(bCtx, s, "targets:shared", func(context.Context) (int, error) {
+					sqlCalls.Add(1)
+					return 999, nil
+				})
+			})
+			v, _ := raw.(int)
+			req2Ch <- res2{val: v, err: err}
+		}()
+
+		c := s.getCache()
+		joined := false
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+			c.mu.Lock()
+			e := c.entries["targets:shared"]
+			c.mu.Unlock()
+			if e != nil && e.waiters.Load() == 1 {
+				joined = true
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if !joined {
+			close(releaseSQL)
+			t.Fatal("second request did not join shared nested flight")
+		}
+
+		// Req1 times out and returns immediately, but its bulkhead slot must remain held
+		// while the SQL started under that slot is still running.
+		select {
+		case err := <-req1Err:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				close(releaseSQL)
+				t.Fatalf("req1 err = %v, want DeadlineExceeded", err)
+			}
+		case <-time.After(time.Second):
+			close(releaseSQL)
+			t.Fatal("req1 did not return promptly on timeout")
+		}
+
+		probeCtx, probeCancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		_, probeErr := s.withBulkhead(probeCtx, func(context.Context) (any, error) {
+			return nil, nil
+		})
+		probeCancel()
+		if !errors.Is(probeErr, ErrOverloaded) {
+			close(releaseSQL)
+			t.Fatalf("third request entered while detached nested SQL still running: err=%v, want ErrOverloaded", probeErr)
+		}
+
+		close(releaseSQL)
+		r2 := <-req2Ch
+		if r2.err != nil || r2.val != 77 {
+			t.Fatalf("req2 = (%d, %v), want (77, nil)", r2.val, r2.err)
+		}
+		if got := sqlCalls.Load(); got != 1 {
+			t.Fatalf("sqlCalls = %d, want 1", got)
+		}
+
+		// Once nested SQL finishes, the slot is released and a subsequent request succeeds.
+		if _, err := s.withBulkhead(t.Context(), func(context.Context) (any, error) {
+			return 1, nil
+		}); err != nil {
+			t.Fatalf("post-completion bulkhead call failed: %v", err)
+		}
+	})
+
+	t.Run("capacity=1 allows nested cache miss without deadlock", func(t *testing.T) {
+		s := &Store{
+			CacheTTL:             time.Minute,
+			QueryTimeout:         time.Second,
+			CacheMaxEntries:      8,
+			MaxConcurrentQueries: 1,
+		}
+		raw, err := s.withBulkhead(t.Context(), func(bCtx context.Context) (any, error) {
+			return cachedQueryNoBulkhead(bCtx, s, "targets:cap1", func(context.Context) (int, error) {
+				return 123, nil
+			})
+		})
+		if err != nil || raw != 123 {
+			t.Fatalf("capacity=1 nested miss = (%v, %v), want (123, nil)", raw, err)
+		}
+	})
+}

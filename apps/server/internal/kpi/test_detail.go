@@ -386,6 +386,16 @@ func (s *Store) loadTestRecentGroups(
 	repos, shas, lanes []string,
 	f FilterParams,
 ) ([]testGroupMeta, error) {
+	return s.loadTestRecentGroupsQ(ctx, s.Pool, testID, repos, shas, lanes, f)
+}
+
+func (s *Store) loadTestRecentGroupsQ(
+	ctx context.Context,
+	q dbQuerier,
+	testID uuid.UUID,
+	repos, shas, lanes []string,
+	f FilterParams,
+) ([]testGroupMeta, error) {
 	b := &sqlFilterBuilder{}
 	b.add(repos)
 	b.add(shas)
@@ -396,9 +406,9 @@ func (s *Store) loadTestRecentGroups(
 	scope := b.appendCommonFilters("gr", f, true)
 	platScope := ""
 	if f.Platform != "" {
-		platScope = " AND (COALESCE(r.platform, '') = '' OR r.platform = " + b.add(f.Platform) + ")"
+		platScope = " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = " + b.add(f.Platform)
 	}
-	gRows, err := s.Pool.Query(ctx, `
+	gRows, err := q.Query(ctx, `
 		WITH keys AS (
 			SELECT DISTINCT repo, sha, lane
 			  FROM UNNEST($1::text[], $2::text[], $3::text[]) AS u(repo, sha, lane)
@@ -470,20 +480,43 @@ func (s *Store) loadTestScopedAttempts(
 	groups []testGroupMeta,
 	platformFilter string,
 ) (map[uuid.UUID][]testAttemptRec, map[uuid.UUID]int, error) {
+	return s.loadTestScopedAttemptsQ(ctx, s.Pool, testID, groups, platformFilter)
+}
+
+func (s *Store) loadTestScopedAttemptsQ(
+	ctx context.Context,
+	q dbQuerier,
+	testID uuid.UUID,
+	groups []testGroupMeta,
+	platformFilter string,
+) (map[uuid.UUID][]testAttemptRec, map[uuid.UUID]int, error) {
 	groupIDs := make([]uuid.UUID, len(groups))
 	for i, gm := range groups {
 		groupIDs[i] = gm.id
 	}
 
-	tcRows, err := s.Pool.Query(ctx, `
-		SELECT r.report_group_id, COALESCE(r.platform, ''), tc.status, tc.retry_count, tc.signature_id
+	b := &sqlFilterBuilder{}
+	groupsPH := b.add(groupIDs)
+	testPH := b.add(testID)
+	platFilter := ""
+	if platformFilter != "" {
+		platFilter = " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = " + b.add(platformFilter)
+	}
+
+	tcRows, err := q.Query(ctx, `
+		SELECT r.report_group_id,
+		       COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), ''),
+		       tc.status,
+		       tc.retry_count,
+		       tc.signature_id
 		  FROM reports r
+		  JOIN report_groups rg ON rg.id = r.report_group_id
 		  JOIN suites s ON s.report_id = r.id
 		  JOIN test_cases tc ON tc.suite_id = s.id
-		 WHERE r.report_group_id = ANY($1)
-		   AND tc.test_id = $2
+		 WHERE r.report_group_id = ANY(`+groupsPH+`)
+		   AND tc.test_id = `+testPH+platFilter+`
 		 ORDER BY r.report_group_id, r.created_at ASC, s.ordinal ASC, tc.ordinal ASC, tc.retry_count ASC
-	`, groupIDs, testID)
+	`, b.args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load scoped test attempts %s: %w", testID, err)
 	}
@@ -499,7 +532,7 @@ func (s *Store) loadTestScopedAttempts(
 		if err := tcRows.Scan(&gid, &plat, &status, &retry, &sigID); err != nil {
 			return nil, nil, err
 		}
-		if platformFilter != "" && plat != "" && plat != platformFilter {
+		if platformFilter != "" && plat != platformFilter {
 			continue
 		}
 		attemptsByGroup[gid] = append(attemptsByGroup[gid], testAttemptRec{

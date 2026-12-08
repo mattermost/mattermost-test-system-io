@@ -24,6 +24,7 @@ type kpiCache struct {
 	ttl          time.Duration
 	queryTimeout time.Duration
 	maxEntries   int
+	store        *Store
 
 	mu      sync.Mutex
 	gen     uint64
@@ -125,6 +126,13 @@ func (c *kpiCache) getConditional(
 
 		// Bound shared singleflight SQL work to queryTimeout independently of cache TTL,
 		// canceling the flight automatically only when all active callers leave.
+		var slot *bulkheadSlot
+		if c.store != nil {
+			slot, _ = ctx.Value(bulkheadSlotKey{store: c.store}).(*bulkheadSlot)
+		}
+		if slot != nil {
+			slot.acquire()
+		}
 		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.queryTimeout)
 		e := &kpiCacheEntry{
 			done:   make(chan struct{}),
@@ -136,6 +144,9 @@ func (c *kpiCache) getConditional(
 		c.mu.Unlock()
 
 		go func() {
+			if slot != nil {
+				defer slot.release()
+			}
 			defer cancel()
 			defer func() {
 				if r := recover(); r != nil {
@@ -298,7 +309,9 @@ func (s *Store) getCache() *kpiCache {
 		return nil
 	}
 	s.cacheOnce.Do(func() {
-		s.cache = newKPICache(s.CacheTTL, s.QueryTimeout, s.CacheMaxEntries)
+		c := newKPICache(s.CacheTTL, s.QueryTimeout, s.CacheMaxEntries)
+		c.store = s
+		s.cache = c
 	})
 	return s.cache
 }
@@ -317,6 +330,28 @@ type bulkheadHeldKey struct {
 	store *Store
 }
 
+type bulkheadSlotKey struct {
+	store *Store
+}
+
+// bulkheadSlot refcounts a semaphore token across an outer request and any
+// detached singleflight goroutine started under that slot so the token is
+// never returned to sem while nested SQL is still running.
+type bulkheadSlot struct {
+	sem  chan struct{}
+	refs atomic.Int32
+}
+
+func (b *bulkheadSlot) acquire() {
+	b.refs.Add(1)
+}
+
+func (b *bulkheadSlot) release() {
+	if b.refs.Add(-1) == 0 {
+		<-b.sem
+	}
+}
+
 func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
@@ -330,11 +365,15 @@ func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any,
 	}
 	select {
 	case sem <- struct{}{}:
-		defer func() { <-sem }()
+		slot := &bulkheadSlot{sem: sem}
+		slot.refs.Store(1)
+		defer slot.release()
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
 		}
-		return fn(context.WithValue(ctx, bulkheadHeldKey{store: s}, true))
+		slotCtx := context.WithValue(ctx, bulkheadHeldKey{store: s}, true)
+		slotCtx = context.WithValue(slotCtx, bulkheadSlotKey{store: s}, slot)
+		return fn(slotCtx)
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, ctx.Err())
 	}

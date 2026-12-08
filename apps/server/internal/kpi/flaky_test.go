@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -119,5 +120,57 @@ func TestPopulateFlakyLastRunURLs_FiltersFailingGroupAndPropagatesError(t *testi
 	errQ := &mockQuerier{queryErr: errors.New("db timeout")}
 	if err := s.populateFlakyLastRunURLs(t.Context(), errQ, f, rows, nil); err == nil {
 		t.Fatal("expected error from populateFlakyLastRunURLs when query fails")
+	}
+}
+
+func TestFlakyCursor_LongUTF8TitleAndMissingAnchorFallback(t *testing.T) {
+	// Multi-byte UTF-8 truncation must stay valid UTF-8 and remain well under maxCursorLen.
+	longUTF8 := strings.Repeat("チ", 1500)
+	cur := makeFlakyCursor(SortNameAsc, FlakyTestRow{
+		TestID:    "70000000-0000-4000-8000-000000000001",
+		FullTitle: longUTF8 + "_tail",
+	}, "")
+	if !cur.TitleTruncated || !utf8.ValidString(cur.FullTitle) || len(cur.FullTitle) > maxFlakyCursorTitleBytes {
+		t.Fatalf("unexpected truncated cursor: truncated=%v validUTF8=%v len=%d", cur.TitleTruncated, utf8.ValidString(cur.FullTitle), len(cur.FullTitle))
+	}
+	tok, err := EncodeCursor(cur)
+	if err != nil || len(tok) > maxCursorLen {
+		t.Fatalf("EncodeCursor long UTF-8 failed: len=%d err=%v", len(tok), err)
+	}
+	decoded, err := DecodeCursor[flakyCursor](tok)
+	if err != nil || !decoded.TitleTruncated || decoded.FullTitle != cur.FullTitle {
+		t.Fatalf("DecodeCursor mismatch: got=%+v err=%v", decoded, err)
+	}
+
+	// Non-name sort must reject TitleTruncated cursors.
+	if isValidFlakyCursor(SortImpactDesc, decoded) {
+		t.Fatal("expected TitleTruncated cursor to be rejected for SortImpactDesc")
+	}
+
+	// Missing anchor fallback: a row equal to the truncated prefix sorts before the deleted longer row,
+	// while a row sharing the prefix with a larger TestID sorts after.
+	prefix := strings.Repeat("A", maxFlakyCursorTitleBytes)
+	deletedAnchor := FlakyTestRow{
+		TestID:    "70000000-0000-4000-8000-000000000002",
+		FullTitle: prefix + "_middle",
+	}
+	anchorCur := makeFlakyCursor(SortNameAsc, deletedAnchor, "")
+	shorterExactPrefix := FlakyTestRow{
+		TestID:    "70000000-0000-4000-8000-000000000009",
+		FullTitle: prefix,
+	}
+	afterRow := FlakyTestRow{
+		TestID:    "70000000-0000-4000-8000-000000000003",
+		FullTitle: prefix + "_zz",
+	}
+	page, err := sliceFlakyCursorPage(
+		[]FlakyTestRow{shorterExactPrefix, afterRow},
+		anchorCur, true, FilterParams{Sort: SortNameAsc, Limit: 5},
+	)
+	if err != nil {
+		t.Fatalf("sliceFlakyCursorPage err = %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].TestID != afterRow.TestID {
+		t.Fatalf("missing-anchor fallback items = %+v, want only afterRow", page.Items)
 	}
 }

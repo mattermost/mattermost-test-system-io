@@ -100,18 +100,16 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 		t.Fatalf("empty AllowedSorts with DefaultSort = %+v, want Sort=%q and 1 notice", defaultSortRes, SortCreatedDesc)
 	}
 
-	// "all" / "ALL" platform normalizes silently to "" (no notice); custom platforms stay scoped (never widened to "").
-	allPlatRes := ParseKPIQuery(url.Values{"platform": {allAlias}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
-	if allPlatRes.Filters.Platform != "" || len(allPlatRes.Notices) != 0 {
-		t.Fatalf("platform=all -> %+v, want Platform=\"\" and 0 notices", allPlatRes)
-	}
-	upperAllPlatRes := ParseKPIQuery(url.Values{"platform": {"ALL"}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
-	if upperAllPlatRes.Filters.Platform != "" || len(upperAllPlatRes.Notices) != 0 {
-		t.Fatalf("platform=ALL -> %+v, want Platform=\"\" and 0 notices", upperAllPlatRes)
+	// "all" / "All" / "ALL" platform normalizes silently to "" (no notice); custom platforms preserve sanitized case.
+	for _, alias := range []string{allAlias, "All", "ALL"} {
+		allPlatRes := ParseKPIQuery(url.Values{"platform": {alias}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
+		if allPlatRes.Filters.Platform != "" || len(allPlatRes.Notices) != 0 {
+			t.Fatalf("platform=%s -> %+v, want Platform=\"\" and 0 notices", alias, allPlatRes)
+		}
 	}
 	customPlatRes := ParseKPIQuery(url.Values{"platform": {"Linux-ARM64"}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
-	if customPlatRes.Filters.Platform != "linux-arm64" || len(customPlatRes.Notices) != 0 {
-		t.Fatalf("platform=Linux-ARM64 -> %+v, want Platform=\"linux-arm64\" and 0 notices", customPlatRes)
+	if customPlatRes.Filters.Platform != "Linux-ARM64" || len(customPlatRes.Notices) != 0 {
+		t.Fatalf("platform=Linux-ARM64 -> %+v, want Platform=\"Linux-ARM64\" and 0 notices", customPlatRes)
 	}
 
 	// "all" / "ALL" repo normalizes silently to "" (no notice); other repos pass through unchanged for Store validation.

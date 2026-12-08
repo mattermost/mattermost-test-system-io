@@ -723,6 +723,9 @@ func (s *Store) queryTriageIndexUncached(
 	if err := rows.Err(); err != nil {
 		return TriageIndexResponse{}, fmt.Errorf("iterate triage index rows: %w", err)
 	}
+	rows.Close()
+	// Release the snapshot connection before the options loader acquires one from the pool.
+	_ = tx.Rollback(ctx)
 
 	refNow := s.effectiveRefNow(f)
 	agg := aggregateTriageIndexRows(allRows, BuildUTCMondayWeeks(f.CurFromDate, f.CurToDate, refNow))

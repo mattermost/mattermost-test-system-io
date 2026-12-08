@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
 import {
+  MIN_SERVER_ERROR_RETRY_BUDGET_MS,
   SERVER_ERROR_RETRY_BUDGET_MS,
+  isRetryableServerStatus,
+  serverErrorRetryBudget,
   activeLeaseWaitMs,
   backoffMs,
   serverErrorRetryDelay,
@@ -51,4 +54,18 @@ test("shouldLogActiveLeaseWait: first wait and every 10th", () => {
   assert.equal(shouldLogActiveLeaseWait(0), true);
   assert.equal(shouldLogActiveLeaseWait(1), false);
   assert.equal(shouldLogActiveLeaseWait(10), true);
+});
+
+test("isRetryableServerStatus: retries transient 5xx, not 501/505 or non-5xx", () => {
+  for (const s of [500, 502, 503, 504]) assert.equal(isRetryableServerStatus(s), true, String(s));
+  for (const s of [200, 409, 501, 505, 600])
+    assert.equal(isRetryableServerStatus(s), false, String(s));
+});
+
+test("serverErrorRetryBudget: capped by the drain deadline, never below the minimum", () => {
+  assert.equal(serverErrorRetryBudget(0, null), SERVER_ERROR_RETRY_BUDGET_MS);
+  assert.equal(serverErrorRetryBudget(0, undefined), SERVER_ERROR_RETRY_BUDGET_MS);
+  assert.equal(serverErrorRetryBudget(0, 60_000), 60_000);
+  assert.equal(serverErrorRetryBudget(0, 60 * 60_000), SERVER_ERROR_RETRY_BUDGET_MS);
+  assert.equal(serverErrorRetryBudget(100_000, 50_000), MIN_SERVER_ERROR_RETRY_BUDGET_MS);
 });

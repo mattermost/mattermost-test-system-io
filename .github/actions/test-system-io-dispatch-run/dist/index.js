@@ -30479,6 +30479,15 @@ async function postJSON(cfg, urlPath, body) {
 
 // src/retry.ts
 var SERVER_ERROR_RETRY_BUDGET_MS = 5 * 6e4;
+var MIN_SERVER_ERROR_RETRY_BUDGET_MS = 1e4;
+function isRetryableServerStatus(status) {
+  return status >= 500 && status < 600 && status !== 501 && status !== 505;
+}
+function serverErrorRetryBudget(now, deadlineAt) {
+  if (deadlineAt === null || deadlineAt === void 0) return SERVER_ERROR_RETRY_BUDGET_MS;
+  const left = deadlineAt - now;
+  return Math.max(MIN_SERVER_ERROR_RETRY_BUDGET_MS, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+}
 function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
   return exp + Math.floor(random() * jitterMs);
@@ -30981,6 +30990,7 @@ async function resolveJobId(token, ghJobName) {
 }
 async function postJSON2(cfg, urlPath, body) {
   const startedAt = Date.now();
+  const budgetMs = serverErrorRetryBudget(startedAt, cfg.deadlineAt);
   for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
@@ -30992,7 +31002,7 @@ async function postJSON2(cfg, urlPath, body) {
       });
     });
     const text = await res.text();
-    const ms = res.status >= 500 && res.status < 600 ? serverErrorRetryDelay(attempt, Date.now() - startedAt) : null;
+    const ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, Date.now() - startedAt, Math.random, budgetMs) : null;
     if (ms !== null) {
       warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`

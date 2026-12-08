@@ -1,6 +1,21 @@
 /** Total time postJSON keeps retrying 5xx responses before giving up. */
 export const SERVER_ERROR_RETRY_BUDGET_MS = 5 * 60_000;
 
+/** Retry budget always allowed, even at or past the drain deadline. */
+export const MIN_SERVER_ERROR_RETRY_BUDGET_MS = 10_000;
+
+/** 5xx worth retrying: 501/505 mean the server will never handle the request. */
+export function isRetryableServerStatus(status: number): boolean {
+  return status >= 500 && status < 600 && status !== 501 && status !== 505;
+}
+
+/** 5xx retry budget: the full budget, cut to the time left before the deadline (never below the minimum). */
+export function serverErrorRetryBudget(now: number, deadlineAt: number | null | undefined): number {
+  if (deadlineAt === null || deadlineAt === undefined) return SERVER_ERROR_RETRY_BUDGET_MS;
+  const left = deadlineAt - now;
+  return Math.max(MIN_SERVER_ERROR_RETRY_BUDGET_MS, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+}
+
 /** Exponential backoff: base doubled per attempt, capped at max, plus up to jitterMs. */
 export function backoffMs(
   attempt: number,

@@ -45,7 +45,13 @@ import { uniqueName } from "./shard";
 import { LEASE_DEADLINE_MESSAGE } from "./spawn";
 import { LEASE_TIMEOUT_LABEL, leaseEndsAt, withinLease, type LeaseBudget } from "./lease";
 import { uploadShard, type UploadConfig } from "./upload";
-import { activeLeaseWaitMs, serverErrorRetryDelay, shouldLogActiveLeaseWait } from "./retry";
+import {
+  activeLeaseWaitMs,
+  isRetryableServerStatus,
+  serverErrorRetryBudget,
+  serverErrorRetryDelay,
+  shouldLogActiveLeaseWait,
+} from "./retry";
 import type {
   CheckoutResponseBody,
   CompleteResponseBody,
@@ -763,11 +769,12 @@ interface PostResponse<T> {
  * `WORKER_HAS_ACTIVE_LEASE` reach the caller intact.
  */
 async function postJSON<T>(
-  cfg: { baseURL: string; audience: string },
+  cfg: { baseURL: string; audience: string; deadlineAt?: number | null },
   urlPath: string,
   body: Record<string, unknown>,
 ): Promise<PostResponse<T>> {
   const startedAt = Date.now();
+  const budgetMs = serverErrorRetryBudget(startedAt, cfg.deadlineAt);
   for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
@@ -779,11 +786,11 @@ async function postJSON<T>(
       });
     });
     const text = await res.text();
-    // Retry 5xx with backoff for a bounded budget, so a briefly overloaded server doesn't end the worker.
-    const ms =
-      res.status >= 500 && res.status < 600
-        ? serverErrorRetryDelay(attempt, Date.now() - startedAt)
-        : null;
+    // Retry 5xx with backoff, bounded by the budget and the drain deadline, so a briefly
+    // overloaded server doesn't end the worker.
+    const ms = isRetryableServerStatus(res.status)
+      ? serverErrorRetryDelay(attempt, Date.now() - startedAt, Math.random, budgetMs)
+      : null;
     if (ms !== null) {
       core.warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); ` +

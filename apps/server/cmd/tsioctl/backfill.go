@@ -56,11 +56,7 @@ func newBackfillCmd() *cobra.Command {
 		Long: `Fill report_groups.stage, test_cases.test_id / signature_id, and S3-only case
 fields (error_stack, project, tags, annotations) on reports ingested before
 SEC-11519. Rows are updated in place in throttled keyset batches; pass
---checkpoint-file to resume an interrupted run.
-
-TSIO_STATUS_RULE (legacy|shared, default legacy) is read once and applied to all
-history: reports ingested under the other rule silently skip enrichment for
-rule-dependent statuses (flaky, unknown, timedOut, interrupted).`,
+--checkpoint-file to resume an interrupted run.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts, err := f.options()
 			if err != nil {
@@ -138,20 +134,12 @@ func (f backfillFlags) options() (backfill.Options, error) {
 	if err != nil {
 		return backfill.Options{}, err
 	}
-	// One rule applies to all history; reports ingested under the other rule
-	// skip enrichment for rule-dependent statuses (flaky/unknown/timedOut/interrupted).
-	rule := teststatus.RuleLegacy // the server's TSIO_STATUS_RULE default
-	if v := os.Getenv("TSIO_STATUS_RULE"); v != "" {
-		if rule, err = teststatus.ParseRule(v); err != nil {
-			return backfill.Options{}, fmt.Errorf("TSIO_STATUS_RULE: %w", err)
-		}
-	}
 	return backfill.Options{
 		BatchSize: f.batchSize, SleepInterval: f.sleep, MaxBatches: f.maxBatches,
 		Repository: strings.TrimSpace(f.repo), Since: since, Until: until,
 		AfterReportID: afterReport, AfterGroupID: afterGroup, CheckpointFile: f.checkpointFile,
 		DryRun: f.dryRun, Force: f.force, SkipS3: f.skipS3, SkipStage: f.skipStage, SkipCases: f.skipCases,
-		StatusRule: rule,
+		StatusRule: teststatus.RuleShared,
 	}, nil
 }
 

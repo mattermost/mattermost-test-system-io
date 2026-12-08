@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/url"
 	"time"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type cypressReport struct {
@@ -60,7 +62,7 @@ type cypressAttempt struct {
 // suites arbitrarily; we flatten them here so each ExtractedSuite carries
 // only direct test cases (no children). The "file" property is inherited
 // down the nesting chain when child suites don't specify their own.
-func extractCypress(body []byte, seq *int) []ExtractedSuite {
+func extractCypress(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite {
 	var r cypressReport
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil
@@ -78,12 +80,12 @@ func extractCypress(body []byte, seq *int) []ExtractedSuite {
 	for _, result := range r.Results {
 		filePath := firstNonEmpty(result.FullFile, result.File)
 		for _, nested := range result.Suites {
-			out = append(out, walkCypressSuite(nested, filePath, seq, startTime)...)
+			out = append(out, walkCypressSuite(nested, filePath, seq, startTime, rule)...)
 		}
 		if len(result.Tests) > 0 {
 			cases := make([]ExtractedCase, 0, len(result.Tests))
 			for _, t := range result.Tests {
-				cases = append(cases, extractCypressTest(t, seq, startTime))
+				cases = append(cases, extractCypressTest(t, seq, startTime, rule))
 			}
 			var fp *string
 			if filePath != "" {
@@ -101,7 +103,7 @@ func extractCypress(body []byte, seq *int) []ExtractedSuite {
 	return out
 }
 
-func walkCypressSuite(s cypressSuite, inheritedFile string, seq *int, startTime *time.Time) []ExtractedSuite {
+func walkCypressSuite(s cypressSuite, inheritedFile string, seq *int, startTime *time.Time, rule teststatus.Rule) []ExtractedSuite {
 	filePath := s.File
 	if filePath == "" {
 		filePath = inheritedFile
@@ -109,12 +111,12 @@ func walkCypressSuite(s cypressSuite, inheritedFile string, seq *int, startTime 
 
 	cases := make([]ExtractedCase, 0, len(s.Tests))
 	for _, t := range s.Tests {
-		cases = append(cases, extractCypressTest(t, seq, startTime))
+		cases = append(cases, extractCypressTest(t, seq, startTime, rule))
 	}
 	// Mochawesome nested suites that group more tests under the same title —
 	// flatten by pulling their cases up into the current suite.
 	for _, nested := range s.Suites {
-		for _, nestedSuite := range walkCypressSuite(nested, filePath, seq, startTime) {
+		for _, nestedSuite := range walkCypressSuite(nested, filePath, seq, startTime, rule) {
 			cases = append(cases, nestedSuite.Cases...)
 		}
 	}
@@ -132,8 +134,8 @@ func walkCypressSuite(s cypressSuite, inheritedFile string, seq *int, startTime 
 	}}
 }
 
-func extractCypressTest(t cypressTest, seq *int, startTime *time.Time) ExtractedCase {
-	status := cypressStatus(t)
+func extractCypressTest(t cypressTest, seq *int, startTime *time.Time, rule teststatus.Rule) ExtractedCase {
+	status := cypressStatus(t, rule)
 	retryCount := 0
 	if len(t.Attempts) > 1 {
 		retryCount = len(t.Attempts) - 1
@@ -199,7 +201,8 @@ func extractCypressError(t cypressTest) (errMsg, errStack *string) {
 	return errMsg, errStack
 }
 
-func cypressStatus(t cypressTest) string {
+func cypressStatus(t cypressTest, rule teststatus.Rule) string {
+	shared := teststatus.NormalizeRule(rule) == teststatus.RuleShared
 	retried := len(t.Attempts) > 1
 	switch {
 	case t.Pending || t.Skipped:
@@ -220,16 +223,20 @@ func cypressStatus(t cypressTest) string {
 		return StatusPassed
 	case StatusFailed:
 		return StatusFailed
-	case StatusTimedOut:
-		return StatusTimedOut
-	case StatusInterrupted:
-		return StatusInterrupted
+	case StatusTimedOut, StatusInterrupted:
+		if shared {
+			return t.State
+		}
+		return StatusPassed
 	case StatusFlaky:
 		return StatusFlaky
 	case cypressStatePending, StatusSkipped:
 		return StatusSkipped
 	default:
-		return StatusFailed
+		if shared {
+			return StatusFailed
+		}
+		return StatusPassed
 	}
 }
 

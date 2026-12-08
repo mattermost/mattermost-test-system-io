@@ -260,7 +260,7 @@ func Build(d Deps) chi.Router {
 		// --- Protected: writes + admin-ish reads ---
 		r.Group(func(r chi.Router) {
 			r.Use(authapi.RequireAuth(d.APIKeys, d.Sessions, d.OIDC, d.Policy))
-			r.Use(authapi.RequireAuthz(authzMode, d.Logger))
+			r.Use(authapi.RequireAuthz(authzMode))
 			jsonRoutes := r.With(validate(d.MaxJSONBodyBytes))
 			uploadRoutes := r.With(validateUpload)
 

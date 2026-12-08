@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/backfill"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestBackfillFlagsOptions(t *testing.T) {
@@ -30,9 +31,20 @@ func TestBackfillFlagsOptions(t *testing.T) {
 	if got.BatchSize != 10 || got.MaxBatches != 3 || got.SleepInterval != time.Second ||
 		got.Repository != "mattermost/mattermost" || !got.Since.Equal(since) || !got.Until.Equal(until) ||
 		got.AfterReportID != reportID || got.AfterGroupID != groupID || got.CheckpointFile != "/tmp/cp.json" ||
-		!got.DryRun || !got.Force || !got.SkipS3 || !got.SkipStage || !got.SkipCases {
+		!got.DryRun || !got.Force || !got.SkipS3 || !got.SkipStage || !got.SkipCases ||
+		got.StatusRule != teststatus.RuleLegacy {
 		t.Fatalf("options mapped wrong: %+v", got)
 	}
+
+	t.Setenv("TSIO_STATUS_RULE", "shared")
+	if got, err := f.options(); err != nil || got.StatusRule != teststatus.RuleShared {
+		t.Fatalf("TSIO_STATUS_RULE=shared: rule=%q err=%v", got.StatusRule, err)
+	}
+	t.Setenv("TSIO_STATUS_RULE", "bogus")
+	if _, err := f.options(); err == nil {
+		t.Fatal("TSIO_STATUS_RULE=bogus: expected error")
+	}
+	t.Setenv("TSIO_STATUS_RULE", "")
 
 	for name, bad := range map[string]backfillFlags{
 		"format": {format: "table"},

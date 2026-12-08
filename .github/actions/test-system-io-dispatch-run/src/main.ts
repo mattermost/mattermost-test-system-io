@@ -47,6 +47,7 @@ import { LEASE_TIMEOUT_LABEL, leaseEndsAt, withinLease, type LeaseBudget } from 
 import { uploadShard, type UploadConfig } from "./upload";
 import {
   activeLeaseWaitMs,
+  clampToDeadline,
   isRetryableServerStatus,
   serverErrorRetryBudget,
   serverErrorRetryDelay,
@@ -246,11 +247,14 @@ export async function run(): Promise<void> {
       if (!drainErr) drainErr = e;
     }
   } else if (ranNoWork(leasesHeld, drainErr)) {
-    await recordNoWork((urlPath, body) => postJSON({ baseURL, audience }, urlPath, body), {
-      ...(compositeIdentity as unknown as Record<string, unknown>),
-      gh_job_name: resolvedJobName,
-      gh_job_id: ghJobId,
-    });
+    await recordNoWork(
+      (urlPath, body) => postJSON({ baseURL, audience, deadlineAt }, urlPath, body),
+      {
+        ...(compositeIdentity as unknown as Record<string, unknown>),
+        gh_job_name: resolvedJobName,
+        gh_job_id: ghJobId,
+      },
+    );
   }
 
   if (drainErr) throw drainErr;
@@ -354,19 +358,37 @@ async function drain(cfg: DrainConfig): Promise<number> {
     // Maestro runs one flow per invocation (runMaestroUnit only executes
     // specPaths[0]); never lease more than one unit for that framework.
     const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
-    const checkout = await postJSON<CheckoutResponseBody>(cfg, "/api/v1/orchestration/checkout", {
-      ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
-      gh_job_name: cfg.ghJobName,
-      gh_job_id: cfg.ghJobId,
-      batch_size: checkoutBatchSize,
-    });
+    // Checkout retries stop at the deadline: no new work starts after it.
+    const checkout = await postJSON<CheckoutResponseBody>(
+      cfg,
+      "/api/v1/orchestration/checkout",
+      {
+        ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
+        gh_job_name: cfg.ghJobName,
+        gh_job_id: cfg.ghJobId,
+        batch_size: checkoutBatchSize,
+      },
+      { stopAtDeadline: true },
+    );
+    // After the deadline only an empty 200 stops cleanly. A lease that arrives late is still run and
+    // reported, like one taken just before it (Playwright and Cypress stop at the deadline kill), so
+    // this worker's report still counts; any other answer goes through the handling below.
+    const emptyCheckout = checkout.status === 200 && (checkout.body?.units?.length ?? 0) === 0;
+    if (emptyCheckout && deadlineReached(cfg.deadlineAt, Date.now())) {
+      core.warning("deadline reached during checkout; stopped leasing");
+      break;
+    }
 
     // The Test System IO Error envelope uses `{error, message}` — the Go `Code`
     // field is JSON-tagged as "error". Match on `body.error`, not `body.code`.
     // Older servers answer 409 while a lease is still recorded (e.g. a checkout whose response was
     // lost); newer ones hand the same lease back. Back off so waiting workers don't load the server.
     if (checkout.status === 409 && checkout.body?.error === "WORKER_HAS_ACTIVE_LEASE") {
-      const waitMs = activeLeaseWaitMs(activeLeaseWaits);
+      const waitMs = clampToDeadline(
+        activeLeaseWaitMs(activeLeaseWaits),
+        Date.now(),
+        cfg.deadlineAt,
+      );
       if (shouldLogActiveLeaseWait(activeLeaseWaits)) {
         core.info(
           `active lease still recorded; waiting ${waitMs}ms (wait ${activeLeaseWaits + 1})`,
@@ -772,9 +794,15 @@ async function postJSON<T>(
   cfg: { baseURL: string; audience: string; deadlineAt?: number | null },
   urlPath: string,
   body: Record<string, unknown>,
+  opts: { stopAtDeadline?: boolean } = {},
 ): Promise<PostResponse<T>> {
   const startedAt = Date.now();
-  const budgetMs = serverErrorRetryBudget(startedAt, cfg.deadlineAt);
+  // stopAtDeadline drops the minimum budget, so no retry is sent past the deadline.
+  const budgetMs = serverErrorRetryBudget(
+    startedAt,
+    cfg.deadlineAt,
+    opts.stopAtDeadline ? 0 : undefined,
+  );
   for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {

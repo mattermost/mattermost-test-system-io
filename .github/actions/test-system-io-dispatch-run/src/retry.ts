@@ -9,11 +9,25 @@ export function isRetryableServerStatus(status: number): boolean {
   return status >= 500 && status < 600 && status !== 501 && status !== 505;
 }
 
-/** 5xx retry budget: the full budget, cut to the time left before the deadline (never below the minimum). */
-export function serverErrorRetryBudget(now: number, deadlineAt: number | null | undefined): number {
+/** 5xx retry budget: the full budget, cut to the time left before the deadline (never below minMs). */
+export function serverErrorRetryBudget(
+  now: number,
+  deadlineAt: number | null | undefined,
+  minMs = MIN_SERVER_ERROR_RETRY_BUDGET_MS,
+): number {
   if (deadlineAt === null || deadlineAt === undefined) return SERVER_ERROR_RETRY_BUDGET_MS;
   const left = deadlineAt - now;
-  return Math.max(MIN_SERVER_ERROR_RETRY_BUDGET_MS, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+  return Math.max(minMs, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+}
+
+/** ms cut to the time left before the deadline (0 once it has passed). */
+export function clampToDeadline(
+  ms: number,
+  now: number,
+  deadlineAt: number | null | undefined,
+): number {
+  if (deadlineAt === null || deadlineAt === undefined) return ms;
+  return Math.max(0, Math.min(ms, deadlineAt - now));
 }
 
 /** Exponential backoff: base doubled per attempt, capped at max, plus up to jitterMs. */

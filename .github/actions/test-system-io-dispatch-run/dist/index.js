@@ -30483,10 +30483,14 @@ var MIN_SERVER_ERROR_RETRY_BUDGET_MS = 1e4;
 function isRetryableServerStatus(status) {
   return status >= 500 && status < 600 && status !== 501 && status !== 505;
 }
-function serverErrorRetryBudget(now, deadlineAt) {
+function serverErrorRetryBudget(now, deadlineAt, minMs = MIN_SERVER_ERROR_RETRY_BUDGET_MS) {
   if (deadlineAt === null || deadlineAt === void 0) return SERVER_ERROR_RETRY_BUDGET_MS;
   const left = deadlineAt - now;
-  return Math.max(MIN_SERVER_ERROR_RETRY_BUDGET_MS, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+  return Math.max(minMs, Math.min(SERVER_ERROR_RETRY_BUDGET_MS, left));
+}
+function clampToDeadline(ms, now, deadlineAt) {
+  if (deadlineAt === null || deadlineAt === void 0) return ms;
+  return Math.max(0, Math.min(ms, deadlineAt - now));
 }
 function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
@@ -30651,11 +30655,14 @@ async function run() {
       if (!drainErr) drainErr = e;
     }
   } else if (ranNoWork(leasesHeld, drainErr)) {
-    await recordNoWork((urlPath, body) => postJSON2({ baseURL, audience }, urlPath, body), {
-      ...compositeIdentity,
-      gh_job_name: resolvedJobName,
-      gh_job_id: ghJobId
-    });
+    await recordNoWork(
+      (urlPath, body) => postJSON2({ baseURL, audience, deadlineAt }, urlPath, body),
+      {
+        ...compositeIdentity,
+        gh_job_name: resolvedJobName,
+        gh_job_id: ghJobId
+      }
+    );
   }
   if (drainErr) throw drainErr;
 }
@@ -30692,14 +30699,28 @@ async function drain(cfg) {
       break;
     }
     const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
-    const checkout = await postJSON2(cfg, "/api/v1/orchestration/checkout", {
-      ...cfg.compositeIdentity,
-      gh_job_name: cfg.ghJobName,
-      gh_job_id: cfg.ghJobId,
-      batch_size: checkoutBatchSize
-    });
+    const checkout = await postJSON2(
+      cfg,
+      "/api/v1/orchestration/checkout",
+      {
+        ...cfg.compositeIdentity,
+        gh_job_name: cfg.ghJobName,
+        gh_job_id: cfg.ghJobId,
+        batch_size: checkoutBatchSize
+      },
+      { stopAtDeadline: true }
+    );
+    const emptyCheckout = checkout.status === 200 && (checkout.body?.units?.length ?? 0) === 0;
+    if (emptyCheckout && deadlineReached(cfg.deadlineAt, Date.now())) {
+      warning("deadline reached during checkout; stopped leasing");
+      break;
+    }
     if (checkout.status === 409 && checkout.body?.error === "WORKER_HAS_ACTIVE_LEASE") {
-      const waitMs = activeLeaseWaitMs(activeLeaseWaits);
+      const waitMs = clampToDeadline(
+        activeLeaseWaitMs(activeLeaseWaits),
+        Date.now(),
+        cfg.deadlineAt
+      );
       if (shouldLogActiveLeaseWait(activeLeaseWaits)) {
         info(
           `active lease still recorded; waiting ${waitMs}ms (wait ${activeLeaseWaits + 1})`
@@ -30988,9 +31009,13 @@ async function resolveJobId(token, ghJobName) {
   const m = matches[0];
   return { id: String(m.id), name: m.name };
 }
-async function postJSON2(cfg, urlPath, body) {
+async function postJSON2(cfg, urlPath, body, opts = {}) {
   const startedAt = Date.now();
-  const budgetMs = serverErrorRetryBudget(startedAt, cfg.deadlineAt);
+  const budgetMs = serverErrorRetryBudget(
+    startedAt,
+    cfg.deadlineAt,
+    opts.stopAtDeadline ? 0 : void 0
+  );
   for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {

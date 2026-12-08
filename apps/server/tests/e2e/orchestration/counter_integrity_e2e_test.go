@@ -69,7 +69,7 @@ func TestLateAndCurrentCompleteCountOnce(t *testing.T) {
 		units[i] = fmt.Sprintf("tests/race-%d.spec.ts", i)
 	}
 	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin",
-		beginRunBody(units, map[string]any{"lease_timeout_ms": 300})), http.StatusCreated)
+		beginRunBody(units, map[string]any{"lease_timeout_ms": 60000})), http.StatusCreated)
 
 	checkout := func(job string) string {
 		body := expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
@@ -84,7 +84,13 @@ func TestLateAndCurrentCompleteCountOnce(t *testing.T) {
 	for i := range n {
 		specA[i] = checkout(fmt.Sprintf("job-A%d", i))
 	}
-	time.Sleep(500 * time.Millisecond) // every A lease is now overdue
+	// Make every A lease overdue without depending on timing.
+	if _, err := env.Pool.Exec(context.Background(), `
+		UPDATE leases SET deadline = now() - interval '1 second'
+		 WHERE gh_job_id LIKE 'job-A%' AND released_at IS NULL
+	`); err != nil {
+		t.Fatalf("expire A leases: %v", err)
+	}
 	specB := make([]string, n)
 	for i := range n {
 		specB[i] = checkout(fmt.Sprintf("job-B%d", i)) // lazy expiry hands A's units to B
@@ -149,5 +155,62 @@ func TestRunTimeoutClosesRunWithDriftedCounters(t *testing.T) {
 	c := counts(t, stat)
 	if c["completed_pass"] != 0 || c["leased"] != 0 || c["pending"] != 0 || c["abandoned"] != 3 {
 		t.Fatalf("counts = %s, want abandoned=3 only (recomputed from units)", fmtCounts(c))
+	}
+}
+
+// TestCheckoutRacingRunTimeoutRollsBack holds a run timeout's row lock open
+// while a checkout runs. Once the timeout commits, the checkout must roll back
+// (409 RUN_NOT_IN_PROGRESS) instead of applying its counter deltas to the
+// terminal run.
+func TestCheckoutRacingRunTimeoutRollsBack(t *testing.T) {
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
+
+	units := []string{"tests/t-0.spec.ts", "tests/t-1.spec.ts"}
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin",
+		beginRunBody(units, nil)), http.StatusCreated)
+	runID := runUUID(t, env, identity(nil))
+
+	ctx := context.Background()
+	tx, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Only the run row: a retest checkout's completed_fail units aren't among
+	// those a timeout locks, so it reaches this UPDATE concurrently.
+	if _, err := tx.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET status = 'timed_out', terminal_at = now(),
+		       pending_count = 0, abandoned_count = total_units
+		 WHERE id = $1
+	`, runID); err != nil {
+		t.Fatalf("time out run in tx: %v", err)
+	}
+
+	status := make(chan int, 1)
+	go func() {
+		resp := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+			checkoutBody("shard-race", "job-race", 1))
+		status <- resp.StatusCode
+		_ = resp.Body.Close()
+	}()
+	pollUntil(t, 5*time.Second, 50*time.Millisecond, "checkout to wait on the run's lock", func() bool {
+		var waiting int
+		_ = env.Pool.QueryRow(ctx, `
+			SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()
+		`).Scan(&waiting)
+		return waiting > 0
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit timeout: %v", err)
+	}
+
+	if got := <-status; got != http.StatusConflict {
+		t.Fatalf("checkout: status = %d, want 409", got)
+	}
+	stat := expectStatus(t, getJSON(t, env, tok, statusURL(identity(nil))), http.StatusOK)
+	c := counts(t, stat)
+	if c["leased"] != 0 || c["pending"] != 0 || c["abandoned"] != 2 {
+		t.Fatalf("counts = %s, want abandoned=2 only", fmtCounts(c))
 	}
 }

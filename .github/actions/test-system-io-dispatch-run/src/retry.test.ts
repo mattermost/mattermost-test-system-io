@@ -7,6 +7,7 @@ import {
   serverErrorRetryBudget,
   activeLeaseWaitMs,
   backoffMs,
+  clampToDeadline,
   serverErrorRetryDelay,
   shouldLogActiveLeaseWait,
 } from "./retry.ts";
@@ -68,4 +69,23 @@ test("serverErrorRetryBudget: capped by the drain deadline, never below the mini
   assert.equal(serverErrorRetryBudget(0, 60_000), 60_000);
   assert.equal(serverErrorRetryBudget(0, 60 * 60_000), SERVER_ERROR_RETRY_BUDGET_MS);
   assert.equal(serverErrorRetryBudget(100_000, 50_000), MIN_SERVER_ERROR_RETRY_BUDGET_MS);
+});
+
+test("serverErrorRetryBudget: with no minimum, nothing is retried past the deadline", () => {
+  assert.equal(serverErrorRetryBudget(0, 60_000, 0), 60_000);
+  assert.equal(
+    serverErrorRetryDelay(0, 0, noJitter, serverErrorRetryBudget(100_000, 50_000, 0)),
+    null,
+  );
+  assert.equal(
+    serverErrorRetryDelay(0, 0, noJitter, serverErrorRetryBudget(50_000, 50_000, 0)),
+    null,
+  );
+});
+
+test("clampToDeadline: cuts a wait to the time left, 0 once past", () => {
+  assert.equal(clampToDeadline(30_000, 0, null), 30_000);
+  assert.equal(clampToDeadline(30_000, 0, 10_000), 10_000);
+  assert.equal(clampToDeadline(5_000, 0, 10_000), 5_000);
+  assert.equal(clampToDeadline(5_000, 20_000, 10_000), 0);
 });

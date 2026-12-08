@@ -319,7 +319,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, orchestration.ErrWorkerHasActiveLease):
-			h.writeActiveLease(w, r, run, identity, worker)
+			h.writeActiveLease(w, r, run.ID, identity, worker)
 		case errors.Is(err, orchestration.ErrRunNotInProgress):
 			api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
 				"run is not in progress")
@@ -340,7 +340,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		if retestErr != nil {
 			switch {
 			case errors.Is(retestErr, orchestration.ErrWorkerHasActiveLease):
-				h.writeActiveLease(w, r, run, identity, worker)
+				h.writeActiveLease(w, r, run.ID, identity, worker)
 			case errors.Is(retestErr, orchestration.ErrRunNotInProgress):
 				api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
 					"run is not in progress")
@@ -414,9 +414,9 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 // lease with that lease, so a worker whose checkout response was lost (e.g. a
 // gateway timeout after commit) runs its units instead of waiting out the
 // lease. 409 WORKER_HAS_ACTIVE_LEASE only when the lease went away meanwhile.
-func (h *Handlers) writeActiveLease(w http.ResponseWriter, r *http.Request, run *orchestration.Run,
+func (h *Handlers) writeActiveLease(w http.ResponseWriter, r *http.Request, runID uuid.UUID,
 	identity orchestration.CompositeIdentity, worker orchestration.WorkerIdentity) {
-	lease, units, isRetest, err := h.Store.ActiveLeaseForWorker(r.Context(), run.ID, worker.GHJobID)
+	lease, units, isRetest, err := h.Store.ActiveLeaseForWorker(r.Context(), runID, worker.GHJobID)
 	if err != nil {
 		api.WriteError(w, r, err)
 		return
@@ -426,15 +426,34 @@ func (h *Handlers) writeActiveLease(w http.ResponseWriter, r *http.Request, run 
 			"worker already holds an active lease on this run")
 		return
 	}
+	// A resumed checkout is a successful checkout: reset the idle timer. The
+	// lease keeps its original deadline. A run that timed out meanwhile has
+	// abandoned these units.
+	touched, err := h.Store.TouchRunActivity(r.Context(), runID)
+	if err != nil {
+		api.WriteError(w, r, err)
+		return
+	}
+	if !touched {
+		api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
+			"run is not in progress")
+		return
+	}
 	resp := map[string]any{
 		"deadline":    lease.Deadline.UTC(),
 		"queue_empty": false,
 		"is_retest":   isRetest,
 		"units":       checkoutUnitsPayload(units, isRetest),
 		"resumed":     true,
-		"counts":      queueCountsPayload(run.Counts),
-		"db_pool":     dbPoolPayload(h.Pool),
 	}
+	// Best-effort fresh counts: lazy expiry in this request may have changed them.
+	if freshRun, ferr := h.Store.FindRunByIdentity(r.Context(), identity); ferr == nil {
+		resp["counts"] = queueCountsPayload(freshRun.Counts)
+		if wc, werr := h.Store.CountWorkers(r.Context(), freshRun.ID); werr == nil {
+			resp["workers"] = workersPayload(wc)
+		}
+	}
+	resp["db_pool"] = dbPoolPayload(h.Pool)
 	writeJSON(w, http.StatusOK, resp)
 }
 

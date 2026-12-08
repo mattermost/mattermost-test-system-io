@@ -31,7 +31,7 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_HTTP_LISTEN_ADDR` | No | `0.0.0.0:8080` | HTTP bind address (overridden in the image to bind all interfaces). |
 | `TSIO_DATABASE_URL` | Yes | — | PostgreSQL 18.3 connection string (e.g. `postgres://tsio:tsio@host:5432/tsio?sslmode=disable`). |
 | `TSIO_DB_AUTO_MIGRATE` | No | `true` | Apply embedded migrations on startup. Disable to run `tsioctl db migrate` out-of-band. |
-| `TSIO_DB_MAX_CONNS` | No | `20` | Server connection pool size. Keep below the database's `max_connections` across all tasks. |
+| `TSIO_DB_MAX_CONNS` | No | `20` | Server connection pool size (minimum 8). Keep below the database's `max_connections` across all tasks. |
 | `TSIO_DB_STATEMENT_TIMEOUT_MS` | No | `30000` | Postgres cancels any server statement that runs longer. `0` disables. |
 | `TSIO_S3_ENDPOINT` | No | — | S3-compatible endpoint URL. Leave empty for AWS S3; set for MinIO/other. |
 | `TSIO_S3_REGION` | No | `us-east-1` | S3 region. |

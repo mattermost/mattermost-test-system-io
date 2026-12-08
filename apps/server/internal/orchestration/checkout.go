@@ -138,15 +138,21 @@ func (s *Store) AtomicCheckout(
 
 		// Update run counters: pending -= len, leased += len. Bump
 		// last_activity_at so the reaper's idle window starts from now.
-		if _, err := tx.Exec(ctx, `
+		// Only while the run is in progress: a run timeout that committed
+		// meanwhile already zeroed these counters, so roll the dispatch back.
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET pending_count = pending_count - $2,
 			       leased_count = leased_count + $2,
 			       last_activity_at = now(),
 			       updated_at = now()
-			 WHERE id = $1
-		`, run.ID, len(dispatched)); err != nil {
+			 WHERE id = $1 AND status = 'in_progress'
+		`, run.ID, len(dispatched))
+		if err != nil {
 			return fmt.Errorf("update run counters: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRunNotInProgress
 		}
 
 		lease = l
@@ -285,16 +291,22 @@ func (s *Store) AtomicRetestCheckout(
 		// The CHECK invariant counters-sum-to-total is preserved because
 		// retest_eligible_count is a derived subset of completed_fail_count and
 		// is NOT included in the sum.
-		if _, err := tx.Exec(ctx, `
+		// Only while the run is in progress: a run timeout that committed
+		// meanwhile already zeroed these counters, so roll the dispatch back.
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET completed_fail_count = completed_fail_count - $2,
 			       leased_count = leased_count + $2,
 			       retest_eligible_count = retest_eligible_count - $2,
 			       last_activity_at = now(),
 			       updated_at = now()
-			 WHERE id = $1
-		`, run.ID, len(dispatched)); err != nil {
+			 WHERE id = $1 AND status = 'in_progress'
+		`, run.ID, len(dispatched))
+		if err != nil {
 			return fmt.Errorf("update run counters on retest dispatch: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRunNotInProgress
 		}
 
 		lease = l
@@ -440,6 +452,20 @@ func (s *Store) ActiveLeaseForWorker(ctx context.Context, runID uuid.UUID, ghJob
 		return nil, nil, false, err
 	}
 	return lease, units, isRetest, nil
+}
+
+// TouchRunActivity resets the run's idle timer, as any successful checkout
+// does. Returns false when the run is no longer in progress.
+func (s *Store) TouchRunActivity(ctx context.Context, runID uuid.UUID) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET last_activity_at = now(), updated_at = now()
+		 WHERE id = $1 AND status = 'in_progress'
+	`, runID)
+	if err != nil {
+		return false, fmt.Errorf("touch run activity: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // workerHasActiveLease reports whether the given worker already holds an

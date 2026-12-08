@@ -9,15 +9,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
 // TestCheckoutWhileActiveLeaseResumesLease asserts that a worker checking out
 // while it still holds an unreleased lease gets that same lease back
 // (resumed=true) instead of a new one, e.g. after its first checkout response
-// was lost to a gateway timeout. After completion, the next checkout succeeds.
+// was lost to a gateway timeout, and the resume records run activity. After
+// completion, the next checkout succeeds.
 func TestCheckoutWhileActiveLeaseResumesLease(t *testing.T) {
-	env, tok := startEnv(t)
+	// Reaper off: the aged activity below must not time the run out.
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
 
 	units := []string{
 		"tests/a.spec.ts",
@@ -37,6 +40,13 @@ func TestCheckoutWhileActiveLeaseResumesLease(t *testing.T) {
 	firstUnit := firstBody["units"].([]any)[0].(map[string]any)
 	firstSeq := dispatchSeqOf(t, firstUnit)
 
+	// Age the run's activity so the resume's bump is visible.
+	runID := runUUID(t, env, identity(nil))
+	if _, err := env.Pool.Exec(context.Background(),
+		`UPDATE orchestration_runs SET last_activity_at = now() - interval '1 hour' WHERE id = $1`, runID); err != nil {
+		t.Fatalf("age run activity: %v", err)
+	}
+
 	// --- Second checkout WITHOUT complete: 200, the same lease resumed. ---
 	second := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 		checkoutBody("playwright-shard-A", "job-active-A", 1))
@@ -50,6 +60,14 @@ func TestCheckoutWhileActiveLeaseResumesLease(t *testing.T) {
 	}
 	if secondBody["deadline"] != firstBody["deadline"] {
 		t.Fatalf("second checkout: deadline = %v, want %v", secondBody["deadline"], firstBody["deadline"])
+	}
+	var idle time.Duration
+	if err := env.Pool.QueryRow(context.Background(),
+		`SELECT now() - last_activity_at FROM orchestration_runs WHERE id = $1`, runID).Scan(&idle); err != nil {
+		t.Fatalf("read run activity: %v", err)
+	}
+	if idle > time.Minute {
+		t.Fatalf("resume did not record run activity: idle for %s", idle)
 	}
 	stat := expectStatus(t, getJSON(t, env, tok, statusURL(identity(nil))), http.StatusOK)
 	if c := counts(t, stat); c["leased"] != 1 || c["pending"] != 1 {
@@ -115,5 +133,60 @@ func TestCheckoutDoesNotResumeOverdueLease(t *testing.T) {
 	}
 	if code := errorCode(t, resp); code != "WORKER_HAS_ACTIVE_LEASE" {
 		t.Fatalf("error code = %q, want WORKER_HAS_ACTIVE_LEASE", code)
+	}
+}
+
+// TestTouchRunActivityReportsTerminalRun covers a run that times out between
+// a resume's lease read and its activity bump: the bump must report the run
+// as no longer in progress so the handler answers RUN_NOT_IN_PROGRESS.
+func TestTouchRunActivityReportsTerminalRun(t *testing.T) {
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin",
+		beginRunBody([]string{"tests/a.spec.ts"}, nil)), http.StatusCreated)
+	runID := runUUID(t, env, identity(nil))
+	store := &orchestration.Store{Pool: env.Pool}
+	ctx := context.Background()
+
+	if touched, err := store.TouchRunActivity(ctx, runID); err != nil || !touched {
+		t.Fatalf("in-progress run: touched=%v err=%v, want true", touched, err)
+	}
+	if _, err := env.Pool.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET status = 'timed_out', terminal_at = now(), pending_count = 0, abandoned_count = total_units
+		 WHERE id = $1
+	`, runID); err != nil {
+		t.Fatalf("time out run: %v", err)
+	}
+	if touched, err := store.TouchRunActivity(ctx, runID); err != nil || touched {
+		t.Fatalf("timed-out run: touched=%v err=%v, want false", touched, err)
+	}
+}
+
+// TestResumedCheckoutReportsFreshCounts asserts a resumed checkout's counts
+// include a lease the same request expired: B's overdue lease is reclaimed by
+// A's checkout, so A's resume must report pending=1 leased=1, not the
+// pre-expiry pending=0 leased=2.
+func TestResumedCheckoutReportsFreshCounts(t *testing.T) {
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin",
+		beginRunBody([]string{"tests/a.spec.ts", "tests/b.spec.ts"}, nil)), http.StatusCreated)
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("shard-A", "job-fresh-A", 1)), http.StatusOK)
+	expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("shard-B", "job-fresh-B", 1)), http.StatusOK)
+	if _, err := env.Pool.Exec(context.Background(), `
+		UPDATE leases SET deadline = now() - interval '1 second'
+		 WHERE gh_job_id = 'job-fresh-B' AND released_at IS NULL
+	`); err != nil {
+		t.Fatalf("expire B lease: %v", err)
+	}
+
+	body := expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+		checkoutBody("shard-A", "job-fresh-A", 1)), http.StatusOK)
+	if resumed, _ := body["resumed"].(bool); !resumed {
+		t.Fatalf("resumed = %v, want true", body["resumed"])
+	}
+	if c := counts(t, body); c["pending"] != 1 || c["leased"] != 1 {
+		t.Fatalf("resume counts = %s, want pending=1 leased=1", fmtCounts(c))
 	}
 }

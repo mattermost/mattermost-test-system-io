@@ -62,11 +62,10 @@ type Options struct {
 	SkipS3         bool
 	SkipStage      bool
 	SkipCases      bool
-	// StatusRule must match the server's TSIO_STATUS_RULE: extracted statuses
-	// are matched against the ingested ones by status. Backfill applies
-	// one TSIO_STATUS_RULE to all history: reports ingested under the
-	// other rule silently skip enrichment for rule-dependent statuses
-	// (flaky, unknown, timedOut, interrupted).
+	// StatusRule controls S3 case extraction. Ingestion always extracts with
+	// teststatus.RuleShared so stored test_cases.status values (including
+	// timedOut, interrupted, and flaky) are canonical; unset defaults to
+	// teststatus.RuleShared.
 	StatusRule teststatus.Rule
 	Logger     *slog.Logger
 }
@@ -138,6 +137,9 @@ func (o *Options) normalize() error {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.StatusRule == "" {
+		o.StatusRule = teststatus.RuleShared
 	}
 	cp, err := loadCheckpoint(o.CheckpointFile)
 	if err != nil {
@@ -264,6 +266,7 @@ type reportRow struct {
 }
 
 func (r *runner) casesBatch(ctx context.Context) (int, error) {
+	s3Enrich := !r.opts.SkipS3 && r.store != nil
 	rows, err := r.pool.Query(ctx, `
 		SELECT r.id, r.report_group_id, g.repository, g.framework, r.created_at
 		FROM reports r
@@ -275,11 +278,20 @@ func (r *runner) casesBatch(ctx context.Context) (int, error) {
 		  AND ($6::boolean OR EXISTS (
 		      SELECT 1 FROM suites s JOIN test_cases tc ON tc.suite_id = s.id
 		      WHERE s.report_id = r.id
-		        AND (tc.test_id IS NULL OR (tc.signature_id IS NULL
-		             AND tc.status NOT IN ('passed', 'flaky', 'skipped', 'pending')))))
+		        AND (tc.test_id IS NULL
+		             OR (tc.signature_id IS NULL
+		                 AND tc.status NOT IN ('passed', 'flaky', 'skipped', 'pending'))
+		             OR ($7::boolean
+		                 AND EXISTS (SELECT 1 FROM report_json_files rjf WHERE rjf.report_id = r.id)
+		                 AND ((NULLIF(tc.error_stack, '') IS NULL
+		                       AND tc.status NOT IN ('passed', 'flaky', 'skipped', 'pending'))
+		                      OR (g.framework IN ('playwright', '')
+		                          AND (NULLIF(tc.project, '') IS NULL
+		                               OR tc.tags = '[]'::jsonb
+		                               OR tc.annotations = '[]'::jsonb)))))))
 		ORDER BY r.id
 		LIMIT $5
-	`, r.sum.LastReportID, r.opts.Repository, r.opts.Since, r.opts.Until, r.opts.BatchSize, r.opts.Force)
+	`, r.sum.LastReportID, r.opts.Repository, r.opts.Since, r.opts.Until, r.opts.BatchSize, r.opts.Force, s3Enrich)
 	if err != nil {
 		return 0, fmt.Errorf("select reports: %w", err)
 	}

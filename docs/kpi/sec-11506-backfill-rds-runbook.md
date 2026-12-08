@@ -76,6 +76,10 @@ tsioctl backfill \
   SELECT count(*) FROM test_cases
   WHERE signature_id IS NULL AND status NOT IN ('passed', 'flaky', 'skipped', 'pending');
   ```
+  `--skip-stage` skips the stage phase, so verify stage backfill separately
+  by running `tsioctl backfill --skip-cases --dry-run` (with the same
+  `--repo` / `--since` / `--until` flags) and confirming `stage_groups_updated = 0`
+  before declaring backfill done.
 - **Known limitation:** `failure_signatures.first_seen_report_group_id` is set
   only when NULL, to the first report (by id, i.e. chronological) that the
   backfill touches. Signatures already attributed to a newer live group are not
@@ -147,11 +151,15 @@ ANALYZE test_cases;
 ## 5. Rollback
 
 - **Default runs (without `--force`):** backfill only fills empty columns,
-  so a targeted undo is valid for runs without `--force`. Scope any SQL undo
-  to reports created before the `000034` deploy and to the `--repo` / `--since`
-  slice that was run — blanket NULLing of `test_id` / `signature_id` would
-  also wipe live-ingest rows, and `error_stack` / `project` / `tags` /
-  `annotations` enrichment is indistinguishable from ingest-written values.
+  so a targeted SQL undo is valid only if you record the exact changed row IDs
+  and prior values before applying writes (or restore the quiesced
+  post-`000034` pre-backfill RDS snapshot from §1 step 4). Do **not** scope a
+  SQL `NULL` undo by `reports.created_at` before the `000034` deploy (new upload
+  batches to an older report replace `test_cases` with live-ingest identities)
+  or blanket-`NULL` `test_id` / `signature_id` (which wipes live-ingest rows),
+  and note that `report_groups.stage` and `error_stack` / `project` / `tags` /
+  `annotations` enrichment are otherwise indistinguishable from ingest-written
+  values.
 - **`--force` runs:** `--force` overwrites existing `test_cases.test_id` and
   `signature_id` values; targeted NULLing cannot restore previous identities,
   and re-running `--force` will re-resolve the same values. Use the quiesced

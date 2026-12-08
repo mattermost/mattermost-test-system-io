@@ -14,6 +14,7 @@ import (
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestOptionsNormalize(t *testing.T) {
@@ -21,7 +22,7 @@ func TestOptionsNormalize(t *testing.T) {
 	if err := o.normalize(); err != nil {
 		t.Fatalf("normalize zero options: %v", err)
 	}
-	if o.BatchSize != DefaultBatchSize || o.Sleep == nil || o.Logger == nil {
+	if o.BatchSize != DefaultBatchSize || o.Sleep == nil || o.Logger == nil || o.StatusRule != teststatus.RuleShared {
 		t.Fatalf("defaults not applied: %+v", o)
 	}
 	since := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)

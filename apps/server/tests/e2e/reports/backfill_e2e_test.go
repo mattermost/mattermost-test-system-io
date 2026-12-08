@@ -315,8 +315,16 @@ func TestBackfill_StagesCasesDryRunAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-run: %v", err)
 	}
-	if again.ReportsScanned != 0 || again.CasesUpdated != 0 || again.StageGroupsUpdated != 0 {
+	if again.ReportsUpdated != 0 || again.CasesUpdated != 0 || again.CasesEnrichedFromS3 != 0 ||
+		again.StageGroupsUpdated != 0 || again.ReportsSkipped != again.ReportsScanned {
 		t.Fatalf("re-run not idempotent: %+v", again)
+	}
+	cpAgain, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{CheckpointFile: cpFile})
+	if err != nil {
+		t.Fatalf("checkpointed re-run: %v", err)
+	}
+	if cpAgain.ReportsScanned != 0 || cpAgain.CasesUpdated != 0 || cpAgain.StageGroupsUpdated != 0 {
+		t.Fatalf("checkpointed re-run scanned rows: %+v", cpAgain)
 	}
 }
 
@@ -459,5 +467,80 @@ func TestBackfill_PartialS3FallbackAndConcurrentWritesWin(t *testing.T) {
 		WHERE id <> $1 AND first_seen_report_group_id = $2 AND normalized_message LIKE 'TimeoutError:%'`,
 		liveSigID, race.groupID); n != 0 {
 		t.Fatalf("stale snapshot signature was falsely attributed (%d rows)", n)
+	}
+}
+
+const bfCypressTimeoutAndInterrupt = `{"results": [{"title": "", "file": "cypress/e2e/timeout.cy.ts", "suites": [{"title": "Timeout", "tests": [
+  {"title": "times out", "fullTitle": "Timeout times out", "duration": 100, "state": "timedOut",
+   "err": {"message": "Command timed out", "estack": "Error: Command timed out\n    at cypress/e2e/timeout.cy.ts:10:3"}},
+  {"title": "was interrupted", "fullTitle": "Timeout was interrupted", "duration": 50, "state": "interrupted",
+   "err": {"message": "Run interrupted", "estack": "Error: Run interrupted\n    at cypress/e2e/timeout.cy.ts:20:3"}}
+]}]}]}`
+
+func TestBackfill_SkipS3ThenS3EnrichmentAndCypressSharedRule(t *testing.T) {
+	env, s := startBackfillEnv(t,
+		[4]string{"playwright", "bf-skip-pw", "results.json", bfPlaywright},
+		[4]string{"cypress", "bf-skip-cy", "results.json", bfCypressTimeoutAndInterrupt},
+	)
+	pw, cy := s[0], s[1]
+	ctx := context.Background()
+
+	// Pass 1: DB-only (--skip-s3) populates test_id and signature_id without reading S3.
+	dbOnly, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{SkipS3: true, SkipStage: true})
+	if err != nil {
+		t.Fatalf("skip-s3 run: %v", err)
+	}
+	if dbOnly.ReportsUpdated != 2 || dbOnly.S3FilesParsed != 0 || dbOnly.CasesEnrichedFromS3 != 0 {
+		t.Fatalf("skip-s3 summary = %+v", dbOnly)
+	}
+	pwBefore := bfCases(t, env, pw.uploadID)
+	cyBefore := bfCases(t, env, cy.uploadID)
+	for _, m := range []map[string]bfCase{pwBefore, cyBefore} {
+		for title, c := range m {
+			if c.testID == nil || c.errorStack != nil || c.project != nil || c.tags != "[]" || c.annotations != "[]" {
+				t.Fatalf("unexpected state after skip-s3 for %q: %+v", title, c)
+			}
+		}
+	}
+
+	// Pass 2: S3-enabled pass without --force selects both reports, preserves existing
+	// identities (even with p.idCases empty and p.dirty non-empty), and enriches S3 fields
+	// including Cypress timedOut/interrupted rows extracted under RuleShared.
+	s3Pass, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{SkipStage: true})
+	if err != nil {
+		t.Fatalf("s3 enrichment run: %v", err)
+	}
+	if s3Pass.ReportsScanned != 2 || s3Pass.ReportsUpdated != 2 || s3Pass.S3FilesParsed != 2 || s3Pass.CasesEnrichedFromS3 == 0 {
+		t.Fatalf("s3 enrichment summary = %+v", s3Pass)
+	}
+
+	pwAfter := bfCases(t, env, pw.uploadID)
+	for title, before := range pwBefore {
+		after := pwAfter[title]
+		if after.testID == nil || *after.testID != *before.testID {
+			t.Fatalf("playwright %q test_id changed: %v -> %v", title, before.testID, after.testID)
+		}
+		if (before.sigID == nil) != (after.sigID == nil) || (before.sigID != nil && *before.sigID != *after.sigID) {
+			t.Fatalf("playwright %q signature_id changed: %v -> %v", title, before.sigID, after.sigID)
+		}
+	}
+	pwFail := pwAfter["MM-T101 logs in"]
+	if pwFail.project == nil || *pwFail.project != "chromium" || pwFail.tags != `["@smoke"]` ||
+		!strings.Contains(pwFail.annotations, "MM-1") {
+		t.Fatalf("playwright S3 enrichment missing: %+v", pwFail)
+	}
+
+	cyAfter := bfCases(t, env, cy.uploadID)
+	for _, title := range []string{"times out", "was interrupted"} {
+		before, after := cyBefore[title], cyAfter[title]
+		if after.testID == nil || *after.testID != *before.testID {
+			t.Fatalf("cypress %q test_id changed: %v -> %v", title, before.testID, after.testID)
+		}
+		if before.sigID == nil || after.sigID == nil || *after.sigID != *before.sigID {
+			t.Fatalf("cypress %q signature_id changed: %v -> %v", title, before.sigID, after.sigID)
+		}
+		if after.errorStack == nil || !strings.Contains(*after.errorStack, "timeout.cy.ts:") {
+			t.Fatalf("cypress %q error_stack not enriched from S3: %+v", title, after)
+		}
 	}
 }

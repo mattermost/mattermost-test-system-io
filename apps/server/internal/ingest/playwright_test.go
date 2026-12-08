@@ -120,11 +120,11 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 	if got := mapPlaywrightStatus("bogus", teststatus.RuleShared); got != StatusFailed {
 		t.Fatalf("mapPlaywrightStatus(bogus) = %q, want failed", got)
 	}
-	if got := detoxStatus("", teststatus.RuleShared); got != StatusSkipped {
+	if got := detoxStatus(""); got != StatusSkipped {
 		t.Fatalf("detoxStatus(blank) = %q, want skipped", got)
 	}
-	if got := detoxStatus("", teststatus.RuleLegacy); got != "" {
-		t.Fatalf("legacy detoxStatus(blank) = %q, want unchanged", got)
+	if got := detoxStatus(""); got != StatusSkipped {
+		t.Fatalf("legacy detoxStatus(blank) = %q, want skipped", got)
 	}
 	if got := cypressStatus(cypressTest{}, teststatus.RuleShared); got != StatusSkipped {
 		t.Fatalf("cypressStatus(blank) = %q, want skipped", got)
@@ -132,7 +132,7 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 	if got := cypressStatus(cypressTest{}, teststatus.RuleLegacy); got != StatusPassed {
 		t.Fatalf("legacy cypressStatus(blank) = %q, want passed", got)
 	}
-	if got := detoxStatus("unknown", teststatus.RuleShared); got != StatusFailed {
+	if got := detoxStatus("unknown"); got != StatusFailed {
 		t.Fatalf("detoxStatus(unknown) = %q, want failed", got)
 	}
 	if got := cypressStatus(cypressTest{State: "unknown"}, teststatus.RuleShared); got != StatusFailed {
@@ -330,8 +330,10 @@ func TestStatusMappers_RuleSwitch(t *testing.T) {
 			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusTimedOut}},
 		{"cypress interrupted", func(r teststatus.Rule) string { return cypressStatus(cypressTest{State: StatusInterrupted}, r) },
 			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusInterrupted}},
-		{"detox unknown", func(r teststatus.Rule) string { return detoxStatus("unknown", r) },
-			map[teststatus.Rule]string{"": "unknown", teststatus.RuleLegacy: "unknown", teststatus.RuleShared: StatusFailed}},
+		{"detox unknown", func(_ teststatus.Rule) string { return detoxStatus("unknown") },
+			map[teststatus.Rule]string{"": StatusFailed, teststatus.RuleLegacy: StatusFailed, teststatus.RuleShared: StatusFailed}},
+		{"detox blank", func(_ teststatus.Rule) string { return detoxStatus("") },
+			map[teststatus.Rule]string{"": StatusSkipped, teststatus.RuleLegacy: StatusSkipped, teststatus.RuleShared: StatusSkipped}},
 	}
 	for _, tc := range cases {
 		for rule, want := range tc.want {

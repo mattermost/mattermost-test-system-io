@@ -68,3 +68,30 @@ func TestExtractDetox_RetryAttempts(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractDetox_UnrecognisedStatusIsCheckValid(t *testing.T) {
+	valid := map[string]bool{StatusPassed: true, StatusFailed: true, StatusSkipped: true, StatusFlaky: true, StatusTimedOut: true, StatusInterrupted: true}
+	cases := []struct {
+		name   string
+		status string
+		want   string
+	}{
+		{"blank", "", StatusSkipped},
+		{"unrecognized", "weird", StatusFailed},
+	}
+	for _, rule := range []teststatus.Rule{teststatus.RuleLegacy, teststatus.RuleShared} {
+		for _, tc := range cases {
+			t.Run(string(rule)+"/"+tc.name, func(t *testing.T) {
+				body := []byte(`{"testResults":[{"testFilePath":"detox/e2e/test/a.e2e.ts","testResults":[{"title":"t","fullName":"S t","ancestorTitles":["S"],"status":"` + tc.status + `","failureMessages":[]}]}]}`)
+				suites := extractDetox(body, new(int), rule)
+				if len(suites) != 1 || len(suites[0].Cases) != 1 {
+					t.Fatalf("got %+v, want one suite with one case", suites)
+				}
+				got := suites[0].Cases[0].Status
+				if !valid[got] || got != tc.want {
+					t.Fatalf("status %q, want %q (CHECK-valid)", got, tc.want)
+				}
+			})
+		}
+	}
+}

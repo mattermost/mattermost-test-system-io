@@ -26,12 +26,12 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000033_UpDownAndNoTestCasesIndex(t *testing.T) {
+func TestMigration000034_UpDownAndNoTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
 	// Verify no indexes were created on test_cases(test_id) or test_cases(signature_id)
-	// in migration 000033 (deferred to SEC-11506 CONCURRENTLY rollout).
+	// in migration 000034 (deferred to SEC-11506 CONCURRENTLY rollout).
 	rows, err := env.Pool.Query(ctx, `SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'test_cases'`)
 	if err != nil {
 		t.Fatalf("query pg_indexes: %v", err)
@@ -44,16 +44,16 @@ func TestMigration000033_UpDownAndNoTestCasesIndex(t *testing.T) {
 		}
 		if strings.Contains(def, "test_id") || strings.Contains(def, "signature_id") {
 			rows.Close()
-			t.Fatalf("unexpected index on test_cases in 000033: %s (%s)", name, def)
+			t.Fatalf("unexpected index on test_cases in 000034: %s (%s)", name, def)
 		}
 	}
 	rows.Close()
 
-	downSQL, err := migrations.FS.ReadFile("000033_tests_and_failure_signatures.down.sql")
+	downSQL, err := migrations.FS.ReadFile("000034_tests_and_failure_signatures.down.sql")
 	if err != nil {
 		t.Fatalf("read down migration: %v", err)
 	}
-	upSQL, err := migrations.FS.ReadFile("000033_tests_and_failure_signatures.up.sql")
+	upSQL, err := migrations.FS.ReadFile("000034_tests_and_failure_signatures.up.sql")
 	if err != nil {
 		t.Fatalf("read up migration: %v", err)
 	}

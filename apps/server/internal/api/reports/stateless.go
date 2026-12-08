@@ -309,13 +309,13 @@ func (h *Handlers) UploadJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uploaded, total, err := h.streamJSONFiles(r, reportID)
+	uploaded, total, err := h.streamJSONFiles(w, r, reportID)
 	if err != nil {
 		_, _ = h.Pool.Exec(r.Context(),
 			`UPDATE reports SET json_upload_status='failed', status='failed', error_message=$2, updated_at=now() WHERE id=$1`,
 			reportID, err.Error())
 		h.Publisher.ReportEntryUpdated(groupID, reportID, "failed", time.Now().UTC())
-		api.WriteError(w, r, fmt.Errorf("%w: %v", api.ErrBadRequest, err))
+		api.WriteError(w, r, uploadError(err))
 		return
 	}
 	_, _ = h.Pool.Exec(r.Context(),
@@ -525,7 +525,7 @@ func (h *Handlers) UploadScreenshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uploaded, total, err := h.streamScreenshots(r, reportID)
+	uploaded, total, err := h.streamScreenshots(w, r, reportID)
 	if err != nil {
 		// Screenshots are attachments: losing them must not fail a shard whose
 		// results landed (or still will), so only the screenshot status records it.
@@ -536,7 +536,7 @@ func (h *Handlers) UploadScreenshots(w http.ResponseWriter, r *http.Request) {
 			       error_message = CASE WHEN error_message IS NULL OR starts_with(error_message, $3) THEN $2 ELSE error_message END,
 			       updated_at=now()
 			 WHERE id=$1`, reportID, screenshotErrorPrefix+err.Error(), screenshotErrorPrefix)
-		api.WriteError(w, r, fmt.Errorf("%w: %v", api.ErrBadRequest, err))
+		api.WriteError(w, r, uploadError(err))
 		return
 	}
 	// A retry that lands clears its own earlier failure, never a results error.
@@ -832,8 +832,8 @@ func requireReportInGroup(ctx context.Context, pool *pgxpool.Pool, groupID, repo
 // streamJSONFiles reads `files` parts from the multipart body, writes each to
 // S3 under reports/{reportID}/json/{path}, and records a report_json_files row
 // per accepted file.
-func (h *Handlers) streamJSONFiles(r *http.Request, reportID uuid.UUID) (int, int, error) {
-	return h.streamMultipart(r, reportID, "json", h.MaxUploadBytes,
+func (h *Handlers) streamJSONFiles(w http.ResponseWriter, r *http.Request, reportID uuid.UUID) (int, int, error) {
+	return h.streamMultipart(w, r, reportID, "json", h.MaxUploadBytes, maxJSONParts,
 		func(ctx context.Context, objectKey, _ string, size int64, sum string) error {
 			_, err := h.Pool.Exec(ctx, `
 				INSERT INTO report_json_files (report_id, object_key, size_bytes, sha256)
@@ -846,8 +846,8 @@ func (h *Handlers) streamJSONFiles(r *http.Request, reportID uuid.UUID) (int, in
 // streamScreenshots reads `files` parts from the multipart body, writes each
 // to S3 under reports/{reportID}/screenshots/{path}, and inserts a
 // report_screenshots staging row (case_id NULL until LinkScreenshots runs).
-func (h *Handlers) streamScreenshots(r *http.Request, reportID uuid.UUID) (int, int, error) {
-	return h.streamMultipart(r, reportID, "screenshots", h.MaxArtifactBytes,
+func (h *Handlers) streamScreenshots(w http.ResponseWriter, r *http.Request, reportID uuid.UUID) (int, int, error) {
+	return h.streamMultipart(w, r, reportID, "screenshots", h.MaxArtifactBytes, maxScreenshotParts,
 		func(ctx context.Context, objectKey, relativePath string, size int64, _ string) error {
 			testName := ingest.DeriveTestNameFromPath(relativePath)
 			screenshotType := ingest.DeriveScreenshotType(relativePath)
@@ -864,14 +864,33 @@ func (h *Handlers) streamScreenshots(r *http.Request, reportID uuid.UUID) (int, 
 		})
 }
 
+// Registration does not persist declared counts or sizes, so the request total is
+// capped at MaxUploadBytes and parts at these constants.
+const (
+	maxJSONParts       = 1000
+	maxScreenshotParts = 10000
+)
+
+var errTooManyParts = errors.New("too many multipart parts")
+
+// uploadError maps a stream failure to 413 when a request-level limit tripped, else 400.
+func uploadError(err error) error {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) || errors.Is(err, errTooManyParts) {
+		return fmt.Errorf("%w: %v", api.ErrTooLarge, err)
+	}
+	return fmt.Errorf("%w: %v", api.ErrBadRequest, err)
+}
+
 // streamMultipart reads parts named "files", writes each to S3 at
 // reports/{reportID}/{kind}/{relativePath}, and invokes onFile for each
 // accepted upload so the caller can record a typed DB row. Returns
 // (uploaded_count, total_count, error).
 func (h *Handlers) streamMultipart(
-	r *http.Request, reportID uuid.UUID, kind string, maxBytes int64,
+	w http.ResponseWriter, r *http.Request, reportID uuid.UUID, kind string, maxBytes int64, maxParts int,
 	onFile func(ctx context.Context, objectKey, relativePath string, size int64, sum string) error,
 ) (int, int, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, h.MaxUploadBytes)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		return 0, 0, fmt.Errorf("multipart: %w", err)
@@ -887,6 +906,9 @@ func (h *Handlers) streamMultipart(
 			return uploaded, total, err
 		}
 		total++
+		if total > maxParts {
+			return uploaded, total, errTooManyParts
+		}
 		// part.FileName() passes the filename through filepath.Base, which
 		// silently strips directory components — fatal when the uploader is
 		// sending relative paths like "Suite-test-chrome/test-failed-1.png".

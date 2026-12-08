@@ -24694,6 +24694,11 @@ async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_
     }))
   });
   const compactBytes = Buffer.byteLength(compact);
+  if (overCap && compactBytes > maxBodyBytes) {
+    throw new Error(
+      `complete payload is ${fullBytes} bytes (${compactBytes} bytes without error messages and stacks), over the ${maxBodyBytes}-byte cap`
+    );
+  }
   if (overCap || compactBytes < fullBytes) {
     warn(
       overCap ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
@@ -31005,7 +31010,7 @@ async function postJSON2(cfg, urlPath, body) {
     if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
       const retryAfterSec = Number(res.headers.get("retry-after"));
       const retryAfterMs = Number.isFinite(retryAfterSec) ? Math.min(retryAfterSec * 1e3, 3e4) : 0;
-      const ms = Math.max(delays[attempt] + Math.floor(Math.random() * 250), retryAfterMs);
+      const ms = Math.max(delays[attempt], retryAfterMs) + Math.floor(Math.random() * 250);
       warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
       );

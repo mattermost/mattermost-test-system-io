@@ -101,6 +101,25 @@ test("stops if the smallest completion still receives HTTP 413", async () => {
   }
 });
 
+test("does not post when the compact completion still exceeds the body cap", async () => {
+  const cap = 64;
+  const body = { ...identity, results: [failedSpec] };
+  let posted = 0;
+  await assert.rejects(
+    postCompletion(
+      async () => {
+        posted++;
+        return { status: 200 };
+      },
+      body,
+      () => {},
+      cap,
+    ),
+    /over the 64-byte cap/,
+  );
+  assert.equal(posted, 0);
+});
+
 test("skips the full completion when it exceeds the body cap", async () => {
   const cap = 1024;
   const stack = "x".repeat(4 * cap);

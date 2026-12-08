@@ -290,7 +290,7 @@ func (s *Store) populateFlakyLastRunURLs(
 		            AND COALESCE(NULLIF(rp.platform, ''), NULLIF(rg.platform, ''), '') = u.platform
 		            AND tc.test_id = u.test_id
 		            AND COALESCE(tc.project, '') = u.project
-		            AND COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending')
+		            AND COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending', '')
 		   )
 		 ORDER BY u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name,
 		          rg.created_at DESC

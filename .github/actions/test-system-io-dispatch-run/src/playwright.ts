@@ -324,6 +324,8 @@ export function mapStatus(s: string | undefined): TestStatus {
       return "failed";
     case "flaky":
       return "flaky";
+    case undefined:
+    case "":
     case "skipped":
     case "pending":
       return "skipped";

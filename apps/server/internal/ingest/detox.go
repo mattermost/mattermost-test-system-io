@@ -38,7 +38,7 @@ type detoxTestResult struct {
 // extractDetox parses a Detox (Jest) JSON report. Jest reports per-file with
 // a nested ancestorTitles describe chain; we group by the joined chain into
 // one ExtractedSuite per unique chain within a file.
-func extractDetox(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite {
+func extractDetox(body []byte, seq *int, _ teststatus.Rule) []ExtractedSuite {
 	var r detoxReport
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil
@@ -89,7 +89,7 @@ func extractDetox(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite 
 			c := ExtractedCase{
 				Title:        t.Title,
 				FullTitle:    t.FullName,
-				Status:       detoxStatus(t.Status, rule),
+				Status:       detoxStatus(t.Status),
 				DurationMs:   dur,
 				RetryCount:   len(t.RetryReasons),
 				ErrorMessage: errMsg,
@@ -125,7 +125,7 @@ func extractDetox(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite 
 	return out
 }
 
-func detoxStatus(s string, rule teststatus.Rule) string {
+func detoxStatus(s string) string {
 	switch s {
 	case StatusPassed:
 		return StatusPassed
@@ -137,18 +137,10 @@ func detoxStatus(s string, rule teststatus.Rule) string {
 		return StatusTimedOut
 	case StatusInterrupted:
 		return StatusInterrupted
-	case "":
-		if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
-			return StatusSkipped
-		}
-		return s
-	case cypressStatePending, StatusSkipped, "todo":
+	case "", cypressStatePending, StatusSkipped, "todo":
 		return StatusSkipped
 	default:
-		if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
-			return StatusFailed
-		}
-		return s
+		return StatusFailed
 	}
 }
 

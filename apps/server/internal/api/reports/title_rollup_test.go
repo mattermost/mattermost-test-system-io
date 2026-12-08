@@ -89,6 +89,38 @@ func TestRollupTitleStatus(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("same report firefox fail chromium pass is failed not flaky", func(t *testing.T) {
+		got := rollupTitleStatus([]titleCase{
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Failed},
+		})
+		if got != teststatus.Failed {
+			t.Fatalf("got %q, want failed", got)
+		}
+	})
+
+	t.Run("same report retries within one project remain flaky", func(t *testing.T) {
+		got := rollupTitleStatus([]titleCase{
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Failed},
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Passed},
+		})
+		if got != teststatus.Flaky {
+			t.Fatalf("got %q, want flaky", got)
+		}
+	})
+
+	t.Run("same report one project flaky and another failed is failed", func(t *testing.T) {
+		got := rollupTitleStatus([]titleCase{
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Failed},
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
+			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Failed},
+		})
+		if got != teststatus.Failed {
+			t.Fatalf("got %q, want failed", got)
+		}
+	})
 }
 
 func TestSuiteSpecOK(t *testing.T) {

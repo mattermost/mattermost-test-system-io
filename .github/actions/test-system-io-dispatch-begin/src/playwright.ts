@@ -141,15 +141,23 @@ function matchesFile(abs: string, patterns: FilePattern[]): boolean {
   });
 }
 
+function topLevelConfigOpenIdx(raw: string): number | null {
+  const m =
+    /\b(?:export\s+default\b[^{;]*|module\.exports\s*=\s*(?:[A-Za-z_$][\w$]*\s*\(\s*)?)\{/.exec(
+      raw,
+    );
+  return m ? m.index + m[0].length - 1 : null;
+}
+
 /**
  * Return the direct properties of the top-level Playwright config object
  * (nested `{ ... }` blocks such as `use`, `expect`, `metadata`, and project
  * objects inside `projects` are collapsed to `{}`).
  */
 function topLevelConfigBody(raw: string): string {
-  const m = /\bexport\s+default\b[^{;]*\{/.exec(raw);
-  if (m) {
-    return extractDirectObjectBody(raw, m.index + m[0].length - 1).body;
+  const openIdx = topLevelConfigOpenIdx(raw);
+  if (openIdx !== null) {
+    return extractDirectObjectBody(raw, openIdx).body;
   }
   return stripBlocks(raw, [
     [/\bprojects\s*:\s*\[/, "[", "]"],
@@ -241,29 +249,187 @@ function scanRegexLiteral(src: string, start: number): number {
   return j;
 }
 
+function skipWs(src: string, idx: number, endIdx: number): number {
+  let i = idx;
+  while (i < endIdx && (src[i] === " " || src[i] === "\t" || src[i] === "\r" || src[i] === "\n")) {
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Locate the value start index (past `:` and whitespace) for a direct property
+ * `key` (unquoted or single/double quoted) inside `src[startIdx..endIdx)`,
+ * skipping string, template, and regex literals as well as nested `{}` / `[]`.
+ */
+function findObjectPropValueStart(
+  src: string,
+  startIdx: number,
+  endIdx: number,
+  key: string,
+): number | null {
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let atKeyPos = true;
+  let lastSig = "";
+  let i = startIdx;
+
+  while (i < endIdx) {
+    const ch = src[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      if (ch === "\n") lastSig = "\n";
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const litEnd = scanQuotedLiteral(src, i);
+      if (braceDepth === 0 && bracketDepth === 0 && atKeyPos) {
+        const ws = skipWs(src, litEnd, endIdx);
+        if (ws < endIdx && src[ws] === ":") {
+          if (src.slice(i + 1, litEnd - 1) === key) {
+            return skipWs(src, ws + 1, endIdx);
+          }
+          atKeyPos = false;
+          lastSig = ":";
+          i = ws + 1;
+          continue;
+        }
+      }
+      atKeyPos = false;
+      lastSig = ch;
+      i = litEnd;
+      continue;
+    }
+    if (ch === "`") {
+      const litEnd = scanQuotedLiteral(src, i);
+      atKeyPos = false;
+      lastSig = ch;
+      i = litEnd;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const litEnd = scanRegexLiteral(src, i);
+      atKeyPos = false;
+      lastSig = "/";
+      i = litEnd;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      atKeyPos = false;
+      lastSig = "{";
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) braceDepth--;
+      atKeyPos = false;
+      lastSig = "}";
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      atKeyPos = false;
+      lastSig = "[";
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      if (bracketDepth > 0) bracketDepth--;
+      atKeyPos = false;
+      lastSig = "]";
+      i++;
+      continue;
+    }
+    if (braceDepth === 0 && bracketDepth === 0) {
+      if (ch === "," || ch === ";") {
+        atKeyPos = true;
+        lastSig = ch;
+        i++;
+        continue;
+      }
+      if (atKeyPos && /[A-Za-z_$]/.test(ch)) {
+        let idEnd = i + 1;
+        while (idEnd < endIdx && /[A-Za-z0-9_$]/.test(src[idEnd]!)) idEnd++;
+        const ws = skipWs(src, idEnd, endIdx);
+        if (ws < endIdx && src[ws] === ":") {
+          if (src.slice(i, idEnd) === key) {
+            return skipWs(src, ws + 1, endIdx);
+          }
+          atKeyPos = false;
+          lastSig = ":";
+          i = ws + 1;
+          continue;
+        }
+        atKeyPos = false;
+        lastSig = src[idEnd - 1]!;
+        i = idEnd;
+        continue;
+      }
+    }
+    atKeyPos = false;
+    lastSig = ch;
+    i++;
+  }
+  return null;
+}
+
 /**
  * The direct properties of the `projects: [...]` entry named `project`, or null
  * when there is none. Nested blocks (`use: {...}`, `metadata: {...}`) are omitted.
  */
 function findProjectBody(raw: string, project: string): string | null {
-  const m = /\bprojects\s*:\s*\[/.exec(raw);
-  if (!m) return null;
-  let i = m.index + m[0].length;
-  while (i < raw.length) {
+  const openIdx = topLevelConfigOpenIdx(raw);
+  let arrayStart: number | null = null;
+  let searchEnd = raw.length;
+  if (openIdx !== null) {
+    const { closeIdx } = extractDirectObjectBody(raw, openIdx);
+    searchEnd = closeIdx;
+    arrayStart = findObjectPropValueStart(raw, openIdx + 1, closeIdx, "projects");
+  } else {
+    arrayStart = findObjectPropValueStart(raw, 0, raw.length, "projects");
+  }
+  if (arrayStart === null || raw[arrayStart] !== "[") return null;
+
+  let i = arrayStart + 1;
+  let bracketDepth = 1;
+  let lastSig = "[";
+  while (i < searchEnd) {
     const ch = raw[i]!;
     if (ch === "'" || ch === '"' || ch === "`") {
       i = scanQuotedLiteral(raw, i);
+      lastSig = ch;
       continue;
     }
-    if (ch === "]") break;
-    if (ch === "{") {
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      i = scanRegexLiteral(raw, i);
+      lastSig = "/";
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      lastSig = "[";
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+      lastSig = "]";
+      i++;
+      continue;
+    }
+    if (ch === "{" && bracketDepth === 1) {
       const obj = extractDirectObjectBody(raw, i);
       if (extractStringProp(obj.body, "name") === project) {
         return obj.body;
       }
+      lastSig = "}";
       i = obj.closeIdx + 1;
       continue;
     }
+    if (ch !== " " && ch !== "\t" && ch !== "\r") lastSig = ch;
     i++;
   }
   return null;
@@ -278,9 +444,8 @@ const PATTERN_LITERAL =
  * value isn't a string or regex literal or an array of them.
  */
 function extractPatternProp(text: string, key: string): FilePattern[] | null | undefined {
-  const m = new RegExp(`\\b${key}\\s*:\\s*`).exec(text);
-  if (!m) return undefined;
-  let pos = m.index + m[0].length;
+  let pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return undefined;
   const isArray = text[pos] === "[";
   if (isArray) pos++;
   const out: FilePattern[] = [];
@@ -421,20 +586,22 @@ function stripBlocks(
 }
 
 function extractStringProp(text: string, key: string): string | null {
-  const re = new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`);
-  const m = re.exec(text);
-  return m ? m[1]! : null;
+  const pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return null;
+  const m = /^(['"`])([^'"`]+)\1(?=\s*(?:,|}|$))/.exec(text.slice(pos));
+  return m ? m[2]! : null;
 }
 
 function extractStringOrArrayProp(text: string, key: string): string[] {
-  const arrayRe = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`);
-  const arr = arrayRe.exec(text);
-  if (arr) {
-    const inner = arr[1] ?? "";
+  const pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return [];
+  const rest = text.slice(pos);
+  if (rest[0] === "[") {
+    const close = rest.indexOf("]");
+    if (close === -1) return [];
+    const inner = rest.slice(1, close);
     return [...inner.matchAll(/['"`]([^'"`]+)['"`]/g)].map((m) => m[1]!);
   }
-  const stringRe = new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`);
-  const str = stringRe.exec(text);
-  if (str) return [str[1]!];
-  return [];
+  const str = /^(['"`])([^'"`]+)\1(?=\s*(?:,|}|$))/.exec(rest);
+  return str ? [str[2]!] : [];
 }

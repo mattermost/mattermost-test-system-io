@@ -106,7 +106,7 @@ func (h *Handlers) Begin(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, err)
 		return
 	}
-	if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, sub, body.Repository); err != nil {
+	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, sub, body.Repository); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
@@ -177,7 +177,7 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, err)
 		return
 	}
-	if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, sub, body.Repository); err != nil {
+	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, sub, body.Repository); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
@@ -318,7 +318,7 @@ func (h *Handlers) UploadJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	repository, err := requireReportInGroup(r.Context(), h.Pool, groupID, reportID)
 	if err == nil {
-		err = authapi.CheckRepoAccess(h.AuthzMode, h.Logger, sub, repository)
+		err = authapi.CheckRepoAccess(r.Context(), h.AuthzMode, sub, repository)
 	}
 	if err != nil {
 		api.WriteError(w, r, err)
@@ -539,7 +539,7 @@ func (h *Handlers) UploadScreenshots(w http.ResponseWriter, r *http.Request) {
 	}
 	repository, err := requireReportInGroup(r.Context(), h.Pool, groupID, reportID)
 	if err == nil {
-		err = authapi.CheckRepoAccess(h.AuthzMode, h.Logger, sub, repository)
+		err = authapi.CheckRepoAccess(r.Context(), h.AuthzMode, sub, repository)
 	}
 	if err != nil {
 		api.WriteError(w, r, err)

@@ -171,7 +171,7 @@ func (h *Handlers) BeginRun(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", ierr.Error())
 		return
 	}
-	if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, subject, identity.Repository); err != nil {
+	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, subject, identity.Repository); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
@@ -741,9 +741,11 @@ type runDurations struct {
 
 // aggregateDurations splits the run's wall-clock into a first-pass and a
 // retest portion using the attempts table. "First attempt per unit" is
-// MIN(created_at) for each dispatch_unit_id; everything later on the same
-// unit is a retest. Also counts how many distinct units were re-leased so
-// the consumer can render `:repeat: re-run N spec(s)`, and surfaces the
+// MIN(created_at) for each dispatch_unit_id; a retest is a later attempt on
+// the same unit whose attempts.kind is 'retest' (reclaim attempts are not
+// retests, but still count toward last_test_at). Also counts how many
+// distinct units have a retest attempt (kind='retest') so the consumer can
+// render `:repeat: re-run N spec(s)`, and surfaces the
 // absolute timestamps behind the durations so the dashboard's timeline
 // row can show begin → first test → first retest → last test. Returns
 // (nil, nil) when no attempts have reported yet.
@@ -755,6 +757,7 @@ func aggregateDurations(
 		firstPassEnd      *time.Time
 		retestStart       *time.Time
 		retestEnd         *time.Time
+		lastReportedAt    *time.Time
 		retestUnitCount   int
 	)
 	err := pool.QueryRow(ctx, `
@@ -771,14 +774,16 @@ func aggregateDurations(
 			  JOIN first_per_unit f ON a.dispatch_unit_id = f.dispatch_unit_id
 			 WHERE a.run_id = $1
 			   AND a.created_at > f.created_at
+			   AND a.kind = 'retest'
 		)
 		SELECT
 			(SELECT MIN(created_at)  FROM first_per_unit)                                AS first_attempt_start,
 			(SELECT MAX(reported_at) FROM first_per_unit WHERE reported_at IS NOT NULL)  AS first_pass_end,
 			(SELECT MIN(created_at)  FROM retests)                                       AS retest_start,
 			(SELECT MAX(reported_at) FROM retests WHERE reported_at IS NOT NULL)         AS retest_end,
-			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count
-	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount)
+			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count,
+			(SELECT MAX(reported_at) FROM attempts WHERE run_id = $1 AND reported_at IS NOT NULL) AS last_reported_at
+	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount, &lastReportedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +795,7 @@ func aggregateDurations(
 		BeginAt:         runStartedAt.UTC(),
 		FirstTestAt:     utcOrNil(firstAttemptStart),
 		FirstRetestAt:   utcOrNil(retestStart),
-		LastTestAt:      utcOrNil(latestNonNil(firstPassEnd, retestEnd)),
+		LastTestAt:      utcOrNil(lastReportedAt),
 	}
 	if firstPassEnd != nil {
 		ms := firstPassEnd.Sub(runStartedAt).Milliseconds()
@@ -815,19 +820,6 @@ func utcOrNil(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
-}
-
-func latestNonNil(a, b *time.Time) *time.Time {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	case b.After(*a):
-		return b
-	default:
-		return a
-	}
 }
 
 // aggregateTestCounts walks every reported test_case across all attempts of
@@ -1092,7 +1084,7 @@ func (h *Handlers) authorizeRun(w http.ResponseWriter, r *http.Request, subject 
 	case orchestration.CheckRunOwner(r.Context(), run, subject) != nil:
 		api.WriteError(w, r, api.ErrForbidden)
 	default:
-		if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, subject, run.Identity.Repository); err != nil {
+		if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, subject, run.Identity.Repository); err != nil {
 			api.WriteError(w, r, err)
 			return nil
 		}

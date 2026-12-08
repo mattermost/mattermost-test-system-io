@@ -36,6 +36,7 @@ func timingMiddleware(logger *slog.Logger, endpoint string) func(http.Handler) h
 				slog.String("metric", "orchestration_request_duration_seconds"),
 				slog.String("endpoint", endpoint),
 				slog.Int("status", rec.status),
+				slog.Int64("request_bytes", r.ContentLength),
 				slog.Float64("value", dur.Seconds()),
 				slog.Int64("duration_ms", dur.Milliseconds()),
 			)

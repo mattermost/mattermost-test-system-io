@@ -775,6 +775,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(s.title, '') || ' › ' || tc.title AS full_title,
 		       tc.status, COALESCE(tc.duration_ms, 0), tc.error_message, tc.error_stack,
 		       COALESCE(NULLIF(r.gh_job_name, ''), r.name) AS shard_label,
+		       COALESCE(tc.project, '') AS project,
 		       COALESCE(ss.shots, '[]'::jsonb) AS screenshots
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
@@ -836,6 +837,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		ErrorMessage *string
 		ErrorStack   *string
 		ShardLabel   string
+		Project      string
 		Screenshots  []shotInfo
 	}
 	var inputs []caseInput
@@ -845,7 +847,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(
 			&ci.ReportID, &ci.CommitSHA, &ci.RunAttempt, &ci.CreatedAt, &ci.GroupID,
 			&ci.FullTitle, &ci.Status, &ci.DurationMs, &ci.ErrorMessage, &ci.ErrorStack,
-			&ci.ShardLabel, &shotsJSON,
+			&ci.ShardLabel, &ci.Project, &shotsJSON,
 		); err != nil {
 			api.WriteError(w, r, err)
 			return
@@ -986,6 +988,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 			titleCases = append(titleCases, titleCase{
 				ReportID:   c.ReportID,
 				ShardLabel: c.ShardLabel,
+				Project:    c.Project,
 				Status:     c.Status,
 			})
 		}

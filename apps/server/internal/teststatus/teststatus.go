@@ -8,7 +8,9 @@ package teststatus
 
 import "fmt"
 
-// Rule selects which read-time test status and pass-rate semantics are applied.
+// Rule selects which read-time test status and pass-rate semantics are applied
+// across pass-rate denominators, orchestration attempt rollups, consolidated
+// title rollups, and SSR/API views (write-time shard ingest stays on RuleShared).
 type Rule string
 
 const (

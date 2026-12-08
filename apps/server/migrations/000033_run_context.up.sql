@@ -5,6 +5,7 @@
 ALTER TABLE report_groups
     ADD COLUMN stage          text NOT NULL DEFAULT 'other'
                                    CHECK (stage IN ('pr', 'main', 'release', 'nightly', 'manual', 'other')),
+    ADD COLUMN stage_explicit boolean NOT NULL DEFAULT false,
     ADD COLUMN event_name     text,
     ADD COLUMN base_ref       text,
     ADD COLUMN head_ref       text,

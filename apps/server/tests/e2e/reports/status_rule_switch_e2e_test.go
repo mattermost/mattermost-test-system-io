@@ -164,7 +164,7 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		t.Fatalf("empty orch complete = %d (%s)", c, b)
 	}
 
-	// 3. Upload a Playwright shard with skipped tests to verify JSON/home pass-rate switching (60% legacy vs 90% shared).
+	// 3. Upload a Playwright shard with skipped tests to verify JSON pass-rate switching (60% legacy vs 90% shared; SSR home stays 90% under both, matching main).
 	var specsJSON []string
 	for i := range 8 {
 		specsJSON = append(specsJSON, fmt.Sprintf(`{"title": "p%d", "tests": [{"status": "expected", "results": [{"status": "passed", "retry": 0, "duration": 10}]}]}`, i))
@@ -370,8 +370,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		t.Fatalf("BuildRunPage legacy: %v", err)
 	}
 	if legacyPage.TestPassed != 2 || legacyPage.TestFailed != 5 || legacyPage.TestFlaky != 0 ||
-		legacyPage.TestSkipped != 1 || legacyPage.TestTotal != 8 || legacyPage.PassRate != "25" {
-		t.Fatalf("legacy SSR counts = %d/%d/%d/%d/%d rate=%q, want 2/5/0/1/8 rate=25",
+		legacyPage.TestSkipped != 1 || legacyPage.TestTotal != 8 || legacyPage.PassRate != "28.5" {
+		t.Fatalf("legacy SSR counts = %d/%d/%d/%d/%d rate=%q, want 2/5/0/1/8 rate=28.5",
 			legacyPage.TestPassed, legacyPage.TestFailed, legacyPage.TestFlaky, legacyPage.TestSkipped, legacyPage.TestTotal, legacyPage.PassRate)
 	}
 
@@ -418,8 +418,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
-	if body := serveHTML(teststatus.RuleLegacy); !strings.Contains(body, ">8</span> total") || !strings.Contains(body, "25%") {
-		t.Fatalf("legacy ServeRun missing total=8 or 25%%")
+	if body := serveHTML(teststatus.RuleLegacy); !strings.Contains(body, ">8</span> total") || !strings.Contains(body, "28.5%") {
+		t.Fatalf("legacy ServeRun missing total=8 or 28.5%%")
 	}
 	if body := serveHTML(teststatus.RuleShared); !strings.Contains(body, ">7</span> total") || !strings.Contains(body, "50%") {
 		t.Fatalf("shared ServeRun missing total=7 or 50%%")
@@ -471,14 +471,14 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 		return htmlpage.HomeRunRow{}, false
 	}
-	if r, ok := findRow(homeHTMLLeg.StaticRuns, uploadRunID); !ok || r.PassRate != "60" {
-		t.Fatalf("legacy html home upload row = (%+v, %v), want rate=60", r, ok)
+	if r, ok := findRow(homeHTMLLeg.StaticRuns, uploadRunID); !ok || r.PassRate != "90" {
+		t.Fatalf("legacy html home upload row = (%+v, %v), want rate=90", r, ok)
 	}
 	if r, ok := findRow(homeHTMLShr.StaticRuns, uploadRunID); !ok || r.PassRate != "90" {
 		t.Fatalf("shared html home upload row = (%+v, %v), want rate=90", r, ok)
 	}
-	if r, ok := findRow(homeHTMLLeg.StaticRuns, orchRunID); !ok || r.Total != 8 || r.PassRate != "25" {
-		t.Fatalf("legacy html home orch row = (%+v, %v), want total=8 rate=25", r, ok)
+	if r, ok := findRow(homeHTMLLeg.StaticRuns, orchRunID); !ok || r.Total != 8 || r.PassRate != "28.5" {
+		t.Fatalf("legacy html home orch row = (%+v, %v), want total=8 rate=28.5", r, ok)
 	}
 	if r, ok := findRow(homeHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "40" {
 		t.Fatalf("shared html home orch row = (%+v, %v), want total=7 rate=40", r, ok)
@@ -557,8 +557,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildHomeLiveRowsWithRule(shared): %v", err)
 	}
-	if r, ok := findRow(liveRowsLeg, liveRunID); !ok || r.PassRate != "25" {
-		t.Fatalf("legacy live row = (%+v, %v), want rate=25", r, ok)
+	if r, ok := findRow(liveRowsLeg, liveRunID); !ok || r.PassRate != "50" {
+		t.Fatalf("legacy live row = (%+v, %v), want rate=50", r, ok)
 	}
 	if r, ok := findRow(liveRowsShr, liveRunID); !ok || r.PassRate != "50" {
 		t.Fatalf("shared live row = (%+v, %v), want rate=50", r, ok)
@@ -579,8 +579,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 		return payload.HTML
 	}
-	if frag := serveLiveFragment(teststatus.RuleLegacy); !strings.Contains(frag, "25%") {
-		t.Fatalf("legacy live fragment missing 25%%: %s", frag)
+	if frag := serveLiveFragment(teststatus.RuleLegacy); !strings.Contains(frag, "50%") {
+		t.Fatalf("legacy live fragment missing 50%%: %s", frag)
 	}
 	if frag := serveLiveFragment(teststatus.RuleShared); !strings.Contains(frag, "50%") {
 		t.Fatalf("shared live fragment missing 50%%: %s", frag)

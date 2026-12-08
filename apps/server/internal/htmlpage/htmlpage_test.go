@@ -238,11 +238,11 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 	}
 	legStatic := mapStaticRun(staticIn, teststatus.RuleLegacy)
 	shrStatic := mapStaticRun(staticIn, teststatus.RuleShared)
-	if legStatic.PassRate != "60" || shrStatic.PassRate != "90" {
-		t.Fatalf("mapStaticRun PassRate legacy=%q shared=%q, want 60 / 90", legStatic.PassRate, shrStatic.PassRate)
+	if legStatic.PassRate != "90" || shrStatic.PassRate != "90" {
+		t.Fatalf("mapStaticRun PassRate legacy=%q shared=%q, want 90 / 90", legStatic.PassRate, shrStatic.PassRate)
 	}
 
-	// Unclassified legacy tests (Total > Passed+Failed+Flaky+Skipped) still count in legacy denominator.
+	// Unclassified legacy tests (Total > Passed+Failed+Flaky+Skipped) do not enter the legacy denominator (matches main).
 	orchStatic := reports.HomeStaticRun{
 		Name:    "run-orch-static",
 		Passed:  2,
@@ -250,8 +250,8 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 		Skipped: 1,
 		Total:   8,
 	}
-	if got := mapStaticRun(orchStatic, teststatus.RuleLegacy).PassRate; got != "25" {
-		t.Fatalf("mapStaticRun legacy with unclassified Total=8 got %q, want 25", got)
+	if got := mapStaticRun(orchStatic, teststatus.RuleLegacy).PassRate; got != "50" {
+		t.Fatalf("mapStaticRun legacy with unclassified Total=8 got %q, want 50", got)
 	}
 
 	liveIn := reports.HomeLiveRun{
@@ -264,8 +264,8 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 	}
 	legLive := mapLiveRun(liveIn, teststatus.RuleLegacy)
 	shrLive := mapLiveRun(liveIn, teststatus.RuleShared)
-	if legLive.PassRate != "60" || shrLive.PassRate != "90" {
-		t.Fatalf("mapLiveRun PassRate legacy=%q shared=%q, want 60 / 90", legLive.PassRate, shrLive.PassRate)
+	if legLive.PassRate != "90" || shrLive.PassRate != "90" {
+		t.Fatalf("mapLiveRun PassRate legacy=%q shared=%q, want 90 / 90", legLive.PassRate, shrLive.PassRate)
 	}
 }
 

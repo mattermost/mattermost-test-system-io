@@ -449,6 +449,47 @@ func TestValidatorLogOnly(t *testing.T) {
 	}
 }
 
+func TestValidatorLogOnlyParameterFailureBody(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	v.LogOnly = true
+	v.Logger = slog.New(slog.DiscardHandler)
+
+	tests := []struct {
+		name, body string
+		maxBody    int64
+		want       int
+	}{
+		{"small body reaches handler intact", "small", testMaxBody, http.StatusNoContent},
+		{"oversized body still 413", strings.Repeat("x", 64), 16, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			var got []byte
+			h := v.Middleware(tc.maxBody)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				got, _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			req := httptest.NewRequest(http.MethodGet, testHost+"/api/v1/reports?limit=bad", strings.NewReader(tc.body))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("got %d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if called != (tc.want == http.StatusNoContent) {
+				t.Fatalf("handler called = %v with status %d", called, tc.want)
+			}
+			if called && string(got) != tc.body {
+				t.Fatalf("handler saw body %q, want %q", got, tc.body)
+			}
+		})
+	}
+}
+
 func TestValidatorLogOnlyOmitsRejectedValue(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {

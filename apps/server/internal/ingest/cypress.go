@@ -210,7 +210,7 @@ func extractCypressError(t cypressTest) (errMsg, errStack *string) {
 }
 
 func pickAttemptStack(candidates []*cypressError, msg string) string {
-	var untagged, fallback string
+	var untagged string
 	for _, c := range candidates {
 		cs := firstNonEmpty(c.Estack, c.Stack)
 		if cs == "" {
@@ -222,15 +222,12 @@ func pickAttemptStack(candidates []*cypressError, msg string) string {
 		if c.Message == "" && untagged == "" {
 			untagged = cs
 		}
-		if fallback == "" {
-			fallback = cs
-		}
 	}
-	return firstNonEmpty(untagged, fallback)
+	return untagged
 }
 
 func pickAttemptMessage(candidates []*cypressError, stack string) string {
-	var untagged, fallback string
+	var untagged string
 	for _, c := range candidates {
 		if c.Message == "" {
 			continue
@@ -242,11 +239,8 @@ func pickAttemptMessage(candidates []*cypressError, stack string) string {
 		if cs == "" && untagged == "" {
 			untagged = c.Message
 		}
-		if fallback == "" {
-			fallback = c.Message
-		}
 	}
-	return firstNonEmpty(untagged, fallback)
+	return untagged
 }
 
 func cypressStatus(t cypressTest, rule teststatus.Rule) string {

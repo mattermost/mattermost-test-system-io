@@ -171,8 +171,8 @@ func TestExtractCypress_Errors(t *testing.T) {
 			wantStack: "Error: timeout\n    at attempt 1",
 		},
 		{
-			name:      "partial top-level estack preserved and missing message filled from attempt",
-			testJSON:  `{"title":"t","fail":true,"state":"failed","err":{"estack":"Error: top stack\n    at top"},"attempts":[{"err":{"message":"attempt msg","estack":"Error: attempt stack"}}]}`,
+			name:      "partial top-level estack preserved and missing message filled from matching attempt",
+			testJSON:  `{"title":"t","fail":true,"state":"failed","err":{"estack":"Error: top stack\n    at top"},"attempts":[{"err":{"message":"attempt msg","estack":"Error: top stack\n    at top"}}]}`,
 			wantMsg:   "attempt msg",
 			wantStack: "Error: top stack\n    at top",
 		},
@@ -186,6 +186,18 @@ func TestExtractCypress_Errors(t *testing.T) {
 			name:      "partial top-level message matches stack from the same attempt failure",
 			testJSON:  `{"title":"t","fail":true,"state":"failed","err":{"message":"timeout"},"attempts":[{"err":{"message":"first assertion","estack":"Error: first assertion\n    at attempt 0"}},{"err":{"message":"timeout","estack":"Error: timeout\n    at attempt 1"}}]}`,
 			wantMsg:   "timeout",
+			wantStack: "Error: timeout\n    at attempt 1",
+		},
+		{
+			name:      "partial top-level message does not combine stack from a different failure",
+			testJSON:  `{"title":"t","fail":true,"state":"failed","err":{"message":"timeout"},"attempts":[{"err":{"message":"assertion","estack":"Error: assertion\n    at attempt 0"}}]}`,
+			wantMsg:   "timeout",
+			wantStack: "",
+		},
+		{
+			name:      "partial top-level stack does not combine message from a different failure",
+			testJSON:  `{"title":"t","fail":true,"state":"failed","err":{"estack":"Error: timeout\n    at attempt 1"},"attempts":[{"err":{"message":"assertion","estack":"Error: assertion\n    at attempt 0"}}]}`,
+			wantMsg:   "Error: timeout\n    at attempt 1",
 			wantStack: "Error: timeout\n    at attempt 1",
 		},
 	}
@@ -202,7 +214,11 @@ func TestExtractCypress_Errors(t *testing.T) {
 			if got.ErrorMessage == nil || *got.ErrorMessage != tc.wantMsg {
 				t.Errorf("error_message = %v, want %q", got.ErrorMessage, tc.wantMsg)
 			}
-			if got.ErrorStack == nil || *got.ErrorStack != tc.wantStack {
+			if tc.wantStack == "" {
+				if got.ErrorStack != nil {
+					t.Errorf("error_stack = %q, want nil", *got.ErrorStack)
+				}
+			} else if got.ErrorStack == nil || *got.ErrorStack != tc.wantStack {
 				t.Errorf("error_stack = %v, want %q", got.ErrorStack, tc.wantStack)
 			}
 		})

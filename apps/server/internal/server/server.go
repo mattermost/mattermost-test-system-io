@@ -58,6 +58,9 @@ type Deps struct {
 	// — the handler stubs return 501 regardless.
 	OrchestrationStore     *orchestration.Store
 	OrchestrationPublisher *orchestration.Publisher
+	// ProjectionRefresher refreshes report-group summaries off the request
+	// path. Optional; nil refreshes inline.
+	ProjectionRefresher *orchapi.ProjectionRefresher
 
 	Version   string
 	CommitSHA string
@@ -271,6 +274,7 @@ func Build(d Deps) chi.Router {
 				Publisher:          d.OrchestrationPublisher,
 				ReportsPublisher:   d.Publisher,
 				Logger:             d.Logger,
+				Refresher:          d.ProjectionRefresher,
 				LeaseRetentionMs:   60_000,
 				MaxScreenshotBytes: 10 * 1024 * 1024,
 				AuthzMode:          authzMode,

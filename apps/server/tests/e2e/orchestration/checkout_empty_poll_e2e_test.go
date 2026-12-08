@@ -76,11 +76,10 @@ func TestCheckoutEmptyPollDoesNotWriteLeases(t *testing.T) {
 
 // TestCheckoutEmptyPollStillDetectsActiveLease is a regression test for the
 // empty fast path added alongside TestCheckoutEmptyPollDoesNotWriteLeases:
-// that fast path skips insertLeaseTx, which is where WORKER_HAS_ACTIVE_LEASE
-// was previously always detected via a unique-index conflict — regardless
-// of whether any units were pending. A worker that leases the run's last
-// unit (pending drops to 0) and calls checkout again without completing
-// must still get 409 WORKER_HAS_ACTIVE_LEASE, not a silent queue_empty.
+// that fast path skips insertLeaseTx, where an active lease used to be
+// detected. A worker that leases the run's last unit (pending drops to 0) and
+// calls checkout again without completing must get its lease back
+// (resumed=true), not a silent queue_empty.
 func TestCheckoutEmptyPollStillDetectsActiveLease(t *testing.T) {
 	env, tok := startEnv(t)
 
@@ -98,16 +97,21 @@ func TestCheckoutEmptyPollStillDetectsActiveLease(t *testing.T) {
 	}
 
 	// Same worker checks out again while still holding that lease, on a
-	// queue that is now empty — must hit the active-lease guard, not the
+	// queue that is now empty — must hit the active-lease path, not the
 	// empty fast path.
 	second := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 		checkoutBody("playwright-shard-A", "job-active-empty-A", 1))
-	if second.StatusCode != http.StatusConflict {
-		t.Fatalf("second checkout on empty queue while leased: status = %d, want 409; body=%s",
-			second.StatusCode, readBodyString(second))
+	secondBody := expectStatus(t, second, http.StatusOK)
+	if empty, _ := secondBody["queue_empty"].(bool); empty {
+		t.Fatalf("second checkout: queue_empty = true, want the resumed lease; body=%v", secondBody)
 	}
-	if code := errorCode(t, second); code != "WORKER_HAS_ACTIVE_LEASE" {
-		t.Fatalf("error code = %q, want WORKER_HAS_ACTIVE_LEASE", code)
+	if resumed, _ := secondBody["resumed"].(bool); !resumed {
+		t.Fatalf("second checkout: resumed = %v, want true", secondBody["resumed"])
+	}
+	firstUnit := firstBody["units"].([]any)[0].(map[string]any)
+	secondUnits := secondBody["units"].([]any)
+	if len(secondUnits) != 1 || unitIDOf(t, secondUnits[0].(map[string]any)) != unitIDOf(t, firstUnit) {
+		t.Fatalf("second checkout: units = %v, want %s", secondUnits, unitIDOf(t, firstUnit))
 	}
 }
 

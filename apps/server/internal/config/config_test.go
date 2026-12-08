@@ -9,6 +9,8 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 )
 
+const enforceMode = "enforce"
+
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
 		LogFormat:                         "json",
@@ -118,7 +120,7 @@ func TestLoad_readsEnv(t *testing.T) {
 	if err := os.Unsetenv("TSIO_KPI_E2E_LANES"); err != nil {
 		t.Fatalf("Unsetenv TSIO_KPI_E2E_LANES: %v", err)
 	}
-	t.Setenv("TSIO_OPENAPI_VALIDATION", "enforce")
+	t.Setenv("TSIO_OPENAPI_VALIDATION", enforceMode)
 	t.Chdir(t.TempDir())
 
 	cfg, err := Load()
@@ -140,7 +142,7 @@ func TestLoad_readsEnv(t *testing.T) {
 	if cfg.SessionTTL != 48*time.Hour {
 		t.Errorf("SessionTTL = %v", cfg.SessionTTL)
 	}
-	if cfg.OpenAPIValidation != "enforce" {
+	if cfg.OpenAPIValidation != enforceMode {
 		t.Errorf("OpenAPIValidation = %q", cfg.OpenAPIValidation)
 	}
 	if cfg.S3Region != "us-east-1" {

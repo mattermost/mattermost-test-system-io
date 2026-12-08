@@ -2,9 +2,10 @@ package ingest
 
 import (
 	"encoding/json"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"strings"
 	"testing"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestExtractZephyrKey(t *testing.T) {

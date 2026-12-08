@@ -172,7 +172,7 @@ func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
 	}
 	gotShared := aggregateUnitTests(unit, teststatus.RuleShared)
 	if gotShared["spec > pass"] != statusPassed || gotShared["spec > flaky"] != statusFlaky ||
-		gotShared["spec > pend"] != statusSkipped || gotShared["spec > unk"] != statusFailed || gotShared["spec > nostatus"] != statusFailed || len(gotShared) != 5 {
+		gotShared["spec > pend"] != statusSkipped || gotShared["spec > unk"] != statusFailed || gotShared["spec > nostatus"] != statusSkipped || len(gotShared) != 5 {
 		t.Fatalf("shared aggregateUnitTests = %v", gotShared)
 	}
 

@@ -64,7 +64,10 @@ type Options struct {
 	SkipStage      bool
 	SkipCases      bool
 	// StatusRule must match the server's TSIO_STATUS_RULE: extracted statuses
-	// are matched against the ingested ones by status.
+	// are matched against the ingested ones by status. Backfill applies
+	// one TSIO_STATUS_RULE to all history: reports ingested under the
+	// other rule silently skip enrichment for rule-dependent statuses
+	// (flaky, unknown, timedOut, interrupted).
 	StatusRule teststatus.Rule
 	Logger     *slog.Logger
 }

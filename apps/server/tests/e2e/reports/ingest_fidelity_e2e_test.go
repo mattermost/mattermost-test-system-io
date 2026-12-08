@@ -30,15 +30,13 @@ const fidelityPlaywrightJSON = `{
     {
       "title": "login.spec.ts",
       "file": "login.spec.ts",
-      "tags": ["@auth"],
       "specs": [
         {
           "title": "logs in with SSO",
-          "tags": ["@smoke", "@auth"],
+          "tags": ["smoke", "auth"],
           "tests": [
             {
               "projectName": "chromium",
-              "tags": ["@p0"],
               "annotations": [{"type": "issue", "description": "SEC-11510"}],
               "status": "unexpected",
               "results": [
@@ -48,7 +46,7 @@ const fidelityPlaywrightJSON = `{
                   "retry": 0,
                   "startTime": "2026-01-01T00:00:00.000Z",
                   "annotations": [{"type": "slow", "description": "waited"}],
-                  "errors": [{"message": "Expected 200", "stack": "Error: Expected 200\n    at login.spec.ts:14:5"}]
+                  "errors": [{"message": "Error: Expected 200\n    at login.spec.ts:14:5", "location": {"file": "login.spec.ts", "line": 14, "column": 5}}]
                 }
               ]
             }
@@ -207,14 +205,14 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 	if sso.project == nil || *sso.project != "chromium" {
 		t.Fatalf("pw project = %v, want chromium", sso.project)
 	}
-	if !reflect.DeepEqual(sso.tags, []string{"@auth", "@smoke", "@p0"}) {
-		t.Fatalf("pw tags = %v, want [@auth @smoke @p0]", sso.tags)
+	if !reflect.DeepEqual(sso.tags, []string{"smoke", "auth"}) {
+		t.Fatalf("pw tags = %v, want [smoke auth]", sso.tags)
 	}
 	if len(sso.annotations) != 2 {
 		t.Fatalf("pw annotations len = %d, want 2: %+v", len(sso.annotations), sso.annotations)
 	}
-	if sso.errorStack == nil || !strings.Contains(*sso.errorStack, "login.spec.ts:14:5") {
-		t.Fatalf("pw error_stack = %v, want stack trace", sso.errorStack)
+	if sso.errorStack != nil {
+		t.Fatalf("pw error_stack = %v, want NULL", *sso.errorStack)
 	}
 
 	clean := pwCases["renders login page"]
@@ -274,8 +272,8 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 	if apiCases[0].Project == nil || *apiCases[0].Project != "chromium" {
 		t.Errorf("/cases[0].project = %v, want chromium", apiCases[0].Project)
 	}
-	if !reflect.DeepEqual(apiCases[0].Tags, []string{"@auth", "@smoke", "@p0"}) {
-		t.Errorf("/cases[0].tags = %v, want [@auth @smoke @p0]", apiCases[0].Tags)
+	if !reflect.DeepEqual(apiCases[0].Tags, []string{"smoke", "auth"}) {
+		t.Errorf("/cases[0].tags = %v, want [smoke auth]", apiCases[0].Tags)
 	}
 	if apiCases[1].Project != nil || apiCases[1].Tags == nil || len(apiCases[1].Tags) != 0 {
 		t.Errorf("/cases[1] project=%v tags=%v, want nil and []", apiCases[1].Project, apiCases[1].Tags)

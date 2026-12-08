@@ -48,7 +48,7 @@ export interface ReportOidcClaims {
   created_at: string;
 }
 
-export type TestStatus = 'passed' | 'failed' | 'skipped' | 'timedOut' | 'flaky';
+export type TestStatus = 'passed' | 'failed' | 'skipped' | 'timedOut' | 'interrupted' | 'flaky';
 
 export interface ReportStats {
   start_time: string;

@@ -42,13 +42,13 @@ func TestCreate_UnauthorizedAndValidation(t *testing.T) {
 			Role:       policy.RoleUploader,
 			Repository: "mattermost/repo-a",
 		}
-		if err := authapi.CheckRepoAccess(authapi.AuthzEnforce, h.Logger, sub, "mattermost/repo-b"); err == nil {
+		if err := authapi.CheckRepoAccess(context.Background(), authapi.AuthzEnforce, sub, "mattermost/repo-b"); err == nil {
 			t.Fatal("expected CheckRepoAccess to reject mismatched repo in enforce mode")
 		}
-		if err := authapi.CheckRepoAccess(authapi.AuthzEnforce, h.Logger, sub, "Mattermost/Repo-A.git"); err != nil {
+		if err := authapi.CheckRepoAccess(context.Background(), authapi.AuthzEnforce, sub, "Mattermost/Repo-A.git"); err != nil {
 			t.Fatalf("expected normalized repo match to pass, got %v", err)
 		}
-		if err := authapi.CheckRepoAccess(authapi.AuthzLogOnly, h.Logger, sub, "mattermost/repo-b"); err != nil {
+		if err := authapi.CheckRepoAccess(context.Background(), authapi.AuthzLogOnly, sub, "mattermost/repo-b"); err != nil {
 			t.Fatalf("expected log-only mode to allow mismatched repo, got %v", err)
 		}
 	})

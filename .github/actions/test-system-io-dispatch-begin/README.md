@@ -27,7 +27,7 @@ Optionally pushes a `pending` GitHub commit status whose `target_url` deep-links
 | `repo-dir` | yes | — | Path to the checked-out repo whose test suite this run covers (e.g. `mattermost/mattermost`). |
 | `total-reports-expected` | yes | — | Number of per-shard reports the run will produce (== the worker matrix size). Frozen on first `/reports/begin`; the report group auto-finalizes once that many child reports reach `complete`. |
 | `playwright-dir` | no | `e2e-tests/playwright` | Path to the Playwright project, relative to `repo-dir`. Ignored when `framework: cypress`. |
-| `playwright-project` | no | `chrome` | Playwright project name passed through to workers. Ignored when `framework: cypress`. |
+| `playwright-project` | no | `chrome` | Playwright project name recorded on the run. Specs its `testIgnore` (else the top-level `testIgnore`) matches are not queued. Ignored when `framework: cypress`. |
 | `cypress-dir` | no | `e2e-tests/cypress` | Path to the Cypress project, relative to `repo-dir`. Spec discovery walks `<cypress-dir>/tests/integration/`. Only consulted when `framework: cypress`. |
 | `cypress-stage` | no | `@prod` | Comma-separated `// Stage:` tags. Spec kept only if its Stage line shares any tag. Empty disables. Cypress only. |
 | `cypress-include-group` | no | `""` | Comma-separated `// Group:` tags. Spec kept only if its Group line shares at least one tag. Empty disables. Cypress only. |

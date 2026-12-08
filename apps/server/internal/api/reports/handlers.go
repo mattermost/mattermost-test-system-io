@@ -25,6 +25,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/telemetry"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
@@ -654,6 +655,15 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 	if h.KPIInvalidator != nil {
 		h.KPIInvalidator.InvalidateCache()
 	}
+	sub, _ := authapi.SubjectFromContext(r.Context())
+	telemetry.LoggerFromContext(r.Context()).Info("report group deleted",
+		slog.String("report_group_id", id.String()),
+		slog.String("subject_kind", sub.Kind),
+		slog.String("subject_api_key_id", sub.APIKeyID.String()),
+		slog.String("subject_user_id", sub.UserID.String()),
+		slog.String("subject_oidc", sub.OIDCSubject),
+		slog.String("role", string(sub.Role)),
+		slog.String("repository", sub.Repository))
 	w.WriteHeader(http.StatusNoContent)
 }
 

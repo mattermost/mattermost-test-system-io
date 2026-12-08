@@ -245,6 +245,11 @@ func mapPlaywrightStatus(resultStatus string, rule teststatus.Rule) string {
 			return StatusFlaky
 		}
 		return StatusPassed
+	case "":
+		if shared {
+			return StatusSkipped
+		}
+		return StatusPassed
 	case StatusSkipped, cypressStatePending:
 		return StatusSkipped
 	case "timedOut":

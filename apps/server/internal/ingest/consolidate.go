@@ -227,7 +227,7 @@ func basename(p string) string {
 // produces retry=0 entries for the same test, and the retry filter does
 // not catch the duplicates. Grouping by full_title catches both cases.
 //
-// Under the shared rule, rows with a blank full_title or status are ignored
+// Under the shared rule, rows with a blank full_title are ignored, a blank status counts as skipped,
 // and each title's statuses collapse through teststatus.TestVerdict; a title
 // the framework gave as `flaky` is flaky. Any other rule uses
 // countStatusesLegacy.

@@ -25138,6 +25138,8 @@ function mapStatus(s) {
       return "failed";
     case "flaky":
       return "flaky";
+    case void 0:
+    case "":
     case "skipped":
     case "pending":
       return "skipped";

@@ -24,6 +24,7 @@ func TestComputeBoundsHugeInput(t *testing.T) {
 	}{
 		{"single huge line", "Error: boom " + strings.Repeat("12345 abc 0xdeadbeef ", 400_000)},
 		{"huge multi-line", "Error: boom\n" + strings.Repeat("line 12345 abc\n", 600_000)},
+		{"huge whitespace-only", strings.Repeat(" \t\n", 3_000_000)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

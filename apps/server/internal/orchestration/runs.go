@@ -171,19 +171,20 @@ func seedReportGroupTx(ctx context.Context, tx pgx.Tx, identity CompositeIdentit
 		INSERT INTO report_groups (
 			repository, branch, commit_sha, gh_run_id, gh_run_attempt,
 			framework, name, gh_pr_number, total_reports_expected, status,
-			stage, event_name, base_ref, head_ref, platform, server_version, app_version, edition
+			stage, stage_explicit, event_name, base_ref, head_ref, platform, server_version, app_version, edition
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, 'in_progress',
-			$10, NULLIF($11, ''), NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), NULLIF($17, '')
+			$10, $18, NULLIF($11, ''), NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), NULLIF($17, '')
 		)
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
 		DO UPDATE SET updated_at = now(),
 		              stage = CASE
 		                  WHEN $18 THEN EXCLUDED.stage
-		                  WHEN report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
+		                  WHEN NOT report_groups.stage_explicit AND report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
 		                  THEN EXCLUDED.stage
 		                  ELSE report_groups.stage
 		              END,
+		              stage_explicit = report_groups.stage_explicit OR $18,
 		              event_name = COALESCE(NULLIF(report_groups.event_name, ''), EXCLUDED.event_name),
 		              base_ref = COALESCE(NULLIF(report_groups.base_ref, ''), EXCLUDED.base_ref),
 		              head_ref = COALESCE(NULLIF(report_groups.head_ref, ''), EXCLUDED.head_ref),

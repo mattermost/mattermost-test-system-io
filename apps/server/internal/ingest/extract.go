@@ -14,9 +14,8 @@ import (
 // per-test). seq is a running counter the caller keeps across all JSON files
 // in a single upload so case ordinals stay globally monotonic.
 //
-// rule governs upload-time classification of extracted test_cases.status;
-// completed shard reports keep their stored statuses if TSIO_STATUS_RULE changes
-// later, and only new uploads receive the updated rule's classification.
+// Production uploads pass teststatus.RuleShared so stored test_cases.status
+// values preserve canonical classifications regardless of TSIO_STATUS_RULE.
 func Extract(framework string, body []byte, seq *int, rule teststatus.Rule) (suites []ExtractedSuite, reportStart, reportEnd *time.Time) {
 	framework = strings.ToLower(strings.TrimSpace(framework))
 	switch framework {

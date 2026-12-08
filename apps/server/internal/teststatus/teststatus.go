@@ -8,11 +8,9 @@ package teststatus
 
 import "fmt"
 
-// Rule selects which test status and pass-rate semantics are applied.
-// Read paths (pass-rate denominators, orchestration attempt rollups,
-// consolidated title rollups, and SSR/API views) switch immediately, whereas
-// ingested shard reports store test_cases.status at upload time and keep their
-// upload-time classification across rule changes (only new uploads use the new rule).
+// Rule selects which read-time test status and pass-rate semantics are applied
+// across pass-rate denominators, orchestration attempt rollups, consolidated
+// title rollups, and SSR/API views (write-time shard ingest stays on RuleShared).
 type Rule string
 
 const (

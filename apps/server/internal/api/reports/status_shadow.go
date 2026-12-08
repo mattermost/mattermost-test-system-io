@@ -112,9 +112,9 @@ type OrchRunShadowDelta struct {
 	Changed      bool             `json:"changed"`
 }
 
-// ReportGroupShadowDelta records legacy vs shared JSON API pass rate for one report group
-// (shard report counts when present, falling back to orchestration counts only when no
-// shard cases exist; SSR home pages with orchestration tests follow orchestration_runs).
+// ReportGroupShadowDelta records derived legacy vs shared pass rates for one report group
+// (computed from summed shard reports when shard cases exist, else orchestration attempts,
+// else report_groups.test_stats_json).
 type ReportGroupShadowDelta struct {
 	GroupID        uuid.UUID    `json:"group_id"`
 	Repository     string       `json:"repository"`
@@ -140,7 +140,7 @@ type OrchShadowSection struct {
 	Rows         []OrchRunShadowDelta `json:"rows"`
 }
 
-// ReportGroupShadowSection summarizes report group JSON API pass-rate comparison results.
+// ReportGroupShadowSection summarizes derived report-group pass-rate comparison results.
 type ReportGroupShadowSection struct {
 	Checked int                      `json:"checked"`
 	Changed int                      `json:"changed"`
@@ -160,12 +160,14 @@ type StatusShadowReport struct {
 // with a 30s statement timeout. It never scans suites or test_cases.
 //
 // Scope notes:
-//   - report_groups previews the JSON API (/api/v1/reports) pass rate, which uses
-//     shard report counts when shard cases exist and falls back to orchestration
-//     attempts only when no shard cases exist. SSR home pages instead prefer
-//     orchestration_runs counts whenever an orchestration run has reported tests
-//     (covered by the orchestration_runs section).
-//   - Completed shard reports keep the test_cases.status stored at upload time.
+//   - report_groups reports derived pass rates: (passed+flaky)*100/total under
+//     legacy vs teststatus.PassRatePercent under shared. Counts come from
+//     summed shard reports when shard cases exist, else orchestration_runs
+//     attempts (when linked), else report_groups.test_stats_json. GET
+//     /api/v1/reports returns raw test_stats and separate orchestration.tests
+//     without computing this fallback pass-rate field, while SSR home pages
+//     prefer orchestration_runs counts whenever tests > 0 (covered above).
+//   - Write-time shard ingest uses canonical shared rules.
 func CompareStatusRules(ctx context.Context, pool *pgxpool.Pool, opts StatusShadowOpts) (StatusShadowReport, error) {
 	if pool == nil {
 		return StatusShadowReport{}, errors.New("status shadow: nil pool")

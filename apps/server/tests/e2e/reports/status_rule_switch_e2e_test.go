@@ -584,4 +584,61 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if frag := serveLiveFragment(teststatus.RuleShared); !strings.Contains(frag, "50%") {
 		t.Fatalf("shared live fragment missing 50%%: %s", frag)
 	}
+
+	// Verify write-time shard ingest stays on RuleShared even when the server runs with TSIO_STATUS_RULE=legacy.
+	const ingestRunID = "run-switch-ingest-shared-1"
+	const ingestName = "pw-ingest-shared"
+	ingestPW := `{"suites":[{"title":"ingest.spec.ts","file":"specs/ingest.spec.ts","specs":[{"title":"unk","tests":[{"status":"unexpected","results":[{"status":"unknown","retry":0,"duration":10}]}]},{"title":"flk","tests":[{"status":"flaky","results":[{"status":"flaky","retry":0,"duration":10}]}]}]}]}`
+	if c, b := postAPI("/api/v1/reports/begin", map[string]any{
+		"repository": defaultRepository, "commit": commitSHA,
+		"gh_run_id": ingestRunID, "gh_run_attempt": runAttempt,
+		"framework": "playwright", "name": ingestName, "branch": branch,
+		"total_reports_expected": 1,
+	}); c != http.StatusOK {
+		t.Fatalf("ingest begin = %d (%s)", c, b)
+	}
+	ingReg := env.RegisterStatelessUpload(t, "Bearer "+tok, map[string]any{
+		"repository": defaultRepository, "commit": commitSHA,
+		"gh_run_id": ingestRunID, "gh_run_attempt": runAttempt,
+		"framework": "playwright", "name": ingestName, "branch": branch,
+		"gh_job_id": "job-sw-ingest", "gh_job_name": "worker-1",
+		"json_files": []any{map[string]any{"path": "results.json", "size": len(ingestPW)}},
+	})
+	if ingReg.StatusCode != http.StatusOK {
+		t.Fatalf("ingest register = %d (%s)", ingReg.StatusCode, ingReg.Body)
+	}
+	var ingBody struct {
+		ReportID string `json:"report_id"`
+		UploadID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(ingReg.Body, &ingBody); err != nil {
+		t.Fatalf("unmarshal ingest register: %v", err)
+	}
+	ingSh := shard{env: env, token: tok, groupID: ingBody.ReportID, uploadID: ingBody.UploadID}
+	if code := ingSh.post(t, "json", "results.json", ingestPW); code != http.StatusOK {
+		t.Fatalf("ingest upload json = %d, want 200", code)
+	}
+	ingSh.waitComplete(t)
+	ingRows, err := env.Pool.Query(ctx, `
+		SELECT tc.title, tc.status
+		  FROM test_cases tc
+		  JOIN suites s ON s.id = tc.suite_id
+		  JOIN reports r ON r.id = s.report_id
+		 WHERE r.report_group_id = $1
+	`, ingBody.ReportID)
+	if err != nil {
+		t.Fatalf("query ingested test_cases: %v", err)
+	}
+	defer ingRows.Close()
+	gotIng := map[string]string{}
+	for ingRows.Next() {
+		var title, status string
+		if err := ingRows.Scan(&title, &status); err != nil {
+			t.Fatalf("scan ingested test_case: %v", err)
+		}
+		gotIng[title] = status
+	}
+	if gotIng["unk"] != teststatus.Failed || gotIng["flk"] != teststatus.Flaky {
+		t.Fatalf("stored test_cases under legacy server = %+v, want unk=failed flk=flaky", gotIng)
+	}
 }

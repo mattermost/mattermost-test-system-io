@@ -1,6 +1,10 @@
 package ingest
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
+)
 
 func TestExtractDetox_RetryAttempts(t *testing.T) {
 	type attempt struct {
@@ -37,7 +41,7 @@ func TestExtractDetox_RetryAttempts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seq := 0
 			body := []byte(`{"testResults":[{"testFilePath":"detox/e2e/test/a.e2e.ts","testResults":[` + tc.result + `]}]}`)
-			suites := extractDetox(body, &seq)
+			suites := extractDetox(body, &seq, teststatus.RuleLegacy)
 			if len(suites) != 1 {
 				t.Fatalf("got %d suites, want 1", len(suites))
 			}
@@ -57,7 +61,7 @@ func TestExtractDetox_RetryAttempts(t *testing.T) {
 					t.Errorf("attempt %d: full title %q sequence %d", i, c.FullTitle, c.Sequence)
 				}
 			}
-			passed, failed, _, flaky, unique := countStatuses(got)
+			passed, failed, _, flaky, unique := countStatuses(got, teststatus.RuleLegacy)
 			if [4]int{passed, failed, flaky, unique} != tc.wantCounts {
 				t.Errorf("counts passed/failed/flaky/unique = %d/%d/%d/%d, want %v", passed, failed, flaky, unique, tc.wantCounts)
 			}

@@ -164,4 +164,27 @@ func TestKPIContract(t *testing.T) {
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures?app=mattermost&window=30d&sort=rate_desc&page=1&limit=10", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/failures/"+sigID.String()+"?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/tests/"+testID.String()+"/state?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+
+	// No current verdict -> latest_verdict is null and must still conform.
+	if _, err := env.Pool.Exec(ctx, `UPDATE verdicts SET superseded_at = now() WHERE signature_id = $1`, sigID); err != nil {
+		t.Fatalf("supersede verdict: %v", err)
+	}
+	rawDetail := exchange(t, c, http.MethodGet, "/api/v1/kpi/failures/"+sigID.String()+"?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	var detail kpi.FailureDetailResponse
+	if err := json.Unmarshal(rawDetail, &detail); err != nil {
+		t.Fatalf("unmarshal detail: %v", err)
+	}
+	if detail.LatestVerdict != nil {
+		t.Fatalf("latest_verdict = %+v, want null", detail.LatestVerdict)
+	}
+	// Pointer-typed nested objects serialize as null; their schemas must accept it.
+	for _, p := range [][2]string{
+		{"KPISummaryResponse", "recurring_failures"},
+		{"KPISummaryResponse", "triage"},
+		{"KPIFailureDetailResponse", "latest_verdict"},
+	} {
+		if err := doc.Components.Schemas[p[0]].Value.Properties[p[1]].Value.VisitJSON(nil); err != nil {
+			t.Errorf("%s.%s rejects null: %v", p[0], p[1], err)
+		}
+	}
 }

@@ -385,6 +385,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/upload/{rid}/{uid}/screenshots:
     parameters:
@@ -413,6 +414,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/repositories:
     get:
@@ -3010,7 +3012,7 @@ components:
         pr_false_red:
           $ref: '#/components/schemas/KPIPRFalseRedSummary'
         recurring_failures:
-          $ref: '#/components/schemas/KPIRecurringFailuresSummary'
+          allOf: [ { $ref: '#/components/schemas/KPIRecurringFailuresSummary' } ]
           nullable: true
         triage:
           allOf: [ { $ref: '#/components/schemas/KPITriageSummary' } ]
@@ -3509,7 +3511,7 @@ components:
         last_seen_at: { type: string, format: date-time, nullable: true }
         first_seen: { $ref: '#/components/schemas/KPIFailureFirstSeen' }
         latest_verdict:
-          $ref: '#/components/schemas/KPIFailureVerdict'
+          allOf: [ { $ref: '#/components/schemas/KPIFailureVerdict' } ]
           nullable: true
         daily_series:
           type: array

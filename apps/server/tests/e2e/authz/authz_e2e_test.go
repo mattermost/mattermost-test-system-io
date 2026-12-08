@@ -270,6 +270,15 @@ func TestEnforce(t *testing.T) {
 			expect(t, "orchestration "+path+" as repo-y", code, body, http.StatusForbidden)
 		}
 
+		adminSession := sessionFor(t, env, "admin")
+		adminReq := orchBody("mattermost/repo-x")
+		delete(adminReq, "dispatch_units")
+		for k, v := range worker {
+			adminReq[k] = v
+		}
+		code, body = do(t, env, adminSession, http.MethodPost, "/api/v1/orchestration/checkout", adminReq)
+		expect(t, "orchestration checkout as admin session", code, body, http.StatusForbidden)
+
 		// Screenshots is multipart; the file part is checked after authz.
 		buf := &bytes.Buffer{}
 		mw := multipart.NewWriter(buf)

@@ -171,7 +171,7 @@ func (h *Handlers) BeginRun(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", ierr.Error())
 		return
 	}
-	if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, subject, identity.Repository); err != nil {
+	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, subject, identity.Repository); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
@@ -1084,7 +1084,7 @@ func (h *Handlers) authorizeRun(w http.ResponseWriter, r *http.Request, subject 
 	case orchestration.CheckRunOwner(r.Context(), run, subject) != nil:
 		api.WriteError(w, r, api.ErrForbidden)
 	default:
-		if err := authapi.CheckRepoAccess(h.AuthzMode, h.Logger, subject, run.Identity.Repository); err != nil {
+		if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, subject, run.Identity.Repository); err != nil {
 			api.WriteError(w, r, err)
 			return nil
 		}

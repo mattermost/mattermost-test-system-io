@@ -24695,8 +24695,8 @@ async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_
   });
   const compactBytes = Buffer.byteLength(compact);
   if (overCap && compactBytes > maxBodyBytes) {
-    throw new Error(
-      `complete payload is ${fullBytes} bytes (${compactBytes} bytes without error messages and stacks), over the ${maxBodyBytes}-byte cap`
+    warn(
+      `complete payload is still ${compactBytes} bytes without error messages and stacks, over the default ${maxBodyBytes}-byte cap; sending it anyway because the server's cap is configurable`
     );
   }
   if (overCap || compactBytes < fullBytes) {

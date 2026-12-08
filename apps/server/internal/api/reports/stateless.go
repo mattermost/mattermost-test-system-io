@@ -656,12 +656,12 @@ func upsertReportGroup(
 		INSERT INTO report_groups (
 			framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
 			gh_pr_number, total_reports_expected, environment_metadata,
-			stage, event_name, base_ref, head_ref, platform, server_version, app_version, edition
+			stage, stage_explicit, event_name, base_ref, head_ref, platform, server_version, app_version, edition
 		)
 		VALUES (
 			$1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,
 			$9,$10,NULLIF($11::text,'')::jsonb,
-			$12,NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,'')
+			$12,$20,NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,'')
 		)
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
 		  DO UPDATE SET updated_at = now(),
@@ -680,10 +680,11 @@ func upsertReportGroup(
 		                                      THEN now() ELSE report_groups.last_upload_at END,
 		                stage = CASE
 		                    WHEN $20 THEN EXCLUDED.stage
-		                    WHEN report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
+		                    WHEN NOT report_groups.stage_explicit AND report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
 		                    THEN EXCLUDED.stage
 		                    ELSE report_groups.stage
 		                END,
+		                stage_explicit = report_groups.stage_explicit OR $20,
 		                event_name = COALESCE(NULLIF(report_groups.event_name, ''), EXCLUDED.event_name),
 		                base_ref = COALESCE(NULLIF(report_groups.base_ref, ''), EXCLUDED.base_ref),
 		                head_ref = COALESCE(NULLIF(report_groups.head_ref, ''), EXCLUDED.head_ref),

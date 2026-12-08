@@ -601,7 +601,7 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildHomeLiveRowsWithRule(shared): %v", err)
 	}
-	// Unclassified "unknown" counts as failed in pass rate under both rules (Failed=1+1rem / Failed=2, Passed=1 -> 33.3%).
+	// Unclassified "unknown" counts as failed under both rules (Passed=1, Failed=2 -> 33.3%).
 	if r, ok := findRow(liveRowsLeg, liveRunID); !ok || r.PassRate != "33.3" {
 		t.Fatalf("legacy live row = (%+v, %v), want rate=33.3", r, ok)
 	}

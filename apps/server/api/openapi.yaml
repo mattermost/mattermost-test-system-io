@@ -2978,7 +2978,7 @@ components:
         pr_false_red:
           $ref: '#/components/schemas/KPIPRFalseRedSummary'
         recurring_failures:
-          $ref: '#/components/schemas/KPIRecurringFailuresSummary'
+          allOf: [ { $ref: '#/components/schemas/KPIRecurringFailuresSummary' } ]
           nullable: true
         triage:
           type: object
@@ -3478,7 +3478,7 @@ components:
         last_seen_at: { type: string, format: date-time, nullable: true }
         first_seen: { $ref: '#/components/schemas/KPIFailureFirstSeen' }
         latest_verdict:
-          $ref: '#/components/schemas/KPIFailureVerdict'
+          allOf: [ { $ref: '#/components/schemas/KPIFailureVerdict' } ]
           nullable: true
         daily_series:
           type: array

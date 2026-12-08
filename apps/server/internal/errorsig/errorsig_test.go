@@ -975,4 +975,44 @@ func TestCodeRabbitRound2Regressions(t *testing.T) {
 			t.Errorf("colonless headings collided on fingerprint %s", s1.Fingerprint)
 		}
 	})
+
+	t.Run("coderabbit_round5_pr142_fixes", func(t *testing.T) {
+		gotAttr := NormalizeMessage(`Error: request-id="550e8400-e29b-41d4-a716-446655440000" for id="row_9" data-testid="item-1" data-cy="cy-2" data-test="t-3" data-qa="q-4" testID="btn_1" accessibilityLabel="tab-2"`)
+		wantAttr := `Error: request-id="<uuid>" for id="row_9" data-testid="item-1" data-cy="cy-2" data-test="t-3" data-qa="q-4" testID="btn_1" accessibilityLabel="tab-2"`
+		if gotAttr != wantAttr {
+			t.Errorf("hyphenated attribute boundary:\ngot:  %q\nwant: %q", gotAttr, wantAttr)
+		}
+
+		decorPrefix := strings.Repeat("=", maxLineBytes) + "boom"
+		sigStackFallback := Compute(Input{
+			Framework:    "playwright",
+			Status:       "failed",
+			ErrorMessage: decorPrefix,
+			ErrorStack:   "Error: connection lost\n    at specs/login.ts:10:2",
+		})
+		if sigStackFallback.ErrorClass != "Error" || sigStackFallback.NormalizedMessage != "Error: connection lost" || sigStackFallback.TopFrame != "specs/login.ts:10:2" || sigStackFallback.Fallback != "" {
+			t.Errorf("capped decorative prefix did not fall back to stack: %+v", sigStackFallback)
+		}
+
+		sigEmptyFallback := Compute(Input{
+			Framework:    "playwright",
+			Status:       "failed",
+			ErrorMessage: decorPrefix,
+		})
+		if sigEmptyFallback.Fallback != "no-error:unknown:playwright" || sigEmptyFallback.NormalizedMessage != "no-error:unknown:playwright" {
+			t.Errorf("capped decorative prefix without stack did not hit empty fallback: %+v", sigEmptyFallback)
+		}
+
+		const loginFrame = "specs/login.ts:42:7"
+		if got := ExtractTopFrame("    at Array.map (<anonymous>)", "    at "+loginFrame); got != loginFrame {
+			t.Errorf("msg app frame should beat stack native callback, got %q", got)
+		}
+
+		if got := ExtractTopFrame("    at Array.map (<anonymous>))\n    at "+loginFrame, ""); got != loginFrame {
+			t.Errorf("repaired native callback with extra paren not deprioritized: %q", got)
+		}
+		if got := ExtractTopFrame("    at Array.map (<anonymous>))", ""); got != "Array.map (<anonymous>)" {
+			t.Errorf("repaired native callback alone got %q", got)
+		}
+	})
 }

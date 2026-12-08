@@ -30,6 +30,11 @@ export async function postCompletion<T extends { status: number }>(
     })),
   });
   const compactBytes = Buffer.byteLength(compact);
+  if (overCap && compactBytes > maxBodyBytes) {
+    throw new Error(
+      `complete payload is ${fullBytes} bytes (${compactBytes} bytes without error messages and stacks), over the ${maxBodyBytes}-byte cap`,
+    );
+  }
   if (overCap || compactBytes < fullBytes) {
     warn(
       overCap

@@ -292,10 +292,14 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 		t.Fatalf("mapLiveRun PassRate legacy=%q shared=%q, want 90 / 90", legLive.PassRate, shrLive.PassRate)
 	}
 
-	// Unclassified remainder (Total > Passed+Failed+Flaky+Skipped) must fail closed in PassRate.
+	// Unclassified remainder (Total > Passed+Failed+Flaky+Skipped) fails closed under shared; legacy keeps main's formula.
 	unclassified := reports.HomeStaticRun{Name: "unclassified", Passed: 1, Total: 4}
-	if got := mapStaticRun(unclassified, teststatus.RuleLegacy); got.PassRate != "25" || got.PassRateClass == ratePerfect {
+	if got := mapStaticRun(unclassified, teststatus.RuleShared); got.PassRate != "25" || got.PassRateClass == ratePerfect {
 		t.Fatalf("unclassified remainder = (%q, %q), want (25, rate-fail)", got.PassRate, got.PassRateClass)
+	}
+	orchStatic := reports.HomeStaticRun{Name: "run-orch-static", Passed: 2, Failed: 2, Skipped: 1, Total: 8}
+	if got := mapStaticRun(orchStatic, teststatus.RuleLegacy).PassRate; got != "50" {
+		t.Fatalf("mapStaticRun legacy with unclassified Total=8 got %q, want 50", got)
 	}
 }
 

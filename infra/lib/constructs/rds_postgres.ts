@@ -53,10 +53,24 @@ export class RdsPostgres extends Construct {
       "Allow PostgreSQL access from app security group",
     );
 
+    const engine = rds.DatabaseInstanceEngine.postgres({ version: engineVersion });
+
+    // Log slow statements and lock waits, and end sessions left idle inside a
+    // transaction. All dynamic, but a newly associated group applies on reboot.
+    const parameterGroup = new rds.ParameterGroup(this, "ParameterGroup", {
+      engine,
+      description: `${props.projectName}-${props.environment} PostgreSQL`,
+      parameters: {
+        log_min_duration_statement: "1000",
+        log_lock_waits: "1",
+        idle_in_transaction_session_timeout: "60000",
+      },
+    });
+
     this.instance = new rds.DatabaseInstance(this, "Instance", {
-      engine: rds.DatabaseInstanceEngine.postgres({
-        version: engineVersion,
-      }),
+      engine,
+      parameterGroup,
+      enablePerformanceInsights: true,
       instanceType: instanceClass,
       vpc: props.vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },

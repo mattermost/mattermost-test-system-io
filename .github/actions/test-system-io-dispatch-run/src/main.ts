@@ -46,6 +46,14 @@ import { uniqueName } from "./shard";
 import { LEASE_DEADLINE_MESSAGE } from "./spawn";
 import { LEASE_TIMEOUT_LABEL, leaseEndsAt, withinLease, type LeaseBudget } from "./lease";
 import { uploadShard, type UploadConfig } from "./upload";
+import {
+  activeLeaseWaitMs,
+  clampToDeadline,
+  isRetryableServerStatus,
+  serverErrorRetryBudget,
+  serverErrorRetryDelay,
+  shouldLogActiveLeaseWait,
+} from "./retry";
 import type {
   CheckoutResponseBody,
   CompleteResponseBody,
@@ -241,11 +249,14 @@ export async function run(): Promise<void> {
       if (!drainErr) drainErr = e;
     }
   } else if (ranNoWork(leasesHeld, drainErr)) {
-    await recordNoWork((urlPath, body) => postJSON({ baseURL, audience }, urlPath, body), {
-      ...(compositeIdentity as unknown as Record<string, unknown>),
-      gh_job_name: resolvedJobName,
-      gh_job_id: ghJobId,
-    });
+    await recordNoWork(
+      (urlPath, body) => postJSON({ baseURL, audience, deadlineAt }, urlPath, body),
+      {
+        ...(compositeIdentity as unknown as Record<string, unknown>),
+        gh_job_name: resolvedJobName,
+        gh_job_id: ghJobId,
+      },
+    );
   }
 
   if (drainErr) throw drainErr;
@@ -336,6 +347,8 @@ async function drain(cfg: DrainConfig): Promise<number> {
   // Units not yet done by any worker, from the latest counts snapshot. Only
   // used for the deadline log line.
   let unitsLeft: number | null = null;
+  // Consecutive WORKER_HAS_ACTIVE_LEASE responses; reset on any other checkout answer.
+  let activeLeaseWaits = 0;
   while (true) {
     if (deadlineReached(cfg.deadlineAt, Date.now())) {
       core.warning(
@@ -348,20 +361,47 @@ async function drain(cfg: DrainConfig): Promise<number> {
     // specPaths[0]); never lease more than one unit for that framework.
     const checkoutBatchSize =
       cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
-    const checkout = await postJSON<CheckoutResponseBody>(cfg, "/api/v1/orchestration/checkout", {
-      ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
-      gh_job_name: cfg.ghJobName,
-      gh_job_id: cfg.ghJobId,
-      batch_size: checkoutBatchSize,
-    });
+    // Checkout retries stop at the deadline: no new work starts after it.
+    const checkout = await postJSON<CheckoutResponseBody>(
+      cfg,
+      "/api/v1/orchestration/checkout",
+      {
+        ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
+        gh_job_name: cfg.ghJobName,
+        gh_job_id: cfg.ghJobId,
+        batch_size: checkoutBatchSize,
+      },
+      { stopAtDeadline: true },
+    );
+    // After the deadline only an empty 200 stops cleanly. A lease that arrives late is still run and
+    // reported, like one taken just before it (Playwright and Cypress stop at the deadline kill), so
+    // this worker's report still counts; any other answer goes through the handling below.
+    const emptyCheckout = checkout.status === 200 && (checkout.body?.units?.length ?? 0) === 0;
+    if (emptyCheckout && deadlineReached(cfg.deadlineAt, Date.now())) {
+      core.warning("deadline reached during checkout; stopped leasing");
+      break;
+    }
 
     // The Test System IO Error envelope uses `{error, message}` — the Go `Code`
     // field is JSON-tagged as "error". Match on `body.error`, not `body.code`.
+    // Older servers answer 409 while a lease is still recorded (e.g. a checkout whose response was
+    // lost); newer ones hand the same lease back. Back off so waiting workers don't load the server.
     if (checkout.status === 409 && checkout.body?.error === "WORKER_HAS_ACTIVE_LEASE") {
-      core.info("active lease still recorded; waiting");
-      await sleep(2000);
+      const waitMs = clampToDeadline(
+        activeLeaseWaitMs(activeLeaseWaits),
+        Date.now(),
+        cfg.deadlineAt,
+      );
+      if (shouldLogActiveLeaseWait(activeLeaseWaits)) {
+        core.info(
+          `active lease still recorded; waiting ${waitMs}ms (wait ${activeLeaseWaits + 1})`,
+        );
+      }
+      activeLeaseWaits += 1;
+      await sleep(waitMs);
       continue;
     }
+    activeLeaseWaits = 0;
     if (checkout.status === 409 && checkout.body?.error === "RUN_NOT_IN_PROGRESS") {
       core.info("run no longer in_progress; exiting");
       break;
@@ -755,13 +795,20 @@ interface PostResponse<T> {
  * `WORKER_HAS_ACTIVE_LEASE` reach the caller intact.
  */
 async function postJSON<T>(
-  cfg: { baseURL: string; audience: string },
+  cfg: { baseURL: string; audience: string; deadlineAt?: number | null },
   urlPath: string,
   body: Record<string, unknown> | string,
+  opts: { stopAtDeadline?: boolean } = {},
 ): Promise<PostResponse<T>> {
   const payload = typeof body === "string" ? body : JSON.stringify(body);
-  const delays = [500, 1500, 4000];
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  const startedAt = Date.now();
+  // stopAtDeadline drops the minimum budget, so no retry is sent past the deadline.
+  const budgetMs = serverErrorRetryBudget(
+    startedAt,
+    cfg.deadlineAt,
+    opts.stopAtDeadline ? 0 : undefined,
+  );
+  for (let attempt = 0; ; attempt++) {
     const sentAt = Date.now();
     const res = await fetchWithAuthRetry(async () => {
       const bearer = await getBearer(cfg.audience);
@@ -772,14 +819,21 @@ async function postJSON<T>(
       });
     });
     const text = await res.text();
-    if (res.status >= 500 && res.status < 600 && attempt < delays.length) {
+    // Retry 5xx with backoff, bounded by the budget and the drain deadline (honoring Retry-After
+    // from the server's /complete gate), so a briefly overloaded server doesn't end the worker.
+    const elapsedMs = Date.now() - startedAt;
+    let ms = isRetryableServerStatus(res.status)
+      ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs)
+      : null;
+    if (ms !== null) {
       const retryAfterSec = Number(res.headers.get("retry-after"));
-      const retryAfterMs = Number.isFinite(retryAfterSec)
-        ? Math.min(retryAfterSec * 1000, 30_000)
-        : 0;
-      const ms = Math.max(delays[attempt]!, retryAfterMs) + Math.floor(Math.random() * 250);
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        const retryAfterMs =
+          Math.min(retryAfterSec * 1000, 30_000) + Math.floor(Math.random() * 250);
+        ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
+      }
       core.warning(
-        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}/${delays.length + 1}); ` +
+        `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); ` +
           `retrying in ${ms}ms. body=${text.slice(0, 200)}`,
       );
       await sleep(ms);
@@ -800,8 +854,6 @@ async function postJSON<T>(
       sentAt,
     };
   }
-  // Unreachable: the loop above either returns or continues with `attempt < delays.length`.
-  return { status: 0, body: null };
 }
 
 /** Resolves after ms milliseconds. */

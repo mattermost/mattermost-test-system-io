@@ -102,7 +102,7 @@ func TestPopulateFlakyLastRunURLs_FiltersFailingGroupAndPropagatesError(t *testi
 	for _, wantSQL := range []string{
 		"gr.test_counts ? u.test_id::text",
 		"COALESCE(tc.project, '') = u.project",
-		"COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending')",
+		"COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending', '')",
 	} {
 		if !strings.Contains(q.lastSQL, wantSQL) {
 			t.Fatalf("SQL missing %q", wantSQL)

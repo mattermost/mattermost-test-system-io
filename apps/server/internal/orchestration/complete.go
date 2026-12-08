@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -113,9 +114,25 @@ func (s *Store) RecordCompletion(
 		stateChanges    []UnitStateChange
 		runNowCompleted bool
 		updatedCounts   RunCounts
+		replayed        bool
 	)
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Lock the lease first (lock order: lease, units, run) and re-check it:
+		// a retried /complete can race the original request still in flight.
+		var reason *string
+		if err := tx.QueryRow(ctx, `
+			SELECT release_reason FROM leases WHERE id = $1 FOR UPDATE
+		`, lease.ID).Scan(&reason); err != nil {
+			return fmt.Errorf("lock lease: %w", err)
+		}
+		if reason != nil && *reason == LeaseReleaseCompleted {
+			replayed = true
+			counts, _, err := readRunCountsTx(ctx, tx, run.ID)
+			updatedCounts = counts
+			return err
+		}
+
 		// Update the per-spec attempts rows.
 		if err := updateAttemptsForCompletionTx(ctx, tx, lease.ID, results, lateReport, now); err != nil {
 			return err
@@ -132,7 +149,7 @@ func (s *Store) RecordCompletion(
 			RetestBudget: run.RetestBudget,
 		}
 		for _, uo := range unitOutcomes {
-			change, applied, err := finalizeUnitStateTx(ctx, tx, run.ID, uo, now, lateReport, retestCfg)
+			change, applied, err := finalizeUnitStateTx(ctx, tx, run.ID, lease.ID, uo, now, lateReport, retestCfg)
 			if err != nil {
 				return err
 			}
@@ -152,41 +169,13 @@ func (s *Store) RecordCompletion(
 		}
 
 		// Re-read run counters and decide on completion transition.
-		var (
-			pending        int
-			leased         int
-			retestEligible int
-			passed         int
-			failed         int
-			skipped        int
-			abandoned      int
-			total          int
-			status         string
-		)
-		err = tx.QueryRow(ctx, `
-			SELECT pending_count, leased_count, retest_eligible_count,
-			       completed_pass_count, completed_fail_count, completed_skipped_count,
-			       abandoned_count, total_units, status
-			  FROM orchestration_runs
-			 WHERE id = $1
-		`, run.ID).Scan(&pending, &leased, &retestEligible,
-			&passed, &failed, &skipped,
-			&abandoned, &total, &status)
+		counts, status, err := readRunCountsTx(ctx, tx, run.ID)
 		if err != nil {
-			return fmt.Errorf("re-read run counters: %w", err)
+			return err
 		}
-		updatedCounts = RunCounts{
-			Pending:          pending,
-			Leased:           leased,
-			CompletedPass:    passed,
-			CompletedFail:    failed,
-			CompletedSkipped: skipped,
-			Abandoned:        abandoned,
-			RetestEligible:   retestEligible,
-			Total:            total,
-		}
+		updatedCounts = counts
 
-		if status == RunStatusInProgress && pending == 0 && leased == 0 && retestEligible == 0 {
+		if status == RunStatusInProgress && counts.Pending == 0 && counts.Leased == 0 && counts.RetestEligible == 0 {
 			if _, err := tx.Exec(ctx, `
 				UPDATE orchestration_runs
 				   SET status = 'completed',
@@ -202,6 +191,14 @@ func (s *Store) RecordCompletion(
 	})
 	if txErr != nil {
 		return nil, txErr
+	}
+	if replayed {
+		logEvent(ctx, s.Logger, "orchestration.complete.idempotent", "orchestration complete idempotent replay", run,
+			slog.String("gh_job_id", worker.GHJobID),
+			slog.String("lease_id", lease.ID.String()),
+		)
+		logMetric(ctx, s.Logger, "orchestration_completions_total", "late_idempotent", 1)
+		return &CompleteOutcome{LeaseID: lease.ID, Idempotent: true, RunCounts: updatedCounts}, nil
 	}
 
 	for _, change := range stateChanges {
@@ -233,6 +230,25 @@ func (s *Store) RecordCompletion(
 		RunNowCompleted:   runNowCompleted,
 		RunCounts:         updatedCounts,
 	}, nil
+}
+
+// readRunCountsTx reads the run's materialized counters and status.
+func readRunCountsTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) (RunCounts, string, error) {
+	var c RunCounts
+	var status string
+	err := tx.QueryRow(ctx, `
+		SELECT pending_count, leased_count, retest_eligible_count,
+		       completed_pass_count, completed_fail_count, completed_skipped_count,
+		       abandoned_count, total_units, status
+		  FROM orchestration_runs
+		 WHERE id = $1
+	`, runID).Scan(&c.Pending, &c.Leased, &c.RetestEligible,
+		&c.CompletedPass, &c.CompletedFail, &c.CompletedSkipped,
+		&c.Abandoned, &c.Total, &status)
+	if err != nil {
+		return RunCounts{}, "", fmt.Errorf("re-read run counters: %w", err)
+	}
+	return c, status, nil
 }
 
 // attemptOutcomeFromUnitState maps a terminal dispatch_units state onto the
@@ -453,6 +469,7 @@ func finalizeUnitStateTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	runID uuid.UUID,
+	leaseID uuid.UUID,
 	uo unitOutcome,
 	now time.Time,
 	lateReport bool,
@@ -476,17 +493,23 @@ func finalizeUnitStateTx(
 
 	// Update the unit row. Capture the post-update fail_count so we can
 	// decide retest-eligibility transactionally without a second read.
+	// Only while this lease still holds the unit: the state read above is
+	// unlocked, and an expiry or re-lease since then must not be counted twice.
 	var newFailCount int
-	if err := tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		UPDATE dispatch_units
 		   SET state = $2,
 		       outcome_set_at = $3,
 		       current_lease_id = NULL,
 		       fail_count = fail_count + $4,
 		       updated_at = now()
-		 WHERE id = $1
+		 WHERE id = $1 AND state = 'leased' AND current_lease_id = $5
 		RETURNING fail_count
-	`, uo.UnitID, target, now, failIncrement).Scan(&newFailCount); err != nil {
+	`, uo.UnitID, target, now, failIncrement, leaseID).Scan(&newFailCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return UnitStateChange{}, false, nil
+	}
+	if err != nil {
 		return UnitStateChange{}, false, fmt.Errorf("transition unit %s -> %s: %w", uo.UnitID, target, err)
 	}
 
@@ -506,7 +529,7 @@ func finalizeUnitStateTx(
 		retestEligibleDelta = 1
 	}
 
-	_, err := tx.Exec(ctx, fmt.Sprintf(`
+	_, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE orchestration_runs
 		   SET leased_count = leased_count - 1,
 		       %s = %s + 1,

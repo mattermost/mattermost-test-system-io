@@ -25,24 +25,24 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000036_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
+func TestMigration000037_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upSQL, err := migrations.FS.ReadFile("000036_kpi_rollups.up.sql")
+	upSQL, err := migrations.FS.ReadFile("000037_kpi_rollups.up.sql")
 	if err != nil {
-		t.Fatalf("read 000036 up: %v", err)
+		t.Fatalf("read 000037 up: %v", err)
 	}
-	downSQL, err := migrations.FS.ReadFile("000036_kpi_rollups.down.sql")
+	downSQL, err := migrations.FS.ReadFile("000037_kpi_rollups.down.sql")
 	if err != nil {
-		t.Fatalf("read 000036 down: %v", err)
+		t.Fatalf("read 000037 down: %v", err)
 	}
 	if strings.Contains(strings.ToUpper(string(upSQL)), "CONCURRENTLY") ||
 		strings.Contains(strings.ToUpper(string(downSQL)), "CONCURRENTLY") {
-		t.Fatal("000036 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
+		t.Fatal("000037 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
-	// Verify zero indexes added to test_cases or suites by 000036.
+	// Verify zero indexes added to test_cases or suites by 000037.
 	rows, err := env.Pool.Query(ctx, `
 		SELECT tablename, indexname, indexdef
 		  FROM pg_indexes
@@ -96,12 +96,12 @@ func TestMigration000036_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	assertRegclass(true)
 
 	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("exec 000036 down: %v", err)
+		t.Fatalf("exec 000037 down: %v", err)
 	}
 	assertRegclass(false)
 
 	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-exec 000036 up: %v", err)
+		t.Fatalf("re-exec 000037 up: %v", err)
 	}
 	assertRegclass(true)
 }

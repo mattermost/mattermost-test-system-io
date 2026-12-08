@@ -42,30 +42,30 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 		}
 	}
 
-	down36SQL, err := migrations.FS.ReadFile("000036_kpi_rollups.down.sql")
+	down37SQL, err := migrations.FS.ReadFile("000037_kpi_rollups.down.sql")
 	if err != nil {
-		t.Fatalf("read 000036 down migration: %v", err)
+		t.Fatalf("read 000037 down migration: %v", err)
 	}
-	up36SQL, err := migrations.FS.ReadFile("000036_kpi_rollups.up.sql")
+	up37SQL, err := migrations.FS.ReadFile("000037_kpi_rollups.up.sql")
 	if err != nil {
-		t.Fatalf("read 000036 up migration: %v", err)
+		t.Fatalf("read 000037 up migration: %v", err)
 	}
-	downSQL, err := migrations.FS.ReadFile("000032_run_context.down.sql")
+	downSQL, err := migrations.FS.ReadFile("000033_run_context.down.sql")
 	if err != nil {
 		t.Fatalf("read down migration: %v", err)
 	}
-	upSQL, err := migrations.FS.ReadFile("000032_run_context.up.sql")
+	upSQL, err := migrations.FS.ReadFile("000033_run_context.up.sql")
 	if err != nil {
 		t.Fatalf("read up migration: %v", err)
 	}
-	if _, err := env.Pool.Exec(t.Context(), string(down36SQL)); err != nil {
-		t.Fatalf("exec 000036 down migration: %v", err)
+	if _, err := env.Pool.Exec(t.Context(), string(down37SQL)); err != nil {
+		t.Fatalf("exec 000037 down migration: %v", err)
 	}
 	if _, err := env.Pool.Exec(t.Context(), string(downSQL)); err != nil {
 		t.Fatalf("exec down migration: %v", err)
 	}
 
-	// Seed pre-000032 report_groups rows and verify backfill SQL classifies every case.
+	// Seed pre-000033 report_groups rows and verify backfill SQL classifies every case.
 	type seedRow struct {
 		name   string
 		branch string
@@ -99,8 +99,8 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 	if _, err := env.Pool.Exec(t.Context(), string(upSQL)); err != nil {
 		t.Fatalf("re-exec up migration: %v", err)
 	}
-	if _, err := env.Pool.Exec(t.Context(), string(up36SQL)); err != nil {
-		t.Fatalf("re-exec 000036 up migration: %v", err)
+	if _, err := env.Pool.Exec(t.Context(), string(up37SQL)); err != nil {
+		t.Fatalf("re-exec 000037 up migration: %v", err)
 	}
 
 	for _, s := range seeds {

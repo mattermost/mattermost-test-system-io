@@ -103,7 +103,7 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 		}
 		if r.URL != nil && r.URL.RawQuery != "" {
 			if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
-				writeValidationError(w, r, fmt.Errorf("malformed query string: %w", err))
+				v.writeValidationError(w, r, fmt.Errorf("malformed query string: %w", err))
 				return
 			}
 		}

@@ -460,10 +460,11 @@ func TestValidatorLogOnly(t *testing.T) {
 		name, path, body string
 		maxBody          int64
 		want             int
-		wantLog          bool
+		wantLogMsg       string
+		wantRequestBytes bool
 	}{
-		{"schema failure passes body through", "/api/v1/reports/begin", "{}", testMaxBody, http.StatusNoContent, true},
-		{"oversized body still 413", "/api/v1/reports/begin", `{"pad":"` + strings.Repeat("x", 64) + `"}`, 16, http.StatusRequestEntityTooLarge, false},
+		{"schema failure passes body through", "/api/v1/reports/begin", "{}", testMaxBody, http.StatusNoContent, "openapi validation failed (log-only)", false},
+		{"oversized body still 413", "/api/v1/reports/begin", `{"pad":"` + strings.Repeat("x", 64) + `"}`, 16, http.StatusRequestEntityTooLarge, "request body too large", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -483,8 +484,12 @@ func TestValidatorLogOnly(t *testing.T) {
 			if tc.want == http.StatusNoContent && string(got) != tc.body {
 				t.Fatalf("handler saw body %q, want %q", got, tc.body)
 			}
-			if logged := strings.Contains(logs.String(), "level=WARN"); logged != tc.wantLog {
-				t.Fatalf("warn logged = %v, want %v; logs=%s", logged, tc.wantLog, logs.String())
+			out := logs.String()
+			if !strings.Contains(out, tc.wantLogMsg) {
+				t.Fatalf("expected %q in logs; logs=%s", tc.wantLogMsg, out)
+			}
+			if tc.wantRequestBytes && !strings.Contains(out, "request_bytes="+strconv.Itoa(len(tc.body))) {
+				t.Fatalf("expected request_bytes=%d in logs; logs=%s", len(tc.body), out)
 			}
 		})
 	}
@@ -601,5 +606,110 @@ func TestValidatorLogOnlyNilLogger(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("got %d, want 204", rec.Code)
+	}
+}
+
+func TestValidator413LogsBodySize(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	var logs strings.Builder
+	v.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	const limit = 16
+	payload := `{"pad":"` + strings.Repeat("x", 64) + `"}`
+	h := v.Middleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for _, tc := range []struct {
+		name, path string
+	}{
+		{"matched route", "/api/v1/reports/begin"},
+		{"unmatched route", "/api/v1/not-in-spec"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			req := httptest.NewRequest(http.MethodPost, testHost+tc.path, strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("got %d, want 413; body=%s", rec.Code, rec.Body.String())
+			}
+			out := logs.String()
+			for _, want := range []string{
+				"level=WARN",
+				"request body too large",
+				"method=POST",
+				"path=" + tc.path,
+				"request_bytes=" + strconv.Itoa(len(payload)),
+				"max_bytes=" + strconv.Itoa(limit),
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log output %q missing %q", out, want)
+				}
+			}
+		})
+	}
+
+	t.Run("nil logger does not panic", func(t *testing.T) {
+		v.Logger = nil
+		req := httptest.NewRequest(http.MethodPost, testHost+"/api/v1/reports/begin", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("got %d, want 413", rec.Code)
+		}
+	})
+}
+
+func TestValidatorAllowsNormalizedStageForms(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+
+	var called bool
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	post := func(path string, fields map[string]any) int {
+		called = false
+		req := httptest.NewRequest(http.MethodPost, testHost+path, strings.NewReader(mustJSON(t, fields)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for _, stage := range []string{"PR", " Nightly ", "other", ""} {
+		if code := post("/api/v1/reports/begin", map[string]any{
+			"repository": "o/r", "commit": "abcdef1", "gh_run_id": "1",
+			"framework": "playwright", "name": "n", "total_reports_expected": 1,
+			"stage": stage,
+		}); code != http.StatusNoContent || !called {
+			t.Fatalf("reports/begin stage=%q: code=%d called=%v, want 204/true", stage, code, called)
+		}
+		if code := post("/api/v1/orchestration/begin", map[string]any{
+			"repository": "o/r", "commit_sha": "abcdef1", "gh_run_id": "1",
+			"framework": "playwright", "name": "n", "total_reports_expected": 1,
+			"dispatch_units": []map[string]any{{"spec_path": "a.spec.ts"}},
+			"stage":          stage,
+		}); code != http.StatusNoContent || !called {
+			t.Fatalf("orchestration/begin stage=%q: code=%d called=%v, want 204/true", stage, code, called)
+		}
+	}
+
+	if code := post("/api/v1/reports/begin", map[string]any{
+		"repository": "o/r", "commit": "abcdef1", "gh_run_id": "1",
+		"framework": "playwright", "name": "n", "total_reports_expected": 1,
+		"stage": "bogus",
+	}); code != http.StatusBadRequest || called {
+		t.Fatalf("reports/begin stage=bogus: code=%d called=%v, want 400/false", code, called)
 	}
 }

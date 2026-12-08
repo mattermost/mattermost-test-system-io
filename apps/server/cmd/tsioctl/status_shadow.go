@@ -31,7 +31,15 @@ func newStatusShadowCmd() *cobra.Command {
 		Short: "Compare legacy vs shared test status and pass-rate rules on recent runs",
 		Long: `Run read-only shadow comparison queries across recent orchestration_runs
 and report_groups, reporting exact deltas between TSIO_STATUS_RULE=legacy
-and TSIO_STATUS_RULE=shared without modifying any rows or scanning suites/test_cases.`,
+and TSIO_STATUS_RULE=shared without modifying any rows or scanning suites/test_cases.
+
+Scope:
+- report_groups reports derived pass rates ((P+FL)/T legacy vs (P+FL)/(P+FL+F)
+  shared) from summed shard reports when shard cases exist, else orchestration
+  attempts (when linked), else report_groups.test_stats_json. Note that GET
+  /api/v1/reports returns raw test_stats and separate orchestration.tests
+  without this fallback pass-rate field, and SSR home pages prefer
+  orchestration_runs counts whenever tests > 0 (shown in orchestration_runs).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := validateStatusShadowFlags(flags); err != nil {
 				return err
@@ -138,7 +146,7 @@ func renderStatusShadowReport(w io.Writer, report reports.StatusShadowReport, fo
 	}
 
 	grp := report.ReportGroups
-	if _, err := fmt.Fprintf(w, "\nREPORT GROUPS (JSON PASS RATE): checked=%d changed=%d\n", grp.Checked, grp.Changed); err != nil {
+	if _, err := fmt.Fprintf(w, "\nREPORT GROUPS (DERIVED PASS RATE): checked=%d changed=%d\n(counts: shard reports if present, else orchestration attempts, else test_stats_json; formula: (P+FL)/T legacy vs (P+FL)/(P+FL+F) shared; SSR home prefers orchestration_runs when tests > 0)\n", grp.Checked, grp.Changed); err != nil {
 		return err
 	}
 	return renderGroupTable(w, grp.Rows, showAll)

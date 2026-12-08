@@ -1,3 +1,5 @@
+SET lock_timeout = '5s';
+
 -- Rollout note: DEFAULT 'fresh' assumes previous-release checkout writers are
 -- quiesced before applying this migration; if rolling out with live old writers,
 -- re-run the backfill CTE after old checkout writers drain so late reclaim rows
@@ -62,3 +64,5 @@ UPDATE leases l
   FROM lease_kinds lk
  WHERE l.id = lk.lease_id
    AND lk.computed_kind <> 'fresh';
+
+RESET lock_timeout;

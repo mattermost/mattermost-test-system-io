@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestExtractPlaywright_RetryAttempts(t *testing.T) {
@@ -53,7 +55,7 @@ func TestExtractPlaywright_RetryAttempts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seq := 0
 			body := []byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[` + tc.test + `]}]}]}`)
-			suites := extractPlaywright(body, &seq)
+			suites := extractPlaywright(body, &seq, teststatus.RuleLegacy)
 			if len(suites) != 1 {
 				t.Fatalf("got %d suites, want 1", len(suites))
 			}
@@ -70,7 +72,7 @@ func TestExtractPlaywright_RetryAttempts(t *testing.T) {
 					t.Errorf("attempt %d: error %v, want %q", i, c.ErrorMessage, want.err)
 				}
 			}
-			passed, failed, _, flaky, unique := countStatuses(got)
+			passed, failed, _, flaky, unique := countStatuses(got, teststatus.RuleLegacy)
 			if [4]int{passed, failed, flaky, unique} != tc.wantCounts {
 				t.Errorf("counts passed/failed/flaky/unique = %d/%d/%d/%d, want %v", passed, failed, flaky, unique, tc.wantCounts)
 			}
@@ -83,7 +85,7 @@ func TestCountStatuses_FlakyStatusWithoutOutcome(t *testing.T) {
 	// verdict into Status) is flaky, not passed.
 	_, _, _, flaky, unique := countStatuses([]ExtractedCase{
 		{Title: "t", FullTitle: "s > t", Status: StatusFlaky},
-	})
+	}, teststatus.RuleLegacy)
 	if flaky != 1 || unique != 1 {
 		t.Fatalf("flaky=%d unique=%d, want 1 and 1", flaky, unique)
 	}
@@ -99,20 +101,20 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 		{Title: "pend", FullTitle: "s > pend", Status: "pending"},
 		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
 		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
-	})
-	if passed != 1 || failed != 2 || skipped != 1 || flaky != 1 || unique != 5 {
-		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/1/1/5", passed, failed, skipped, flaky, unique)
+	}, teststatus.RuleShared)
+	if passed != 1 || failed != 3 || skipped != 1 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/3/1/1/6", passed, failed, skipped, flaky, unique)
 	}
-	if got := mapPlaywrightStatus("pending"); got != StatusSkipped {
+	if got := mapPlaywrightStatus("pending", teststatus.RuleShared); got != StatusSkipped {
 		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)
 	}
-	if got := mapPlaywrightStatus("unknown"); got != StatusFailed {
+	if got := mapPlaywrightStatus("unknown", teststatus.RuleShared); got != StatusFailed {
 		t.Fatalf("mapPlaywrightStatus(unknown) = %q, want failed", got)
 	}
-	if got := detoxStatus("unknown"); got != StatusFailed {
+	if got := detoxStatus("unknown", teststatus.RuleShared); got != StatusFailed {
 		t.Fatalf("detoxStatus(unknown) = %q, want failed", got)
 	}
-	if got := cypressStatus(cypressTest{State: "unknown"}); got != StatusFailed {
+	if got := cypressStatus(cypressTest{State: "unknown"}, teststatus.RuleShared); got != StatusFailed {
 		t.Fatalf("cypressStatus(unknown) = %q, want failed", got)
 	}
 }
@@ -122,16 +124,16 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 		"suites": [{
 			"title": "auth.spec.ts",
 			"file": "auth.spec.ts",
-			"tags": ["@auth"],
+			"tags": ["@suite-file"],
 			"suites": [{
 				"title": "Login",
-				"tags": ["@smoke", "@auth"],
+				"tags": ["@suite-nested"],
 				"specs": [{
 					"title": "logs in",
-					"tags": ["@fast", "@smoke"],
+					"tags": ["smoke", "fast"],
 					"tests": [{
 						"projectName": "chromium",
-						"tags": ["@p0", "@fast"],
+						"tags": ["@test-level"],
 						"annotations": [
 							{"type": "issue", "description": "SEC-1"},
 							{"type": "slow"}
@@ -145,12 +147,13 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 									{"description": "SEC-1", "type": "issue"},
 									{"type": "retry-note", "description": "first"}
 								],
-								"errors": [{"message": "boom", "stack": "Error: boom\n    at auth.spec.ts:10:3"}]
+								"errors": [{"message": "Error: boom\n    at auth.spec.ts:10:3", "stack": "Error: boom\n    at auth.spec.ts:10:3", "location": {"file": "auth.spec.ts", "line": 10, "column": 3}}]
 							},
 							{
 								"status": "failed",
 								"retry": 1,
-								"error": {"message": "singular boom", "stack": "Error: singular boom\n    at auth.spec.ts:12:3"}
+								"errors": [{"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}],
+								"error": {"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}
 							}
 						]
 					}]
@@ -160,12 +163,12 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 	}`)
 
 	seq := 0
-	suites := extractPlaywright(body, &seq)
+	suites := extractPlaywright(body, &seq, teststatus.RuleLegacy)
 	if len(suites) != 1 || len(suites[0].Cases) != 2 {
 		t.Fatalf("got %d suites, want 1 suite with 2 cases", len(suites))
 	}
 
-	wantTags := []string{"@auth", "@smoke", "@fast", "@p0"}
+	wantTags := []string{"smoke", "fast"}
 	for i, c := range suites[0].Cases {
 		if c.Project == nil || *c.Project != "chromium" {
 			t.Errorf("case %d: project = %v, want chromium", i, c.Project)
@@ -179,28 +182,28 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 	if len(c0.Annotations) != 3 {
 		t.Errorf("case 0: annotations len = %d, want 3 (deduped test + result): %s", len(c0.Annotations), c0.Annotations)
 	}
-	if c0.ErrorMessage == nil || *c0.ErrorMessage != "boom" {
-		t.Errorf("case 0: error_message = %v, want boom", c0.ErrorMessage)
+	if c0.ErrorMessage == nil || *c0.ErrorMessage != "Error: boom\n    at auth.spec.ts:10:3" {
+		t.Errorf("case 0: error_message = %v, want boom message", c0.ErrorMessage)
 	}
-	if c0.ErrorStack == nil || *c0.ErrorStack != "Error: boom\n    at auth.spec.ts:10:3" {
-		t.Errorf("case 0: error_stack = %v, want stack", c0.ErrorStack)
+	if c0.ErrorStack != nil {
+		t.Errorf("case 0: error_stack = %v, want nil", *c0.ErrorStack)
 	}
 
 	c1 := suites[0].Cases[1]
 	if len(c1.Annotations) != 2 {
 		t.Errorf("case 1: annotations len = %d, want 2", len(c1.Annotations))
 	}
-	if c1.ErrorMessage == nil || *c1.ErrorMessage != "singular boom" {
+	if c1.ErrorMessage == nil || *c1.ErrorMessage != "Error: singular boom\n    at auth.spec.ts:12:3" {
 		t.Errorf("case 1: error_message = %v, want singular boom", c1.ErrorMessage)
 	}
-	if c1.ErrorStack == nil || *c1.ErrorStack != "Error: singular boom\n    at auth.spec.ts:12:3" {
-		t.Errorf("case 1: error_stack = %v, want singular stack", c1.ErrorStack)
+	if c1.ErrorStack != nil {
+		t.Errorf("case 1: error_stack = %v, want nil", *c1.ErrorStack)
 	}
 }
 
 func TestExtractPlaywright_MinimalBackwardCompat(t *testing.T) {
 	seq := 0
-	suites := extractPlaywright([]byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[{"status":"expected","results":[{"status":"passed","retry":0}]}]}]}]}`), &seq)
+	suites := extractPlaywright([]byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[{"status":"expected","results":[{"status":"passed","retry":0}]}]}]}]}`), &seq, teststatus.RuleLegacy)
 	if len(suites) != 1 || len(suites[0].Cases) != 1 {
 		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
 	}
@@ -257,6 +260,65 @@ func TestMergeAnnotations_CanonicalNumberDedupAndRange(t *testing.T) {
 	for i := range want {
 		if string(got[i]) != want[i] {
 			t.Errorf("got[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
+func TestCountStatuses_RuleSwitch(t *testing.T) {
+	cases := []struct {
+		name     string
+		statuses []string
+		rule     teststatus.Rule
+		want     [5]int
+	}{
+		{"interrupted legacy", []string{StatusInterrupted}, teststatus.RuleLegacy, [5]int{1, 0, 0, 0, 1}},
+		{"interrupted unset", []string{StatusInterrupted}, "", [5]int{1, 0, 0, 0, 1}},
+		{"interrupted shared", []string{StatusInterrupted}, teststatus.RuleShared, [5]int{0, 1, 0, 0, 1}},
+		{"passed then failed legacy", []string{StatusPassed, StatusFailed}, teststatus.RuleLegacy, [5]int{0, 1, 0, 0, 1}},
+		{"passed then failed shared", []string{StatusPassed, StatusFailed}, teststatus.RuleShared, [5]int{0, 0, 0, 1, 1}},
+		{"passed then skipped legacy", []string{StatusPassed, StatusSkipped}, teststatus.RuleLegacy, [5]int{0, 0, 1, 0, 1}},
+		{"passed then skipped shared", []string{StatusPassed, StatusSkipped}, teststatus.RuleShared, [5]int{1, 0, 0, 0, 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := make([]ExtractedCase, 0, len(tc.statuses))
+			for _, s := range tc.statuses {
+				in = append(in, ExtractedCase{Title: "t", FullTitle: "s > t", Status: s})
+			}
+			p, f, s, fl, u := countStatuses(in, tc.rule)
+			if got := [5]int{p, f, s, fl, u}; got != tc.want {
+				t.Fatalf("passed/failed/skipped/flaky/unique = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStatusMappers_RuleSwitch(t *testing.T) {
+	cases := []struct {
+		name string
+		got  func(teststatus.Rule) string
+		want map[teststatus.Rule]string
+	}{
+		{"playwright unknown", func(r teststatus.Rule) string { return mapPlaywrightStatus("unknown", r) },
+			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusFailed}},
+		{"playwright flaky", func(r teststatus.Rule) string { return mapPlaywrightStatus(StatusFlaky, r) },
+			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusFlaky}},
+		{"cypress unknown", func(r teststatus.Rule) string { return cypressStatus(cypressTest{State: "unknown"}, r) },
+			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusFailed}},
+		{"cypress timedOut", func(r teststatus.Rule) string { return cypressStatus(cypressTest{State: StatusTimedOut}, r) },
+			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusTimedOut}},
+		{"cypress interrupted", func(r teststatus.Rule) string { return cypressStatus(cypressTest{State: StatusInterrupted}, r) },
+			map[teststatus.Rule]string{"": StatusPassed, teststatus.RuleLegacy: StatusPassed, teststatus.RuleShared: StatusInterrupted}},
+		{"detox unknown", func(r teststatus.Rule) string { return detoxStatus("unknown", r) },
+			map[teststatus.Rule]string{"": "unknown", teststatus.RuleLegacy: "unknown", teststatus.RuleShared: StatusFailed}},
+	}
+	for _, tc := range cases {
+		for rule, want := range tc.want {
+			t.Run(tc.name+"/"+string(rule), func(t *testing.T) {
+				if got := tc.got(rule); got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			})
 		}
 	}
 }

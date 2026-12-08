@@ -13,4 +13,5 @@ ALTER TABLE report_groups
     DROP COLUMN IF EXISTS head_ref,
     DROP COLUMN IF EXISTS base_ref,
     DROP COLUMN IF EXISTS event_name,
+    DROP COLUMN IF EXISTS stage_explicit,
     DROP COLUMN IF EXISTS stage;

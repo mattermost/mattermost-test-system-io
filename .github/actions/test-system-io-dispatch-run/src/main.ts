@@ -823,7 +823,7 @@ async function postJSON<T>(
     // from the server's /complete gate), so a briefly overloaded server doesn't end the worker.
     const elapsedMs = Date.now() - startedAt;
     let ms = isRetryableServerStatus(res.status)
-      ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs)
+      ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs, opts.stopAtDeadline)
       : null;
     if (ms !== null) {
       const retryAfterSec = Number(res.headers.get("retry-after"));
@@ -832,6 +832,11 @@ async function postJSON<T>(
           Math.min(retryAfterSec * 1000, 30_000) + Math.floor(Math.random() * 250);
         ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
       }
+      if (opts.stopAtDeadline && elapsedMs + ms >= budgetMs) {
+        ms = null;
+      }
+    }
+    if (ms !== null) {
       core.warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); ` +
           `retrying in ${ms}ms. body=${text.slice(0, 200)}`,

@@ -217,9 +217,20 @@ func TestExtractPlaywright_MinimalBackwardCompat(t *testing.T) {
 	if len(suites) != 1 || len(suites[0].Cases) != 1 {
 		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
 	}
-	c := suites[0].Cases[0]
-	if c.Project != nil || len(c.Tags) != 0 || len(c.Annotations) != 0 || c.ErrorStack != nil {
+	if c := suites[0].Cases[0]; c.Project != nil || len(c.Tags) != 0 || len(c.Annotations) != 0 || c.ErrorStack != nil {
 		t.Errorf("unexpected metadata on minimal payload: %+v", c)
+	}
+}
+
+func TestExtractPlaywright_StackOnlyErrorFallback(t *testing.T) {
+	seq := 0
+	suites := extractPlaywright([]byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[{"status":"unexpected","results":[{"status":"failed","retry":0,"errors":[{"message":"","stack":"Error: stack only\n    at a.spec.ts:5:1"}]}]}]}]}]}`), &seq)
+	if len(suites) != 1 || len(suites[0].Cases) != 1 {
+		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
+	}
+	c := suites[0].Cases[0]
+	if c.ErrorMessage == nil || *c.ErrorMessage != "Error: stack only\n    at a.spec.ts:5:1" {
+		t.Errorf("error_message = %v, want stack fallback", c.ErrorMessage)
 	}
 }
 

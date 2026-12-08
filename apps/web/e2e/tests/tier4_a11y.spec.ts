@@ -242,22 +242,27 @@ test.describe('Tier 4 — Full WCAG AA, Non-Color Indicators & Keyboard Navigati
       await expect(pill.locator('svg').first()).toBeVisible();
     }
 
-    // Wait for lazy-loaded Recharts SVG line curves to mount before inspecting stroke-dasharray
+    // Wait for lazy-loaded Recharts SVG line curves inside the weekly trend chart to mount
+    const trendChartFigure = page.locator('main figure[aria-label*="weekly trend" i]').first();
+    await expect(trendChartFigure).toBeVisible();
     await expect(
-      page.locator('main svg .recharts-line-curve, main svg path.recharts-curve').first(),
+      trendChartFigure.locator('svg .recharts-line-curve, svg path.recharts-curve').first(),
     ).toBeVisible();
 
-    // Weekly trend chart series lines must include distinct dash patterns (excluding CartesianGrid)
-    const dashAudit = await page.evaluate(() => {
+    // Weekly trend chart series lines must each use a distinct dash pattern (excluding grid & reference lines)
+    const dashAudit = await trendChartFigure.evaluate((figureEl) => {
       let seriesEls = Array.from(
-        document.querySelectorAll(
-          'main svg .recharts-line-curve, main svg .recharts-area-curve, main svg .recharts-bar-rectangle, main svg path.recharts-curve',
+        figureEl.querySelectorAll(
+          'svg .recharts-line-curve, svg .recharts-area-curve, svg .recharts-bar-rectangle, svg path.recharts-curve',
         ),
-      ).filter((el) => !el.closest('.recharts-cartesian-grid'));
+      ).filter(
+        (el) => !el.closest('.recharts-cartesian-grid') && !el.closest('.recharts-reference-line'),
+      );
 
       if (seriesEls.length === 0) {
-        seriesEls = Array.from(document.querySelectorAll('main svg path[stroke]')).filter(
-          (el) => !el.closest('.recharts-cartesian-grid'),
+        seriesEls = Array.from(figureEl.querySelectorAll('svg path[stroke]')).filter(
+          (el) =>
+            !el.closest('.recharts-cartesian-grid') && !el.closest('.recharts-reference-line'),
         );
       }
 
@@ -277,16 +282,12 @@ test.describe('Tier 4 — Full WCAG AA, Non-Color Indicators & Keyboard Navigati
 
     expect(
       dashAudit.seriesCount,
-      'Expected rendered chart series elements on Overview',
+      'Expected rendered chart series elements in weekly trend chart on Overview',
     ).toBeGreaterThan(0);
-    if (dashAudit.seriesCount >= 2) {
-      expect(
-        dashAudit.distinctPatternCount,
-        `Expected >= 2 distinct dash patterns across ${dashAudit.seriesCount} rendered series, got: ${dashAudit.patterns.join(', ')}`,
-      ).toBeGreaterThanOrEqual(2);
-    } else {
-      expect(dashAudit.distinctPatternCount).toBeGreaterThanOrEqual(1);
-    }
+    expect(
+      dashAudit.distinctPatternCount,
+      `Expected ${dashAudit.seriesCount} distinct dash patterns for ${dashAudit.seriesCount} visible series, got ${dashAudit.distinctPatternCount}: ${dashAudit.patterns.join(', ')}`,
+    ).toBe(dashAudit.seriesCount);
   });
 
   test('keyboard-only Tab focus rings, <details> Enter toggle, and Command+K / Escape flow', async ({

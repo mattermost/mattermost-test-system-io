@@ -58,14 +58,14 @@ test.describe('Tier 4 — Visual Determinism Setup (Mock Harness Verification)',
     gotoKpi,
   }) => {
     await page.setViewportSize(VIEWPORTS.desktop);
-    await page.clock.install({ time: new Date(NOW_ISO) });
+    await page.clock.setFixedTime(new Date(NOW_ISO));
     await gotoKpi(ROUTES.KPI_OVERVIEW);
     await expect(page.getByText(/Data as of/)).toBeVisible();
 
     for (const theme of THEMES) {
       await prepareDeterministicVisualState(page, theme);
       const frozenIso = await page.evaluate(() => new Date().toISOString());
-      expect(frozenIso.startsWith('2026-11-30T09:42:')).toBe(true);
+      expect(frozenIso).toBe(new Date(NOW_ISO).toISOString());
     }
   });
 });
@@ -83,7 +83,7 @@ test.describe('Tier 4 — 11x2 Light/Dark Visual Snapshots (Real React SPA)', ()
         gotoKpi,
       }) => {
         await page.setViewportSize(VIEWPORTS.desktop);
-        await page.clock.install({ time: new Date(NOW_ISO) });
+        await page.clock.setFixedTime(new Date(NOW_ISO));
         await gotoKpi(view.path);
         await expect(page.getByText(/Data as of/)).toBeVisible();
         await prepareDeterministicVisualState(page, theme);

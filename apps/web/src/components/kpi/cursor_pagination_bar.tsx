@@ -21,70 +21,132 @@ export interface CursorPaginationState {
  * with an empty history stack. Resets automatically when `resetKey` changes or
  * when `currentCursor` returns to `undefined`.
  */
+interface CursorTrailState {
+  cursors: Array<string | undefined>;
+  activeIndex: number;
+  rootIndex: number | null;
+}
+
 export function useCursorPagination(
   resetKey: string,
   currentCursor: string | undefined,
   onCursorChange: (nextCursor: string | undefined) => void,
   prevCursor?: string | null,
 ): CursorPaginationState {
-  const [history, setHistory] = React.useState<Array<string | undefined>>([]);
+  const [trail, setTrail] = React.useState<CursorTrailState>(() => ({
+    cursors: [currentCursor],
+    activeIndex: 0,
+    rootIndex: null,
+  }));
   const prevResetKeyRef = React.useRef(resetKey);
   const prevCursorRef = React.useRef(currentCursor);
-  const pendingForwardRef = React.useRef<{ from: string | undefined; to: string } | null>(null);
+  const pendingForwardRef = React.useRef<{
+    from: string | undefined;
+    to: string;
+    fromPageIndex: number | null;
+  } | null>(null);
   const pendingBackwardRef = React.useRef<{ expectedCursor: string | undefined } | null>(null);
 
   React.useEffect(() => {
-    if (prevResetKeyRef.current !== resetKey) {
-      prevResetKeyRef.current = resetKey;
-      pendingForwardRef.current = null;
-      pendingBackwardRef.current = null;
-      setHistory([]);
-    }
-  }, [resetKey]);
-
-  React.useEffect(() => {
+    const resetChanged = prevResetKeyRef.current !== resetKey;
+    prevResetKeyRef.current = resetKey;
     const prev = prevCursorRef.current;
     prevCursorRef.current = currentCursor;
+
+    if (resetChanged) {
+      pendingForwardRef.current = null;
+      pendingBackwardRef.current = null;
+      setTrail({
+        cursors: [currentCursor],
+        activeIndex: 0,
+        rootIndex: null,
+      });
+      return;
+    }
+
     if (prev === currentCursor) {
       return;
     }
-    if (!currentCursor) {
-      pendingForwardRef.current = null;
-      pendingBackwardRef.current = null;
-      setHistory([]);
-      return;
-    }
+
     const pendingForward = pendingForwardRef.current;
     const pendingBackward = pendingBackwardRef.current;
     pendingForwardRef.current = null;
     pendingBackwardRef.current = null;
+
     if (pendingForward && pendingForward.to === currentCursor) {
-      setHistory((stack) => [...stack, pendingForward.from]);
+      setTrail((state) => {
+        const base = state.cursors.slice(0, state.activeIndex + 1);
+        return {
+          cursors: [...base, currentCursor],
+          activeIndex: base.length,
+          rootIndex: state.activeIndex === 0 ? pendingForward.fromPageIndex : state.rootIndex,
+        };
+      });
       return;
     }
+
     if (pendingBackward && pendingBackward.expectedCursor === currentCursor) {
+      setTrail((state) => {
+        if (state.activeIndex > 0 && state.cursors[state.activeIndex - 1] === currentCursor) {
+          return {
+            ...state,
+            activeIndex: state.activeIndex - 1,
+          };
+        }
+        return {
+          cursors: [currentCursor, ...state.cursors],
+          activeIndex: 0,
+          rootIndex: !currentCursor ? 0 : null,
+        };
+      });
       return;
     }
-    // Synchronize cursor stack on external URL changes (browser Back/Forward).
-    setHistory((stack) => {
-      const idx = stack.lastIndexOf(currentCursor);
-      return idx >= 0 ? stack.slice(0, idx) : [];
+
+    // Synchronize cursor trail on external URL changes (browser Back/Forward) without
+    // truncating forward entries so browser Forward can restore the page position.
+    setTrail((state) => {
+      for (let i = state.activeIndex - 1; i >= 0; i -= 1) {
+        if (state.cursors[i] === currentCursor) {
+          return { ...state, activeIndex: i };
+        }
+      }
+      for (let i = state.activeIndex + 1; i < state.cursors.length; i += 1) {
+        if (state.cursors[i] === currentCursor) {
+          return { ...state, activeIndex: i };
+        }
+      }
+      return {
+        cursors: [currentCursor],
+        activeIndex: 0,
+        rootIndex: null,
+      };
     });
-  }, [currentCursor]);
+  }, [resetKey, currentCursor]);
+
+  React.useEffect(() => {
+    if (
+      trail.activeIndex === 0 &&
+      trail.rootIndex === null &&
+      (!currentCursor || prevCursor === null)
+    ) {
+      setTrail((state) =>
+        state.activeIndex === 0 && state.rootIndex === null ? { ...state, rootIndex: 0 } : state,
+      );
+    }
+  }, [currentCursor, prevCursor, trail.activeIndex, trail.rootIndex]);
 
   // A page's index is known on page 1: no cursor, or the server says there is no previous
   // page (prev_cursor === null). A reloaded or shared mid-list `?cursor=` URL starts with an
   // empty stack and an unknown index; pages reached from it stay unknown.
-  const [rootIndex, setRootIndex] = React.useState<number | null>(null);
   const firstPageKnown = !currentCursor || prevCursor === null;
   const pageIndex: number | null =
-    history.length === 0
+    trail.activeIndex === 0
       ? firstPageKnown
         ? 0
         : null
-      : rootIndex === null
+      : trail.rootIndex === null
         ? null
-        : rootIndex + history.length;
+        : trail.rootIndex + trail.activeIndex;
 
   const goNext = React.useCallback(
     (nextCursor: string | null) => {
@@ -92,29 +154,29 @@ export function useCursorPagination(
       if (!trimmed || trimmed.length > MAX_CURSOR_LEN || trimmed === currentCursor) {
         return;
       }
-      if (history.length === 0) {
-        setRootIndex(pageIndex);
-      }
       pendingBackwardRef.current = null;
-      pendingForwardRef.current = { from: currentCursor, to: trimmed };
+      pendingForwardRef.current = {
+        from: currentCursor,
+        to: trimmed,
+        fromPageIndex: pageIndex,
+      };
       onCursorChange(trimmed);
     },
-    [currentCursor, history.length, onCursorChange, pageIndex],
+    [currentCursor, onCursorChange, pageIndex],
   );
 
   const trimmedPrevCursor = prevCursor?.trim() ?? '';
   const canUsePrevCursorFallback =
-    history.length === 0 &&
+    trail.activeIndex === 0 &&
     Boolean(currentCursor) &&
     trimmedPrevCursor.length > 0 &&
     trimmedPrevCursor.length <= MAX_CURSOR_LEN;
 
   const goPrevious = React.useCallback(() => {
-    if (history.length > 0) {
-      const target = history[history.length - 1];
+    if (trail.activeIndex > 0) {
+      const target = trail.cursors[trail.activeIndex - 1];
       pendingForwardRef.current = null;
       pendingBackwardRef.current = { expectedCursor: target };
-      setHistory((prev) => prev.slice(0, -1));
       onCursorChange(target);
       return;
     }
@@ -123,17 +185,27 @@ export function useCursorPagination(
       pendingBackwardRef.current = { expectedCursor: trimmedPrevCursor };
       onCursorChange(trimmedPrevCursor);
     }
-  }, [canUsePrevCursorFallback, history, onCursorChange, trimmedPrevCursor]);
+  }, [
+    canUsePrevCursorFallback,
+    onCursorChange,
+    trail.activeIndex,
+    trail.cursors,
+    trimmedPrevCursor,
+  ]);
 
   const reset = React.useCallback(() => {
     pendingForwardRef.current = null;
     pendingBackwardRef.current = null;
-    setHistory([]);
-  }, []);
+    setTrail({
+      cursors: [currentCursor],
+      activeIndex: 0,
+      rootIndex: null,
+    });
+  }, [currentCursor]);
 
   return {
     pageIndex,
-    hasPrevious: history.length > 0 || canUsePrevCursorFallback,
+    hasPrevious: trail.activeIndex > 0 || canUsePrevCursorFallback,
     goNext,
     goPrevious,
     reset,

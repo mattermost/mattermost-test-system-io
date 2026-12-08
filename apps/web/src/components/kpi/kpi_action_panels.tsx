@@ -494,15 +494,15 @@ export function WorstFirstLanesCard({
     };
 
     const valueCol: ColumnDef<LaneRow, unknown> = {
-      accessorKey: 'value',
+      id: 'value',
+      accessorFn: (row) =>
+        typeof row.value === 'number' && Number.isFinite(row.value) ? row.value : undefined,
       header: mode === 'repo' ? 'Pass rate' : LANE_VALUE_HEADERS[metricSlug],
       sortUndefined: 'last',
       sortingFn: (rowA, rowB) => {
-        const a = rowA.original.value;
-        const b = rowB.original.value;
-        if (a === null || a === undefined) return b === null || b === undefined ? 0 : 1;
-        if (b === null || b === undefined) return -1;
-        return a - b;
+        const a = rowA.getValue<number | undefined>('value');
+        const b = rowB.getValue<number | undefined>('value');
+        return (a ?? 0) - (b ?? 0);
       },
       cell: ({ row }) => {
         const laneRow = row.original;

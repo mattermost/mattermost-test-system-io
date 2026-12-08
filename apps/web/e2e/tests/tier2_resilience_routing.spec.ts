@@ -11,6 +11,7 @@ import {
   test,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 function profileHeaders(
@@ -96,7 +97,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Resilience, Caching, Guardrai
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const endpoints = [
       '/api/v1/kpi/overview',
       '/api/v1/kpi/main-pass',

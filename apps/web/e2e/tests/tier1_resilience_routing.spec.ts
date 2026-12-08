@@ -7,6 +7,7 @@ import {
   test,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 const SENTINEL_MARKER = 'tsio-sentinel-marker-do-not-leak-9f3a';
@@ -87,7 +88,7 @@ test.describe('Tier 1 — Resilience, Caching, Guardrails & Routing Handoff (F29
     useProfile,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const apiRes = await request.get('/api/v1/kpi/overview', {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });

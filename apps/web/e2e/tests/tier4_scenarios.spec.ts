@@ -51,6 +51,7 @@ test.describe('Tier 4 — Mock-Mode Resilience Profiles & Scenario Contract Chec
     // Verify bad-params API fallback on flaky endpoint too
     const badFlakyRes = await request.get(
       '/api/v1/kpi/flaky?state=dormant&sort=hits&limit=9999&cursor=corrupt',
+      { headers: { 'x-tsio-fixture-profile': 'bad-params' } },
     );
     expect(badFlakyRes.status()).toBe(200);
     const badFlaky = (await badFlakyRes.json()) as {
@@ -59,6 +60,30 @@ test.describe('Tier 4 — Mock-Mode Resilience Profiles & Scenario Contract Chec
     };
     expect(badFlaky.notices.length).toBeGreaterThanOrEqual(4);
     expect(badFlaky.page.items.length).toBeLessThanOrEqual(100);
+  });
+
+  test('Scenario 6a (mock-harness): Dynamic resilience profiles (empty-db, single-run, panel-timeout)', async ({
+    page,
+    useProfile,
+    gotoKpi,
+  }) => {
+    await useProfile('empty-db');
+    await gotoKpi(ROUTES.KPI_OVERVIEW);
+    await waitForReady(page);
+    await expect(page.getByText(/No data yet|Not tracked/i).first()).toBeVisible();
+    await expect(page.locator('#freshness')).toContainText('0 runs');
+
+    await useProfile('single-run');
+    await gotoKpi(ROUTES.KPI_OVERVIEW);
+    await waitForReady(page);
+    await expect(page.locator('#freshness')).toContainText('1 runs');
+    await expect(page.getByText(/Too few runs/i).first()).toBeVisible();
+
+    await useProfile('panel-timeout');
+    await gotoKpi(ROUTES.KPI_OVERVIEW);
+    await waitForReady(page);
+    await expect(page.getByRole('alert').first()).toBeVisible();
+    await expect(page.getByText('Main pass rate').first()).toBeVisible();
   });
 });
 

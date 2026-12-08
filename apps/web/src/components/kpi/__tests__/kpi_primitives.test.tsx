@@ -6,11 +6,12 @@ import { DataFreshness } from '@/components/kpi/data_freshness';
 import { FilterToolbar } from '@/components/kpi/filter_toolbar';
 import { GradePill } from '@/components/kpi/grade_pill';
 import { KpiCard } from '@/components/kpi/kpi_card';
-import { TopFailuresCard } from '@/components/kpi/kpi_action_panels';
+import { TopFailuresCard, WorstFirstLanesCard } from '@/components/kpi/kpi_action_panels';
 import { LazyTrendChart } from '@/components/kpi/lazy_trend_chart';
 import { computeNicePercentAxis } from '@/components/kpi/trend_chart_inner';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
+import { SafeTriageMarkdown } from '@/components/kpi/safe_triage_markdown';
 import { ScreenshotGallery } from '@/components/ui/screenshot-gallery';
 import { renderWithTestRouter } from '@/test_utils/router';
 import type { KpiOverviewCard } from '@/schemas/kpi';
@@ -791,5 +792,274 @@ describe('KPI primitives', () => {
       domain: [0, 80],
       ticks: [0, 20, 40, 60, 80],
     });
+  });
+
+  it('SafeTriageMarkdown preserves URL fragments on internal links', async () => {
+    const md = [
+      '- [With query and fragment](/reports/mattermost/main/abc/e2e?tab=failed#test-123)',
+      '- [With fragment only](/kpi/triage#verdicts-table)',
+      '- [Without fragment](/kpi/triage?window=30d)',
+    ].join('\n');
+
+    await renderWithTestRouter(<SafeTriageMarkdown content={md} />);
+
+    expect(screen.getByRole('link', { name: 'With query and fragment' })).toHaveAttribute(
+      'href',
+      '/reports/mattermost/main/abc/e2e?tab=failed#test-123',
+    );
+    expect(screen.getByRole('link', { name: 'With fragment only' })).toHaveAttribute(
+      'href',
+      '/kpi/triage#verdicts-table',
+    );
+    expect(screen.getByRole('link', { name: 'Without fragment' })).toHaveAttribute(
+      'href',
+      '/kpi/triage?window=30d',
+    );
+  });
+
+  it('GradePill exposes visually hidden status context for value-only labels without duplicating status labels', () => {
+    const { container } = render(
+      <div>
+        <GradePill grade={{ status: 'on_track', label: '96.4%' }} />
+        <GradePill grade={{ status: 'at_risk', label: '4m 30s' }} />
+        <GradePill grade={{ status: 'off_track', label: '—' }} />
+        <GradePill status="on_track" label="On track" />
+        <GradePill status="on_track" label="3 on track" />
+        <GradePill status="off_track" label="Blocked" />
+      </div>,
+    );
+
+    const pills = container.querySelectorAll('[data-grade-pill]');
+    expect(pills).toHaveLength(6);
+
+    expect(pills[0]?.querySelector('.visually-hidden')).toHaveTextContent('On track:');
+    expect(screen.getByText('96.4%')).toBeInTheDocument();
+
+    expect(pills[1]?.querySelector('.visually-hidden')).toHaveTextContent('At risk:');
+    expect(screen.getByText('4m 30s')).toBeInTheDocument();
+
+    expect(pills[2]?.querySelector('.visually-hidden')).toHaveTextContent('Off track:');
+    expect(screen.getByText('—')).toBeInTheDocument();
+
+    expect(pills[3]?.querySelector('.visually-hidden')).toBeNull();
+    expect(pills[4]?.querySelector('.visually-hidden')).toBeNull();
+    expect(pills[5]?.querySelector('.visually-hidden')).toBeNull();
+  });
+
+  it('PanelBoundary offers Reload page for failed lazy module imports and remounts on non-module retry', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onRetry = vi.fn();
+    const onReload = vi.fn();
+
+    function ChunkErrorChild(): React.ReactNode {
+      throw new TypeError(
+        'Failed to fetch dynamically imported module: /assets/bar_chart_inner.js',
+      );
+    }
+
+    let shouldThrow = true;
+    function TransientErrorChild() {
+      if (shouldThrow) {
+        throw new Error('Transient render error');
+      }
+      return <div>Recovered panel content</div>;
+    }
+
+    render(
+      <div>
+        <PanelBoundary title="Weekly chart" onRetry={onRetry} onReload={onReload}>
+          <ChunkErrorChild />
+        </PanelBoundary>
+        <PanelBoundary title="Transient panel" onRetry={onRetry}>
+          <TransientErrorChild />
+        </PanelBoundary>
+        <PanelBoundary
+          title="Query panel"
+          error={{ code: 'UPSTREAM', message: 'Query failed', timed_out: false }}
+          onRetry={onRetry}
+          onReload={onReload}
+        >
+          <div>Query child</div>
+        </PanelBoundary>
+      </div>,
+    );
+
+    const reloadBtn = screen.getByRole('button', { name: /Reload page/i });
+    fireEvent.click(reloadBtn);
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
+
+    shouldThrow = false;
+    const retryButtons = screen.getAllByRole('button', { name: /Retry/i });
+    expect(retryButtons).toHaveLength(2);
+    fireEvent.click(retryButtons[0]!);
+    expect(screen.getByText('Recovered panel content')).toBeInTheDocument();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retryButtons[1]!);
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+  });
+
+  it('useCursorPagination preserves pageIndex across browser Back and Forward', () => {
+    const onCursorChange = vi.fn();
+    const { result, rerender } = renderHook(
+      (props: {
+        resetKey: string;
+        currentCursor: string | undefined;
+        prevCursor?: string | null;
+      }) =>
+        useCursorPagination(props.resetKey, props.currentCursor, onCursorChange, props.prevCursor),
+      {
+        initialProps: {
+          resetKey: 'k1',
+          currentCursor: undefined as string | undefined,
+          prevCursor: null as string | null | undefined,
+        },
+      },
+    );
+
+    expect(result.current.pageIndex).toBe(0);
+
+    act(() => {
+      result.current.goNext('cursor-a');
+    });
+    rerender({ resetKey: 'k1', currentCursor: 'cursor-a', prevCursor: null });
+    expect(result.current.pageIndex).toBe(1);
+
+    act(() => {
+      result.current.goNext('cursor-b');
+    });
+    rerender({ resetKey: 'k1', currentCursor: 'cursor-b', prevCursor: 'cursor-a' });
+    expect(result.current.pageIndex).toBe(2);
+
+    // Browser Back to cursor-a
+    rerender({ resetKey: 'k1', currentCursor: 'cursor-a', prevCursor: null });
+    expect(result.current.pageIndex).toBe(1);
+
+    // Browser Forward back to cursor-b preserves pageIndex === 2
+    rerender({ resetKey: 'k1', currentCursor: 'cursor-b', prevCursor: 'cursor-a' });
+    expect(result.current.pageIndex).toBe(2);
+
+    // Browser Back all the way to page 1 (undefined), then Forward to cursor-a and cursor-b
+    rerender({ resetKey: 'k1', currentCursor: undefined, prevCursor: null });
+    expect(result.current.pageIndex).toBe(0);
+    expect(result.current.hasPrevious).toBe(false);
+
+    rerender({ resetKey: 'k1', currentCursor: 'cursor-a', prevCursor: null });
+    expect(result.current.pageIndex).toBe(1);
+
+    rerender({ resetKey: 'k1', currentCursor: 'cursor-b', prevCursor: 'cursor-a' });
+    expect(result.current.pageIndex).toBe(2);
+  });
+
+  it('WorstFirstLanesCard keeps null lane values last in both ascending and descending sorts', async () => {
+    const panel = {
+      data: {
+        perfect_lanes_count: 0,
+        total_lanes_count: 3,
+        items: [
+          {
+            repository: 'mattermost/mattermost',
+            display_name: 'Web & Server',
+            stage: 'main',
+            lane: 'e2e-measured-low',
+            value: 62.5,
+            display_value: '62.5%',
+            runs_count: 10,
+            passed_count: 6,
+            failed_count: 4,
+            is_low_sample: false,
+            is_perfect: false,
+            is_orchestrated: true,
+            grade: {
+              status: 'off_track' as const,
+              label: 'Off track',
+              gap_text: '',
+              value: 62.5,
+              target: 95,
+              direction: 'gte' as const,
+            },
+          },
+          {
+            repository: 'mattermost/mattermost',
+            display_name: 'Web & Server',
+            stage: 'main',
+            lane: 'e2e-missing',
+            value: null,
+            display_value: '—',
+            runs_count: 0,
+            passed_count: 0,
+            failed_count: 0,
+            is_low_sample: true,
+            is_perfect: false,
+            is_orchestrated: true,
+            grade: {
+              status: 'not_applicable' as const,
+              label: 'Too few runs',
+              gap_text: '',
+              value: null,
+              target: 95,
+              direction: 'gte' as const,
+            },
+          },
+          {
+            repository: 'mattermost/mattermost',
+            display_name: 'Web & Server',
+            stage: 'main',
+            lane: 'e2e-measured-high',
+            value: 98.0,
+            display_value: '98.0%',
+            runs_count: 20,
+            passed_count: 20,
+            failed_count: 0,
+            is_low_sample: false,
+            is_perfect: false,
+            is_orchestrated: true,
+            grade: {
+              status: 'on_track' as const,
+              label: 'On track',
+              gap_text: '',
+              value: 98.0,
+              target: 95,
+              direction: 'gte' as const,
+            },
+          },
+        ],
+        unorchestrated_repos: [],
+      },
+      error: null,
+    };
+
+    const { container } = await renderWithTestRouter(
+      <WorstFirstLanesCard
+        panel={panel}
+        isLoading={false}
+        error={null}
+        onRetry={vi.fn()}
+        title="Worst-first lanes"
+        subtitle="By pass rate"
+        mode="repo"
+        persistentSearch={{ window: '30d' }}
+      />,
+    );
+
+    const sortBtn = screen.getByRole('button', { name: 'Pass rate' });
+    const rowLaneOrder = () =>
+      Array.from(container.querySelectorAll('tbody tr')).map(
+        (tr) => tr.querySelector('td a')?.textContent ?? '',
+      );
+
+    // Click once -> descending (numeric columns default to desc first; null must remain last)
+    await act(async () => {
+      fireEvent.click(sortBtn);
+    });
+    expect(rowLaneOrder()).toEqual(['e2e-measured-high', 'e2e-measured-low', 'e2e-missing']);
+
+    // Click again -> ascending (null must still remain last)
+    await act(async () => {
+      fireEvent.click(sortBtn);
+    });
+    expect(rowLaneOrder()).toEqual(['e2e-measured-low', 'e2e-measured-high', 'e2e-missing']);
   });
 });

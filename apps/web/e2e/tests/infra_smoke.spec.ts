@@ -10,17 +10,17 @@ import {
   test,
   toggleTheme,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 test.describe('E2E-1 Infrastructure Smoke Self-Test', () => {
   test('serves all 5 fixture profiles cleanly without 500s', async ({
     page,
     request,
-    e2eMode,
     useProfile,
     gotoKpi,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const profiles = [
       'empty-db',
       'single-run',
@@ -109,7 +109,6 @@ test.describe('E2E-1 Infrastructure Smoke Self-Test', () => {
 
   test('enforces ETag / If-None-Match 304, cross-endpoint allowlists, and profile/repo invariants', async ({
     request,
-    e2eMode,
   }) => {
     const first = await request.get('/api/v1/kpi/overview');
     expect(first.status()).toBe(200);
@@ -158,7 +157,7 @@ test.describe('E2E-1 Infrastructure Smoke Self-Test', () => {
     expect(crossFailuresJson.notices.some((n) => n.includes('impact'))).toBe(true);
     expect(crossFailuresJson.page.items.length).toBeGreaterThan(0);
 
-    if (e2eMode === 'mock') {
+    if (USES_MOCK_SERVER) {
       // empty-db repo drilldown must report sample_size === 0
       const emptyRepo = await request.get(`/api/v1/kpi/repos/${REPOS.MOBILE}`, {
         headers: { 'x-tsio-fixture-profile': 'empty-db' },

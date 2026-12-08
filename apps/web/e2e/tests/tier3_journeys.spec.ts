@@ -386,7 +386,12 @@ test.describe('Tier 3 — Section 1 End-to-End User Journeys (J1–J12, Real Rea
     const breadcrumb = page.locator('nav[aria-label="Breadcrumb"]');
     await expect(breadcrumb).toBeVisible();
     await breadcrumb.getByRole('link', { name: /^KPIs$/i }).click();
-    await expect(page).toHaveURL(/\/kpi(\?.*window=90d)?/);
+    await expect
+      .poll(() => {
+        const u = new URL(page.url());
+        return { pathname: u.pathname, window: u.searchParams.get('window') };
+      })
+      .toEqual({ pathname: ROUTES.KPI_OVERVIEW, window: '90d' });
 
     // Return to /kpi/main-pass?window=90d
     await gotoKpi(`${ROUTES.KPI_MAIN_PASS}?window=90d`);

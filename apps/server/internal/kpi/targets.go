@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"time"
 
@@ -215,6 +216,9 @@ func (s *Store) queryTargetsUncached(ctx context.Context, normRepo string, asOfD
 		       metric, repository, direction, threshold, unit, min_sample_size, label, effective_from
 		  FROM kpi_targets
 		 WHERE effective_from <= $1
+		   AND threshold <> 'NaN'::double precision
+		   AND threshold > '-Infinity'::double precision
+		   AND threshold < 'Infinity'::double precision
 		   AND (
 		       repository = ''
 		       OR lower(repository) = lower($2)
@@ -225,7 +229,8 @@ func (s *Store) queryTargetsUncached(ctx context.Context, normRepo string, asOfD
 		       (repository <> '') DESC,
 		       (lower(repository) = lower($2)) DESC,
 		       effective_from DESC,
-		       updated_at DESC
+		       updated_at DESC,
+		       id DESC
 	`, asOfDate, normRepo)
 	if err != nil {
 		return nil, fmt.Errorf("query kpi_targets: %w", err)
@@ -240,6 +245,9 @@ func (s *Store) queryTargetsUncached(ctx context.Context, normRepo string, asOfD
 			&t.Unit, &t.MinSampleSize, &t.Label, &t.EffectiveFrom,
 		); err != nil {
 			return nil, fmt.Errorf("scan kpi_target: %w", err)
+		}
+		if math.IsNaN(t.Threshold) || math.IsInf(t.Threshold, 0) {
+			continue
 		}
 		t.EffectiveFrom = utcDate(t.EffectiveFrom)
 		loaded = append(loaded, t)
@@ -268,6 +276,9 @@ func mergeTargets(rows []TargetSpec, repo string, asOf time.Time) map[string]Tar
 	best := make(map[string]winner, len(out))
 
 	for _, row := range rows {
+		if math.IsNaN(row.Threshold) || math.IsInf(row.Threshold, 0) {
+			continue
+		}
 		eff := utcDate(row.EffectiveFrom)
 		if eff.After(asOfDate) {
 			continue
@@ -343,8 +354,10 @@ func ResolveCanonicalRepo(ctx context.Context, q dbQuerier, repoSlug string) (st
 	}
 	// Handle friendly short alias "mobile" -> "mattermost/mattermost-mobile" when present.
 	candidates := []string{norm}
+	aliasRepo := ""
 	if strings.EqualFold(norm, "mobile") {
 		candidates = append(candidates, repoMattermostMobile, slugMattermostMobile)
+		aliasRepo = repoMattermostMobile
 	}
 
 	var canonical string
@@ -376,9 +389,9 @@ func ResolveCanonicalRepo(ctx context.Context, q dbQuerier, repoSlug string) (st
 		)
 		SELECT repository
 		  FROM matches
-		 ORDER BY prio ASC, (lower(repository) = $2) DESC, repository ASC
+		 ORDER BY prio ASC, (lower(repository) = $2) DESC, ($3 <> '' AND lower(repository) = $3) DESC, repository ASC
 		 LIMIT 1
-	`, lowerSlice(candidates), strings.ToLower(norm)).Scan(&canonical)
+	`, lowerSlice(candidates), strings.ToLower(norm), strings.ToLower(aliasRepo)).Scan(&canonical)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", ErrNotFound

@@ -11,6 +11,7 @@ import {
   test,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 function profileHeaders(
@@ -26,7 +27,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     for (const ep of ['/api/v1/kpi/main-pass', '/api/v1/kpi/first-try', '/api/v1/kpi/run-time']) {
       const res = await request.get(ep, { headers: profileHeaders(e2eMode, 'empty-db') });
       expect(res.status()).toBe(200);
@@ -42,7 +43,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/main-pass', {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -80,7 +81,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get('/api/v1/kpi/main-pass', {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });
@@ -116,7 +117,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get(`/api/v1/kpi/repos/${encodeURIComponent(REPOS.MOBILE)}`, {
       headers: profileHeaders(e2eMode, 'empty-db'),
     });
@@ -133,7 +134,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get(`/api/v1/kpi/repos/${encodeURIComponent(REPOS.WEB_SERVER)}`, {
       headers: profileHeaders(e2eMode, 'single-run'),
     });
@@ -164,7 +165,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     const res = await request.get(`/api/v1/kpi/repos/${encodeURIComponent(REPOS.MOBILE)}`, {
       headers: profileHeaders(e2eMode, 'panel-timeout'),
     });
@@ -200,7 +201,7 @@ test.describe('Tier 2 — Boundary & Corner Cases: Metric Detail, Repo Drill-Dow
     request,
     e2eMode,
   }) => {
-    test.skip(e2eMode !== 'mock', 'Profile switching requires mock mode');
+    test.skip(!USES_MOCK_SERVER, 'Profile switching via request requires mock server');
     for (const profile of ['empty-db', 'single-run'] as const) {
       const res = await request.get('/api/v1/kpi/false-red', {
         headers: profileHeaders(e2eMode, profile),

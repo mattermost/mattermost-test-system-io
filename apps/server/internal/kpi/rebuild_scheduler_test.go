@@ -2,12 +2,15 @@ package kpi
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -175,5 +178,170 @@ func TestRebuildScheduler_StartStopLifecycleAndDefaults(t *testing.T) {
 		}
 		wg.Wait()
 		sched.Stop()
+	})
+}
+
+func TestRebuildScheduler_ResumesAfterDeadlineAndRetriesFailures(t *testing.T) {
+	baseTime := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	items := []rebuildCursor{
+		{createdAt: baseTime.Add(-1 * time.Hour), id: uuid.MustParse("01900000-0000-7000-8000-000000000004")},
+		{createdAt: baseTime.Add(-2 * time.Hour), id: uuid.MustParse("01900000-0000-7000-8000-000000000003")},
+		{createdAt: baseTime.Add(-3 * time.Hour), id: uuid.MustParse("01900000-0000-7000-8000-000000000002")},
+		{createdAt: baseTime.Add(-4 * time.Hour), id: uuid.MustParse("01900000-0000-7000-8000-000000000001")},
+	}
+
+	t.Run("resumes within unfinished window after timeout and resets on completion", func(t *testing.T) {
+		nowVal := baseTime
+		var seen []uuid.UUID
+		var sinceLog []time.Time
+		pass := 0
+
+		sched := &RebuildScheduler{
+			Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Window:     90 * 24 * time.Hour,
+			BatchSize:  2,
+			RunTimeout: time.Second,
+			Now:        func() time.Time { return nowVal },
+			deps: &rebuildPassDeps{
+				acquireLock: func(context.Context) (func(), bool, error) { return func() {}, true, nil },
+				fetchBatch: func(_ context.Context, opts RebuildOptions, cur *rebuildCursor, batchSize int) ([]rebuildCursor, error) {
+					if opts.Since != nil {
+						sinceLog = append(sinceLog, *opts.Since)
+					}
+					var out []rebuildCursor
+					for _, it := range items {
+						if opts.Since != nil && it.createdAt.Before(*opts.Since) {
+							continue
+						}
+						if cur != nil && !it.createdAt.Before(cur.createdAt) && (!it.createdAt.Equal(cur.createdAt) || it.id.String() >= cur.id.String()) {
+							continue
+						}
+						out = append(out, it)
+						if len(out) >= batchSize {
+							break
+						}
+					}
+					return out, nil
+				},
+				refreshGroup: func(_ context.Context, groupID uuid.UUID) error {
+					seen = append(seen, groupID)
+					if pass == 1 && groupID == items[2].id {
+						return context.DeadlineExceeded
+					}
+					return nil
+				},
+			},
+		}
+
+		// Pass 1: refreshes items[0], items[1], then times out on items[2].
+		pass = 1
+		pCtx1, cancel1 := context.WithCancel(context.Background())
+		sched.deps.refreshGroup = func(_ context.Context, groupID uuid.UUID) error {
+			seen = append(seen, groupID)
+			if groupID == items[2].id {
+				cancel1()
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+		sum1, err1 := sched.RunOnce(pCtx1)
+		if !errors.Is(err1, context.Canceled) {
+			t.Fatalf("pass 1 err = %v, want Canceled", err1)
+		}
+		if sum1.GroupsRebuilt != 2 || sched.resume == nil || sched.resume.cursor == nil || sched.resume.cursor.id != items[1].id {
+			t.Fatalf("pass 1 state unexpected: sum=%+v resume=%+v", sum1, sched.resume)
+		}
+
+		// Pass 2 (next night, 24h later): resumes at items[2] within pass 1's window, finishes items[2..3], and resets continuation.
+		pass = 2
+		nowVal = baseTime.Add(24 * time.Hour)
+		seen = nil
+		sched.deps.refreshGroup = func(_ context.Context, groupID uuid.UUID) error {
+			seen = append(seen, groupID)
+			return nil
+		}
+		sum2, err2 := sched.RunOnce(context.Background())
+		if err2 != nil {
+			t.Fatalf("pass 2 err = %v", err2)
+		}
+		if sum2.GroupsRebuilt != 2 || !slices.Equal(seen, []uuid.UUID{items[2].id, items[3].id}) {
+			t.Fatalf("pass 2 rebuilt=%d seen=%v, want [2, 3]", sum2.GroupsRebuilt, seen)
+		}
+		if sched.resume != nil {
+			t.Fatalf("expected continuation reset after complete pass, got %+v", sched.resume)
+		}
+		if !sinceLog[len(sinceLog)-1].Equal(baseTime.Add(-90 * 24 * time.Hour)) {
+			t.Fatalf("pass 2 did not preserve unfinished since window: %v", sinceLog)
+		}
+
+		// Pass 3 starts fresh from new window (starts at items[0]).
+		nowVal = baseTime.Add(48 * time.Hour)
+		seen = nil
+		sum3, err3 := sched.RunOnce(context.Background())
+		if err3 != nil || sum3.GroupsRebuilt != 4 || seen[0] != items[0].id {
+			t.Fatalf("pass 3 = (%+v, %v) seen=%v, want 4 rebuilt from items[0]", sum3, err3, seen)
+		}
+	})
+
+	t.Run("does not advance continuation past failed group and preserves on SkippedLocked", func(t *testing.T) {
+		ctxFail, cancelFail := context.WithCancel(context.Background())
+		locked := false
+		sched := &RebuildScheduler{
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Window:    90 * 24 * time.Hour,
+			BatchSize: 10,
+			Now:       func() time.Time { return baseTime },
+			deps: &rebuildPassDeps{
+				acquireLock: func(context.Context) (func(), bool, error) {
+					if locked {
+						return nil, false, nil
+					}
+					return func() {}, true, nil
+				},
+				fetchBatch: func(_ context.Context, _ RebuildOptions, cur *rebuildCursor, _ int) ([]rebuildCursor, error) {
+					var out []rebuildCursor
+					for _, it := range items {
+						if cur != nil && !it.createdAt.Before(cur.createdAt) && (!it.createdAt.Equal(cur.createdAt) || it.id.String() >= cur.id.String()) {
+							continue
+						}
+						out = append(out, it)
+					}
+					return out, nil
+				},
+				refreshGroup: func(_ context.Context, groupID uuid.UUID) error {
+					switch groupID {
+					case items[1].id:
+						return errors.New("transient error")
+					case items[3].id:
+						cancelFail()
+						return context.Canceled
+					default:
+						return nil
+					}
+				},
+			},
+		}
+
+		sum, err := sched.RunOnce(ctxFail)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunOnce err = %v, want Canceled", err)
+		}
+		if sum.GroupsFailed != 1 || sum.GroupsRebuilt != 2 {
+			t.Fatalf("sum = %+v, want 1 failed, 2 rebuilt", sum)
+		}
+		// Continuation must stop at items[0] so failed items[1] remains eligible for retry.
+		if sched.resume == nil || sched.resume.cursor == nil || sched.resume.cursor.id != items[0].id {
+			t.Fatalf("continuation cursor = %+v, want items[0] (%s)", sched.resume, items[0].id)
+		}
+
+		// SkippedLocked must preserve existing continuation.
+		locked = true
+		sumLocked, errLocked := sched.RunOnce(context.Background())
+		if errLocked != nil || !sumLocked.SkippedLocked {
+			t.Fatalf("locked RunOnce = (%+v, %v), want SkippedLocked", sumLocked, errLocked)
+		}
+		if sched.resume == nil || sched.resume.cursor == nil || sched.resume.cursor.id != items[0].id {
+			t.Fatalf("SkippedLocked wiped continuation: %+v", sched.resume)
+		}
 	})
 }

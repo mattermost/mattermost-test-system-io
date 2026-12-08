@@ -106,48 +106,14 @@ func LoadHomePageDataWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, l
 		return HomePageData{}, err
 	}
 
-	repoFilter := RepositoryFilter(repository)
-	branchF := BranchFilter(branchFilter)
-	staticWhere := strings.Builder{}
-	staticWhere.WriteString(`(orchestration_json IS NULL OR orchestration_json->>'status' IS DISTINCT FROM 'in_progress')`)
-	countArgs := []any{}
-	repoFilter.appendSQL(&staticWhere, &countArgs, "repository")
-	branchF.appendSQL(&staticWhere, &countArgs)
-	runFilters.AppendSQL(&staticWhere, &countArgs, "report_groups")
-
-	// Page over runs, not groups, so one run's groups never split across pages.
-	runsCTE := `
-		WITH runs AS (
-			SELECT id, created_at, ` + runKeySQL + ` AS run_key
-			  FROM report_groups
-			 WHERE ` + staticWhere.String() + `
-		)`
+	countSQL, listSQL, countArgs, listArgs := buildHomeStaticRunsQueries(limit, offset, repository, branchFilter, runFilters)
 
 	var total int
-	if err := pool.QueryRow(ctx, runsCTE+`
-		SELECT count(DISTINCT run_key) FROM runs
-	`, countArgs...).Scan(&total); err != nil {
+	if err := pool.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return HomePageData{}, err
 	}
 
-	listArgs := append([]any{}, countArgs...)
-	listArgs = append(listArgs, limit, offset)
-	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
-	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
-
-	rows, err := pool.Query(ctx, runsCTE+`,
-		paged AS (
-			SELECT run_key, max(created_at) AS run_at
-			  FROM runs
-			 GROUP BY run_key
-			 ORDER BY run_at DESC, run_key DESC
-			 LIMIT `+limitPH+` OFFSET `+offsetPH+`
-		)
-		SELECT `+groupProjectionSelectCols+`
-		  FROM report_groups
-		 WHERE id IN (SELECT runs.id FROM runs JOIN paged USING (run_key))
-		 ORDER BY created_at DESC, id DESC
-	`, listArgs...)
+	rows, err := pool.Query(ctx, listSQL, listArgs...)
 	if err != nil {
 		return HomePageData{}, err
 	}
@@ -188,6 +154,70 @@ func LoadHomePageDataWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, l
 		Limit:  limit,
 		Offset: offset,
 	}, nil
+}
+
+func buildHomeStaticRunsQueries(limit, offset int, repository, branchFilter string, runFilters RunFilterParams) (countSQL, listSQL string, countArgs, listArgs []any) {
+	repoFilter := RepositoryFilter(repository)
+	branchF := BranchFilter(branchFilter)
+	staticWhere := strings.Builder{}
+	staticWhere.WriteString(`(orchestration_json IS NULL OR orchestration_json->>'status' IS DISTINCT FROM 'in_progress')`)
+	countArgs = []any{}
+	repoFilter.appendSQL(&staticWhere, &countArgs, "repository")
+	branchF.appendSQL(&staticWhere, &countArgs)
+
+	var matchedRunsSelect string
+	if runFilters.Active() {
+		var havingSQL strings.Builder
+		runFilters.AppendHavingSQL(&havingSQL, &countArgs, "rg")
+		matchedRunsSelect = `
+			SELECT br.run_key, max(br.created_at) AS run_at
+			  FROM base_runs br
+			  JOIN report_groups rg ON rg.id = br.id
+			 GROUP BY br.run_key` + havingSQL.String()
+	} else {
+		matchedRunsSelect = `
+			SELECT run_key, max(created_at) AS run_at
+			  FROM base_runs
+			 GROUP BY run_key`
+	}
+
+	// Page over whole runs, selecting matching run_keys first and then loading
+	// every static group in those runs so merged totals include all sibling groups.
+	runsCTE := `
+		WITH base_runs AS (
+			SELECT id, created_at, ` + runKeySQL + ` AS run_key
+			  FROM report_groups
+			 WHERE ` + staticWhere.String() + `
+		),
+		matched_runs AS (` + matchedRunsSelect + `
+		)`
+
+	countSQL = runsCTE + `
+		SELECT count(*) FROM matched_runs
+	`
+
+	listArgs = append([]any{}, countArgs...)
+	listArgs = append(listArgs, limit, offset)
+	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
+	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
+
+	listSQL = runsCTE + `,
+		paged AS (
+			SELECT run_key
+			  FROM matched_runs
+			 ORDER BY run_at DESC, run_key DESC
+			 LIMIT ` + limitPH + ` OFFSET ` + offsetPH + `
+		)
+		SELECT ` + groupProjectionSelectCols + `
+		  FROM report_groups
+		 WHERE id IN (
+			SELECT br.id
+			  FROM base_runs br
+			  JOIN paged p ON p.run_key = br.run_key
+		)
+		 ORDER BY created_at DESC, id DESC
+	`
+	return countSQL, listSQL, countArgs, listArgs
 }
 
 // LoadHomeLiveRunsWithRuleFiltered loads live home rows using rule and run filters.

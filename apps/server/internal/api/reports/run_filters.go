@@ -160,14 +160,111 @@ func (f RunFilterParams) Active() bool {
 	return f.Event != "" || f.Status != "" || f.Cause != "" || f.Lane != "" || f.Window != "" || f.Settled
 }
 
-// AppendSQL appends parameterized SQL predicates for event, status, cause, and lane on report_groups.
-func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string) {
-	col := func(name string) string {
+func sqlColAccessor(alias string) func(string) string {
+	return func(name string) string {
 		if alias == "" {
 			return name
 		}
 		return alias + "." + name
 	}
+}
+
+func inProgressSQLExpr(col func(string) string) string {
+	return fmt.Sprintf(`(
+		COALESCE(%s->>'status' = 'in_progress', false)
+		OR (%s IS NULL AND (
+			%s = 'in_progress'
+			OR EXISTS (
+				SELECT 1 FROM orchestration_runs o
+				 WHERE o.repository = %s AND o.commit_sha = %s
+				   AND o.gh_run_id = %s AND o.name = %s
+				   AND o.gh_run_attempt = %s AND o.status = 'in_progress'
+			)
+		))
+	)`, col("orchestration_json"), col("orchestration_json"), col("status"),
+		col("repository"), col("commit_sha"), col("gh_run_id"), col("name"), col("gh_run_attempt"))
+}
+
+func failedSQLExpr(col func(string) string) string {
+	inProgressExpr := inProgressSQLExpr(col)
+	rollupCurrent := fmt.Sprintf(`(%s IS NOT NULL AND %s >= %s)`,
+		col("kpi_rollups_refreshed_at"), col("kpi_rollups_version"), col("kpi_summary_version"))
+	rollupMissingOrStale := fmt.Sprintf(`(%s IS NULL OR %s < %s OR NOT EXISTS (
+		SELECT 1 FROM kpi_group_rollups gr
+		 WHERE gr.report_group_id = %s
+		   AND gr.is_all_platforms = true
+	))`, col("kpi_rollups_refreshed_at"), col("kpi_rollups_version"), col("kpi_summary_version"), col("id"))
+
+	return fmt.Sprintf(`(
+		NOT (%s)
+		AND (
+			%s = 'incomplete'
+			OR COALESCE(%s->>'status' = 'timed_out', false)
+			OR COALESCE((%s->'counts'->>'abandoned')::int, 0) > 0
+			OR COALESCE((%s->'counts'->>'completed_fail')::int, 0) > 0
+			OR (
+				%s
+				AND EXISTS (
+					SELECT 1 FROM kpi_group_rollups gr
+					 WHERE gr.report_group_id = %s
+					   AND gr.is_all_platforms = true
+					   AND gr.is_red = true
+				)
+			)
+			OR (
+				%s
+				AND (
+					COALESCE((%s->>'failed')::int, (%s->>'Failed')::int, 0) > 0
+					OR (%s IS NULL AND EXISTS (
+						SELECT 1 FROM reports r WHERE r.report_group_id = %s AND r.failed_cases > 0
+					))
+				)
+			)
+		)
+	)`, inProgressExpr, col("status"), col("orchestration_json"),
+		col("orchestration_json"), col("orchestration_json"),
+		rollupCurrent, col("id"),
+		rollupMissingOrStale,
+		col("test_stats_json"), col("test_stats_json"),
+		col("test_stats_json"), col("id"))
+}
+
+func flakySQLExpr(col func(string) string) string {
+	return fmt.Sprintf(`(
+		COALESCE((%s->>'flaky')::int, (%s->>'Flaky')::int, 0) > 0
+		OR COALESCE((%s->'tests'->>'flaky')::int, 0) > 0
+		OR (%s IS NULL AND EXISTS (
+			SELECT 1 FROM reports r WHERE r.report_group_id = %s AND r.flaky_cases > 0
+		))
+	)`, col("test_stats_json"), col("test_stats_json"), col("orchestration_json"), col("test_stats_json"), col("id"))
+}
+
+func (f RunFilterParams) causeSettledSQLExpr(args *[]any, col func(string) string) string {
+	var extra strings.Builder
+	if f.Settled {
+		cutoffPH := fmt.Sprintf("$%d", len(*args)+1)
+		*args = append(*args, kpi.SettledFalseRedCutoff(time.Now().UTC()))
+		fmt.Fprintf(&extra, " AND gr.group_created_at < %s", cutoffPH)
+	}
+	if f.Cause != "" {
+		if pred := kpi.CauseSQLPredicate("gr", f.Cause); pred != "" {
+			fmt.Fprintf(&extra, " AND %s", pred)
+		}
+	}
+	extra.WriteString(kpi.AppendE2ELanesSQL(args, "gr", f.E2ELanes))
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM kpi_group_rollups gr
+		 WHERE gr.report_group_id = %s
+		   AND gr.is_all_platforms = true
+		   AND gr.gh_pr_number IS NOT NULL
+		   AND gr.gh_pr_number > 0
+		   AND gr.is_red = true%s
+	)`, col("id"), extra.String())
+}
+
+// AppendSQL appends parameterized SQL predicates for event, status, cause, and lane on report_groups.
+func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string) {
+	col := sqlColAccessor(alias)
 
 	if f.Event != "" {
 		ph := fmt.Sprintf("$%d", len(*args)+1)
@@ -181,52 +278,8 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 		fmt.Fprintf(b, " AND %s = %s", col("name"), ph)
 	}
 
-	inProgressExpr := fmt.Sprintf(`(
-		COALESCE(%s->>'status' = 'in_progress', false)
-		OR (%s IS NULL AND (
-			%s = 'in_progress'
-			OR EXISTS (
-				SELECT 1 FROM orchestration_runs o
-				 WHERE o.repository = %s AND o.commit_sha = %s
-				   AND o.gh_run_id = %s AND o.name = %s
-				   AND o.gh_run_attempt = %s AND o.status = 'in_progress'
-			)
-		))
-	)`, col("orchestration_json"), col("orchestration_json"), col("status"),
-		col("repository"), col("commit_sha"), col("gh_run_id"), col("name"), col("gh_run_attempt"))
-
-	failedExpr := fmt.Sprintf(`(
-		NOT (%s)
-		AND (
-			%s = 'incomplete'
-			OR COALESCE(%s->>'status' = 'timed_out', false)
-			OR COALESCE((%s->'counts'->>'abandoned')::int, 0) > 0
-			OR COALESCE((%s->'counts'->>'completed_fail')::int, 0) > 0
-			OR EXISTS (
-				SELECT 1 FROM kpi_group_rollups gr
-				 WHERE gr.report_group_id = %s
-				   AND gr.is_all_platforms = true
-				   AND gr.is_red = true
-			)
-			OR (
-				NOT EXISTS (
-					SELECT 1 FROM kpi_group_rollups gr
-					 WHERE gr.report_group_id = %s
-					   AND gr.is_all_platforms = true
-				)
-				AND (
-					COALESCE((%s->>'failed')::int, (%s->>'Failed')::int, 0) > 0
-					OR (%s IS NULL AND EXISTS (
-						SELECT 1 FROM reports r WHERE r.report_group_id = %s AND r.failed_cases > 0
-					))
-				)
-			)
-		)
-	)`, inProgressExpr, col("status"), col("orchestration_json"),
-		col("orchestration_json"), col("orchestration_json"),
-		col("id"), col("id"),
-		col("test_stats_json"), col("test_stats_json"),
-		col("test_stats_json"), col("id"))
+	inProgressExpr := inProgressSQLExpr(col)
+	failedExpr := failedSQLExpr(col)
 
 	switch f.Status {
 	case runStatusInProgress:
@@ -234,14 +287,7 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 	case runStatusFailed:
 		b.WriteString(" AND " + failedExpr)
 	case runStatusFlaky:
-		fmt.Fprintf(b, ` AND NOT %s AND NOT %s AND (
-			COALESCE((%s->>'flaky')::int, (%s->>'Flaky')::int, 0) > 0
-			OR COALESCE((%s->'tests'->>'flaky')::int, 0) > 0
-			OR (%s IS NULL AND EXISTS (
-				SELECT 1 FROM reports r WHERE r.report_group_id = %s AND r.flaky_cases > 0
-			))
-		)`, inProgressExpr, failedExpr,
-			col("test_stats_json"), col("test_stats_json"), col("orchestration_json"), col("test_stats_json"), col("id"))
+		fmt.Fprintf(b, " AND NOT %s AND NOT %s AND %s", inProgressExpr, failedExpr, flakySQLExpr(col))
 	case runStatusPassed:
 		fmt.Fprintf(b, " AND NOT %s AND NOT %s", inProgressExpr, failedExpr)
 	}
@@ -258,25 +304,61 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 	}
 
 	if f.Settled || f.Cause != "" {
-		var extra strings.Builder
-		if f.Settled {
-			cutoffPH := fmt.Sprintf("$%d", len(*args)+1)
-			*args = append(*args, kpi.SettledFalseRedCutoff(time.Now().UTC()))
-			fmt.Fprintf(&extra, " AND gr.group_created_at < %s", cutoffPH)
+		b.WriteString(" AND " + f.causeSettledSQLExpr(args, col))
+	}
+}
+
+// AppendHavingSQL appends run-level HAVING predicates over grouped report_groups rows
+// so filters select whole runs without dropping sibling groups from merged run totals.
+func (f RunFilterParams) AppendHavingSQL(b *strings.Builder, args *[]any, alias string) {
+	col := sqlColAccessor(alias)
+	var conds []string
+
+	if f.Event != "" {
+		ph := fmt.Sprintf("$%d", len(*args)+1)
+		*args = append(*args, f.Event)
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s = %s)", col("stage"), ph))
+	}
+
+	if f.Lane != "" {
+		ph := fmt.Sprintf("$%d", len(*args)+1)
+		*args = append(*args, f.Lane)
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s = %s)", col("name"), ph))
+	}
+
+	inProgressExpr := inProgressSQLExpr(col)
+	failedExpr := failedSQLExpr(col)
+
+	switch f.Status {
+	case runStatusInProgress:
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", inProgressExpr))
+	case runStatusFailed:
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", failedExpr))
+	case runStatusFlaky:
+		conds = append(conds, fmt.Sprintf("(NOT BOOL_OR(%s) AND NOT BOOL_OR(%s) AND BOOL_OR(%s))",
+			inProgressExpr, failedExpr, flakySQLExpr(col)))
+	case runStatusPassed:
+		conds = append(conds, fmt.Sprintf("(NOT BOOL_OR(%s) AND NOT BOOL_OR(%s))",
+			inProgressExpr, failedExpr))
+	}
+
+	if f.Window != "" {
+		if days, ok := kpi.WindowDays(f.Window); ok {
+			curFrom, curTo, _, _ := kpi.WindowBounds(time.Now().UTC(), days)
+			fromPH := fmt.Sprintf("$%d", len(*args)+1)
+			toPH := fmt.Sprintf("$%d", len(*args)+2)
+			*args = append(*args, curFrom, curTo)
+			conds = append(conds, fmt.Sprintf("BOOL_OR((%s AT TIME ZONE 'UTC')::date >= %s AND (%s AT TIME ZONE 'UTC')::date <= %s)",
+				col("created_at"), fromPH, col("created_at"), toPH))
 		}
-		if f.Cause != "" {
-			if pred := kpi.CauseSQLPredicate("gr", f.Cause); pred != "" {
-				fmt.Fprintf(&extra, " AND %s", pred)
-			}
-		}
-		extra.WriteString(kpi.AppendE2ELanesSQL(args, "gr", f.E2ELanes))
-		fmt.Fprintf(b, ` AND EXISTS (
-			SELECT 1 FROM kpi_group_rollups gr
-			 WHERE gr.report_group_id = %s
-			   AND gr.is_all_platforms = true
-			   AND gr.gh_pr_number IS NOT NULL
-			   AND gr.gh_pr_number > 0
-			   AND gr.is_red = true%s
-		)`, col("id"), extra.String())
+	}
+
+	if f.Settled || f.Cause != "" {
+		conds = append(conds, fmt.Sprintf("BOOL_OR(%s)", f.causeSettledSQLExpr(args, col)))
+	}
+
+	if len(conds) > 0 {
+		b.WriteString("\n\t\t\t HAVING ")
+		b.WriteString(strings.Join(conds, "\n\t\t\t    AND "))
 	}
 }

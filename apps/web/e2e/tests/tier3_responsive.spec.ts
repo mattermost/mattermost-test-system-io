@@ -47,6 +47,7 @@ const MOCK_HARNESS_ROUTES: readonly { name: string; path: string }[] = [
 const RESPONSIVE_VIEWPORTS = [
   { name: 'desktop', size: VIEWPORTS.desktop },
   { name: 'tablet', size: VIEWPORTS.tablet },
+  { name: 'medium', size: VIEWPORTS.medium },
   { name: 'mobile', size: VIEWPORTS.mobile },
 ] as const;
 
@@ -252,7 +253,7 @@ async function auditRouteResponsiveMatrix(page: Page, routePath: string): Promis
 
 test.describe('Tier 3 — Mock-Harness Responsive & Theme Layout Audit', () => {
   for (const route of MOCK_HARNESS_ROUTES) {
-    test(`zero overflow/overlap across 1440/1024/390 light+dark on mock ${route.name}`, async ({
+    test(`zero overflow/overlap across 1440/1024/768/390 light+dark on mock ${route.name}`, async ({
       page,
     }) => {
       await auditRouteResponsiveMatrix(page, route.path);
@@ -266,14 +267,14 @@ test.describe('Tier 3 — Full 12-Route Responsive, Scroll-Container & Portal Au
   });
 
   for (const route of ALL_12_KPI_ROUTES) {
-    test(`zero overflow, overlap, and scroll clipping on ${route.name} across 1440/1024/390 × light/dark`, async ({
+    test(`zero overflow, overlap, and scroll clipping on ${route.name} across 1440/1024/768/390 × light/dark`, async ({
       page,
     }) => {
       await auditRouteResponsiveMatrix(page, route.path);
     });
   }
 
-  test('open command palette portal ([role="dialog"]) fits cleanly across desktop/tablet/mobile', async ({
+  test('open command palette portal ([role="dialog"]) fits cleanly across desktop/tablet/medium/mobile', async ({
     page,
     gotoKpi,
   }) => {

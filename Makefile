@@ -138,8 +138,7 @@ dev-web-watch: ## Run Vite in watch-build mode; refreshes the embedded bundle on
 
 ##@ Build
 
-build: ## Build web production bundle + server binaries
-	@$(MAKE) build-web
+build: build-web ## Build web production bundle + server binaries
 	@$(MAKE) build-server
 
 build-server: ## Build tsio + tsioctl binaries (stripped, trimpath)

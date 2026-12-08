@@ -133,16 +133,25 @@ test.describe('Tier 4 — Data Quality & Design Alignment Audit (Real React SPA)
 
     await gotoKpi(ROUTES.KPI_FLAKY);
     await waitForReady(page);
-    const flakyTableRows = page.locator('main table tbody tr');
-    const flakyTableRowCount = await flakyTableRows.count();
-    for (let i = 0; i < Math.min(flakyTableRowCount, 10); i += 1) {
-      const rowText = await flakyTableRows.nth(i).innerText();
-      const countMatch = rowText.match(/(\d[\d,]*)\s+of\s+(\d[\d,]*)/);
-      const pctMatch = rowText.match(/(\d+(?:\.\d+)?)%/);
-      if (countMatch && pctMatch) {
-        const flakyCount = Number(countMatch[1]!.replaceAll(',', ''));
-        const totalCount = Number(countMatch[2]!.replaceAll(',', ''));
-        const shownPct = Number(pctMatch[1]!);
+    const flakyTable = page.getByRole('table', { name: /Flaky tests matching current filters/i });
+    if ((await flakyTable.count()) === 0) {
+      await expect(page.getByText(/No flaky tests recorded/i)).toBeVisible();
+    } else {
+      const flakyTableRows = flakyTable.locator('tbody tr');
+      const flakyTableRowCount = await flakyTableRows.count();
+      expect(
+        flakyTableRowCount,
+        'Populated flaky table must render at least one row',
+      ).toBeGreaterThan(0);
+      for (let i = 0; i < Math.min(flakyTableRowCount, 10); i += 1) {
+        const rowText = await flakyTableRows.nth(i).innerText();
+        const countMatch = rowText.match(/(\d[\d,]*)\s+of\s+(\d[\d,]*)/);
+        const pctMatch = rowText.match(/(\d+(?:\.\d+)?)%/);
+        expect(countMatch, `Flaky row ${i} missing "X of Y" count: ${rowText}`).not.toBeNull();
+        expect(pctMatch, `Flaky row ${i} missing percentage rate: ${rowText}`).not.toBeNull();
+        const flakyCount = Number(countMatch![1]!.replaceAll(',', ''));
+        const totalCount = Number(countMatch![2]!.replaceAll(',', ''));
+        const shownPct = Number(pctMatch![1]!);
         if (totalCount > 0) {
           assertRatioMatchesPct(flakyCount, totalCount, shownPct, `rendered flaky table row ${i}`);
         }
@@ -296,6 +305,43 @@ test.describe('Tier 4 — Data Quality & Design Alignment Audit (Real React SPA)
       failuresRes.body.summary.active_count,
     );
 
+    const fetchAllFailureSignatureIds = async (state: 'active' | 'new' | 'rising') => {
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const qs: string = cursor
+          ? `/api/v1/kpi/failures?window=30d&state=${state}&limit=100&cursor=${encodeURIComponent(cursor)}`
+          : `/api/v1/kpi/failures?window=30d&state=${state}&limit=100`;
+        const res = await fetchKpiJson<{
+          page?: {
+            items?: Array<{ signature_id: string }>;
+            has_next?: boolean;
+            next_cursor?: string | null;
+          };
+        }>(page, qs);
+        expect(res.ok).toBe(true);
+        for (const item of res.body.page?.items ?? []) {
+          ids.push(item.signature_id);
+        }
+        cursor = res.body.page?.has_next ? (res.body.page.next_cursor ?? null) : null;
+      } while (cursor);
+      return ids;
+    };
+
+    const activeIds = new Set(await fetchAllFailureSignatureIds('active'));
+    for (const sigId of await fetchAllFailureSignatureIds('new')) {
+      expect(
+        activeIds.has(sigId),
+        `New signature ${sigId} must also belong to state=active for window=30d`,
+      ).toBe(true);
+    }
+    for (const sigId of await fetchAllFailureSignatureIds('rising')) {
+      expect(
+        activeIds.has(sigId),
+        `Rising signature ${sigId} must also belong to state=active for window=30d`,
+      ).toBe(true);
+    }
+
     const advertisedItems = failuresRes.body.page?.items ?? [];
     if (advertisedItems.length === 0) {
       return;
@@ -346,8 +392,12 @@ test.describe('Tier 4 — Data Quality & Design Alignment Audit (Real React SPA)
         .filter((m) => m.is_partial)
         .map((m) => m.month_key),
     );
-    if (overviewRes.body.mom_table?.data?.compare_to) {
-      expect(partialMonths.has(overviewRes.body.mom_table.data.compare_to)).toBe(false);
+    const momData = overviewRes.body.mom_table?.data;
+    if (momData?.compare_from) {
+      expect(partialMonths.has(momData.compare_from)).toBe(false);
+    }
+    if (momData?.compare_to) {
+      expect(partialMonths.has(momData.compare_to)).toBe(false);
     }
 
     for (const route of ALL_AUDIT_ROUTES) {

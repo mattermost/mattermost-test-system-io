@@ -303,12 +303,76 @@ func normalizeSearchText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (s *Store) searchFailureSignatures(ctx context.Context, rawQuery, pattern string, limit int) ([]SearchSignatureMatch, error) {
-	fetchLimit := limit * 8
-	if fetchLimit < 40 {
-		fetchLimit = 40
+var allFailureCategories = []string{
+	"Hook Timeout",
+	"Browser Closed",
+	"Infra",
+	"UI Timeout",
+	"Element Missing",
+	"API Error",
+	"Assertion",
+	"Failure",
+}
+
+func matchingSearchCategories(normQuery string) []string {
+	if normQuery == "" {
+		return nil
 	}
-	rows, err := s.Pool.Query(ctx, `
+	var matched []string
+	for _, cat := range allFailureCategories {
+		if strings.Contains(normalizeSearchText(cat), normQuery) {
+			matched = append(matched, cat)
+		}
+	}
+	return matched
+}
+
+// failureCategorySQLExpr mirrors ClassifyFailure(errorClass, raw) in SQL.
+const failureCategorySQLExpr = `(
+	CASE
+		WHEN strpos(low_raw, 'exceeded timeout of') > 0 AND strpos(low_raw, 'for a hook') > 0 THEN 'Hook Timeout'
+		WHEN strpos(low_raw, 'target page, context or browser has been closed') > 0 THEN 'Browser Closed'
+		WHEN strpos(low_raw, 'upstream connect error') > 0
+		  OR strpos(low_raw, 'connection refused') > 0
+		  OR strpos(low_raw, 'econnrefused') > 0
+		  OR strpos(low_raw, 'econnreset') > 0
+		  OR strpos(low_raw, 'fetch failed') > 0
+		  OR strpos(low_raw, 'server container exited') > 0
+		  OR strpos(low_raw, 'docker inspect') > 0
+		  OR strpos(low_raw, 'socket hang up') > 0
+		  OR strpos(low_raw, 'etimedout') > 0 THEN 'Infra'
+		WHEN (strpos(low_raw, 'toexist') > 0 AND strpos(low_raw, 'timeout') > 0)
+		  OR strpos(low_raw, 'timed out retrying') > 0
+		  OR strpos(low_raw, 'timed out waiting for') > 0
+		  OR strpos(low_raw, 'timeouterror') > 0
+		  OR strpos(low_raw, 'not reachable within') > 0
+		  OR (strpos(low_raw, 'timeout ') > 0 AND strpos(low_raw, ' exceeded') > 0)
+		  OR cls_low = 'timeouterror' THEN 'UI Timeout'
+		WHEN strpos(low_raw, 'no elements found for') > 0
+		  OR strpos(low_raw, 'failed expectation:') > 0
+		  OR strpos(low_raw, 'expected to find element') > 0
+		  OR strpos(low_raw, 'did not mount') > 0
+		  OR strpos(low_raw, 'elementnotfound') > 0
+		  OR cls_low = 'elementnotfound' THEN 'Element Missing'
+		WHEN strpos(low_raw, '"app_error"') > 0
+		  OR strpos(low_raw, '"status_code"') > 0
+		  OR strpos(low_raw, '"request_id"') > 0
+		  OR strpos(low_raw, 'api.context.') > 0
+		  OR strpos(low_raw, 'app.') > 0
+		  OR strpos(low_raw, 'api 500') > 0
+		  OR strpos(low_raw, 'status 500') > 0
+		  OR (strpos(low_raw, 'api') > 0 AND strpos(raw_txt, '{') > 0 AND strpos(low_raw, '"message"') > 0) THEN 'API Error'
+		WHEN cls_low = 'assertionerror'
+		  OR strpos(low_raw, 'assertionerror') > 0
+		  OR strpos(low_raw, 'expect(') > 0 THEN 'Assertion'
+		ELSE 'Failure'
+	END
+)`
+
+func buildFailureSignatureSearchQuery(normQuery string) (string, bool) {
+	matchedCats := matchingSearchCategories(normQuery)
+	if len(matchedCats) == 0 {
+		return `
 		SELECT id::text, error_class, normalized_message
 		  FROM failure_signatures
 		 WHERE merged_into_id IS NULL
@@ -318,13 +382,48 @@ func (s *Store) searchFailureSignatures(ctx context.Context, rawQuery, pattern s
 		   )
 		 ORDER BY (normalized_message ILIKE $1 ESCAPE '\') DESC, first_seen_at DESC, id ASC
 		 LIMIT $2
-	`, pattern, fetchLimit)
+		`, false
+	}
+	return `
+		WITH norm AS (
+			SELECT id, error_class, normalized_message, first_seen_at,
+			       COALESCE(NULLIF(btrim(regexp_replace(normalized_message, '[[:space:]]+', ' ', 'g')), ''), btrim(COALESCE(error_class, ''))) AS raw_txt
+			  FROM failure_signatures
+			 WHERE merged_into_id IS NULL
+		),
+		classified AS (
+			SELECT id, error_class, normalized_message, first_seen_at, raw_txt,
+			       lower(raw_txt) AS low_raw,
+			       lower(btrim(COALESCE(error_class, ''))) AS cls_low
+			  FROM norm
+		)
+		SELECT id::text, error_class, normalized_message
+		  FROM classified
+		 WHERE normalized_message ILIKE $1 ESCAPE '\'
+		    OR COALESCE(error_class, '') ILIKE $1 ESCAPE '\'
+		    OR ` + failureCategorySQLExpr + ` = ANY($3::text[])
+		 ORDER BY (normalized_message ILIKE $1 ESCAPE '\') DESC, first_seen_at DESC, id ASC
+		 LIMIT $2
+	`, true
+}
+
+func (s *Store) searchFailureSignatures(ctx context.Context, rawQuery, pattern string, limit int) ([]SearchSignatureMatch, error) {
+	fetchLimit := limit * 8
+	if fetchLimit < 40 {
+		fetchLimit = 40
+	}
+	normQuery := normalizeSearchText(rawQuery)
+	querySQL, hasCats := buildFailureSignatureSearchQuery(normQuery)
+	args := []any{pattern, fetchLimit}
+	if hasCats {
+		args = append(args, matchingSearchCategories(normQuery))
+	}
+	rows, err := s.Pool.Query(ctx, querySQL, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search failure signatures: %w", err)
 	}
 	defer rows.Close()
 
-	normQuery := normalizeSearchText(rawQuery)
 	out := []SearchSignatureMatch{}
 	seen := make(map[string]struct{}, limit)
 	for rows.Next() {

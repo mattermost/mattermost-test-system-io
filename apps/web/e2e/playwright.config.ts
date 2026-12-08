@@ -3,6 +3,10 @@ import { defineConfig, devices } from '@playwright/test';
 const mode = process.env.TSIO_E2E_MODE === 'live' ? 'live' : 'mock';
 const mockPort = process.env.TSIO_MOCK_PORT || '4173';
 const explicitBaseUrl = process.env.TSIO_BASE_URL?.trim();
+// Live mode (`npm run test:live`) expects a seeded-90d target at TSIO_BASE_URL:
+//   1. Start Go harness: TSIO_KPI_LIVE_SERVER=1 go test -tags=e2e -run TestKpiRedesignLiveServer ./tests/e2e/kpi_redesign
+//   2. Export TSIO_BASE_URL=<printed URL>
+//   3. Run: npm run test:live
 if (mode === 'live' && !explicitBaseUrl) {
   throw new Error('TSIO_BASE_URL must be set when TSIO_E2E_MODE=live');
 }

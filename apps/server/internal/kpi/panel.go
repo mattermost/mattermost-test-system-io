@@ -50,6 +50,9 @@ func RunPanel[T any](
 	if err != nil {
 		return PanelResult[T]{Error: classifyPanelError(err)}
 	}
+	if pErr := pCtx.Err(); pErr != nil {
+		return PanelResult[T]{Error: classifyPanelError(pErr)}
+	}
 	return PanelResult[T]{Data: &val}
 }
 

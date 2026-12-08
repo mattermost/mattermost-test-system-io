@@ -14,6 +14,7 @@ import {
   test,
   type FixtureProfile,
   HAS_REAL_SPA,
+  USES_MOCK_SERVER,
 } from '../fixtures/kpi_harness.ts';
 
 function profileHeaders(
@@ -190,7 +191,7 @@ test.describe('Tier 1 — Targets, Grading, Weighted Math, UTC Weeks, Copy & Non
     request,
     e2eMode,
   }) => {
-    if (e2eMode === 'mock') {
+    if (USES_MOCK_SERVER) {
       const singleRes = await request.get('/api/v1/kpi/overview', {
         headers: profileHeaders(e2eMode, 'single-run'),
       });

@@ -355,10 +355,24 @@ function jsonResponse(
 
 type WeeklyTrendsData = NonNullable<OverviewResponse['weekly_trends']['data']>;
 
+function windowToDays(win: string, fallback = 30): number {
+  return win === '7d'
+    ? 7
+    : win === '14d'
+      ? 14
+      : win === '30d'
+        ? 30
+        : win === '90d'
+          ? 90
+          : win === '6m'
+            ? 180
+            : fallback;
+}
+
 // Mirror BuildUTCMondayWeeks(curFrom, curTo): keep weeks from the UTC Monday on/before NOW - (days - 1).
 function weeklyTrendsForWindow(panel: WeeklyTrendsData, window: string): WeeklyTrendsData {
   if (!panel) return panel; // panel-timeout profiles carry data: null at runtime
-  const days = { '7d': 7, '14d': 14, '30d': 30, '90d': 90, '6m': 180 }[window] ?? 30;
+  const days = windowToDays(window);
   const from = new Date(Date.parse(NOW_ISO) - (days - 1) * 86_400_000);
   from.setUTCDate(from.getUTCDate() - ((from.getUTCDay() + 6) % 7));
   const cutoff = from.toISOString().slice(0, 10);
@@ -895,7 +909,7 @@ function buildFalseRedResponse(ds: ProfileDataset, pq: ParsedQuery): FalseRedRes
       window: pq.window,
     }),
     cause_filter: pq.cause,
-    window_days: pq.window === '7d' ? 7 : pq.window === '14d' ? 14 : pq.window === '90d' ? 90 : 30,
+    window_days: windowToDays(pq.window),
     settled_after_hours: 24,
     is_lower_bound: true,
     rate_qualifier: 'lower bound',
@@ -1012,7 +1026,7 @@ function buildFlakyResponse(ds: ProfileDataset, pq: ParsedQuery): FlakyIndexResp
     }),
     state_filter: pq.flakyState,
     ...(pq.q ? { search_query: pq.q } : {}),
-    window_days: pq.window === '7d' ? 7 : pq.window === '30d' ? 30 : pq.window === '90d' ? 90 : 14,
+    window_days: windowToDays(pq.window, 14),
     min_flaky_commits: 2,
     sample_size: allTests.length,
     notices: pq.notices,
@@ -1175,7 +1189,7 @@ function buildFailuresResponse(ds: ProfileDataset, pq: ParsedQuery): FailuresInd
     ...(pq.failureType ? { error_type_filter: pq.failureType } : {}),
     ...(pq.failureToken ? { token_filter: pq.failureToken } : {}),
     ...(pq.q ? { search_query: pq.q } : {}),
-    window_days: pq.window === '7d' ? 7 : pq.window === '14d' ? 14 : pq.window === '90d' ? 90 : 30,
+    window_days: windowToDays(pq.window),
     sample_size: items.length,
     notices: pq.notices,
     summary: {

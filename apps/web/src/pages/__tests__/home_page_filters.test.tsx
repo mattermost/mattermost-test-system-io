@@ -318,4 +318,42 @@ describe('HomePage /reports event, status, and cause filters', () => {
       settled: '1',
     });
   });
+
+  it('keeps the empty All branches option when event=pr disables sole-branch auto-selection', async () => {
+    useReportRepositoriesMock.mockReturnValue({
+      data: {
+        repositories: [{ repository: 'mattermost/desktop', repository_name: 'desktop' }],
+      },
+    });
+    useBranchFiltersMock.mockReturnValue({
+      data: { options: [{ value: 'main', label: 'main' }] },
+    });
+
+    await renderWithTestRouter(<HomePage />, {
+      initialEntry: '/?repository=mattermost%2Fdesktop&event=pr',
+      routePath: '/',
+      validateSearch: (raw) => parseSearchWithNotices(raw, reportsSearchSchema).search,
+    });
+
+    const branchSelect = screen.getByLabelText('Filter by branch or pull request');
+    expect(branchSelect).toHaveValue('');
+    expect(screen.getByRole('option', { name: 'All branches' })).toBeInTheDocument();
+  });
+
+  it('hides grouped-only filters (event, status, cause, lane chip) in individual view', async () => {
+    await renderWithTestRouter(<HomePage />, {
+      initialEntry:
+        '/?individual=1&view=individual&event=pr&status=failed&cause=flaky_rerun&lane=desktop-main',
+      routePath: '/',
+      validateSearch: (raw) => parseSearchWithNotices(raw, reportsSearchSchema).search,
+    });
+
+    expect(screen.getByLabelText('Filter by repository')).toBeInTheDocument();
+    expect(screen.getByLabelText('Filter by branch or pull request')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Filter by event')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Filter by status')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Filter by cause')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Clear lane filter/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
+  });
 });

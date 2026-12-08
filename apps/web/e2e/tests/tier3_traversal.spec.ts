@@ -266,10 +266,19 @@ async function traverseRouteClickables(page: Page, routePath: string): Promise<v
     await link.click();
     if (expectedNormalized !== beforeNormalized) {
       await expect
-        .poll(() => normalizeSameOriginTarget(page.url(), origin), { timeout: 5000 })
+        .poll(
+          () => {
+            const current = new URL(page.url(), origin);
+            return current.origin === origin
+              ? normalizeSameOriginTarget(page.url(), origin)
+              : `CROSS_ORIGIN:${current.origin}`;
+          },
+          { timeout: 5000 },
+        )
         .toBe(expectedNormalized);
       await page.waitForLoadState('domcontentloaded');
     }
+    expect(new URL(page.url(), origin).origin, `Link ${href} navigated off-origin`).toBe(origin);
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),

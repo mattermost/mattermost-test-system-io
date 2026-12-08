@@ -124,10 +124,9 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 	if platform == allAlias {
 		platform = ""
 	}
-	if platform != "" && len(opts.AllowedPlatforms) > 0 && !slices.Contains(opts.AllowedPlatforms, platform) {
-		notices = append(notices, fmt.Sprintf("invalid platform %q; cleared", platform))
-		platform = ""
-	}
+	// Preserve sanitized platform filters even outside DefaultAllowedPlatforms so uploaded
+	// values like "linux-arm64" remain scoped instead of widening to all-platform aggregates.
+	_ = opts.AllowedPlatforms
 
 	sortBy := strings.TrimSpace(q.Get("sort"))
 	switch {
@@ -325,13 +324,18 @@ func SanitizeSearchQuery(raw string, maxLen int, notices *[]string) string {
 		AppendNoticeUnique(notices, "invalid search query; cleared")
 		return ""
 	}
+	removedCtrl := false
 	cleaned := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
+			removedCtrl = true
 			return -1
 		}
 		return r
 	}, val)
 	cleaned = strings.TrimSpace(cleaned)
+	if removedCtrl {
+		AppendNoticeUnique(notices, "removed control characters from search query")
+	}
 	if utf8.RuneCountInString(cleaned) > maxLen {
 		runes := []rune(cleaned)
 		cleaned = strings.TrimSpace(string(runes[:maxLen]))

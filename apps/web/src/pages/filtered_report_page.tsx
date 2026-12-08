@@ -20,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { OrchestrationTab } from '@/components/orchestration/orchestration_tab';
 import type { CompositeIdentity } from '@/types/orchestration';
 import { encodeBranchPathSegment } from '@/lib/report_urls';
+import { onGlobalOrchestrationEvent } from '@/services/websocket';
 
 function formatDate(dateString: string): string {
   return new Date(dateString).toLocaleString(undefined, {
@@ -139,7 +140,7 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
     Boolean(report?.orchestration) || allReportQueries.some((q) => Boolean(q.data?.orchestration));
   const shouldCheckOrchestrationRuns =
     !isLoading && !hasContributingReports && !reportHasOrchestration;
-  const { data: candidate_runs } = useOrchestrationRuns(
+  const { data: candidate_runs, refetch: refetchCandidateRuns } = useOrchestrationRuns(
     {
       repository: repo || '',
       commit_sha: commit || '',
@@ -220,6 +221,60 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   );
   const shouldFetchOrchestration =
     reportHasOrchestration || (!isLoading && !hasContributingReports && hasMatchingCandidateRun);
+
+  // When opened for a live run before /orchestration/begin or report uploads
+  // land, /orchestration/runs initially returns empty. Refresh via matching
+  // orchestration WS events and bounded 5s polling (12 attempts, matching
+  // useOrchestrationRun's budget) so explicit gh_run_id links recover cleanly.
+  const shouldWaitForCandidateRun = shouldCheckOrchestrationRuns && !hasMatchingCandidateRun;
+  const shouldPollCandidateRuns =
+    shouldWaitForCandidateRun && Boolean(gh_run_id_param) && candidate_runs !== undefined;
+
+  useEffect(() => {
+    if (!shouldWaitForCandidateRun || !refetchCandidateRuns) return;
+    return onGlobalOrchestrationEvent((event) => {
+      const id = event.identity;
+      if (id.name !== (name || '')) return;
+      if (gh_run_id_param && id.gh_run_id !== gh_run_id_param) return;
+      const targetRepo = (repo || '').toLowerCase();
+      const eventRepo = id.repository.toLowerCase();
+      if (
+        targetRepo &&
+        eventRepo !== targetRepo &&
+        !eventRepo.endsWith(`/${targetRepo}`) &&
+        !targetRepo.endsWith(`/${eventRepo}`)
+      ) {
+        return;
+      }
+      const targetCommit = (commit || '').toLowerCase();
+      const eventCommit = id.commit_sha.toLowerCase();
+      if (
+        targetCommit &&
+        !eventCommit.startsWith(targetCommit) &&
+        !targetCommit.startsWith(eventCommit)
+      ) {
+        return;
+      }
+      void refetchCandidateRuns();
+    });
+  }, [shouldWaitForCandidateRun, repo, commit, name, gh_run_id_param, refetchCandidateRuns]);
+
+  useEffect(() => {
+    if (!shouldPollCandidateRuns || !refetchCandidateRuns) return;
+    let pollCount = 0;
+    const maxPolls = 12;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      pollCount += 1;
+      void refetchCandidateRuns();
+      if (pollCount >= maxPolls) {
+        window.clearInterval(timer);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [shouldPollCandidateRuns, repo, commit, name, branch, gh_run_id_param, refetchCandidateRuns]);
 
   const { data: orchestrationRun } = useOrchestrationRun(orchestrationIdentity, {
     enabled: shouldFetchOrchestration,

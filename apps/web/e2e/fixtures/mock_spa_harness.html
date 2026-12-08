@@ -161,6 +161,21 @@
             setTheme('dark');
           });
 
+        function setBreadcrumb() {
+          var link = document.createElement('a');
+          link.setAttribute('href', '/kpi');
+          link.textContent = 'KPIs';
+          breadcrumbEl.replaceChildren(link);
+        }
+
+        function safeHref(rawHref) {
+          return typeof rawHref === 'string' &&
+            rawHref.charAt(0) === '/' &&
+            rawHref.charAt(1) !== '/'
+            ? rawHref
+            : '/kpi';
+        }
+
         var pathname = window.location.pathname;
         var search = window.location.search;
         var searchParams = new URLSearchParams(search);
@@ -170,21 +185,25 @@
         if (pathname === '/kpi/false-red') {
           apiUrl = '/api/v1/kpi/false-red' + search;
           document.getElementById('page-title').textContent = 'PR false-red rate';
-          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
-          document.getElementById('banner').innerHTML =
-            '<div class="banner" role="status">Looking for PR E2E? It is now split three ways: this page, AI triage, and the red PR runs list in Reports.</div>';
+          setBreadcrumb();
+          var bannerEl = document.createElement('div');
+          bannerEl.className = 'banner';
+          bannerEl.setAttribute('role', 'status');
+          bannerEl.textContent =
+            'Looking for PR E2E? It is now split three ways: this page, AI triage, and the red PR runs list in Reports.';
+          document.getElementById('banner').replaceChildren(bannerEl);
         } else if (pathname === '/kpi/flaky') {
           apiUrl = '/api/v1/kpi/flaky' + search;
           document.getElementById('page-title').textContent = 'Flaky tests';
-          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+          setBreadcrumb();
         } else if (pathname === '/kpi/triage') {
           apiUrl = '/api/v1/kpi/triage' + search;
           document.getElementById('page-title').textContent = 'AI triage';
-          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+          setBreadcrumb();
         } else if (pathname === '/kpi/failures') {
           apiUrl = '/api/v1/kpi/failures' + search;
           document.getElementById('page-title').textContent = 'Failure patterns';
-          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+          setBreadcrumb();
         } else if (
           pathname === '/kpi/main-pass' ||
           pathname === '/kpi/first-try' ||
@@ -196,13 +215,13 @@
             '/kpi/first-try': 'First-try pass rate',
             '/kpi/run-time': 'PR run time',
           }[pathname];
-          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+          setBreadcrumb();
         } else if (pathname === '/reports' || pathname.indexOf('/reports/') === 0) {
           apiUrl = '/api/v1/reports/grouped' + search;
           document.getElementById('page-title').textContent = 'Reports';
           breadcrumbEl.remove();
         } else if (searchParams.get('repo')) {
-          breadcrumbEl.innerHTML = '<a href="/kpi">KPIs</a>';
+          setBreadcrumb();
         } else {
           breadcrumbEl.remove();
         }
@@ -232,9 +251,15 @@
               ' · last ' +
               win;
 
+            var noticesEl = document.getElementById('notices');
             if (Array.isArray(data.notices) && data.notices.length > 0) {
-              document.getElementById('notices').innerHTML =
-                '<div class="banner" role="status">' + data.notices.join(' ') + '</div>';
+              var noticeEl = document.createElement('div');
+              noticeEl.className = 'banner';
+              noticeEl.setAttribute('role', 'status');
+              noticeEl.textContent = data.notices.join(' ');
+              noticesEl.replaceChildren(noticeEl);
+            } else {
+              noticesEl.replaceChildren();
             }
 
             var cardsEl = document.getElementById('cards');
@@ -243,36 +268,49 @@
                 ? data.cards.data.cards
                 : null;
             if (overviewCards) {
-              cardsEl.innerHTML = overviewCards
-                .map(function (c) {
-                  return (
-                    '<a class="panel" href="' +
-                    (c.href || '/kpi') +
-                    '" style="text-decoration:none;color:inherit">' +
-                    '<div class="muted">' +
-                    c.title +
-                    '</div>' +
-                    '<div style="font-size:24px;font-weight:700;margin:6px 0">' +
-                    c.display_value +
-                    '</div>' +
-                    '<div>' +
-                    ((c.grade && c.grade.label) || '') +
-                    '</div>' +
-                    '</a>'
-                  );
-                })
-                .join('');
+              var cardEls = overviewCards.map(function (c) {
+                var cardLink = document.createElement('a');
+                cardLink.className = 'panel';
+                cardLink.setAttribute('href', safeHref(c.href));
+                cardLink.style.textDecoration = 'none';
+                cardLink.style.color = 'inherit';
+
+                var titleEl = document.createElement('div');
+                titleEl.className = 'muted';
+                titleEl.textContent = String(c.title ?? '');
+
+                var valueEl = document.createElement('div');
+                valueEl.style.fontSize = '24px';
+                valueEl.style.fontWeight = '700';
+                valueEl.style.margin = '6px 0';
+                valueEl.textContent = String(c.display_value ?? '');
+
+                var gradeEl = document.createElement('div');
+                gradeEl.textContent = String((c.grade && c.grade.label) || '');
+
+                cardLink.appendChild(titleEl);
+                cardLink.appendChild(valueEl);
+                cardLink.appendChild(gradeEl);
+                return cardLink;
+              });
+              cardsEl.replaceChildren.apply(cardsEl, cardEls);
             }
 
             var panelsEl = document.getElementById('panels');
             if (data.weekly_trends && data.weekly_trends.error) {
-              panelsEl.innerHTML +=
-                '<div class="panel" data-panel="weekly_trends" role="alert">Panel timeout: ' +
-                data.weekly_trends.error.message +
-                '</div>';
+              var errPanel = document.createElement('div');
+              errPanel.className = 'panel';
+              errPanel.setAttribute('data-panel', 'weekly_trends');
+              errPanel.setAttribute('role', 'alert');
+              errPanel.textContent =
+                'Panel timeout: ' + String(data.weekly_trends.error.message || '');
+              panelsEl.appendChild(errPanel);
             } else if (data.weekly_trends && data.weekly_trends.data) {
-              panelsEl.innerHTML +=
-                '<div class="panel" data-panel="weekly_trends">Weekly trend loaded</div>';
+              var okPanelEl = document.createElement('div');
+              okPanelEl.className = 'panel';
+              okPanelEl.setAttribute('data-panel', 'weekly_trends');
+              okPanelEl.textContent = 'Weekly trend loaded';
+              panelsEl.appendChild(okPanelEl);
             }
           })
           .catch(function (err) {

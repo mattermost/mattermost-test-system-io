@@ -108,11 +108,12 @@ function makeOverviewFixture(): Pick<
   };
 }
 
-function makeFlakyFixture(overrides: Partial<KpiFlakyIndexResponse> = {}) {
+function makeFlakyFixture(overrides: Partial<KpiFlakyIndexResponse> = {}): KpiFlakyIndexResponse {
   return {
     computed_at: '2026-12-02T05:00:00Z',
     sample_size: 1243,
     window_days: 7,
+    min_flaky_commits: 1,
     state_filter: 'all',
     search_query: '',
     filters: { ...BASE_FILTERS, window: '7d', window_days: 7 },
@@ -139,6 +140,18 @@ function makeFlakyFixture(overrides: Partial<KpiFlakyIndexResponse> = {}) {
     },
     weekly_series: [],
     by_app: [{ app: 'mattermost/desktop', count: 1200, prior_count: 1100, delta: 100 }],
+    lane_coverage: {
+      total_lanes: 1,
+      orchestrated_lanes: 1,
+      upload_only_lanes: 0,
+      strict_supported_lanes: 1,
+      total_runs: 12,
+      orchestrated_runs: 12,
+      upload_only_runs: 0,
+      covered_lanes: ['desktop-pr'],
+      upload_only_lane_names: [],
+      notes: [],
+    },
     page: {
       items: [
         {
@@ -232,10 +245,13 @@ function makeTestDetailFixture(
   };
 }
 
-function makeFailuresFixture(overrides: Partial<KpiFailuresIndexResponse> = {}) {
+function makeFailuresFixture(
+  overrides: Partial<KpiFailuresIndexResponse> = {},
+): KpiFailuresIndexResponse {
   return {
     computed_at: '2026-12-02T05:00:00Z',
-    window: '30d',
+    state_filter: 'active',
+    window_days: 30,
     sample_size: 1,
     filters: BASE_FILTERS,
     notices: [],
@@ -254,6 +270,18 @@ function makeFailuresFixture(overrides: Partial<KpiFailuresIndexResponse> = {}) 
     },
     shared_root_causes: [],
     error_type_chips: [{ category: 'UI Timeout', category_class: 'timeout', count: 1 }],
+    lane_coverage: {
+      total_lanes: 1,
+      orchestrated_lanes: 1,
+      upload_only_lanes: 0,
+      strict_supported_lanes: 1,
+      total_runs: 1,
+      orchestrated_runs: 1,
+      upload_only_runs: 0,
+      covered_lanes: ['playwright-pr'],
+      upload_only_lane_names: [],
+      notes: [],
+    },
     page: {
       items: [
         {
@@ -265,6 +293,9 @@ function makeFailuresFixture(overrides: Partial<KpiFailuresIndexResponse> = {}) 
           occurrences_7d: 1,
           prior_occurrences_14d: 0,
           affected_runs_7d: 1,
+          prior_affected_runs_14d: 0,
+          prior_rate_per_1k_14d: 0,
+          delta_rate_per_1k: 45,
           first_seen_at: '2026-11-30T12:00:00Z',
           apps: ['webapp'],
           lanes: ['playwright-pr'],
@@ -278,7 +309,10 @@ function makeFailuresFixture(overrides: Partial<KpiFailuresIndexResponse> = {}) 
           state: 'Active',
           quiet_days: null,
           occurrence_count: 1200,
+          affected_test_runs: 1,
           occurrences_14d: 1,
+          affected_runs_14d: 1,
+          rate_per_1k_14d: 45,
           affected_run_pct: 4.5,
           rate_per_1k: 45,
           affected_test_count: 1,
@@ -298,12 +332,27 @@ function makeFailuresFixture(overrides: Partial<KpiFailuresIndexResponse> = {}) 
   };
 }
 
-function makeFailureDetailFixture(overrides: Partial<KpiFailureDetailResponse> = {}) {
+function makeFailureDetailFixture(
+  overrides: Partial<KpiFailureDetailResponse> = {},
+): KpiFailureDetailResponse {
   return {
     computed_at: '2026-12-02T05:00:00Z',
     filters: BASE_FILTERS,
     notices: [],
-    signature_id: 'sig-1',
+    requested_signature_id: 'sig-1',
+    canonical_signature_id: 'sig-1',
+    merged_into_id: null,
+    fingerprint: 'fp-1',
+    algo_version: 1,
+    raw_attempt_count: 1,
+    affected_test_runs: 1,
+    occurrences_14d: 1,
+    affected_runs_14d: 1,
+    rate_per_1k_14d: 25,
+    prior_occurrences_14d: 0,
+    prior_affected_runs_14d: 0,
+    prior_rate_per_1k_14d: 0,
+    delta_rate_per_1k: 25,
     short_summary: 'Timeout waiting for dialog',
     normalized_message: 'Timeout waiting for dialog',
     sample_message: 'Error: Timeout waiting for dialog',
@@ -532,8 +581,8 @@ describe('KPI UI audit fixes (SEC-11648)', () => {
     const base = makeFlakyFixture();
     useKpiFlakyMock.mockReturnValue({
       data: makeFlakyFixture({
-        page: { ...base.page, items: [{ ...base.page.items[0], lanes }] },
-      } as never),
+        page: { ...base.page, items: [{ ...base.page.items[0]!, lanes }] },
+      }),
       isLoading: false,
       error: null,
       refetch: vi.fn(),
@@ -693,8 +742,11 @@ describe('KPI UI audit fixes (SEC-11648)', () => {
     const base = makeFailuresFixture();
     useKpiFailuresMock.mockReturnValue({
       data: makeFailuresFixture({
-        page: { ...base.page, items: [{ ...base.page.items[0], latest_verdict_label: 'cleared' }] },
-      } as never),
+        page: {
+          ...base.page,
+          items: [{ ...base.page.items[0]!, latest_verdict_label: 'cleared' }],
+        },
+      }),
       isLoading: false,
       error: null,
       refetch: vi.fn(),
@@ -741,6 +793,58 @@ describe('KPI UI audit fixes (SEC-11648)', () => {
     expect(await screen.findByText(/Invalid URL parameter "limit=7"/)).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Per page' })).toHaveValue('25');
     expect(useKpiFlakyMock).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 25 }));
+    unmount();
+  });
+
+  it('preserves user-typed search text when URL catches up to an earlier debounced value and syncs on external navigation', async () => {
+    for (const path of ['/kpi/flaky', '/kpi/failures'] as const) {
+      const { router, unmount } = await renderFullAppAt(path);
+      const input = await screen.findByRole('searchbox', { name: 'Search' });
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.change(input, { target: { value: 'abc' } });
+        vi.advanceTimersByTime(250);
+        // Type 'd' before the async router navigation for 'abc' commits.
+        fireEvent.change(input, { target: { value: 'abcd' } });
+        // Flush the pending 'abc' navigation without advancing the 'abcd' debounce.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(router.state.location.search).toMatchObject({ q: 'abc' });
+        expect(input).toHaveValue('abcd');
+
+        // Advance the 'abcd' debounce and let it commit.
+        await vi.advanceTimersByTimeAsync(250);
+        expect(router.state.location.search).toMatchObject({ q: 'abcd' });
+        expect(input).toHaveValue('abcd');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // External URL change (e.g. browser Back) still syncs the input draft.
+      await router.navigate({ to: path, search: { q: 'external' } });
+      await waitFor(() => expect(input).toHaveValue('external'));
+      unmount();
+    }
+  });
+
+  it('falls back to Active tab and updates state filter when state=new is in URL and history_too_short is true', async () => {
+    useKpiFailuresMock.mockReturnValue({
+      data: makeFailuresFixture({
+        summary: {
+          ...makeFailuresFixture().summary,
+          history_too_short: true,
+        },
+      }),
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+
+    const { router, unmount } = await renderFullAppAt('/kpi/failures?state=new');
+    const activeTab = await screen.findByRole('tab', { name: /Active/ });
+    expect(activeTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: /New/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ state: 'active' }));
     unmount();
   });
 });

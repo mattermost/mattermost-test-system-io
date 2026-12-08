@@ -437,3 +437,76 @@ func TestRunContext_OrchestrationBeginReplayMerge(t *testing.T) {
 		t.Fatalf("counts run=%d group=%d, want 1/1", runCount, groupCount)
 	}
 }
+
+func TestRunContext_StageNormalizeAndExplicitOverride(t *testing.T) {
+	env := testenv.Start(t, testenv.WithStore(testenv.NewFakeStore()), testenv.WithReaperDisabled())
+	apiKey := env.IssueAPIKey(t, "ci")
+	postJSON := func(path string, payload any) (int, []byte) {
+		return postJSONWithAPIKey(t, env.ServerURL, apiKey, path, payload)
+	}
+	stageOf := func(runID string) string {
+		t.Helper()
+		var stage string
+		if err := env.Pool.QueryRow(t.Context(),
+			`SELECT stage FROM report_groups WHERE gh_run_id = $1`, runID).Scan(&stage); err != nil {
+			t.Fatalf("query stage for %s: %v", runID, err)
+		}
+		return stage
+	}
+	reportsBegin := func(runID, stage string) {
+		t.Helper()
+		payload := map[string]any{
+			"repository": "mattermost/mattermost", "commit": "eeeeeeeeeeeeeeee",
+			"gh_run_id": runID, "gh_run_attempt": "1", "framework": "playwright",
+			"name": "pw-stage", "branch": "main", "total_reports_expected": 1,
+		}
+		if stage != "" {
+			payload["stage"] = stage
+		}
+		if code, body := postJSON("/api/v1/reports/begin", payload); code != http.StatusOK {
+			t.Fatalf("reports/begin run=%s stage=%q status=%d body=%s", runID, stage, code, body)
+		}
+	}
+	orchBegin := func(runID, stage string, wantCode int) {
+		t.Helper()
+		payload := map[string]any{
+			"repository": "mattermost/mattermost", "commit_sha": "eeeeeeeeeeeeeeee",
+			"gh_run_id": runID, "gh_run_attempt": "1", "framework": "playwright",
+			"name": "pw-stage", "branch": "main", "total_reports_expected": 1,
+			"dispatch_units": []map[string]any{{"spec_path": "a.spec.ts"}},
+		}
+		if stage != "" {
+			payload["stage"] = stage
+		}
+		if code, body := postJSON("/api/v1/orchestration/begin", payload); code != wantCode {
+			t.Fatalf("orchestration/begin run=%s stage=%q status=%d, want %d; body=%s", runID, stage, code, wantCode, body)
+		}
+	}
+
+	reportsBegin("st-case-r", " Nightly ")
+	if got := stageOf("st-case-r"); got != "nightly" {
+		t.Fatalf("reports/begin stored stage = %q, want nightly", got)
+	}
+	orchBegin("st-case-o", "PR", http.StatusCreated)
+	if got := stageOf("st-case-o"); got != "pr" {
+		t.Fatalf("orchestration/begin stored stage = %q, want pr", got)
+	}
+
+	reportsBegin("st-other-r", "")
+	if got := stageOf("st-other-r"); got != "main" {
+		t.Fatalf("derived stage = %q, want main", got)
+	}
+	reportsBegin("st-other-r", "other")
+	if got := stageOf("st-other-r"); got != "other" {
+		t.Fatalf("reports/begin explicit other stored stage = %q, want other", got)
+	}
+
+	orchBegin("st-other-o", "", http.StatusCreated)
+	if got := stageOf("st-other-o"); got != "main" {
+		t.Fatalf("derived stage = %q, want main", got)
+	}
+	orchBegin("st-other-o", "other", http.StatusOK)
+	if got := stageOf("st-other-o"); got != "other" {
+		t.Fatalf("orchestration/begin explicit other stored stage = %q, want other", got)
+	}
+}

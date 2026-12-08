@@ -158,7 +158,7 @@ test("warns naming each superseded unit and stays quiet otherwise", () => {
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /u1, u2/);
   assert.match(warnings[0], /not applied/);
-  assert.match(warnings[0], /re-leased or already finalized/);
+  assert.match(warnings[0], /unit no longer owned by the reporting lease/);
 });
 
 test("falls back to compact completion when full post throws (e.g. socket drop under lowered cap)", async () => {

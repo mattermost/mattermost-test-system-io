@@ -666,9 +666,12 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	runID := uuid.Must(uuid.NewV7())
 	unit0ID := uuid.Must(uuid.NewV7())
 	unit1ID := uuid.Must(uuid.NewV7())
+	unit2ID := uuid.Must(uuid.NewV7())
 	lease1ID := uuid.Must(uuid.NewV7())
 	lease2ID := uuid.Must(uuid.NewV7())
 	lease3ID := uuid.Must(uuid.NewV7())
+	lease4ID := uuid.Must(uuid.NewV7())
+	lease5ID := uuid.Must(uuid.NewV7())
 
 	t0 := time.Date(2026, time.May, 1, 10, 0, 0, 0, time.UTC)
 
@@ -683,7 +686,7 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 			$1, 'mattermost/backfill-test', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '999', 'pw', '1',
 			'playwright', 'main', 60000, 600000,
 			true, 1, 'completed', $2,
-			0, 0, 2, 2,
+			0, 0, 3, 3,
 			'\x01'::bytea, $2, $2, 'repo:mattermost/backfill-test:ref:refs/heads/main'
 		)
 	`, runID, t0); err != nil {
@@ -692,23 +695,30 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 
 	if _, err := env.Pool.Exec(ctx, `
 		INSERT INTO dispatch_units (id, run_id, dispatch_seq, spec_path, state, lease_count, fail_count, outcome_set_at)
-		VALUES ($1, $3, 0, 'tests/u0.spec.ts', 'completed_pass', 3, 1, $4),
-		       ($2, $3, 1, 'tests/u1.spec.ts', 'completed_pass', 1, 0, $4)
-	`, unit0ID, unit1ID, runID, t0); err != nil {
+		VALUES ($1, $4, 0, 'tests/u0.spec.ts', 'completed_pass', 3, 1, $5),
+		       ($2, $4, 1, 'tests/u1.spec.ts', 'completed_pass', 1, 0, $5),
+		       ($3, $4, 2, 'tests/u2.spec.ts', 'completed_pass', 2, 0, $5)
+	`, unit0ID, unit1ID, unit2ID, runID, t0); err != nil {
 		t.Fatalf("insert dispatch_units: %v", err)
 	}
 
 	// Lease 1: expired on unit0. Lease 2: mixed batch (reclaim on unit0 + fresh on unit1), completed with unit0 failed.
 	// Lease 3: retest on unit0, completed pass.
+	// Lease 4 & 5 on unit2: lease 4 (expired) was inserted before lease 5 (completed), even though
+	// lease 5's transaction-start created_at is earlier than lease 4's.
 	if _, err := env.Pool.Exec(ctx, `
 		INSERT INTO leases (id, run_id, gh_job_name, gh_job_id, unit_ids, issued_at, deadline, released_at, release_reason)
-		VALUES ($1, $4, 'w1', 'j1', ARRAY[$5::uuid], $7, $8, $8, 'expired'),
-		       ($2, $4, 'w2', 'j2', ARRAY[$5::uuid, $6::uuid], $9, $10, $10, 'completed'),
-		       ($3, $4, 'w3', 'j3', ARRAY[$5::uuid], $11, $12, $12, 'completed')
-	`, lease1ID, lease2ID, lease3ID, runID, unit0ID, unit1ID,
+		VALUES ($1, $6, 'w1', 'j1', ARRAY[$7::uuid], $9, $10, $10, 'expired'),
+		       ($2, $6, 'w2', 'j2', ARRAY[$7::uuid, $8::uuid], $11, $12, $12, 'completed'),
+		       ($3, $6, 'w3', 'j3', ARRAY[$7::uuid], $13, $14, $14, 'completed'),
+		       ($4, $6, 'w4', 'j4', ARRAY[$17::uuid], $15, $16, $16, 'expired'),
+		       ($5, $6, 'w5', 'j5', ARRAY[$17::uuid], $15, $16, $16, 'completed')
+	`, lease1ID, lease2ID, lease3ID, lease4ID, lease5ID, runID, unit0ID, unit1ID,
 		t0, t0.Add(time.Minute),
 		t0.Add(2*time.Minute), t0.Add(3*time.Minute),
-		t0.Add(4*time.Minute), t0.Add(5*time.Minute)); err != nil {
+		t0.Add(4*time.Minute), t0.Add(5*time.Minute),
+		t0.Add(6*time.Minute), t0.Add(7*time.Minute),
+		unit2ID); err != nil {
 		t.Fatalf("insert leases: %v", err)
 	}
 
@@ -716,14 +726,22 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	att2ID := uuid.Must(uuid.NewV7())
 	att1bID := uuid.Must(uuid.NewV7())
 	att3ID := uuid.Must(uuid.NewV7())
+	att4ID := uuid.Must(uuid.NewV7())
+	// Ensure att5ID has a strictly later UUIDv7 timestamp than att4ID even with reversed created_at.
+	time.Sleep(2 * time.Millisecond)
+	att5ID := uuid.Must(uuid.NewV7())
 	if _, err := env.Pool.Exec(ctx, `
 		INSERT INTO attempts (id, lease_id, dispatch_unit_id, run_id, spec_path, status, reported_at, expired, created_at)
-		VALUES ($1, $5, $8, $10, 'tests/u0.spec.ts', NULL, NULL, TRUE, $11),
-		       ($2, $6, $8, $10, 'tests/u0.spec.ts', 'failed', $12, FALSE, $12),
-		       ($3, $6, $9, $10, 'tests/u1.spec.ts', 'passed', $12, FALSE, $12),
-		       ($4, $7, $8, $10, 'tests/u0.spec.ts', 'passed', $13, FALSE, $13)
-	`, att1ID, att2ID, att1bID, att3ID, lease1ID, lease2ID, lease3ID, unit0ID, unit1ID, runID,
-		t0, t0.Add(2*time.Minute), t0.Add(4*time.Minute)); err != nil {
+		VALUES ($1, $7, $12, $15, 'tests/u0.spec.ts', NULL, NULL, TRUE, $16),
+		       ($2, $8, $12, $15, 'tests/u0.spec.ts', 'failed', $17, FALSE, $17),
+		       ($3, $8, $13, $15, 'tests/u1.spec.ts', 'passed', $17, FALSE, $17),
+		       ($4, $9, $12, $15, 'tests/u0.spec.ts', 'passed', $18, FALSE, $18),
+		       ($5, $10, $14, $15, 'tests/u2.spec.ts', NULL, NULL, TRUE, $20),
+		       ($6, $11, $14, $15, 'tests/u2.spec.ts', 'passed', $20, FALSE, $19)
+	`, att1ID, att2ID, att1bID, att3ID, att4ID, att5ID,
+		lease1ID, lease2ID, lease3ID, lease4ID, lease5ID,
+		unit0ID, unit1ID, unit2ID, runID,
+		t0, t0.Add(2*time.Minute), t0.Add(4*time.Minute), t0.Add(5*time.Minute), t0.Add(6*time.Minute)); err != nil {
 		t.Fatalf("insert attempts: %v", err)
 	}
 
@@ -736,6 +754,8 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 		att2ID:  "reclaim",
 		att1bID: "fresh",
 		att3ID:  "retest",
+		att4ID:  "fresh",
+		att5ID:  "reclaim",
 	}
 	for id, want := range wantAttempts {
 		var got string
@@ -751,6 +771,8 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 		lease1ID: "fresh",
 		lease2ID: "reclaim",
 		lease3ID: "retest",
+		lease4ID: "fresh",
+		lease5ID: "reclaim",
 	}
 	for id, want := range wantLeases {
 		var got string

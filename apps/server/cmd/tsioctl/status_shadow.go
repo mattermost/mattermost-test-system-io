@@ -31,7 +31,14 @@ func newStatusShadowCmd() *cobra.Command {
 		Short: "Compare legacy vs shared test status and pass-rate rules on recent runs",
 		Long: `Run read-only shadow comparison queries across recent orchestration_runs
 and report_groups, reporting exact deltas between TSIO_STATUS_RULE=legacy
-and TSIO_STATUS_RULE=shared without modifying any rows or scanning suites/test_cases.`,
+and TSIO_STATUS_RULE=shared without modifying any rows or scanning suites/test_cases.
+
+Scope:
+- report_groups previews JSON API (/api/v1/reports) pass rates (shard counts when
+  shard cases exist; orchestration attempts only when no shard cases exist).
+  SSR home pages prefer orchestration test counts whenever orchestration_runs
+  has reported tests (covered by the orchestration_runs section).
+- Completed shard reports keep the test_cases.status assigned at upload time.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := validateStatusShadowFlags(flags); err != nil {
 				return err
@@ -138,7 +145,7 @@ func renderStatusShadowReport(w io.Writer, report reports.StatusShadowReport, fo
 	}
 
 	grp := report.ReportGroups
-	if _, err := fmt.Fprintf(w, "\nREPORT GROUPS (JSON PASS RATE): checked=%d changed=%d\n", grp.Checked, grp.Changed); err != nil {
+	if _, err := fmt.Fprintf(w, "\nREPORT GROUPS (JSON PASS RATE): checked=%d changed=%d\n(scope: JSON API uses shard counts when present; SSR home prefers orchestration_runs when tests > 0)\n", grp.Checked, grp.Changed); err != nil {
 		return err
 	}
 	return renderGroupTable(w, grp.Rows, showAll)

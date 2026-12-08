@@ -112,7 +112,9 @@ type OrchRunShadowDelta struct {
 	Changed      bool             `json:"changed"`
 }
 
-// ReportGroupShadowDelta records legacy vs shared JSON/home pass rate for one report group.
+// ReportGroupShadowDelta records legacy vs shared JSON API pass rate for one report group
+// (shard report counts when present, falling back to orchestration counts only when no
+// shard cases exist; SSR home pages with orchestration tests follow orchestration_runs).
 type ReportGroupShadowDelta struct {
 	GroupID        uuid.UUID    `json:"group_id"`
 	Repository     string       `json:"repository"`
@@ -138,7 +140,7 @@ type OrchShadowSection struct {
 	Rows         []OrchRunShadowDelta `json:"rows"`
 }
 
-// ReportGroupShadowSection summarizes report group JSON pass-rate comparison results.
+// ReportGroupShadowSection summarizes report group JSON API pass-rate comparison results.
 type ReportGroupShadowSection struct {
 	Checked int                      `json:"checked"`
 	Changed int                      `json:"changed"`
@@ -156,6 +158,14 @@ type StatusShadowReport struct {
 // CompareStatusRules compares legacy vs shared read-time semantics across recent
 // orchestration_runs and report_groups inside a single READ ONLY transaction
 // with a 30s statement timeout. It never scans suites or test_cases.
+//
+// Scope notes:
+//   - report_groups previews the JSON API (/api/v1/reports) pass rate, which uses
+//     shard report counts when shard cases exist and falls back to orchestration
+//     attempts only when no shard cases exist. SSR home pages instead prefer
+//     orchestration_runs counts whenever an orchestration run has reported tests
+//     (covered by the orchestration_runs section).
+//   - Completed shard reports keep the test_cases.status stored at upload time.
 func CompareStatusRules(ctx context.Context, pool *pgxpool.Pool, opts StatusShadowOpts) (StatusShadowReport, error) {
 	if pool == nil {
 		return StatusShadowReport{}, errors.New("status shadow: nil pool")

@@ -67,8 +67,10 @@ function withoutDiagnosticText<T extends { error_message?: string; error_stack?:
   return remaining;
 }
 
-/** Warn when the server skipped units that were re-leased or already finalized. */
+/** Warn when the server skipped units no longer owned by the reporting lease. */
 export function warnSuperseded(ids: string[] | undefined, warn: (message: string) => void): void {
   if (!ids || ids.length === 0) return;
-  warn(`result for unit(s) ${ids.join(", ")} not applied (unit re-leased or already finalized)`);
+  warn(
+    `result for unit(s) ${ids.join(", ")} not applied (unit no longer owned by the reporting lease)`,
+  );
 }

@@ -287,7 +287,7 @@ test("discoverPlaywrightSpecs: ignores commented testIgnore and rejects concaten
   projects: [{
     name: 'chrome',
     // testIgnore: '**/critical/**',
-    /* testIgnore: '**/critical/**', */
+    /* testIgnore: 'critical/**', */
     testIgnore: '**/legacy/**',
   }],
 };`,
@@ -348,5 +348,61 @@ test("discoverPlaywrightSpecs: ignores nested metadata.testIgnore and array suff
       "specs/critical/a.spec.ts",
       "specs/other/b.spec.ts",
     ]);
+  });
+});
+
+test("discoverPlaywrightSpecs: ignores metadata.projects, string-embedded keys, and honors quoted testIgnore", () => {
+  withTmpDir((dir) => {
+    writeFile(dir, "specs/critical/a.spec.ts", "");
+    writeFile(dir, "specs/legacy/b.spec.ts", "");
+
+    // 1. metadata.projects precedes real projects array
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  metadata: {
+    projects: [{ name: 'chrome', testIgnore: '**/critical/**' }],
+  },
+  projects: [{
+    name: 'chrome',
+    testIgnore: '**/legacy/**',
+  }],
+};`,
+    );
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), ["specs/critical/a.spec.ts"]);
+
+    // 2. String value containing `testIgnore: '...'` before real testIgnore
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    outputDir: "testIgnore: '**/critical/**',",
+    testIgnore: '**/legacy/**',
+  }],
+};`,
+    );
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), ["specs/critical/a.spec.ts"]);
+
+    // 3. Quoted property keys ('testIgnore': [] and "testIgnore": []) override top-level testIgnore
+    for (const quoted of ["'testIgnore'", '"testIgnore"']) {
+      fs.writeFileSync(
+        path.join(dir, "playwright.config.ts"),
+        `export default {
+  testDir: 'specs',
+  testIgnore: '**/critical/**',
+  projects: [{
+    name: 'chrome',
+    ${quoted}: [],
+  }],
+};`,
+      );
+      assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), [
+        "specs/critical/a.spec.ts",
+        "specs/legacy/b.spec.ts",
+      ]);
+    }
   });
 });

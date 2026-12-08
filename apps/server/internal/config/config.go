@@ -75,7 +75,10 @@ type Config struct {
 	// Route-role and token-repository checks: off | log-only | enforce.
 	AuthzMode string `env:"TSIO_AUTHZ_MODE" envDefault:"log-only"`
 
-	// Read-time test status and pass-rate rule: legacy | shared.
+	// Test status and pass-rate rule: legacy | shared. Applies at read time to
+	// pass-rate denominators, orchestration attempt rollups, consolidated title
+	// rollups, and SSR/API views; completed shard reports keep the
+	// test_cases.status assigned at upload time (changes apply to new uploads).
 	StatusRule string `env:"TSIO_STATUS_RULE" envDefault:"legacy"`
 
 	// Path the OpenAPI request validator loads at startup. Relative paths are

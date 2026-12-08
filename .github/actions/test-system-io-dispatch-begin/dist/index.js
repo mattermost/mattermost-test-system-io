@@ -26646,8 +26646,8 @@ var fs6 = __toESM(require("fs"));
 var path4 = __toESM(require("path"));
 var PLAYWRIGHT_DEFAULT_TEST_MATCH = ["**/*.{spec,test}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"];
 var PLAYWRIGHT_DEFAULT_TEST_DIR = ".";
-function discoverPlaywrightSpecs(playwrightDir, excludePaths = []) {
-  const cfg = readPlaywrightSpecConfig(playwrightDir);
+function discoverPlaywrightSpecs(playwrightDir, excludePaths = [], project = "") {
+  const cfg = readPlaywrightSpecConfig(playwrightDir, project);
   const seen = /* @__PURE__ */ new Set();
   for (const pattern of cfg.testMatch) {
     for (const match of fs6.globSync(pattern, { cwd: cfg.testDir })) {
@@ -26657,6 +26657,7 @@ function discoverPlaywrightSpecs(playwrightDir, excludePaths = []) {
       } catch {
         continue;
       }
+      if (matchesFile(abs, cfg.testIgnore)) continue;
       const rel = path4.relative(playwrightDir, abs).split(path4.sep).join("/");
       if (seen.has(rel)) continue;
       seen.add(rel);
@@ -26665,9 +26666,10 @@ function discoverPlaywrightSpecs(playwrightDir, excludePaths = []) {
   const isExcluded = (p) => excludePaths.some((ex) => p === ex || p.endsWith("/" + ex) || p.startsWith(ex));
   return [...seen].filter((p) => !isExcluded(p)).sort();
 }
-function readPlaywrightSpecConfig(playwrightDir) {
+function readPlaywrightSpecConfig(playwrightDir, project = "") {
   let testDirRel = PLAYWRIGHT_DEFAULT_TEST_DIR;
   let testMatch = [...PLAYWRIGHT_DEFAULT_TEST_MATCH];
+  let testIgnore = [];
   for (const name of [
     "playwright.config.ts",
     "playwright.config.js",
@@ -26685,12 +26687,80 @@ function readPlaywrightSpecConfig(playwrightDir) {
     if (dirVal) testDirRel = dirVal;
     const matchVal = extractStringOrArrayProp2(text, "testMatch");
     if (matchVal.length > 0) testMatch = matchVal;
+    const projectBody = project ? findProjectBody(raw, project) : null;
+    let ignoreVal = projectBody === null ? void 0 : extractPatternProp(projectBody, "testIgnore");
+    if (ignoreVal === void 0) ignoreVal = extractPatternProp(text, "testIgnore");
+    if (ignoreVal === null) {
+      warning(
+        `${name}: testIgnore for project "${project}" is not string or regex literals; queuing its ignored specs too`
+      );
+    } else if (ignoreVal) testIgnore = ignoreVal;
     break;
   }
   return {
     testDir: path4.resolve(playwrightDir, testDirRel),
-    testMatch
+    testMatch,
+    testIgnore
   };
+}
+function matchesFile(abs, patterns) {
+  const unixPath = abs.split(path4.sep).join("/");
+  return patterns.some((p) => {
+    if (typeof p !== "string") {
+      p.lastIndex = 0;
+      return p.test(unixPath);
+    }
+    const glob = p.startsWith("**/") ? p : "**/" + p;
+    return path4.posix.matchesGlob(unixPath.toLowerCase(), glob.toLowerCase());
+  });
+}
+function findProjectBody(raw, project) {
+  const m = /\bprojects\s*:\s*\[/.exec(raw);
+  if (!m) return null;
+  let depth = 0;
+  let start = 0;
+  let topLevel = "";
+  for (let i = m.index + m[0].length; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "{") {
+      if (++depth === 1) {
+        start = i + 1;
+        topLevel = "";
+      }
+      continue;
+    }
+    if (ch === "}") {
+      if (--depth === 0 && extractStringProp(topLevel, "name") === project) {
+        return raw.slice(start, i);
+      }
+      continue;
+    }
+    if (depth === 0 && ch === "]") break;
+    if (depth === 1) topLevel += ch;
+  }
+  return null;
+}
+var PATTERN_LITERAL = /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))\s*,?/y;
+function extractPatternProp(text, key) {
+  const m = new RegExp(`\\b${key}\\s*:\\s*`).exec(text);
+  if (!m) return void 0;
+  let pos = m.index + m[0].length;
+  const isArray = text[pos] === "[";
+  if (isArray) pos++;
+  const out = [];
+  for (; ; ) {
+    PATTERN_LITERAL.lastIndex = pos;
+    const t = PATTERN_LITERAL.exec(text);
+    if (!t) break;
+    try {
+      out.push(t[3] !== void 0 ? new RegExp(t[3], t[4]) : t[2]);
+    } catch {
+      return null;
+    }
+    pos = PATTERN_LITERAL.lastIndex;
+    if (!isArray) return out;
+  }
+  return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
 }
 function stripBlocks(text, rules) {
   let out = text;
@@ -26918,7 +26988,11 @@ async function run() {
     endGroup();
   } else {
     const playwrightDir = path5.resolve(repoDir, playwrightDirInput);
-    specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);
+    specs = discoverPlaywrightSpecs(
+      playwrightDir,
+      ["test_setup.ts", "specs/visual/"],
+      playwrightProject
+    );
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }

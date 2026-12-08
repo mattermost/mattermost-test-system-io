@@ -18,7 +18,7 @@ fingerprint = sha256(algo_version + "|" + error_class + "|" + normalized_message
 ### Rationale for `SEC-11519`
 1. **Preserves cross-test root-cause grouping ("one root cause across 40 tests -> one signature row"):** Hashing `top_frame` splits shared infrastructure, backend, and helper failures (such as `ECONNREFUSED`, `502 Bad Gateway`, `StatusRuntimeException: UNAVAILABLE`, `DetoxRuntimeError`, `Target page, context or browser has been closed`, and `spec-did-not-run`) into per-spec and per-line signatures (`22` false splits across `54` validation failures).
 2. **Protects AI triage verdict reuse (`SEC-11517` / `SEC-11514`) and KPI #4 accuracy:** When a spec line shifts in a later commit or a shared failure hits multiple specs, excluding `top_frame` from the hash keeps the `fingerprint` stable so cached verdicts hit and recurring-failure counts aggregate accurately.
-3. **Keeps call-site context without hash fragmentation:** `ExtractTopFrame` always scans `ErrorStack` first and falls back to `ErrorMessage` lines after line 1 (critical for Detox and Maestro where `ingest` stores `ErrorStack = nil`), skipping runtime frames (`node_modules/`, `node:internal/`, `playwright-core/`, `__cypress/runner/`, `maestro.orchestra.*`, `java.lang.*`, `io.grpc.*`), using native callback frames (`(<anonymous>)`, `(native)`, `(Native Method)`) only when no application frame exists, and storing the normalized app frame in `failure_signatures.top_frame`. The `2` false merges observed on generic assertions (`AssertionError: expected false to be true`, `Error: expect(received).toBe(expected)`) remain inspectable via `top_frame` and can be refined in a future `algo_version = 2` using `merged_into_id` lineage if production data warrants it.
+3. **Keeps call-site context without hash fragmentation:** `ExtractTopFrame` always scans `ErrorStack` first and falls back to scanning all `ErrorMessage` lines (critical for Detox and Maestro where `ingest` stores `ErrorStack = nil`), ignoring non-frame header lines, skipping runtime frames (`node_modules/`, `node:internal/`, `playwright-core/`, `__cypress/runner/`, `maestro.orchestra.*`, `java.lang.*`, `io.grpc.*`), using native callback frames (`(<anonymous>)`, `(native)`, `(Native Method)`) only when no application frame exists, and storing the normalized app frame in `failure_signatures.top_frame`. The `2` false merges observed on generic assertions (`AssertionError: expected false to be true`, `Error: expect(received).toBe(expected)`) remain inspectable via `top_frame` and can be refined in a future `algo_version = 2` using `merged_into_id` lineage if production data warrants it.
 
 ---
 
@@ -73,7 +73,7 @@ Measured by `TestTop50ValidationComparison` (`cd apps/server && go test -race -v
 |---|---:|---:|---|---|
 | **Playwright** | 18 | 6 | 3 `spec-did-not-run`, 1 `timeout`, 1 `interrupted`, 1 `no-error:unknown:playwright` | Populates both `ErrorMessage` and `ErrorStack`; orchestration sets `"spec-did-not-run"` when a worker never executes a spec |
 | **Cypress** | 13 | 3 | 1 `timeout`, 1 `interrupted`, 1 `no-error:unknown:cypress` | Populates `ErrorMessage` and `ErrorStack` (`estack` / `stack`); hook/runner timeouts can omit error text |
-| **Detox** | 12 | 3 | 1 `timeout`, 2 `no-error:unknown:detox` | `ingest/detox.go` joins `failureMessages` into `ErrorMessage` and leaves `ErrorStack = nil`; `ExtractTopFrame` falls back to `ErrorMessage` lines after line 1 |
+| **Detox** | 12 | 3 | 1 `timeout`, 2 `no-error:unknown:detox` | `ingest/detox.go` joins `failureMessages` into `ErrorMessage` and leaves `ErrorStack = nil`; `ExtractTopFrame` falls back to scanning all `ErrorMessage` lines (ignoring non-frame header lines) |
 | **Maestro** | 11 | 2 | 2 `no-error:unknown:maestro` | `ingest/maestro.go` joins JUnit `<failure>`/`<error>` into `ErrorMessage` and leaves `ErrorStack = nil`; XML failures without message/text trigger `no-error:unknown:maestro` |
 
 ---
@@ -88,10 +88,10 @@ Measured by `TestTop50ValidationComparison` (`cd apps/server && go test -race -v
    - Temp paths (`/tmp/...`, `/private/tmp/...`, `/var/folders/...`, Windows `Temp\...`) -> `<tmp>`
    - CI workspace prefixes (`/home/runner/work/<org>/<repo>/`, `/Users/runner/work/<org>/<repo>/`, `/github/workspace/`) -> `<repo>/`
    - Hex IDs (`0x...`, >=16 hex chars, and 26-char Mattermost alphanumeric IDs containing digits) -> `<hex>`
-   - Durations (`ms`, `us`, `ns`, `s`, `m`) -> `<dur>`
+   - Durations (`ms`, `us`, `µs`, `ns`, `h`, `m`, `s`, including compound forms such as `1m30s`) -> `<dur>`
    - Standalone numbers -> `<num>`
 3. **Stable selector preservation:** Protects Playwright locators (`getByTestId(...)`, `getByRole(...)`, `getByText(...)`, `getByLabel(...)`, `getByPlaceholder(...)`, `locator(...)`), Detox matchers (`by.id(...)`, `by.text(...)`, `by.label(...)`), bracketed attribute selectors (`[data-testid="..."]`), `data-testid`/`data-cy`/`data-test`/`data-qa`/`id` attributes, `:nth-child(N)` / `.nth(N)`, and CSS `#id`/`.class` identifiers (including after `+`/`~` sibling combinators) before numeric/hex normalization.
-4. **Whitespace & UTF-8 cap:** Collapses internal whitespace to single spaces, trims ends, and truncates safely on a UTF-8 rune boundary to at most `500` runes (`SampleMessage` retains the unnormalized stripped first line up to `1000` runes and is never hashed). When no usable non-frame text exists, `NormalizeMessage` returns `spec-did-not-run` (for `spec-did-not-run` inputs) or `""`.
+4. **Input caps, whitespace & UTF-8 cap:** Raw inputs are capped at `64 KiB` (`maxRawBytes`) and the selected first meaningful line at `16 KiB` (`maxLineBytes`) before regex normalization (changing either cap changes fingerprints and requires a new `algo_version`). Collapses internal whitespace to single spaces, trims ends, and truncates safely on a UTF-8 rune boundary to at most `500` runes (`SampleMessage` retains the unnormalized stripped first line up to `1000` runes and is never hashed). When no usable non-frame text exists, `NormalizeMessage` returns `spec-did-not-run` (for `spec-did-not-run` inputs) or `""`.
 
 ---
 

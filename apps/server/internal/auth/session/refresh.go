@@ -64,8 +64,14 @@ func (m *RefreshManager) Rotate(ctx context.Context, presented string) (string, 
 		return "", uuid.Nil, err
 	}
 	if usedAt != nil {
-		// Revoke the whole session chain as an attack response.
-		_, _ = m.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, sessionID)
+		// Revoke the whole session chain as an attack response, on this tx's
+		// connection so it doesn't need a second one from the pool.
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, sessionID); err != nil {
+			return "", uuid.Nil, fmt.Errorf("revoke session on refresh reuse: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", uuid.Nil, fmt.Errorf("revoke session on refresh reuse: %w", err)
+		}
 		return "", uuid.Nil, ErrReuseDetected
 	}
 	if time.Now().After(expiresAt) {

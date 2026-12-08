@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"encoding/json"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"strings"
 	"testing"
 )
@@ -249,10 +250,16 @@ func TestCountStatuses_SanitizesFullTitle(t *testing.T) {
 		{FullTitle: "Suite > sign\x00in", Status: StatusPassed},
 		{FullTitle: "Suite > signin", Status: StatusPassed},
 		{FullTitle: "\x00", Status: StatusPassed},
-	})
+	}, teststatus.RuleShared)
 	if passed != 1 || failed != 0 || skipped != 0 || flaky != 0 || unique != 1 {
 		t.Fatalf("countStatuses = (%d,%d,%d,%d,%d), want (1,0,0,0,1)",
 			passed, failed, skipped, flaky, unique)
+	}
+	if _, _, _, _, unique := countStatuses([]ExtractedCase{
+		{FullTitle: "Suite > sign\x00in", Status: StatusPassed},
+		{FullTitle: "Suite > signin", Status: StatusPassed},
+	}, teststatus.RuleLegacy); unique != 1 {
+		t.Fatalf("legacy unique = %d, want 1 (titles keyed after sanitizing)", unique)
 	}
 }
 

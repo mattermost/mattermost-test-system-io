@@ -3,6 +3,8 @@ package ingest
 import (
 	"testing"
 	"time"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // The reports dispatch-run's deadlineLease (.github/actions/test-system-io-dispatch-run/src/spawn.ts) writes
@@ -23,13 +25,13 @@ func TestDeadlineReportsHoldNoSuites(t *testing.T) {
 	} {
 		t.Run(tc.framework, func(t *testing.T) {
 			seq := 0
-			suites, start, end := Extract(tc.framework, []byte(tc.body), &seq)
+			suites, start, end := Extract(tc.framework, []byte(tc.body), &seq, teststatus.RuleLegacy)
 			if len(suites) != 0 {
 				t.Fatalf("Extract(%s) = %d suites, want none", tc.framework, len(suites))
 			}
 			// The finalizer retries an empty parse with auto-detection (reports/stateless.go extractReport):
 			// that must find nothing either, so no other parser invents a suite from the report.
-			if again, _, _ := Extract("", []byte(tc.body), &seq); len(again) != 0 {
+			if again, _, _ := Extract("", []byte(tc.body), &seq, teststatus.RuleLegacy); len(again) != 0 {
 				t.Fatalf("auto-detected %d suites, want none", len(again))
 			}
 			if seq != 0 {

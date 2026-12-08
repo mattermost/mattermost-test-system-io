@@ -1385,6 +1385,7 @@ func aggregateOrchestrationDurations(
 		firstPassEnd      *time.Time
 		retestStart       *time.Time
 		retestEnd         *time.Time
+		lastReportedAt    *time.Time
 		retestUnitCount   int
 	)
 	err := pool.QueryRow(ctx, `
@@ -1401,14 +1402,16 @@ func aggregateOrchestrationDurations(
 			  JOIN first_per_unit f ON a.dispatch_unit_id = f.dispatch_unit_id
 			 WHERE a.run_id = $1
 			   AND a.created_at > f.created_at
+			   AND a.kind = 'retest'
 		)
 		SELECT
 			(SELECT MIN(created_at)  FROM first_per_unit)                                AS first_attempt_start,
 			(SELECT MAX(reported_at) FROM first_per_unit WHERE reported_at IS NOT NULL)  AS first_pass_end,
 			(SELECT MIN(created_at)  FROM retests)                                       AS retest_start,
 			(SELECT MAX(reported_at) FROM retests WHERE reported_at IS NOT NULL)         AS retest_end,
-			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count
-	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount)
+			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count,
+			(SELECT MAX(reported_at) FROM attempts WHERE run_id = $1 AND reported_at IS NOT NULL) AS last_reported_at
+	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount, &lastReportedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1420,7 +1423,7 @@ func aggregateOrchestrationDurations(
 		BeginAt:         runStartedAt.UTC(),
 		FirstTestAt:     utcOrNilTime(firstAttemptStart),
 		FirstRetestAt:   utcOrNilTime(retestStart),
-		LastTestAt:      utcOrNilTime(latestNonNilTime(firstPassEnd, retestEnd)),
+		LastTestAt:      utcOrNilTime(lastReportedAt),
 	}
 	if firstPassEnd != nil {
 		ms := firstPassEnd.Sub(runStartedAt).Milliseconds()
@@ -1445,19 +1448,6 @@ func utcOrNilTime(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
-}
-
-func latestNonNilTime(a, b *time.Time) *time.Time {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	case b.After(*a):
-		return b
-	default:
-		return a
-	}
 }
 
 // aggregateOrchestrationTestCounts walks every reported test_case across
@@ -1505,7 +1495,6 @@ func aggregateOrchestrationTestCounts(
 			   AND a.test_cases IS NOT NULL
 			   AND jsonb_typeof(a.test_cases) = 'array'
 			   AND BTRIM(COALESCE(tc->>'full_title', ''), E' \t\n\r\u000b\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') <> ''
-			   AND COALESCE(tc->>'status', '') <> ''
 			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
 		)
 		SELECT

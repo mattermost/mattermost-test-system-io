@@ -1029,6 +1029,7 @@ func scanPRTriageVerdictRow(rows pgx.Rows) (PRTriageVerdictRow, error) {
 	); err != nil {
 		return PRTriageVerdictRow{}, fmt.Errorf("scan pr triage verdict row: %w", err)
 	}
+	r.Summary = verdicts.RedactString(r.Summary)
 	r.ErrorMessage = verdicts.RedactString(StripLastLogLines(r.ErrorMessage))
 	r.HasWorkflowSummary = triageSummary != ""
 	if calls, cost, ok := parseTriageSummaryCost(triageSummary); ok {

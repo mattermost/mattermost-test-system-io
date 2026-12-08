@@ -1960,7 +1960,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 			confidence, summary, model, triage_url, error_context
 		) VALUES
 		($1, $3, $4, $5, 'cleared', 'rules+ai', 'R-04', 0.92, 'Cleared by known upgrade infra rule R-04.', 'claude-sonnet', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text)),
-		($2, $3, $4, $5, 'kept_red', 'ai', NULL, 0.87, 'Kept red due to matching PR API regression.', 'claude-opus', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text))
+		($2, $3, $4, $5, 'kept_red', 'ai', NULL, 0.87, 'Kept red due to matching PR API regression. Ping oncall@example.com password=s3cretverdict', 'claude-opus', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text))
 	`, gidClear, gidKeep, secMMRepo, tTri, sigTri, triageSecret); err != nil {
 		t.Fatalf("insert PR verdicts: %v", err)
 	}
@@ -1976,7 +1976,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	}
 
 	triageAllRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo))
-	assertNoSecretOrContextLeak(t, "triage API /api/v1/kpi/triage", triageAllRaw, []string{triageSecret}, false)
+	assertNoSecretOrContextLeak(t, "triage API /api/v1/kpi/triage", triageAllRaw, []string{triageSecret, "s3cretverdict", "oncall@example.com"}, false)
 	for _, want := range []string{
 		`Cleared by known upgrade infra rule R-04.`,
 		`Kept red due to matching PR API regression.`,
@@ -1997,7 +1997,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("expected 1 conflict callout on opposing PR verdicts, got %d", len(unblockedIdx.Conflicts))
 	}
 	blockedIdx := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&verdict=blocked")
-	if len(blockedIdx.Page.Items) != 1 || blockedIdx.Page.Items[0].Summary != "Kept red due to matching PR API regression." {
+	if len(blockedIdx.Page.Items) != 1 || !strings.HasPrefix(blockedIdx.Page.Items[0].Summary, "Kept red due to matching PR API regression.") {
 		t.Fatalf("/api/v1/kpi/triage?verdict=blocked page = %+v, want only blocked verdict", blockedIdx.Page.Items)
 	}
 
@@ -2056,12 +2056,12 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	}
 
 	triageFallbackRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage/"+gidKeep.String())
-	assertNoSecretOrContextLeak(t, "API /api/v1/kpi/triage/{gidKeep}", triageFallbackRaw, []string{triageSecret}, false)
+	assertNoSecretOrContextLeak(t, "API /api/v1/kpi/triage/{gidKeep}", triageFallbackRaw, []string{triageSecret, "s3cretverdict", "oncall@example.com"}, false)
 	var triKeepDetail kpi.TriageGroupDetail
 	if err := json.Unmarshal([]byte(triageFallbackRaw), &triKeepDetail); err != nil {
 		t.Fatalf("decode triage fallback detail: %v", err)
 	}
-	if triKeepDetail.TriageSummary != "" || len(triKeepDetail.Verdicts) == 0 || triKeepDetail.Verdicts[0].Summary != "Kept red due to matching PR API regression." {
+	if triKeepDetail.TriageSummary != "" || len(triKeepDetail.Verdicts) == 0 || !strings.HasPrefix(triKeepDetail.Verdicts[0].Summary, "Kept red due to matching PR API regression.") {
 		t.Fatalf("unexpected triage fallback detail = %+v", triKeepDetail)
 	}
 

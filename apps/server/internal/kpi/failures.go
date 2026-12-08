@@ -1665,6 +1665,10 @@ func (s *Store) loadLatestFailureVerdict(
 	if err != nil {
 		return nil, fmt.Errorf("load latest failure verdict: %w", err)
 	}
+	if v.Summary != nil {
+		redacted := verdicts.RedactString(*v.Summary)
+		v.Summary = &redacted
+	}
 	return &v, nil
 }
 

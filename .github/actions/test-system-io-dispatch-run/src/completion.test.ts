@@ -101,6 +101,28 @@ test("stops if the smallest completion still receives HTTP 413", async () => {
   }
 });
 
+test("still posts the compact completion when it exceeds the default body cap", async () => {
+  const cap = 64;
+  const body = { ...identity, results: [failedSpec] };
+  const calls: string[] = [];
+  const warnings: string[] = [];
+  const result = await postCompletion(
+    async (payload) => {
+      calls.push(payload);
+      return { status: 200 };
+    },
+    body,
+    (message) => warnings.push(message),
+    cap,
+  );
+  assert.equal(result.status, 200);
+  assert.deepEqual(
+    calls.map((payload) => JSON.parse(payload)),
+    [body],
+  );
+  assert.match(warnings[0]!, /still \d+ bytes.*over the default 64-byte cap/);
+});
+
 test("skips the full completion when it exceeds the body cap", async () => {
   const cap = 1024;
   const stack = "x".repeat(4 * cap);

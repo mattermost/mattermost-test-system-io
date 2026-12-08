@@ -1473,7 +1473,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 				"signature_id": sigOld1.String(),
 				"label":        "flaky-infra",
 				"decided_by":   "llm",
-				"summary":      "Redis connection dropped",
+				"summary":      "Redis connection dropped; ping oncall@example.com password=s3cretsum",
 				"model":        "claude-sonnet",
 				"triage_url":   "https://github.com/mattermost/mattermost/actions/runs/999",
 				"error_context": map[string]any{
@@ -1588,7 +1588,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		"detail": rawDetail,
 		"search": getRaw(t, env.ServerURL+"/api/v1/kpi/search?q=canonical"),
 	} {
-		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass"} {
+		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
 			if strings.Contains(body, secret) {
 				t.Fatalf("/kpi %s leaked stored credential %q", label, secret)
 			}

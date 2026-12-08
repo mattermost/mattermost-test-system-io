@@ -395,6 +395,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/upload/{rid}/{uid}/screenshots:
     parameters:
@@ -423,6 +424,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/repositories:
     get:
@@ -3352,10 +3354,10 @@ components:
         pr_false_red:
           $ref: '#/components/schemas/KPIPRFalseRedSummary'
         recurring_failures:
-          $ref: '#/components/schemas/KPIRecurringFailuresSummary'
+          allOf: [ { $ref: '#/components/schemas/KPIRecurringFailuresSummary' } ]
           nullable: true
         triage:
-          $ref: '#/components/schemas/KPITriageSummary'
+          allOf: [ { $ref: '#/components/schemas/KPITriageSummary' } ]
           nullable: true
 
     KPIPagination:
@@ -3478,6 +3480,8 @@ components:
         - delta_pp
         - settled_red_lanes
         - settled_false_red_lanes
+        - prior_settled_red_lanes
+        - prior_settled_false_red_lanes
         - unsettled_red_lanes
         - reason_mix
         - by_lane
@@ -3579,6 +3583,8 @@ components:
         - delta_pp
         - settled_red_lanes
         - settled_false_red_lanes
+        - prior_settled_red_lanes
+        - prior_settled_false_red_lanes
         - unsettled_red_lanes
         - still_red_lanes
         - reason_mix
@@ -3890,7 +3896,7 @@ components:
         first_seen: { $ref: '#/components/schemas/KPIFailureFirstSeen' }
         latest_run_url: { type: string }
         latest_verdict:
-          $ref: '#/components/schemas/KPIFailureVerdict'
+          allOf: [ { $ref: '#/components/schemas/KPIFailureVerdict' } ]
           nullable: true
         daily_series:
           type: array

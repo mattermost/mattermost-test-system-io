@@ -382,9 +382,11 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRunPage shared: %v", err)
 	}
-	if sharedPage.TestPassed != 1 || sharedPage.TestFailed != 3 || sharedPage.TestFlaky != 1 ||
-		sharedPage.TestSkipped != 2 || sharedPage.TestTotal != 7 || sharedPage.PassRate != "40" {
-		t.Fatalf("shared SSR counts = %d/%d/%d/%d/%d rate=%q, want 1/3/1/2/7 rate=40",
+	// SSR is Go-classified: blank status = skipped (SEC-11512). The SQL counts above
+	// still treat blank as failed until the tsio_test_verdict migration at the top of the stack.
+	if sharedPage.TestPassed != 1 || sharedPage.TestFailed != 2 || sharedPage.TestFlaky != 1 ||
+		sharedPage.TestSkipped != 3 || sharedPage.TestTotal != 7 || sharedPage.PassRate != "50" {
+		t.Fatalf("shared SSR counts = %d/%d/%d/%d/%d rate=%q, want 1/2/1/3/7 rate=50",
 			sharedPage.TestPassed, sharedPage.TestFailed, sharedPage.TestFlaky, sharedPage.TestSkipped, sharedPage.TestTotal, sharedPage.PassRate)
 	}
 
@@ -420,8 +422,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if body := serveHTML(teststatus.RuleLegacy); !strings.Contains(body, ">8</span> total") || !strings.Contains(body, "28.5%") {
 		t.Fatalf("legacy ServeRun missing total=8 or 28.5%%")
 	}
-	if body := serveHTML(teststatus.RuleShared); !strings.Contains(body, ">7</span> total") || !strings.Contains(body, "40%") {
-		t.Fatalf("shared ServeRun missing total=7 or 40%%")
+	if body := serveHTML(teststatus.RuleShared); !strings.Contains(body, ">7</span> total") || !strings.Contains(body, "50%") {
+		t.Fatalf("shared ServeRun missing total=7 or 50%%")
 	}
 
 	// Verify completed shardless orchestration-backed group (orchRunID, refreshed under legacy)

@@ -44,6 +44,7 @@ type playwrightTestResult struct {
 
 type playwrightError struct {
 	Message string `json:"message"`
+	Stack   string `json:"stack"`
 }
 
 type playwrightAttachment struct {
@@ -128,7 +129,7 @@ func walkPlaywrightSuite(
 					pwErr = res.Error
 				}
 				if pwErr != nil {
-					if msg := pwErr.Message; msg != "" {
+					if msg := firstNonEmpty(pwErr.Message, pwErr.Stack); msg != "" {
 						tc.ErrorMessage = &msg
 					}
 				}

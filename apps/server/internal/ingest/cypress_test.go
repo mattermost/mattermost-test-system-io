@@ -182,6 +182,12 @@ func TestExtractCypress_Errors(t *testing.T) {
 			wantMsg:   "top msg",
 			wantStack: "top stack",
 		},
+		{
+			name:      "partial top-level message matches stack from the same attempt failure",
+			testJSON:  `{"title":"t","fail":true,"state":"failed","err":{"message":"timeout"},"attempts":[{"err":{"message":"first assertion","estack":"Error: first assertion\n    at attempt 0"}},{"err":{"message":"timeout","estack":"Error: timeout\n    at attempt 1"}}]}`,
+			wantMsg:   "timeout",
+			wantStack: "Error: timeout\n    at attempt 1",
+		},
 	}
 
 	for _, tc := range cases {

@@ -277,3 +277,76 @@ test("discoverPlaywrightSpecs: a project testIgnore glob with braces is read who
     assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), ["specs/a.spec.ts"]);
   });
 });
+
+test("discoverPlaywrightSpecs: ignores commented testIgnore and rejects concatenated scalar expression", () => {
+  withTmpDir((dir) => {
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    // testIgnore: '**/critical/**',
+    /* testIgnore: '**/critical/**', */
+    testIgnore: '**/legacy/**',
+  }],
+};`,
+    );
+    writeFile(dir, "specs/critical/a.spec.ts", "");
+    writeFile(dir, "specs/legacy/b.spec.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), ["specs/critical/a.spec.ts"]);
+
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    testIgnore: '**/*.spec.ts' + '.disabled',
+  }],
+};`,
+    );
+    writeFile(dir, "specs/other/c.test.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), [
+      "specs/critical/a.spec.ts",
+      "specs/legacy/b.spec.ts",
+      "specs/other/c.test.ts",
+    ]);
+  });
+});
+
+test("discoverPlaywrightSpecs: ignores nested metadata.testIgnore and array suffix expressions", () => {
+  withTmpDir((dir) => {
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    metadata: { testIgnore: '**/critical/**' },
+  }],
+};`,
+    );
+    writeFile(dir, "specs/critical/a.spec.ts", "");
+    writeFile(dir, "specs/other/b.spec.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), [
+      "specs/critical/a.spec.ts",
+      "specs/other/b.spec.ts",
+    ]);
+
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    testIgnore: ['**/critical/**'].filter(() => false),
+  }],
+};`,
+    );
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), [
+      "specs/critical/a.spec.ts",
+      "specs/other/b.spec.ts",
+    ]);
+  });
+});

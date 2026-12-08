@@ -35,7 +35,7 @@ import (
 // state is preserved, superseded_unit_ids names the unit, and a separate
 // attempts row records A's late result.
 func TestLateReportAcceptedAfterReassign(t *testing.T) {
-	env, tok := startEnv(t)
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
 
 	beginResp := postJSON(t, env, tok, "/api/v1/orchestration/begin",
 		beginRunBody([]string{

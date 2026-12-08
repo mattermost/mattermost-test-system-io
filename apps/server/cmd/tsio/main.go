@@ -12,9 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
-
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
+	orchapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oauth"
@@ -66,7 +65,10 @@ func run() error {
 		}
 	}
 
-	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
+	pool, err := db.NewPoolWithOptions(ctx, cfg.DatabaseURL, db.PoolOptions{
+		MaxConns:         cfg.DBMaxConns,
+		StatementTimeout: time.Duration(cfg.DBStatementTimeoutMs) * time.Millisecond,
+	})
 	if err != nil {
 		return err
 	}
@@ -112,17 +114,13 @@ func run() error {
 
 	orchestrationStore := &orchestration.Store{Pool: pool, Logger: logger}
 	orchestrationPublisher := &orchestration.Publisher{Hub: hub, Logger: logger}
+	projectionRefresher := &orchapi.ProjectionRefresher{Pool: pool, Logger: logger}
 	reaper := &orchestration.Reaper{
 		Store:     orchestrationStore,
 		Publisher: orchestrationPublisher,
 		Logger:    logger,
-		OnActivity: func(ctx context.Context, identity orchestration.CompositeIdentity) {
-			groupID, err := reports.GroupIDForOrchestrationIdentity(ctx, pool,
-				identity.Repository, identity.CommitSHA, identity.GHRunID, identity.Name, identity.GHRunAttempt)
-			if err != nil || groupID == uuid.Nil {
-				return
-			}
-			reports.RefreshGroupSummaryBestEffort(ctx, pool, logger, groupID)
+		OnActivity: func(_ context.Context, identity orchestration.CompositeIdentity) {
+			projectionRefresher.Request(identity)
 		},
 	}
 	if err := reaper.Start(ctx); err != nil {
@@ -157,6 +155,7 @@ func run() error {
 		Publisher:              publisher,
 		OrchestrationStore:     orchestrationStore,
 		OrchestrationPublisher: orchestrationPublisher,
+		ProjectionRefresher:    projectionRefresher,
 		Version:                version,
 		CommitSHA:              commitSHA,
 		BuildTime:              buildTime,

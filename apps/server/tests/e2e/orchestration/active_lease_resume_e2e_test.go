@@ -8,10 +8,11 @@ import (
 	"testing"
 )
 
-// TestCheckoutWhileActiveLeaseReturns409 asserts the WORKER_HAS_ACTIVE_LEASE
-// guard: a worker that already holds an unreleased lease cannot check out
-// again until they /complete. After completion, the next checkout succeeds.
-func TestCheckoutWhileActiveLeaseReturns409(t *testing.T) {
+// TestCheckoutWhileActiveLeaseResumesLease asserts that a worker checking out
+// while it still holds an unreleased lease gets that same lease back
+// (resumed=true) instead of a new one, e.g. after its first checkout response
+// was lost to a gateway timeout. After completion, the next checkout succeeds.
+func TestCheckoutWhileActiveLeaseResumesLease(t *testing.T) {
 	env, tok := startEnv(t)
 
 	units := []string{
@@ -32,15 +33,23 @@ func TestCheckoutWhileActiveLeaseReturns409(t *testing.T) {
 	firstUnit := firstBody["units"].([]any)[0].(map[string]any)
 	firstSeq := dispatchSeqOf(t, firstUnit)
 
-	// --- Second checkout WITHOUT complete: 409 WORKER_HAS_ACTIVE_LEASE. ---
+	// --- Second checkout WITHOUT complete: 200, the same lease resumed. ---
 	second := postJSON(t, env, tok, "/api/v1/orchestration/checkout",
 		checkoutBody("playwright-shard-A", "job-active-A", 1))
-	if second.StatusCode != http.StatusConflict {
-		t.Fatalf("second checkout while leased: status = %d, want 409; body=%s",
-			second.StatusCode, readBodyString(second))
+	secondBody := expectStatus(t, second, http.StatusOK)
+	if resumed, _ := secondBody["resumed"].(bool); !resumed {
+		t.Fatalf("second checkout: resumed = %v, want true", secondBody["resumed"])
 	}
-	if code := errorCode(t, second); code != "WORKER_HAS_ACTIVE_LEASE" {
-		t.Fatalf("error code = %q, want WORKER_HAS_ACTIVE_LEASE", code)
+	secondUnits := secondBody["units"].([]any)
+	if len(secondUnits) != 1 || unitIDOf(t, secondUnits[0].(map[string]any)) != unitIDOf(t, firstUnit) {
+		t.Fatalf("second checkout: units = %v, want the first lease's unit %s", secondUnits, unitIDOf(t, firstUnit))
+	}
+	if secondBody["deadline"] != firstBody["deadline"] {
+		t.Fatalf("second checkout: deadline = %v, want %v", secondBody["deadline"], firstBody["deadline"])
+	}
+	stat := expectStatus(t, getJSON(t, env, tok, statusURL(identity(nil))), http.StatusOK)
+	if c := counts(t, stat); c["leased"] != 1 || c["pending"] != 1 {
+		t.Fatalf("counts after resume = %s, want leased=1 pending=1", fmtCounts(c))
 	}
 
 	// --- Complete the leased unit: 200, accepted, one state change. ---

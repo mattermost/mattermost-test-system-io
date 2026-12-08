@@ -817,9 +817,11 @@ paths:
         No lease_id is exposed; the orchestrator looks up the worker's
         lease by (run, gh_job_id) on the matching /complete call.
 
-        A worker MAY hold at most one active lease per run at a time:
-        attempting checkout while an active lease already exists for this
-        worker returns 409.
+        A worker MAY hold at most one active lease per run at a time.
+        Checkout from a worker that already holds an active lease returns
+        that same lease (200, `resumed: true`), so a worker whose checkout
+        response was lost picks its units back up instead of waiting out
+        the lease.
 
         If there is no work right now, returns 200 with `units: []` and
         `queue_empty: true`. The worker MUST consult `retry_after_ms`:
@@ -853,7 +855,8 @@ paths:
         '409':
           description: |
             Run is not in_progress (already completed or timed_out), OR the
-            worker (gh_job_id) already holds an active lease on this run.
+            worker (gh_job_id) holds an active lease that could not be
+            returned (it was released while the request ran; retry).
             The error body distinguishes the two cases via `code`:
             `RUN_NOT_IN_PROGRESS` vs. `WORKER_HAS_ACTIVE_LEASE`.
           content:
@@ -2040,6 +2043,11 @@ components:
 
             Randomized per response so concurrently-polling workers don't
             converge on and stay locked to the same cadence.
+        resumed:
+          type: boolean
+          description: |
+            True when the response returns the worker's existing active lease
+            rather than a newly issued one (see the operation description).
         is_retest:
           type: boolean
           default: false

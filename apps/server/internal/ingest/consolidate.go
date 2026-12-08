@@ -237,30 +237,47 @@ func basename(p string) string {
 // Playwright's `test.outcome()`. A final entry whose Outcome the framework
 // gave as `flaky` is flaky whatever its own status.
 func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, unique int) {
-	type group struct {
+	type projectGroup struct {
 		statuses       []string
 		frameworkFlaky bool
 	}
-	byTitle := make(map[string]*group, len(cases))
+	type titleGroup struct {
+		byProject    map[string]*projectGroup
+		projectOrder []string
+	}
+	byTitle := make(map[string]*titleGroup, len(cases))
 	order := make([]string, 0, len(cases))
 	for _, c := range cases {
 		if strings.TrimSpace(c.FullTitle) == "" {
 			continue
 		}
-		g, ok := byTitle[c.FullTitle]
+		tg, ok := byTitle[c.FullTitle]
 		if !ok {
-			g = &group{}
-			byTitle[c.FullTitle] = g
+			tg = &titleGroup{byProject: make(map[string]*projectGroup, 1)}
+			byTitle[c.FullTitle] = tg
 			order = append(order, c.FullTitle)
 		}
-		g.statuses = append(g.statuses, c.Status)
+		proj := ""
+		if c.Project != nil {
+			proj = *c.Project
+		}
+		pg, ok := tg.byProject[proj]
+		if !ok {
+			pg = &projectGroup{}
+			tg.byProject[proj] = pg
+			tg.projectOrder = append(tg.projectOrder, proj)
+		}
+		pg.statuses = append(pg.statuses, c.Status)
 		if c.Outcome == StatusFlaky {
-			g.frameworkFlaky = true
+			pg.frameworkFlaky = true
 		}
 	}
 	for _, k := range order {
-		g := byTitle[k]
-		verdict := teststatus.TestVerdict(g.statuses, g.frameworkFlaky)
+		tg := byTitle[k]
+		verdict := combineProjectVerdicts(tg.projectOrder, func(p string) string {
+			pg := tg.byProject[p]
+			return teststatus.TestVerdict(pg.statuses, pg.frameworkFlaky)
+		})
 		if verdict == "" {
 			continue
 		}
@@ -277,6 +294,36 @@ func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, uniqu
 		}
 	}
 	return
+}
+
+// combineProjectVerdicts folds independent per-project verdicts for the same
+// full_title without letting a pass in one project mask a failure in another.
+func combineProjectVerdicts(projects []string, verdictOf func(string) string) string {
+	var anyPass, anyFail, anyFlaky, anySkip bool
+	for _, p := range projects {
+		switch verdictOf(p) {
+		case teststatus.Failed:
+			anyFail = true
+		case teststatus.Flaky:
+			anyFlaky = true
+		case teststatus.Passed:
+			anyPass = true
+		case teststatus.Skipped:
+			anySkip = true
+		}
+	}
+	switch {
+	case anyFail:
+		return teststatus.Failed
+	case anyFlaky:
+		return teststatus.Flaky
+	case anyPass:
+		return teststatus.Passed
+	case anySkip:
+		return teststatus.Skipped
+	default:
+		return ""
+	}
 }
 
 // encodeAttachments returns the JSON blob we write to test_cases.attachments,

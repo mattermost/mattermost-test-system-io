@@ -26621,7 +26621,7 @@ function readPlaywrightSpecConfig(playwrightDir, project = "") {
   ]) {
     const cfgPath = path4.join(playwrightDir, name);
     if (!fs6.existsSync(cfgPath)) continue;
-    const raw = fs6.readFileSync(cfgPath, "utf8");
+    const raw = stripJSComments(fs6.readFileSync(cfgPath, "utf8"));
     const text = stripBlocks(raw, [
       [/\bprojects\s*:\s*\[/, "[", "]"],
       [/\buse\s*:\s*\{/, "{", "}"]
@@ -26683,7 +26683,7 @@ function findProjectBody(raw, project) {
   }
   return null;
 }
-var PATTERN_LITERAL = /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))\s*,?/y;
+var PATTERN_LITERAL = /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))/y;
 function extractPatternProp(text, key) {
   const m = new RegExp(`\\b${key}\\s*:\\s*`).exec(text);
   if (!m) return void 0;
@@ -26701,9 +26701,94 @@ function extractPatternProp(text, key) {
       return null;
     }
     pos = PATTERN_LITERAL.lastIndex;
-    if (!isArray) return out;
+    if (!isArray) {
+      return /^\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+    }
+    const ws = /^\s*/.exec(text.slice(pos));
+    pos += ws ? ws[0].length : 0;
+    if (text[pos] === ",") {
+      pos++;
+      continue;
+    }
+    break;
   }
   return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
+}
+function stripJSComments(src) {
+  let out = "";
+  let i = 0;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (src[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += src.slice(i, j);
+      lastSig = quote;
+      i = j;
+      continue;
+    }
+    if (ch === "/") {
+      const next = src[i + 1];
+      if (next === "/") {
+        const nl = src.indexOf("\n", i + 2);
+        if (nl === -1) break;
+        out += "\n";
+        lastSig = "\n";
+        i = nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const end = src.indexOf("*/", i + 2);
+        if (end === -1) break;
+        out += " ";
+        i = end + 2;
+        continue;
+      }
+      if (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig)) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < src.length) {
+          const rc = src[j];
+          if (rc === "\\") {
+            j += 2;
+            continue;
+          }
+          if (rc === "[") inClass = true;
+          else if (rc === "]" && inClass) inClass = false;
+          else if (rc === "/" && !inClass) {
+            j++;
+            while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
+            break;
+          } else if (rc === "\n") {
+            break;
+          }
+          j++;
+        }
+        out += src.slice(i, j);
+        lastSig = "/";
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    if (ch !== " " && ch !== "	" && ch !== "\r") {
+      lastSig = ch;
+    }
+    i++;
+  }
+  return out;
 }
 function stripBlocks(text, rules) {
   let out = text;

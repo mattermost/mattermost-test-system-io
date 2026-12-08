@@ -99,7 +99,7 @@ export function readPlaywrightSpecConfig(
   ]) {
     const cfgPath = path.join(playwrightDir, name);
     if (!fs.existsSync(cfgPath)) continue;
-    const raw = fs.readFileSync(cfgPath, "utf8");
+    const raw = stripJSComments(fs.readFileSync(cfgPath, "utf8"));
     // Strip nested blocks that carry their own testMatch (per-project
     // overrides under `projects: [...]`) or noise that would mislead the
     // top-level scan (`use: { ... }`).
@@ -178,9 +178,9 @@ function findProjectBody(raw: string, project: string): string | null {
   return null;
 }
 
-// A string literal (groups 1-2) or a regex literal (groups 3-4), then whitespace and an optional comma.
+// A string literal (groups 1-2) or a regex literal (groups 3-4).
 const PATTERN_LITERAL =
-  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))\s*,?/y;
+  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))/y;
 
 /**
  * The patterns of `key` in text: undefined when the key is absent, null when its
@@ -203,9 +203,99 @@ function extractPatternProp(text: string, key: string): FilePattern[] | null | u
       return null;
     }
     pos = PATTERN_LITERAL.lastIndex;
-    if (!isArray) return out;
+    if (!isArray) {
+      return /^\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+    }
+    const ws = /^\s*/.exec(text.slice(pos));
+    pos += ws ? ws[0].length : 0;
+    if (text[pos] === ",") {
+      pos++;
+      continue;
+    }
+    break;
   }
   return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
+}
+
+/**
+ * Strip JS/TS `//` and `/* ... *\/` comments while keeping string, template,
+ * and regex literals intact so URLs or globs inside literals are preserved.
+ */
+function stripJSComments(src: string): string {
+  let out = "";
+  let i = 0;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (src[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += src.slice(i, j);
+      lastSig = quote;
+      i = j;
+      continue;
+    }
+    if (ch === "/") {
+      const next = src[i + 1];
+      if (next === "/") {
+        const nl = src.indexOf("\n", i + 2);
+        if (nl === -1) break;
+        out += "\n";
+        lastSig = "\n";
+        i = nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const end = src.indexOf("*/", i + 2);
+        if (end === -1) break;
+        out += " ";
+        i = end + 2;
+        continue;
+      }
+      if (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig)) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < src.length) {
+          const rc = src[j]!;
+          if (rc === "\\") {
+            j += 2;
+            continue;
+          }
+          if (rc === "[") inClass = true;
+          else if (rc === "]" && inClass) inClass = false;
+          else if (rc === "/" && !inClass) {
+            j++;
+            while (j < src.length && /[dgimsuvy]/.test(src[j]!)) j++;
+            break;
+          } else if (rc === "\n") {
+            break;
+          }
+          j++;
+        }
+        out += src.slice(i, j);
+        lastSig = "/";
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    if (ch !== " " && ch !== "\t" && ch !== "\r") {
+      lastSig = ch;
+    }
+    i++;
+  }
+  return out;
 }
 
 /**

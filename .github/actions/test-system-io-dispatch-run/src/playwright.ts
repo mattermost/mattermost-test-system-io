@@ -20,6 +20,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
+import { DEADLINE_MESSAGE, deadlineLease, spawnWithDeadline } from "./spawn.ts";
 import type { InvocationRecord, SpecResult, TestCaseResult, TestStatus } from "./types";
 
 export interface RunUnitConfig {
@@ -67,7 +68,8 @@ export async function runUnit(
   if (cfg.playwrightRetries > 0) args.push(`--retries=${cfg.playwrightRetries}`);
   args.push(...specPaths);
 
-  const { DEADLINE_MESSAGE, deadlineLease, spawnWithDeadline } = await import("./spawn");
+  fs.rmSync(cfg.resultsDir, { recursive: true, force: true });
+
   const startedAt = Date.now();
   const child = await spawnWithDeadline("npx", args, {
     cwd: cfg.playwrightDir,
@@ -99,16 +101,24 @@ export async function runUnit(
     };
   }
 
-  if (!fs.existsSync(cfg.resultsDir)) {
-    throw new Error(`results dir missing after playwright run: ${cfg.resultsDir}`);
-  }
   const archivedResults = path.join(iterDir, "results");
-  fs.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
-
   const playwrightJsonPath = path.join(archivedResults, "reporter", "results.json");
-  if (!fs.existsSync(playwrightJsonPath)) {
-    throw new Error(`playwright results.json missing: ${playwrightJsonPath}`);
+  if (!fs.existsSync(path.join(cfg.resultsDir, "reporter", "results.json"))) {
+    const message = `playwright produced no results.json (exit ${child.status})`;
+    core.warning(`${message}; reporting failed for ${specPaths.join(", ")}`);
+    return {
+      invocation: { specPath: specPaths[0]!, iterDir: archivedResults, playwrightJsonPath },
+      results: specPaths.map((p) => ({
+        spec_path: p,
+        status: "failed" as const,
+        actual_duration_ms: durationMs,
+        error_message: message,
+        test_cases: [],
+      })),
+      screenshots: [],
+    };
   }
+  fs.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
 
   const json = JSON.parse(fs.readFileSync(playwrightJsonPath, "utf8")) as PlaywrightJson;
   const results: SpecResult[] = [];
@@ -154,6 +164,7 @@ interface PlaywrightResult {
 }
 interface PlaywrightJson {
   suites?: PlaywrightSuite[];
+  errors?: { message?: string }[];
 }
 
 const RANKS: Record<TestStatus, number> = {
@@ -263,6 +274,19 @@ export function aggregateSpec(
   for (const s of json.suites || []) visit(s, [], "");
 
   if (cases.length === 0) {
+    const errors = json.errors || [];
+    if (errors.length > 0 && errors.every((e) => e.message?.includes("No tests found"))) {
+      return {
+        result: {
+          spec_path: specPath,
+          status: "skipped",
+          actual_duration_ms: 0,
+          error_message: "excluded by project (no tests found)",
+          test_cases: [],
+        },
+        screenshots: [],
+      };
+    }
     return {
       result: {
         spec_path: specPath,

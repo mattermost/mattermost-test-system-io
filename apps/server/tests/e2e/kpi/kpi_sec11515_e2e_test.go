@@ -2003,7 +2003,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 			confidence, summary, model, triage_url, error_context
 		) VALUES
 		($1, $3, $4, $5, 'cleared', 'rules+ai', 'R-04', 0.92, 'Cleared by known upgrade infra rule R-04.', 'claude-sonnet', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text)),
-		($2, $3, $4, $5, 'kept_red', 'ai', NULL, 0.87, 'Kept red due to matching PR API regression.', 'claude-opus', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text))
+		($2, $3, $4, $5, 'kept_red', 'ai', NULL, 0.87, 'Kept red due to matching PR API regression. Ping oncall@example.com password=s3cretverdict', 'claude-opus', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text))
 	`, gidClear, gidKeep, secMMRepo, tTri, sigTri, triageSecret); err != nil {
 		t.Fatalf("insert PR verdicts: %v", err)
 	}
@@ -2017,7 +2017,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	}
 
 	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo))
-	assertNoSecretOrContextLeak(t, "triage SSR /kpi/prs", prsHTML, []string{triageSecret}, false)
+	assertNoSecretOrContextLeak(t, "triage SSR /kpi/prs", prsHTML, []string{triageSecret, "s3cretverdict", "oncall@example.com"}, false)
 	for _, want := range []string{
 		`Unblocked`,
 		`Blocked`,

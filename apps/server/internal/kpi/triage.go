@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
 type dailyTriageAgg struct {
@@ -782,6 +784,7 @@ func scanPRTriageVerdictRow(rows pgx.Rows) (PRTriageVerdictRow, error) {
 	); err != nil {
 		return PRTriageVerdictRow{}, fmt.Errorf("scan pr triage verdict row: %w", err)
 	}
+	r.Summary = verdicts.RedactString(r.Summary)
 	r.RunURL = buildRunURL(r.Repository, branch, r.CommitSHA, r.Lane, runGroup, ghRunID, ghRunAttempt)
 	r.Outcome = classifyTriageOutcome(r.Label, r.Rule)
 	return r, nil

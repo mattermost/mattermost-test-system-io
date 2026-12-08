@@ -160,3 +160,43 @@ test("warns naming each superseded unit and stays quiet otherwise", () => {
   assert.match(warnings[0], /not applied/);
   assert.match(warnings[0], /re-leased or already finalized/);
 });
+
+test("falls back to compact completion when full post throws (e.g. socket drop under lowered cap)", async () => {
+  const cap = 4096;
+  const body = { ...identity, results: [{ ...failedSpec, error_stack: "x".repeat(512) }] };
+  const calls: string[] = [];
+  const warnings: string[] = [];
+  const result = await postCompletion(
+    async (payload) => {
+      calls.push(payload);
+      if (calls.length === 1) {
+        throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return { status: 200 };
+    },
+    body,
+    (message) => warnings.push(message),
+    cap,
+  );
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(calls[1]!), { ...identity, results: [failedSpec] });
+  assert.match(warnings[0]!, /fetch failed.*resending without error messages and stacks/);
+});
+
+test("rethrows full post error when compact payload is not smaller", async () => {
+  const body = { ...identity, results: [failedSpec] };
+  let attempts = 0;
+  await assert.rejects(
+    postCompletion(
+      async () => {
+        attempts++;
+        throw new Error("network down");
+      },
+      body,
+      () => assert.fail("unexpected warning"),
+    ),
+    /network down/,
+  );
+  assert.equal(attempts, 1);
+});

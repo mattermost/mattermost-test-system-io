@@ -15,9 +15,14 @@ export async function postCompletion<T extends { status: number }>(
   const full = JSON.stringify(body);
   const fullBytes = Buffer.byteLength(full);
   const overCap = fullBytes > maxBodyBytes;
+  let fullError: unknown;
   if (!overCap) {
-    const response = await post(full);
-    if (response.status !== 413) return response;
+    try {
+      const response = await post(full);
+      if (response.status !== 413) return response;
+    } catch (err) {
+      fullError = err;
+    }
   }
 
   // The shard upload keeps the original report. Remove only diagnostic text
@@ -30,6 +35,9 @@ export async function postCompletion<T extends { status: number }>(
     })),
   });
   const compactBytes = Buffer.byteLength(compact);
+  if (fullError !== undefined && compactBytes >= fullBytes) {
+    throw fullError;
+  }
   if (overCap && compactBytes > maxBodyBytes) {
     warn(
       `complete payload is still ${compactBytes} bytes without error messages and stacks, over the default ${maxBodyBytes}-byte cap; sending it anyway because the server's cap is configurable`,
@@ -39,7 +47,9 @@ export async function postCompletion<T extends { status: number }>(
     warn(
       overCap
         ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`
-        : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`,
+        : fullError !== undefined
+          ? `complete request failed (${fullError instanceof Error ? fullError.message : String(fullError)}); resending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`
+          : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} → ${compactBytes} bytes)`,
     );
     const retry = await post(compact);
     if (retry.status !== 413) return retry;

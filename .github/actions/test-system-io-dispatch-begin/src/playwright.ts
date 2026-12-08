@@ -99,14 +99,8 @@ export function readPlaywrightSpecConfig(
   ]) {
     const cfgPath = path.join(playwrightDir, name);
     if (!fs.existsSync(cfgPath)) continue;
-    const raw = fs.readFileSync(cfgPath, "utf8");
-    // Strip nested blocks that carry their own testMatch (per-project
-    // overrides under `projects: [...]`) or noise that would mislead the
-    // top-level scan (`use: { ... }`).
-    const text = stripBlocks(raw, [
-      [/\bprojects\s*:\s*\[/, "[", "]"],
-      [/\buse\s*:\s*\{/, "{", "}"],
-    ]);
+    const raw = stripJSComments(fs.readFileSync(cfgPath, "utf8"));
+    const text = topLevelConfigBody(raw);
     const dirVal = extractStringProp(text, "testDir");
     if (dirVal) testDirRel = dirVal;
     const matchVal = extractStringOrArrayProp(text, "testMatch");
@@ -148,39 +142,136 @@ function matchesFile(abs: string, patterns: FilePattern[]): boolean {
 }
 
 /**
- * The source text of the `projects: [...]` entry named `project`, or null when
- * there is none. The name is matched with nested blocks (`use: {...}`) left out.
+ * Return the direct properties of the top-level Playwright config object
+ * (nested `{ ... }` blocks such as `use`, `expect`, `metadata`, and project
+ * objects inside `projects` are collapsed to `{}`).
+ */
+function topLevelConfigBody(raw: string): string {
+  const m = /\bexport\s+default\b[^{;]*\{/.exec(raw);
+  if (m) {
+    return extractDirectObjectBody(raw, m.index + m[0].length - 1).body;
+  }
+  return stripBlocks(raw, [
+    [/\bprojects\s*:\s*\[/, "[", "]"],
+    [/\buse\s*:\s*\{/, "{", "}"],
+  ]);
+}
+
+/**
+ * Extract the direct properties of the `{ ... }` object starting at `openIdx`,
+ * skipping string/template/regex literals and replacing nested `{ ... }` blocks
+ * with `{}` so property scans never read inside `metadata: {...}` or `use: {...}`.
+ */
+function extractDirectObjectBody(src: string, openIdx: number): { body: string; closeIdx: number } {
+  let body = "";
+  let depth = 0;
+  let i = openIdx;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = ch;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const end = scanRegexLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = "/";
+      i = end;
+      continue;
+    }
+    if (ch === "{") {
+      depth++;
+      if (depth === 2) body += "{}";
+      lastSig = "{";
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      depth--;
+      if (depth === 0) return { body, closeIdx: i };
+      lastSig = "}";
+      i++;
+      continue;
+    }
+    if (depth === 1) body += ch;
+    if (ch !== " " && ch !== "\t" && ch !== "\r") lastSig = ch;
+    i++;
+  }
+  return { body, closeIdx: src.length - 1 };
+}
+
+function scanQuotedLiteral(src: string, start: number): number {
+  const quote = src[start]!;
+  let j = start + 1;
+  while (j < src.length) {
+    if (src[j] === "\\") {
+      j += 2;
+      continue;
+    }
+    if (src[j] === quote) return j + 1;
+    j++;
+  }
+  return j;
+}
+
+function scanRegexLiteral(src: string, start: number): number {
+  let j = start + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const rc = src[j]!;
+    if (rc === "\\") {
+      j += 2;
+      continue;
+    }
+    if (rc === "[") inClass = true;
+    else if (rc === "]" && inClass) inClass = false;
+    else if (rc === "/" && !inClass) {
+      j++;
+      while (j < src.length && /[dgimsuvy]/.test(src[j]!)) j++;
+      return j;
+    } else if (rc === "\n") {
+      return j;
+    }
+    j++;
+  }
+  return j;
+}
+
+/**
+ * The direct properties of the `projects: [...]` entry named `project`, or null
+ * when there is none. Nested blocks (`use: {...}`, `metadata: {...}`) are omitted.
  */
 function findProjectBody(raw: string, project: string): string | null {
   const m = /\bprojects\s*:\s*\[/.exec(raw);
   if (!m) return null;
-  let depth = 0;
-  let start = 0;
-  let topLevel = "";
-  for (let i = m.index + m[0].length; i < raw.length; i++) {
+  let i = m.index + m[0].length;
+  while (i < raw.length) {
     const ch = raw[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i = scanQuotedLiteral(raw, i);
+      continue;
+    }
+    if (ch === "]") break;
     if (ch === "{") {
-      if (++depth === 1) {
-        start = i + 1;
-        topLevel = "";
+      const obj = extractDirectObjectBody(raw, i);
+      if (extractStringProp(obj.body, "name") === project) {
+        return obj.body;
       }
+      i = obj.closeIdx + 1;
       continue;
     }
-    if (ch === "}") {
-      if (--depth === 0 && extractStringProp(topLevel, "name") === project) {
-        return raw.slice(start, i);
-      }
-      continue;
-    }
-    if (depth === 0 && ch === "]") break;
-    if (depth === 1) topLevel += ch;
+    i++;
   }
   return null;
 }
 
-// A string literal (groups 1-2) or a regex literal (groups 3-4), then whitespace and an optional comma.
+// A string literal (groups 1-2) or a regex literal (groups 3-4).
 const PATTERN_LITERAL =
-  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))\s*,?/y;
+  /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))/y;
 
 /**
  * The patterns of `key` in text: undefined when the key is absent, null when its
@@ -203,9 +294,99 @@ function extractPatternProp(text: string, key: string): FilePattern[] | null | u
       return null;
     }
     pos = PATTERN_LITERAL.lastIndex;
-    if (!isArray) return out;
+    if (!isArray) {
+      return /^\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+    }
+    const ws = /^\s*/.exec(text.slice(pos));
+    pos += ws ? ws[0].length : 0;
+    if (text[pos] === ",") {
+      pos++;
+      continue;
+    }
+    break;
   }
-  return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
+  return isArray && /^\s*\]\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+}
+
+/**
+ * Strip JS/TS `//` and `/* ... *\/` comments while keeping string, template,
+ * and regex literals intact so URLs or globs inside literals are preserved.
+ */
+function stripJSComments(src: string): string {
+  let out = "";
+  let i = 0;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (src[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += src.slice(i, j);
+      lastSig = quote;
+      i = j;
+      continue;
+    }
+    if (ch === "/") {
+      const next = src[i + 1];
+      if (next === "/") {
+        const nl = src.indexOf("\n", i + 2);
+        if (nl === -1) break;
+        out += "\n";
+        lastSig = "\n";
+        i = nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const end = src.indexOf("*/", i + 2);
+        if (end === -1) break;
+        out += " ";
+        i = end + 2;
+        continue;
+      }
+      if (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig)) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < src.length) {
+          const rc = src[j]!;
+          if (rc === "\\") {
+            j += 2;
+            continue;
+          }
+          if (rc === "[") inClass = true;
+          else if (rc === "]" && inClass) inClass = false;
+          else if (rc === "/" && !inClass) {
+            j++;
+            while (j < src.length && /[dgimsuvy]/.test(src[j]!)) j++;
+            break;
+          } else if (rc === "\n") {
+            break;
+          }
+          j++;
+        }
+        out += src.slice(i, j);
+        lastSig = "/";
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    if (ch !== " " && ch !== "\t" && ch !== "\r") {
+      lastSig = ch;
+    }
+    i++;
+  }
+  return out;
 }
 
 /**

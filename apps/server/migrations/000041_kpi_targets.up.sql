@@ -1,4 +1,4 @@
--- Migration 000040: Configurable KPI targets with effective_from history
+-- Migration 000041: Configurable KPI targets with effective_from history
 -- and per-repository overrides, seeded with Section 2.3 proposed defaults.
 
 CREATE TABLE IF NOT EXISTS kpi_targets (

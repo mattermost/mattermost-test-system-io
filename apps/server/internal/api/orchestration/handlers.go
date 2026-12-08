@@ -77,6 +77,9 @@ type Handlers struct {
 	// when wiring is incomplete.
 	ReportsPublisher *events.Publisher
 	Logger           *slog.Logger
+	// Refresher refreshes report-group summaries off the checkout/complete
+	// request path. Optional; nil refreshes inline.
+	Refresher *ProjectionRefresher
 
 	// LeaseRetentionMs is how long after a lease's release_at a worker may
 	// still upload screenshots or retry /complete. Default 60_000.
@@ -341,7 +344,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	lease, units, _, err := h.Store.AtomicCheckout(r.Context(), identity, worker, batchSize)
 	if err != nil {
 		var handled bool
-		if recordedNoWork, handled = writeCheckoutStoreError(w, r, err); handled {
+		if recordedNoWork, handled = h.writeCheckoutStoreError(w, r, run.ID, identity, worker, err); handled {
 			return
 		}
 	}
@@ -356,7 +359,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 			r.Context(), identity, worker, batchSize)
 		if retestErr != nil {
 			var handled bool
-			if recordedNoWork, handled = writeCheckoutStoreError(w, r, retestErr); handled {
+			if recordedNoWork, handled = h.writeCheckoutStoreError(w, r, run.ID, identity, worker, retestErr); handled {
 				return
 			}
 		} else {
@@ -403,7 +406,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		h.Publisher.UnitLeased(r.Context(), identity, worker.GHJobName, worker.GHJobID,
 			unitIDs, lease.Deadline, isRetest)
 	}
-	h.refreshReportGroupProjection(r.Context(), identity)
+	h.requestReportGroupProjection(r.Context(), identity)
 
 	resp := map[string]any{
 		"deadline":    lease.Deadline.UTC(),
@@ -423,13 +426,13 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func writeCheckoutStoreError(w http.ResponseWriter, r *http.Request, err error) (recordedNoWork, handled bool) {
+func (h *Handlers) writeCheckoutStoreError(w http.ResponseWriter, r *http.Request, runID uuid.UUID,
+	identity orchestration.CompositeIdentity, worker orchestration.WorkerIdentity, err error) (recordedNoWork, handled bool) {
 	switch {
 	case errors.Is(err, orchestration.ErrWorkerRecordedNoWork):
 		return true, false
 	case errors.Is(err, orchestration.ErrWorkerHasActiveLease):
-		api.WriteErrorCode(w, http.StatusConflict, "WORKER_HAS_ACTIVE_LEASE",
-			"worker already holds an active lease on this run")
+		h.writeActiveLease(w, r, runID, identity, worker)
 		return false, true
 	case errors.Is(err, orchestration.ErrRunNotInProgress):
 		api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
@@ -439,6 +442,53 @@ func writeCheckoutStoreError(w http.ResponseWriter, r *http.Request, err error) 
 		api.WriteError(w, r, err)
 		return false, true
 	}
+}
+
+// writeActiveLease answers a checkout from a worker that already holds a
+// lease with that lease, so a worker whose checkout response was lost (e.g. a
+// gateway timeout after commit) runs its units instead of waiting out the
+// lease. 409 WORKER_HAS_ACTIVE_LEASE only when the lease went away meanwhile.
+func (h *Handlers) writeActiveLease(w http.ResponseWriter, r *http.Request, runID uuid.UUID,
+	identity orchestration.CompositeIdentity, worker orchestration.WorkerIdentity) {
+	lease, units, isRetest, err := h.Store.ActiveLeaseForWorker(r.Context(), runID, worker.GHJobID)
+	if err != nil {
+		api.WriteError(w, r, err)
+		return
+	}
+	if lease == nil || len(units) == 0 {
+		api.WriteErrorCode(w, http.StatusConflict, "WORKER_HAS_ACTIVE_LEASE",
+			"worker already holds an active lease on this run")
+		return
+	}
+	// A resumed checkout is a successful checkout: reset the idle timer. The
+	// lease keeps its original deadline. A run that timed out meanwhile has
+	// abandoned these units.
+	touched, err := h.Store.TouchRunActivity(r.Context(), runID)
+	if err != nil {
+		api.WriteError(w, r, err)
+		return
+	}
+	if !touched {
+		api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
+			"run is not in progress")
+		return
+	}
+	resp := map[string]any{
+		"deadline":    lease.Deadline.UTC(),
+		"queue_empty": false,
+		"is_retest":   isRetest,
+		"units":       checkoutUnitsPayload(units, isRetest),
+		"resumed":     true,
+	}
+	// Best-effort fresh counts: lazy expiry in this request may have changed them.
+	if freshRun, ferr := h.Store.FindRunByIdentity(r.Context(), identity); ferr == nil {
+		resp["counts"] = queueCountsPayload(freshRun.Counts)
+		if wc, werr := h.Store.CountWorkers(r.Context(), freshRun.ID); werr == nil {
+			resp["workers"] = workersPayload(wc)
+		}
+	}
+	resp["db_pool"] = dbPoolPayload(h.Pool)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // workersPayload projects WorkerCounts into the response's "workers"
@@ -581,8 +631,13 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Refresh before publishing so clients reload fresh projection data.
-	h.refreshReportGroupProjection(r.Context(), identity)
+	// A finished run refreshes before publishing so clients reload final
+	// data; per-unit progress refreshes in the background.
+	if outcome.RunNowCompleted {
+		h.refreshReportGroupProjection(r.Context(), identity)
+	} else {
+		h.requestReportGroupProjection(r.Context(), identity)
+	}
 	if h.Publisher != nil {
 		for _, change := range outcome.UnitStatesChanged {
 			h.Publisher.UnitCompleted(r.Context(), identity, change.UnitID,

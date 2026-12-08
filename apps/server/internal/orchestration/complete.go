@@ -88,6 +88,7 @@ func (s *Store) RecordCompletion(
 		lateReport        bool
 		stateChanges      []UnitStateChange
 		supersededUnitIDs = []uuid.UUID{}
+		supersededUnits   []supersededUnit
 		runNowCompleted   bool
 		updatedCounts     RunCounts
 	)
@@ -150,6 +151,13 @@ func (s *Store) RecordCompletion(
 				stateChanges = append(stateChanges, change)
 			} else {
 				supersededUnitIDs = append(supersededUnitIDs, uo.UnitID)
+				su := supersededUnit{UnitID: uo.UnitID, State: uo.CurrentState}
+				if uo.CurrentLeaseID != nil {
+					if err := tx.QueryRow(ctx, `SELECT kind FROM leases WHERE id = $1`, *uo.CurrentLeaseID).Scan(&su.OwnerLeaseKind); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return fmt.Errorf("read owner lease kind: %w", err)
+					}
+				}
+				supersededUnits = append(supersededUnits, su)
 			}
 		}
 
@@ -214,6 +222,7 @@ func (s *Store) RecordCompletion(
 		)
 		logMetric(ctx, s.Logger, "orchestration_completions_total", attemptOutcomeFromUnitState(change.ToState), 1)
 	}
+	logSupersededUnits(ctx, s.Logger, run, worker.GHJobID, lease.ID, lateReport, supersededUnits)
 	if runNowCompleted {
 		durationMs := time.Since(run.StartedAt).Milliseconds()
 		logEvent(ctx, s.Logger, "orchestration.run.completed", "orchestration run completed", run,
@@ -452,6 +461,26 @@ func groupResultsByUnitTx(
 		out = append(out, *byUnit[id])
 	}
 	return out, nil
+}
+
+type supersededUnit struct {
+	UnitID         uuid.UUID
+	State          string
+	OwnerLeaseKind string
+}
+
+func logSupersededUnits(ctx context.Context, logger *slog.Logger, run *Run, ghJobID string, leaseID uuid.UUID, lateReport bool, units []supersededUnit) {
+	for _, su := range units {
+		logEvent(ctx, logger, "orchestration.complete.superseded", "orchestration complete superseded", run,
+			slog.String("gh_job_id", ghJobID),
+			slog.String("lease_id", leaseID.String()),
+			slog.String("unit_id", su.UnitID.String()),
+			slog.Bool("late_report", lateReport),
+			slog.String("unit_state", su.State),
+			slog.String("owner_lease_kind", su.OwnerLeaseKind),
+		)
+		logMetric(ctx, logger, "orchestration_completions_total", "superseded", 1)
+	}
 }
 
 // canFinalizeUnit reports whether the reporting lease still owns the unit.

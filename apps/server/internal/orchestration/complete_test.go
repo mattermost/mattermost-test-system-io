@@ -1,7 +1,11 @@
 package orchestration
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -312,5 +316,45 @@ func TestIsLateReportOrReleased(t *testing.T) {
 	releasedAfterReceipt := deadline.Add(-time.Second)
 	if isLateReportOrReleased(deadline.Add(-5*time.Second), deadline, &releasedAfterReceipt) {
 		t.Fatal("lease released after receipt before deadline should be on-time")
+	}
+}
+
+func TestLogSupersededUnits(t *testing.T) {
+	t.Parallel()
+
+	unitID := uuid.Must(uuid.NewV7())
+	leaseID := uuid.Must(uuid.NewV7())
+
+	cases := []struct {
+		name       string
+		units      []supersededUnit
+		wantEvents int
+	}{
+		{"none", nil, 0},
+		{"one", []supersededUnit{{UnitID: unitID, State: UnitStateLeased, OwnerLeaseKind: "retest"}}, 1},
+		{"two", []supersededUnit{{UnitID: unitID, State: UnitStateLeased, OwnerLeaseKind: "reclaim"}, {UnitID: unitID, State: UnitStateCompletedFail}}, 2},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, nil))
+			logSupersededUnits(context.Background(), logger, nil, "job-1", leaseID, true, tc.units)
+			out := buf.String()
+			if got := strings.Count(out, "event=orchestration.complete.superseded"); got != tc.wantEvents {
+				t.Fatalf("events = %d, want %d\n%s", got, tc.wantEvents, out)
+			}
+			if got := strings.Count(out, "outcome=superseded"); got != tc.wantEvents {
+				t.Fatalf("metrics = %d, want %d\n%s", got, tc.wantEvents, out)
+			}
+			if tc.wantEvents > 0 && !strings.Contains(out, "late_report=true") {
+				t.Fatalf("missing late_report: %s", out)
+			}
+			if tc.name == "one" && !strings.Contains(out, "owner_lease_kind=retest") {
+				t.Fatalf("missing owner_lease_kind: %s", out)
+			}
+		})
 	}
 }

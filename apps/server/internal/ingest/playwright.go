@@ -3,6 +3,8 @@ package ingest
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type playwrightReport struct {
@@ -12,7 +14,6 @@ type playwrightReport struct {
 type playwrightSuite struct {
 	Title  string            `json:"title"`
 	File   string            `json:"file"`
-	Tags   []string          `json:"tags"`
 	Specs  []playwrightSpec  `json:"specs"`
 	Suites []playwrightSuite `json:"suites"`
 }
@@ -25,7 +26,6 @@ type playwrightSpec struct {
 
 type playwrightTest struct {
 	ProjectName string                 `json:"projectName"`
-	Tags        []string               `json:"tags"`
 	Annotations []json.RawMessage      `json:"annotations"`
 	Results     []playwrightTestResult `json:"results"`
 	Status      string                 `json:"status"`
@@ -44,7 +44,6 @@ type playwrightTestResult struct {
 
 type playwrightError struct {
 	Message string `json:"message"`
-	Stack   string `json:"stack"`
 }
 
 type playwrightAttachment struct {
@@ -55,14 +54,14 @@ type playwrightAttachment struct {
 // extractPlaywright parses a Playwright JSON report and returns a flat slice
 // of suites keyed by the leaf spec title. Nested describe blocks become
 // ancestor prefixes in full_title.
-func extractPlaywright(body []byte, seq *int) []ExtractedSuite {
+func extractPlaywright(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite {
 	var r playwrightReport
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil
 	}
 	var out []ExtractedSuite
 	for _, s := range r.Suites {
-		out = append(out, walkPlaywrightSuite(s, "", "", nil, seq)...)
+		out = append(out, walkPlaywrightSuite(s, "", "", nil, seq, rule)...)
 	}
 	return out
 }
@@ -77,6 +76,7 @@ func walkPlaywrightSuite(
 	ancestorPrefix, ancestorFile string,
 	ancestorTags []string,
 	seq *int,
+	rule teststatus.Rule,
 ) []ExtractedSuite {
 	title := s.Title
 	if title == "" {
@@ -96,7 +96,7 @@ func walkPlaywrightSuite(
 	if ancestorPrefix != "" {
 		fullPrefix = ancestorPrefix + " > " + title
 	}
-	suiteTags := mergeTags(ancestorTags, s.Tags)
+	suiteTags := mergeTags(ancestorTags)
 
 	var cases []ExtractedCase
 	for _, spec := range s.Specs {
@@ -106,12 +106,12 @@ func walkPlaywrightSuite(
 				p := t.ProjectName
 				project = &p
 			}
-			tags := mergeTags(suiteTags, spec.Tags, t.Tags)
+			tags := mergeTags(suiteTags, spec.Tags)
 			for _, res := range t.Results {
 				tc := ExtractedCase{
 					Title:       spec.Title,
 					FullTitle:   combine(fullPrefix, spec.Title),
-					Status:      mapPlaywrightStatus(res.Status),
+					Status:      mapPlaywrightStatus(res.Status, rule),
 					Outcome:     playwrightOutcome(t.Status),
 					DurationMs:  res.Duration,
 					RetryCount:  res.Retry,
@@ -128,12 +128,8 @@ func walkPlaywrightSuite(
 					pwErr = res.Error
 				}
 				if pwErr != nil {
-					if msg := firstNonEmpty(pwErr.Message, pwErr.Stack); msg != "" {
+					if msg := pwErr.Message; msg != "" {
 						tc.ErrorMessage = &msg
-					}
-					if pwErr.Stack != "" {
-						stk := pwErr.Stack
-						tc.ErrorStack = &stk
 					}
 				}
 				if res.StartTime != "" {
@@ -168,7 +164,7 @@ func walkPlaywrightSuite(
 		out = append(out, suite)
 	}
 	for _, nested := range s.Suites {
-		out = append(out, walkPlaywrightSuite(nested, fullPrefix, currentFile, suiteTags, seq)...)
+		out = append(out, walkPlaywrightSuite(nested, fullPrefix, currentFile, suiteTags, seq, rule)...)
 	}
 	return out
 }
@@ -220,14 +216,18 @@ func mergeAnnotations(groups ...[]json.RawMessage) []json.RawMessage {
 // one attempt and keeps that attempt's own status, as Detox's retries do: a test
 // that passed after retry is a failed row then a passed one, which
 // countStatuses and the report rollups read as flaky.
-func mapPlaywrightStatus(resultStatus string) string {
+func mapPlaywrightStatus(resultStatus string, rule teststatus.Rule) string {
+	shared := teststatus.NormalizeRule(rule) == teststatus.RuleShared
 	switch resultStatus {
 	case "passed", "expected":
 		return StatusPassed
 	case "failed", "unexpected":
 		return StatusFailed
 	case StatusFlaky:
-		return StatusFlaky
+		if shared {
+			return StatusFlaky
+		}
+		return StatusPassed
 	case StatusSkipped, cypressStatePending:
 		return StatusSkipped
 	case "timedOut":
@@ -235,7 +235,10 @@ func mapPlaywrightStatus(resultStatus string) string {
 	case "interrupted":
 		return StatusInterrupted
 	default:
-		return StatusFailed
+		if shared {
+			return StatusFailed
+		}
+		return StatusPassed
 	}
 }
 

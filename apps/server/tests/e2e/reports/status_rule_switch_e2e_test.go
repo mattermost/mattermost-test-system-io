@@ -340,8 +340,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 
 	// Assert default (legacy) vs shared on orchestration/status & reports/{id}.
 	assertOrchAndReports(env.ServerURL, counts{Passed: 2, Failed: 5, Flaky: 0, Skipped: 1, Total: 8})
-	// Shared counts the blank-status case as failed (SEC-11512).
-	assertOrchAndReports(sharedSrv.URL, counts{Passed: 1, Failed: 3, Flaky: 1, Skipped: 2, Total: 7})
+	// Shared counts the blank-status case as skipped (matching Go teststatus.TestVerdict).
+	assertOrchAndReports(sharedSrv.URL, counts{Passed: 1, Failed: 2, Flaky: 1, Skipped: 3, Total: 7})
 
 	// Assert Home projection shared PassRate = 90 (vs legacy 60 checked above).
 	homeShared, err := reports.LoadHomePageDataWithRule(ctx, env.Pool, 50, 0, defaultRepository, "", teststatus.RuleShared)
@@ -381,8 +381,7 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRunPage shared: %v", err)
 	}
-	// SSR is Go-classified: blank status = skipped (SEC-11512). The SQL counts above
-	// still treat blank as failed until the tsio_test_verdict migration at the top of the stack.
+	// SSR is Go-classified: blank status = skipped, matching SQL tsio_test_verdict.
 	if sharedPage.TestPassed != 1 || sharedPage.TestFailed != 2 || sharedPage.TestFlaky != 1 ||
 		sharedPage.TestSkipped != 3 || sharedPage.TestTotal != 7 || sharedPage.PassRate != "50" {
 		t.Fatalf("shared SSR counts = %d/%d/%d/%d/%d rate=%q, want 1/2/1/3/7 rate=50",
@@ -450,8 +449,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if r, ok := findStatic(homeOrchLeg.Static, orchRunID); !ok || r.Total != 8 || r.Passed != 2 || r.Failed != 5 || r.Flaky != 0 || r.Skipped != 1 || r.PassRate == nil || *r.PassRate != 25 {
 		t.Fatalf("legacy orch home static = (%+v, %v), want 2/5/0/1/8 rate=25", r, ok)
 	}
-	if r, ok := findStatic(homeOrchShr.Static, orchRunID); !ok || r.Total != 7 || r.Passed != 1 || r.Failed != 3 || r.Flaky != 1 || r.Skipped != 2 || r.PassRate == nil || *r.PassRate != 40 {
-		t.Fatalf("shared orch home static = (%+v, %v), want 1/3/1/2/7 rate=40", r, ok)
+	if r, ok := findStatic(homeOrchShr.Static, orchRunID); !ok || r.Total != 7 || r.Passed != 1 || r.Failed != 2 || r.Flaky != 1 || r.Skipped != 3 || r.PassRate == nil || *r.PassRate != 50 {
+		t.Fatalf("shared orch home static = (%+v, %v), want 1/2/1/3/7 rate=50", r, ok)
 	}
 
 	// Verify HTML Home/Repo page builders and HTTP handlers apply rule to both uploaded and orch rows.
@@ -480,16 +479,16 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if r, ok := findRow(homeHTMLLeg.StaticRuns, orchRunID); !ok || r.Total != 8 || r.PassRate != "28.5" {
 		t.Fatalf("legacy html home orch row = (%+v, %v), want total=8 rate=28.5", r, ok)
 	}
-	if r, ok := findRow(homeHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "40" {
-		t.Fatalf("shared html home orch row = (%+v, %v), want total=7 rate=40", r, ok)
+	if r, ok := findRow(homeHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "50" {
+		t.Fatalf("shared html home orch row = (%+v, %v), want total=7 rate=50", r, ok)
 	}
 
 	repoHTMLShr, err := htmlpage.BuildRepoPageWithRule(ctx, env.Pool, htmlpage.SiteInfo{}, defaultRepository, 50, 0, "", teststatus.RuleShared)
 	if err != nil {
 		t.Fatalf("BuildRepoPageWithRule(shared): %v", err)
 	}
-	if r, ok := findRow(repoHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "40" {
-		t.Fatalf("shared html repo orch row = (%+v, %v), want total=7 rate=40", r, ok)
+	if r, ok := findRow(repoHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "50" {
+		t.Fatalf("shared html repo orch row = (%+v, %v), want total=7 rate=50", r, ok)
 	}
 
 	// Verify live in-progress orchestration run switches counts and pass rate on BuildHomeLiveRowsWithRule & ServeHomeLiveFragment.
@@ -584,5 +583,62 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	}
 	if frag := serveLiveFragment(teststatus.RuleShared); !strings.Contains(frag, "50%") {
 		t.Fatalf("shared live fragment missing 50%%: %s", frag)
+	}
+
+	// Verify write-time shard ingest stays on RuleShared even when the server runs with TSIO_STATUS_RULE=legacy.
+	const ingestRunID = "run-switch-ingest-shared-1"
+	const ingestName = "pw-ingest-shared"
+	ingestPW := `{"suites":[{"title":"ingest.spec.ts","file":"specs/ingest.spec.ts","specs":[{"title":"unk","tests":[{"status":"unexpected","results":[{"status":"unknown","retry":0,"duration":10}]}]},{"title":"flk","tests":[{"status":"flaky","results":[{"status":"flaky","retry":0,"duration":10}]}]}]}]}`
+	if c, b := postAPI("/api/v1/reports/begin", map[string]any{
+		"repository": defaultRepository, "commit": commitSHA,
+		"gh_run_id": ingestRunID, "gh_run_attempt": runAttempt,
+		"framework": "playwright", "name": ingestName, "branch": branch,
+		"total_reports_expected": 1,
+	}); c != http.StatusOK {
+		t.Fatalf("ingest begin = %d (%s)", c, b)
+	}
+	ingReg := env.RegisterStatelessUpload(t, "Bearer "+tok, map[string]any{
+		"repository": defaultRepository, "commit": commitSHA,
+		"gh_run_id": ingestRunID, "gh_run_attempt": runAttempt,
+		"framework": "playwright", "name": ingestName, "branch": branch,
+		"gh_job_id": "job-sw-ingest", "gh_job_name": "worker-1",
+		"json_files": []any{map[string]any{"path": "results.json", "size": len(ingestPW)}},
+	})
+	if ingReg.StatusCode != http.StatusOK {
+		t.Fatalf("ingest register = %d (%s)", ingReg.StatusCode, ingReg.Body)
+	}
+	var ingBody struct {
+		ReportID string `json:"report_id"`
+		UploadID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(ingReg.Body, &ingBody); err != nil {
+		t.Fatalf("unmarshal ingest register: %v", err)
+	}
+	ingSh := shard{env: env, token: tok, groupID: ingBody.ReportID, uploadID: ingBody.UploadID}
+	if code := ingSh.post(t, "json", "results.json", ingestPW); code != http.StatusOK {
+		t.Fatalf("ingest upload json = %d, want 200", code)
+	}
+	ingSh.waitComplete(t)
+	ingRows, err := env.Pool.Query(ctx, `
+		SELECT tc.title, tc.status
+		  FROM test_cases tc
+		  JOIN suites s ON s.id = tc.suite_id
+		  JOIN reports r ON r.id = s.report_id
+		 WHERE r.report_group_id = $1
+	`, ingBody.ReportID)
+	if err != nil {
+		t.Fatalf("query ingested test_cases: %v", err)
+	}
+	defer ingRows.Close()
+	gotIng := map[string]string{}
+	for ingRows.Next() {
+		var title, status string
+		if err := ingRows.Scan(&title, &status); err != nil {
+			t.Fatalf("scan ingested test_case: %v", err)
+		}
+		gotIng[title] = status
+	}
+	if gotIng["unk"] != teststatus.Failed || gotIng["flk"] != teststatus.Flaky {
+		t.Fatalf("stored test_cases under legacy server = %+v, want unk=failed flk=flaky", gotIng)
 	}
 }

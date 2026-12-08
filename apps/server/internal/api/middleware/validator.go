@@ -77,6 +77,13 @@ func (v *OpenAPIValidator) StreamingMiddleware(next http.Handler) http.Handler {
 	return v.middleware(next, 0, true)
 }
 
+func (v *OpenAPIValidator) logger() *slog.Logger {
+	if v.Logger != nil {
+		return v.Logger
+	}
+	return slog.Default()
+}
+
 func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, streamed bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		limited := !streamed && r.Body != nil && r.Body != http.NoBody
@@ -87,7 +94,7 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 		if err != nil {
 			// An omitted operation can still have a JSON handler. Read through
 			// the limit here so oversized bodies receive 413 before decoding.
-			if limited && !readUnmatchedBody(w, r) {
+			if limited && !v.readUnmatchedBody(w, r) {
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -102,18 +109,14 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 		if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
 			var maxErr *http.MaxBytesError
 			if !v.LogOnly || errors.As(err, &maxErr) {
-				writeValidationError(w, r, err)
+				v.writeValidationError(w, r, err)
 				return
 			}
-			if limited && !readUnmatchedBody(w, r) {
+			if limited && !v.readUnmatchedBody(w, r) {
 				return
 			}
 			location, reason := describeValidationError(err)
-			logger := v.Logger
-			if logger == nil {
-				logger = slog.Default()
-			}
-			logger.Warn("openapi validation failed (log-only)",
+			v.logger().Warn("openapi validation failed (log-only)",
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 				slog.String("route", route.Path),
@@ -158,10 +161,10 @@ func describeValidationError(err error) (location, reason string) {
 	return location, reason
 }
 
-func readUnmatchedBody(w http.ResponseWriter, r *http.Request) bool {
+func (v *OpenAPIValidator) readUnmatchedBody(w http.ResponseWriter, r *http.Request) bool {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeValidationError(w, r, err)
+		v.writeValidationError(w, r, err)
 		return false
 	}
 	_ = r.Body.Close()
@@ -169,9 +172,15 @@ func readUnmatchedBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func writeValidationError(w http.ResponseWriter, r *http.Request, err error) {
+func (v *OpenAPIValidator) writeValidationError(w http.ResponseWriter, r *http.Request, err error) {
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
+		v.logger().Warn("request body too large",
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int64("request_bytes", r.ContentLength),
+			slog.Int64("max_bytes", maxErr.Limit),
+		)
 		api.WriteError(w, r, api.ErrTooLarge)
 		return
 	}

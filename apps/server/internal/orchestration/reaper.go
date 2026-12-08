@@ -290,30 +290,43 @@ func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireL
 		}
 
 		// Reset only units still pointing at THIS lease — a previously-
-		// re-leased unit must not be disturbed.
-		resetRows, err := tx.Query(ctx, `
-			UPDATE dispatch_units
-			   SET state = 'pending',
-			       current_lease_id = NULL,
-			       updated_at = now()
+		// re-leased unit must not be disturbed. Lock rows in dispatch_seq
+		// order before updating so concurrent /complete transactions (which
+		// lock FOR UPDATE OF du ORDER BY du.dispatch_seq) cannot deadlock.
+		lockRows, err := tx.Query(ctx, `
+			SELECT id
+			  FROM dispatch_units
 			 WHERE current_lease_id = $1
-			RETURNING id
+			 ORDER BY dispatch_seq
+			 FOR UPDATE
 		`, leaseID)
 		if err != nil {
-			return fmt.Errorf("reset reclaimed units: %w", err)
+			return fmt.Errorf("lock reclaimed units: %w", err)
 		}
 		var reclaimed []uuid.UUID
-		for resetRows.Next() {
+		for lockRows.Next() {
 			var id uuid.UUID
-			if err := resetRows.Scan(&id); err != nil {
-				resetRows.Close()
+			if err := lockRows.Scan(&id); err != nil {
+				lockRows.Close()
 				return err
 			}
 			reclaimed = append(reclaimed, id)
 		}
-		resetRows.Close()
-		if err := resetRows.Err(); err != nil {
+		lockRows.Close()
+		if err := lockRows.Err(); err != nil {
 			return err
+		}
+
+		if len(reclaimed) > 0 {
+			if _, err := tx.Exec(ctx, `
+				UPDATE dispatch_units
+				   SET state = 'pending',
+				       current_lease_id = NULL,
+				       updated_at = now()
+				 WHERE id = ANY($1)
+			`, reclaimed); err != nil {
+				return fmt.Errorf("reset reclaimed units: %w", err)
+			}
 		}
 
 		if n := len(reclaimed); n > 0 {

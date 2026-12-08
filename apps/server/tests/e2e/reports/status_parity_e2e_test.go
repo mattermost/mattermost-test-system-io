@@ -582,6 +582,7 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	vPage, vRedir, err := htmlpage.BuildRunPage(ctx, env.Pool, orchStore, htmlpage.SiteInfo{}, defaultRepository, branch, commitSHA, runName, htmlpage.RunPageOpts{
 		GHRunID:      vRunID,
 		GHRunAttempt: runAttempt,
+		StatusRule:   teststatus.RuleShared,
 	})
 	if err != nil || len(vRedir) != 0 {
 		t.Fatalf("v-check BuildRunPage = (%v, %v), want nil err/redir", err, vRedir)

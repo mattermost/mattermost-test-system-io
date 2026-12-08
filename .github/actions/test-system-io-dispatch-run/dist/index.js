@@ -24682,9 +24682,14 @@ async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_
   const full = JSON.stringify(body);
   const fullBytes = Buffer.byteLength(full);
   const overCap = fullBytes > maxBodyBytes;
+  let fullError;
   if (!overCap) {
-    const response = await post(full);
-    if (response.status !== 413) return response;
+    try {
+      const response = await post(full);
+      if (response.status !== 413) return response;
+    } catch (err) {
+      fullError = err;
+    }
   }
   const compact = JSON.stringify({
     ...body,
@@ -24694,6 +24699,9 @@ async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_
     }))
   });
   const compactBytes = Buffer.byteLength(compact);
+  if (fullError !== void 0 && compactBytes >= fullBytes) {
+    throw fullError;
+  }
   if (overCap && compactBytes > maxBodyBytes) {
     warn(
       `complete payload is still ${compactBytes} bytes without error messages and stacks, over the default ${maxBodyBytes}-byte cap; sending it anyway because the server's cap is configurable`
@@ -24701,7 +24709,7 @@ async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_
   }
   if (overCap || compactBytes < fullBytes) {
     warn(
-      overCap ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
+      overCap ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : fullError !== void 0 ? `complete request failed (${fullError instanceof Error ? fullError.message : String(fullError)}); resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
     );
     const retry = await post(compact);
     if (retry.status !== 413) return retry;
@@ -30535,10 +30543,11 @@ function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
   return exp + Math.floor(random() * jitterMs);
 }
-function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS) {
+function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS, stopAtDeadline = false) {
   if (elapsedMs >= budgetMs) return null;
-  const ms = backoffMs(attempt, 1e3, 3e4, 500, random);
-  return Math.min(ms, budgetMs - elapsedMs);
+  const ms = Math.min(backoffMs(attempt, 1e3, 3e4, 500, random), budgetMs - elapsedMs);
+  if (stopAtDeadline && elapsedMs + ms >= budgetMs) return null;
+  return ms;
 }
 function activeLeaseWaitMs(attempt, random = Math.random) {
   return backoffMs(attempt, 2e3, 3e4, 1e3, random);
@@ -31069,13 +31078,18 @@ async function postJSON2(cfg, urlPath, body, opts = {}) {
     });
     const text = await res.text();
     const elapsedMs = Date.now() - startedAt;
-    let ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs) : null;
+    let ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs, opts.stopAtDeadline) : null;
     if (ms !== null) {
       const retryAfterSec = Number(res.headers.get("retry-after"));
       if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
         const retryAfterMs = Math.min(retryAfterSec * 1e3, 3e4) + Math.floor(Math.random() * 250);
         ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
       }
+      if (opts.stopAtDeadline && elapsedMs + ms >= budgetMs) {
+        ms = null;
+      }
+    }
+    if (ms !== null) {
       warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
       );

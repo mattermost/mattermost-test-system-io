@@ -361,7 +361,7 @@ paths:
       - $ref: '#/components/parameters/UploadID'
     post:
       tags: [reports]
-      summary: Stream Playwright/Cypress/Detox result JSON files
+      summary: Stream Playwright/Cypress/Detox/Maestro result files
       description: |
         Send files in multipart parts named `files`. The handler stores each
         accepted part under its relative filename regardless of the field name.

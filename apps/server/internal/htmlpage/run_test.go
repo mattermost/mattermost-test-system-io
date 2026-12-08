@@ -139,16 +139,27 @@ func TestPassRateDisplayRun(t *testing.T) {
 	if got := passRateDisplay(10, 0, 0); got != "100" {
 		t.Fatalf("got %q", got)
 	}
-	if got := passRateDisplayWithRule(8, 1, 1, 5, teststatus.RuleLegacy); got != "60" {
-		t.Fatalf("legacy passRateDisplayWithRule = %q, want 60", got)
+	for _, c := range []struct {
+		name                           string
+		passed, failed, flaky, skipped int
+	}{
+		{"mixed with skipped", 8, 1, 1, 5},
+		{"all skipped", 0, 0, 0, 4},
+		{"zero total", 0, 0, 0, 0},
+		{"no skipped", 9, 1, 0, 0},
+	} {
+		want := passRateDisplay(c.passed, c.failed, c.flaky)
+		if c.name == "mixed with skipped" && want != "90" {
+			t.Fatalf("%s: main formula = %q, want 90", c.name, want)
+		}
+		if got := passRateDisplayWithRule(c.passed, c.failed, c.flaky, teststatus.RuleLegacy); got != want {
+			t.Fatalf("%s: legacy = %q, want main passRateDisplay %q", c.name, got, want)
+		}
 	}
-	if got := passRateDisplayWithRule(8, 1, 1, 5, teststatus.RuleShared); got != "90" {
+	if got := passRateDisplayWithRule(8, 1, 1, teststatus.RuleShared); got != "90" {
 		t.Fatalf("shared passRateDisplayWithRule = %q, want 90", got)
 	}
-	if got := passRateDisplayWithRule(0, 0, 0, 4, teststatus.RuleLegacy); got != "0" {
-		t.Fatalf("legacy all-skipped = %q, want 0", got)
-	}
-	if got := passRateDisplayWithRule(0, 0, 0, 4, teststatus.RuleShared); got != "" {
+	if got := passRateDisplayWithRule(0, 0, 0, teststatus.RuleShared); got != "" {
 		t.Fatalf("shared all-skipped = %q, want empty", got)
 	}
 }
@@ -221,7 +232,7 @@ func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
 		}
 	}
 
-	// Verify applyRunSummary pass rate switches between legacy (includes skipped) and shared (excludes skipped).
+	// Verify applyRunSummary pass rate switches between legacy and shared (both exclude skipped).
 	skippedRaw, err := json.Marshal([]orchTestCase{
 		{FullTitle: "s > p", Title: "p", Status: "passed"},
 		{FullTitle: "s > f", Title: "f", Status: "failed"},
@@ -246,7 +257,7 @@ func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
 	var legSum, shrSum RunPage
 	applyRunSummary(&legSum, skippedSnap, teststatus.RuleLegacy)
 	applyRunSummary(&shrSum, skippedSnap, teststatus.RuleShared)
-	if legSum.PassRate != "25" || shrSum.PassRate != "50" {
-		t.Fatalf("applyRunSummary PassRate legacy=%q shared=%q, want 25 / 50", legSum.PassRate, shrSum.PassRate)
+	if legSum.PassRate != "50" || shrSum.PassRate != "50" {
+		t.Fatalf("applyRunSummary PassRate legacy=%q shared=%q, want 50 / 50", legSum.PassRate, shrSum.PassRate)
 	}
 }

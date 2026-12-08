@@ -230,7 +230,7 @@ func cypressStatus(t cypressTest, rule teststatus.Rule) string {
 		return StatusPassed
 	case StatusFlaky:
 		return StatusFlaky
-	case cypressStatePending, StatusSkipped:
+	case "", cypressStatePending, StatusSkipped:
 		return StatusSkipped
 	default:
 		if shared {

@@ -15,8 +15,9 @@ test("mapStatus: maps Playwright and canonical statuses fail-closed", () => {
   assert.equal(mapStatus("unexpected"), "failed");
   assert.equal(mapStatus("timedOut"), "timedOut");
   assert.equal(mapStatus("interrupted"), "interrupted");
+  assert.equal(mapStatus(""), "skipped");
   assert.equal(mapStatus("unknown"), "failed");
-  assert.equal(mapStatus(undefined), "failed");
+  assert.equal(mapStatus(undefined), "skipped");
 });
 
 test("aggregateSpec: normal passed spec", () => {

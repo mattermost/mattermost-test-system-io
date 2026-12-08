@@ -461,6 +461,61 @@ func TestValidatorLogOnly(t *testing.T) {
 	}
 }
 
+func TestValidatorLogOnlyOmitsRejectedValue(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	var logs strings.Builder
+	v.LogOnly = true
+	v.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	const sentinel = "SENTINEL-PRIVATE-VALUE"
+	body := `{"repository":"o/r","commit":"abc","gh_run_id":"1","framework":"playwright","name":"n","total_reports_expected":"` + sentinel + `"}`
+	var got []byte
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodPost, testHost+"/api/v1/reports/begin", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d, want 204; body=%s", rec.Code, rec.Body.String())
+	}
+	if string(got) != body {
+		t.Fatalf("handler saw body %q, want %q", got, body)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("expected warn log; logs=%s", logs.String())
+	}
+	if strings.Contains(logs.String(), sentinel) {
+		t.Fatalf("log leaked rejected value: %s", logs.String())
+	}
+}
+
+func TestValidatorLogOnlyParameterLocation(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	var logs strings.Builder
+	v.LogOnly = true
+	v.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testHost+"/api/v1/reports?limit=999", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d, want 204", rec.Code)
+	}
+	if !strings.Contains(logs.String(), "location=query/limit") {
+		t.Fatalf("expected location=query/limit; logs=%s", logs.String())
+	}
+	if strings.Contains(logs.String(), "body/") || strings.Contains(logs.String(), "999") {
+		t.Fatalf("log has body location or rejected value: %s", logs.String())
+	}
+}
+
 func TestValidatorLogOnlyNilLogger(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {

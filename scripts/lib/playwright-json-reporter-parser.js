@@ -29,7 +29,10 @@ function mapStatus(s) {
       return 'failed';
     case 'flaky':
       return 'flaky';
+    case undefined:
+    case '':
     case 'skipped':
+    case 'pending':
       return 'skipped';
     case 'timedOut':
       return 'timedOut';

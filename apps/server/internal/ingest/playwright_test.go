@@ -102,14 +102,35 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
 		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
 	}, teststatus.RuleShared)
-	if passed != 1 || failed != 3 || skipped != 1 || flaky != 1 || unique != 6 {
-		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/3/1/1/6", passed, failed, skipped, flaky, unique)
+	if passed != 1 || failed != 2 || skipped != 2 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/2/1/6", passed, failed, skipped, flaky, unique)
 	}
 	if got := mapPlaywrightStatus("pending", teststatus.RuleShared); got != StatusSkipped {
 		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)
 	}
 	if got := mapPlaywrightStatus("unknown", teststatus.RuleShared); got != StatusFailed {
 		t.Fatalf("mapPlaywrightStatus(unknown) = %q, want failed", got)
+	}
+	if got := mapPlaywrightStatus("", teststatus.RuleShared); got != StatusSkipped {
+		t.Fatalf("mapPlaywrightStatus(blank) = %q, want skipped", got)
+	}
+	if got := mapPlaywrightStatus("", teststatus.RuleLegacy); got != StatusPassed {
+		t.Fatalf("legacy mapPlaywrightStatus(blank) = %q, want passed", got)
+	}
+	if got := mapPlaywrightStatus("bogus", teststatus.RuleShared); got != StatusFailed {
+		t.Fatalf("mapPlaywrightStatus(bogus) = %q, want failed", got)
+	}
+	if got := detoxStatus("", teststatus.RuleShared); got != StatusSkipped {
+		t.Fatalf("detoxStatus(blank) = %q, want skipped", got)
+	}
+	if got := detoxStatus("", teststatus.RuleLegacy); got != "" {
+		t.Fatalf("legacy detoxStatus(blank) = %q, want unchanged", got)
+	}
+	if got := cypressStatus(cypressTest{}, teststatus.RuleShared); got != StatusSkipped {
+		t.Fatalf("cypressStatus(blank) = %q, want skipped", got)
+	}
+	if got := cypressStatus(cypressTest{}, teststatus.RuleLegacy); got != StatusPassed {
+		t.Fatalf("legacy cypressStatus(blank) = %q, want passed", got)
 	}
 	if got := detoxStatus("unknown", teststatus.RuleShared); got != StatusFailed {
 		t.Fatalf("detoxStatus(unknown) = %q, want failed", got)

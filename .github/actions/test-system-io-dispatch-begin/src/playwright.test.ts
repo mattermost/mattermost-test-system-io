@@ -314,3 +314,39 @@ test("discoverPlaywrightSpecs: ignores commented testIgnore and rejects concaten
     ]);
   });
 });
+
+test("discoverPlaywrightSpecs: ignores nested metadata.testIgnore and array suffix expressions", () => {
+  withTmpDir((dir) => {
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    metadata: { testIgnore: '**/critical/**' },
+  }],
+};`,
+    );
+    writeFile(dir, "specs/critical/a.spec.ts", "");
+    writeFile(dir, "specs/other/b.spec.ts", "");
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), [
+      "specs/critical/a.spec.ts",
+      "specs/other/b.spec.ts",
+    ]);
+
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  projects: [{
+    name: 'chrome',
+    testIgnore: ['**/critical/**'].filter(() => false),
+  }],
+};`,
+    );
+    assert.deepEqual(discoverPlaywrightSpecs(dir, [], "chrome"), [
+      "specs/critical/a.spec.ts",
+      "specs/other/b.spec.ts",
+    ]);
+  });
+});

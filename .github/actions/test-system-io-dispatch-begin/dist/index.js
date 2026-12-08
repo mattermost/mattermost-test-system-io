@@ -26622,10 +26622,7 @@ function readPlaywrightSpecConfig(playwrightDir, project = "") {
     const cfgPath = path4.join(playwrightDir, name);
     if (!fs6.existsSync(cfgPath)) continue;
     const raw = stripJSComments(fs6.readFileSync(cfgPath, "utf8"));
-    const text = stripBlocks(raw, [
-      [/\bprojects\s*:\s*\[/, "[", "]"],
-      [/\buse\s*:\s*\{/, "{", "}"]
-    ]);
+    const text = topLevelConfigBody(raw);
     const dirVal = extractStringProp(text, "testDir");
     if (dirVal) testDirRel = dirVal;
     const matchVal = extractStringOrArrayProp2(text, "testMatch");
@@ -26657,29 +26654,112 @@ function matchesFile(abs, patterns) {
     return path4.posix.matchesGlob(unixPath.toLowerCase(), glob.toLowerCase());
   });
 }
-function findProjectBody(raw, project) {
-  const m = /\bprojects\s*:\s*\[/.exec(raw);
-  if (!m) return null;
+function topLevelConfigBody(raw) {
+  const m = /\bexport\s+default\b[^{;]*\{/.exec(raw);
+  if (m) {
+    return extractDirectObjectBody(raw, m.index + m[0].length - 1).body;
+  }
+  return stripBlocks(raw, [
+    [/\bprojects\s*:\s*\[/, "[", "]"],
+    [/\buse\s*:\s*\{/, "{", "}"]
+  ]);
+}
+function extractDirectObjectBody(src, openIdx) {
+  let body = "";
   let depth = 0;
-  let start = 0;
-  let topLevel = "";
-  for (let i = m.index + m[0].length; i < raw.length; i++) {
-    const ch = raw[i];
+  let i = openIdx;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = ch;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const end = scanRegexLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = "/";
+      i = end;
+      continue;
+    }
     if (ch === "{") {
-      if (++depth === 1) {
-        start = i + 1;
-        topLevel = "";
-      }
+      depth++;
+      if (depth === 2) body += "{}";
+      lastSig = "{";
+      i++;
       continue;
     }
     if (ch === "}") {
-      if (--depth === 0 && extractStringProp(topLevel, "name") === project) {
-        return raw.slice(start, i);
-      }
+      depth--;
+      if (depth === 0) return { body, closeIdx: i };
+      lastSig = "}";
+      i++;
       continue;
     }
-    if (depth === 0 && ch === "]") break;
-    if (depth === 1) topLevel += ch;
+    if (depth === 1) body += ch;
+    if (ch !== " " && ch !== "	" && ch !== "\r") lastSig = ch;
+    i++;
+  }
+  return { body, closeIdx: src.length - 1 };
+}
+function scanQuotedLiteral(src, start) {
+  const quote = src[start];
+  let j = start + 1;
+  while (j < src.length) {
+    if (src[j] === "\\") {
+      j += 2;
+      continue;
+    }
+    if (src[j] === quote) return j + 1;
+    j++;
+  }
+  return j;
+}
+function scanRegexLiteral(src, start) {
+  let j = start + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const rc = src[j];
+    if (rc === "\\") {
+      j += 2;
+      continue;
+    }
+    if (rc === "[") inClass = true;
+    else if (rc === "]" && inClass) inClass = false;
+    else if (rc === "/" && !inClass) {
+      j++;
+      while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
+      return j;
+    } else if (rc === "\n") {
+      return j;
+    }
+    j++;
+  }
+  return j;
+}
+function findProjectBody(raw, project) {
+  const m = /\bprojects\s*:\s*\[/.exec(raw);
+  if (!m) return null;
+  let i = m.index + m[0].length;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i = scanQuotedLiteral(raw, i);
+      continue;
+    }
+    if (ch === "]") break;
+    if (ch === "{") {
+      const obj = extractDirectObjectBody(raw, i);
+      if (extractStringProp(obj.body, "name") === project) {
+        return obj.body;
+      }
+      i = obj.closeIdx + 1;
+      continue;
+    }
+    i++;
   }
   return null;
 }
@@ -26712,7 +26792,7 @@ function extractPatternProp(text, key) {
     }
     break;
   }
-  return isArray && /^\s*\]/.test(text.slice(pos)) ? out : null;
+  return isArray && /^\s*\]\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
 }
 function stripJSComments(src) {
   let out = "";

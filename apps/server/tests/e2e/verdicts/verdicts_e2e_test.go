@@ -924,8 +924,7 @@ func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
 	            "duration": 100,
 	            "retry": 0,
 	            "errors": [{
-	              "message": "TimeoutError: waiting for button 12345 exceeded 30000ms",
-	              "stack": "TimeoutError: waiting for button 12345 exceeded 30000ms\n    at e2e/login.spec.ts:14:5"
+	              "message": "TimeoutError: waiting for button 12345 exceeded 30000ms\n    at e2e/login.spec.ts:14:5"
 	            }]
 	          }]
 	        }]
@@ -1048,9 +1047,9 @@ func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
 		t.Fatalf("len(cases) = %d, want 2: %s", len(items), casesRaw)
 	}
 
+	// Playwright puts frames in errors[].message; error_stack stays empty.
 	wantSig := errorsig.Compute(errorsig.Input{
-		ErrorMessage: "TimeoutError: waiting for button 12345 exceeded 30000ms",
-		ErrorStack:   "TimeoutError: waiting for button 12345 exceeded 30000ms\n    at e2e/login.spec.ts:14:5",
+		ErrorMessage: "TimeoutError: waiting for button 12345 exceeded 30000ms\n    at e2e/login.spec.ts:14:5",
 		Framework:    "playwright",
 		Status:       "failed",
 	})

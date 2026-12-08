@@ -118,33 +118,6 @@ func TestVerdict(attempts []string, frameworkFlaky bool) string {
 	return Skipped
 }
 
-// SpecVerdict computes the canonical verdict for a spec from its test verdicts.
-// A spec with zero tests (spec-did-not-run) or any failed test is "failed".
-func SpecVerdict(testVerdicts []string) string {
-	if len(testVerdicts) == 0 {
-		return Failed
-	}
-	var hasFlaky, hasPass bool
-	for _, v := range testVerdicts {
-		if IsFail(v) {
-			return Failed
-		}
-		if v == Flaky {
-			hasFlaky = true
-		}
-		if IsPass(v) {
-			hasPass = true
-		}
-	}
-	if hasFlaky {
-		return Flaky
-	}
-	if hasPass {
-		return Passed
-	}
-	return Skipped
-}
-
 // PassRate computes (passed + flaky) * 100 / (passed + flaky + failed),
 // excluding skipped tests from the denominator. Returns (0, false) when
 // there are no passing, flaky, or failing tests.

@@ -29,8 +29,7 @@ const bfPlaywright = `{"suites": [{"title": "login.spec.ts", "file": "e2e/login.
     "projectName": "chromium", "status": "unexpected",
     "annotations": [{"type": "issue", "description": "MM-1"}],
     "results": [{"status": "failed", "duration": 100, "retry": 0, "errors": [{
-      "message": "TimeoutError: waiting for locator exceeded 30000ms",
-      "stack": "TimeoutError: waiting for locator exceeded 30000ms\n    at e2e/login.spec.ts:14:5"}]}]}]},
+      "message": "TimeoutError: waiting for locator exceeded 30000ms\n    at e2e/login.spec.ts:14:5"}]}]}]},
   {"title": "no error case", "tests": [{"projectName": "chromium", "status": "unexpected",
     "results": [{"status": "failed", "duration": 10, "retry": 0}]}]},
   {"title": "passes", "tests": [{"projectName": "chromium", "status": "expected",
@@ -71,6 +70,7 @@ type bfCase struct {
 	id                       uuid.UUID
 	testID, sigID, sigGroup  *uuid.UUID
 	errorStack, project, msg *string
+	topFrame                 *string
 	tags, annotations        string
 }
 
@@ -196,7 +196,7 @@ func bfCases(t *testing.T, env *testenv.Env, reportID string) map[string]bfCase 
 	t.Helper()
 	rows, err := env.Pool.Query(context.Background(), `
 		SELECT tc.title, tc.id, tc.test_id, tc.signature_id, fs.first_seen_report_group_id,
-		       tc.error_stack, tc.project, fs.normalized_message, tc.tags::text, tc.annotations::text
+		       tc.error_stack, tc.project, fs.normalized_message, fs.top_frame, tc.tags::text, tc.annotations::text
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
 		LEFT JOIN failure_signatures fs ON fs.id = tc.signature_id
@@ -210,7 +210,7 @@ func bfCases(t *testing.T, env *testenv.Env, reportID string) map[string]bfCase 
 		var title string
 		var c bfCase
 		if err := rows.Scan(&title, &c.id, &c.testID, &c.sigID, &c.sigGroup,
-			&c.errorStack, &c.project, &c.msg, &c.tags, &c.annotations); err != nil {
+			&c.errorStack, &c.project, &c.msg, &c.topFrame, &c.tags, &c.annotations); err != nil {
 			t.Fatalf("scan case: %v", err)
 		}
 		out[title] = c
@@ -307,7 +307,9 @@ func TestBackfill_StagesCasesDryRunAndIdempotency(t *testing.T) {
 
 	pwc := bfCases(t, env, pw.uploadID)
 	fail := pwc["MM-T101 logs in"]
-	if fail.errorStack == nil || !strings.Contains(*fail.errorStack, "login.spec.ts:14:5") ||
+	// Playwright puts frames in errors[].message (no stack): error_stack stays
+	// NULL and the signature's top_frame comes from the message.
+	if fail.errorStack != nil || fail.topFrame == nil || !strings.Contains(*fail.topFrame, "login.spec.ts:14:5") ||
 		fail.project == nil || *fail.project != "chromium" || fail.tags != `["@smoke"]` ||
 		!strings.Contains(fail.annotations, "MM-1") {
 		t.Fatalf("playwright enrichment = %+v", fail)

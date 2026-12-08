@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/config"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/db"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type backfillFlags struct {
@@ -133,11 +134,18 @@ func (f backfillFlags) options() (backfill.Options, error) {
 	if err != nil {
 		return backfill.Options{}, err
 	}
+	rule := teststatus.RuleLegacy // the server's TSIO_STATUS_RULE default
+	if v := os.Getenv("TSIO_STATUS_RULE"); v != "" {
+		if rule, err = teststatus.ParseRule(v); err != nil {
+			return backfill.Options{}, fmt.Errorf("TSIO_STATUS_RULE: %w", err)
+		}
+	}
 	return backfill.Options{
 		BatchSize: f.batchSize, SleepInterval: f.sleep, MaxBatches: f.maxBatches,
 		Repository: strings.TrimSpace(f.repo), Since: since, Until: until,
 		AfterReportID: afterReport, AfterGroupID: afterGroup, CheckpointFile: f.checkpointFile,
 		DryRun: f.dryRun, Force: f.force, SkipS3: f.skipS3, SkipStage: f.skipStage, SkipCases: f.skipCases,
+		StatusRule: rule,
 	}, nil
 }
 

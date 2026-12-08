@@ -30,6 +30,9 @@ type Config struct {
 	DBName        string `env:"TSIO_DB_NAME"`
 	DBSSLMode     string `env:"TSIO_DB_SSLMODE" envDefault:"require"`
 	DBAutoMigrate bool   `env:"TSIO_DB_AUTO_MIGRATE" envDefault:"true"`
+	// Server pool size and per-statement timeout (0 disables the timeout).
+	DBMaxConns           int32 `env:"TSIO_DB_MAX_CONNS" envDefault:"20"`
+	DBStatementTimeoutMs int   `env:"TSIO_DB_STATEMENT_TIMEOUT_MS" envDefault:"30000"`
 
 	// S3 credentials are optional: when running in ECS/EC2, the AWS SDK picks
 	// up credentials from the task role automatically. Explicit keys are used

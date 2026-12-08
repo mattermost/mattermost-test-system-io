@@ -73,14 +73,17 @@ func (s *Store) AtomicCheckout(
 	// constraint, regardless of whether any units were pending. A worker
 	// that leases the last unit(s) and then calls checkout again without
 	// completing must still get that error here, not a silent queue_empty.
+	// Checked up front for every path: an INSERT that trips
+	// leases_active_worker_uq costs a failed transaction (and a server log
+	// entry) per poll.
+	hasActive, err := s.workerHasActiveLease(ctx, run.ID, worker.GHJobID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if hasActive {
+		return nil, nil, false, ErrWorkerHasActiveLease
+	}
 	if run.Counts.Pending+reclaimed == 0 {
-		hasActive, err := s.workerHasActiveLease(ctx, run.ID, worker.GHJobID)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		if hasActive {
-			return nil, nil, false, ErrWorkerHasActiveLease
-		}
 		logEvent(ctx, s.Logger, "orchestration.checkout.empty", "orchestration checkout empty", run,
 			slog.String("gh_job_id", worker.GHJobID),
 			slog.String("gh_job_name", worker.GHJobName),
@@ -135,15 +138,21 @@ func (s *Store) AtomicCheckout(
 
 		// Update run counters: pending -= len, leased += len. Bump
 		// last_activity_at so the reaper's idle window starts from now.
-		if _, err := tx.Exec(ctx, `
+		// Only while the run is in progress: a run timeout that committed
+		// meanwhile already zeroed these counters, so roll the dispatch back.
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET pending_count = pending_count - $2,
 			       leased_count = leased_count + $2,
 			       last_activity_at = now(),
 			       updated_at = now()
-			 WHERE id = $1
-		`, run.ID, len(dispatched)); err != nil {
+			 WHERE id = $1 AND status = 'in_progress'
+		`, run.ID, len(dispatched))
+		if err != nil {
 			return fmt.Errorf("update run counters: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRunNotInProgress
 		}
 
 		lease = l
@@ -282,16 +291,22 @@ func (s *Store) AtomicRetestCheckout(
 		// The CHECK invariant counters-sum-to-total is preserved because
 		// retest_eligible_count is a derived subset of completed_fail_count and
 		// is NOT included in the sum.
-		if _, err := tx.Exec(ctx, `
+		// Only while the run is in progress: a run timeout that committed
+		// meanwhile already zeroed these counters, so roll the dispatch back.
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestration_runs
 			   SET completed_fail_count = completed_fail_count - $2,
 			       leased_count = leased_count + $2,
 			       retest_eligible_count = retest_eligible_count - $2,
 			       last_activity_at = now(),
 			       updated_at = now()
-			 WHERE id = $1
-		`, run.ID, len(dispatched)); err != nil {
+			 WHERE id = $1 AND status = 'in_progress'
+		`, run.ID, len(dispatched))
+		if err != nil {
 			return fmt.Errorf("update run counters on retest dispatch: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRunNotInProgress
 		}
 
 		lease = l
@@ -389,6 +404,68 @@ func dispatchRetestUnitsTx(
 		return nil, err
 	}
 	return out, nil
+}
+
+// ActiveLeaseForWorker returns the worker's unreleased, not yet overdue lease
+// on the run with the units it still holds, or (nil, nil, false, nil) when it
+// has none. An overdue lease is about to be reclaimed, so it is never resumed. Lets
+// checkout hand a worker back a lease whose response it never received.
+// isRetest is inferred: a retest lease re-leases units that already failed.
+func (s *Store) ActiveLeaseForWorker(ctx context.Context, runID uuid.UUID, ghJobID string) (*Lease, []*DispatchUnit, bool, error) {
+	lease, err := scanLeaseRow(s.Pool.QueryRow(ctx, `
+		SELECT id, run_id, gh_job_name, gh_job_id, unit_ids,
+		       issued_at, deadline, released_at, release_reason,
+		       auth_oidc_subject, auth_api_key_id
+		  FROM leases
+		 WHERE run_id = $1 AND gh_job_id = $2 AND released_at IS NULL
+		   AND deadline > now()
+	`, runID, ghJobID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, false, nil
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("load active lease: %w", err)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, run_id, dispatch_seq, spec_path, lease_count, fail_count
+		  FROM dispatch_units
+		 WHERE current_lease_id = $1
+		 ORDER BY dispatch_seq
+	`, lease.ID)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("load active lease units: %w", err)
+	}
+	defer rows.Close()
+	var units []*DispatchUnit
+	isRetest := false
+	for rows.Next() {
+		u := &DispatchUnit{State: UnitStateLeased, CurrentLeaseID: &lease.ID}
+		if err := rows.Scan(&u.ID, &u.RunID, &u.DispatchSeq, &u.SpecPath, &u.LeaseCount, &u.FailCount); err != nil {
+			return nil, nil, false, fmt.Errorf("scan active lease unit: %w", err)
+		}
+		if u.FailCount > 0 {
+			isRetest = true
+		}
+		units = append(units, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, false, err
+	}
+	return lease, units, isRetest, nil
+}
+
+// TouchRunActivity resets the run's idle timer, as any successful checkout
+// does. Returns false when the run is no longer in progress.
+func (s *Store) TouchRunActivity(ctx context.Context, runID uuid.UUID) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET last_activity_at = now(), updated_at = now()
+		 WHERE id = $1 AND status = 'in_progress'
+	`, runID)
+	if err != nil {
+		return false, fmt.Errorf("touch run activity: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // workerHasActiveLease reports whether the given worker already holds an

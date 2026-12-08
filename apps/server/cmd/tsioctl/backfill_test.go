@@ -32,19 +32,15 @@ func TestBackfillFlagsOptions(t *testing.T) {
 		got.Repository != "mattermost/mattermost" || !got.Since.Equal(since) || !got.Until.Equal(until) ||
 		got.AfterReportID != reportID || got.AfterGroupID != groupID || got.CheckpointFile != "/tmp/cp.json" ||
 		!got.DryRun || !got.Force || !got.SkipS3 || !got.SkipStage || !got.SkipCases ||
-		got.StatusRule != teststatus.RuleLegacy {
+		got.StatusRule != teststatus.RuleShared {
 		t.Fatalf("options mapped wrong: %+v", got)
 	}
 
-	t.Setenv("TSIO_STATUS_RULE", "shared")
+	// TSIO_STATUS_RULE only affects read-time views; ingestion and backfill always extract with RuleShared.
+	t.Setenv("TSIO_STATUS_RULE", "legacy")
 	if got, err := f.options(); err != nil || got.StatusRule != teststatus.RuleShared {
-		t.Fatalf("TSIO_STATUS_RULE=shared: rule=%q err=%v", got.StatusRule, err)
+		t.Fatalf("with TSIO_STATUS_RULE=legacy: rule=%q err=%v, want %q", got.StatusRule, err, teststatus.RuleShared)
 	}
-	t.Setenv("TSIO_STATUS_RULE", "bogus")
-	if _, err := f.options(); err == nil {
-		t.Fatal("TSIO_STATUS_RULE=bogus: expected error")
-	}
-	t.Setenv("TSIO_STATUS_RULE", "")
 
 	for name, bad := range map[string]backfillFlags{
 		"format": {format: "table"},

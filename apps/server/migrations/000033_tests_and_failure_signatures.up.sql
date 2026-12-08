@@ -1,3 +1,5 @@
+SET lock_timeout = '5s';
+
 CREATE TABLE tests (
     id            uuid        PRIMARY KEY DEFAULT uuidv7(),
     repository    text        NOT NULL,
@@ -52,3 +54,5 @@ BEGIN
             FOREIGN KEY (signature_id) REFERENCES failure_signatures(id) NOT VALID;
     END IF;
 END $$;
+
+RESET lock_timeout;

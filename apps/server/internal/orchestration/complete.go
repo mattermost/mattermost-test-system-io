@@ -147,13 +147,11 @@ func (s *Store) RecordCompletion(
 				stateChanges = append(stateChanges, change)
 			} else {
 				supersededUnitIDs = append(supersededUnitIDs, uo.UnitID)
-				su := supersededUnit{UnitID: uo.UnitID, State: uo.CurrentState}
-				if uo.CurrentLeaseID != nil {
-					if err := tx.QueryRow(ctx, `SELECT kind FROM leases WHERE id = $1`, *uo.CurrentLeaseID).Scan(&su.OwnerLeaseKind); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-						return fmt.Errorf("read owner lease kind: %w", err)
-					}
+				kind, err := ownerLeaseKindTx(ctx, tx, uo.CurrentLeaseID)
+				if err != nil {
+					return err
 				}
-				supersededUnits = append(supersededUnits, su)
+				supersededUnits = append(supersededUnits, supersededUnit{UnitID: uo.UnitID, State: uo.CurrentState, OwnerLeaseKind: kind})
 			}
 		}
 
@@ -464,6 +462,20 @@ func groupResultsByUnitTx(
 		out = append(out, *byUnit[id])
 	}
 	return out, nil
+}
+
+// ownerLeaseKindTx returns the kind of the lease that now owns a unit, or ""
+// when the unit has no lease or the lease row is gone.
+func ownerLeaseKindTx(ctx context.Context, tx pgx.Tx, leaseID *uuid.UUID) (string, error) {
+	if leaseID == nil {
+		return "", nil
+	}
+	var kind string
+	err := tx.QueryRow(ctx, `SELECT kind FROM leases WHERE id = $1`, *leaseID).Scan(&kind)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read owner lease kind: %w", err)
+	}
+	return kind, nil
 }
 
 type supersededUnit struct {

@@ -27,9 +27,6 @@ func TestRunStageEnumMatchesOpenAPI(t *testing.T) {
 		if !ok {
 			t.Fatalf("non-string stage enum value %v", v)
 		}
-		if s == "" {
-			continue
-		}
 		spec = append(spec, s)
 	}
 	want := slices.Clone(runStages)

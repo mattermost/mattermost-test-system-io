@@ -60,49 +60,55 @@ function formatDuration(ms: number | null | undefined): string {
 
 /**
  * Aggregate the per-test status across every entry that ran for a single
- * test (across ALL orchestration leases AND any Playwright internal
- * retries). The rule:
+ * test (across ALL orchestration leases AND any internal retries), matching
+ * the canonical SEC-11512 `internal/teststatus` / `tsio_test_verdict` rule:
  *
- *   - any passed AND any failed     → flaky (counted as a green outcome)
- *   - any passed (no failures)      → passed
- *   - any failed (no passes)        → failed
- *   - only skipped (no pass/fail)   → skipped
- *
- * This is the canonical "if any attempt passed, the test is at-worst
- * flaky" rule the Reports tab uses for its overall stats. Failures
- * include 'failed', 'timedOut', and 'interrupted'; an explicit 'flaky'
- * status from Playwright is treated the same as passed-with-history.
+ *   - 'flaky' OR (any pass AND any fail) → flaky
+ *   - any fail ('failed', 'timedOut', 'interrupted', or unknown) → failed
+ *   - any 'passed' (no fail) → passed
+ *   - only skip ('skipped', 'pending', '') → skipped
+ *   - empty / no entries → failed (fail-closed)
  */
-function aggregateTestStatus(
+export function aggregateTestStatus(
   entries: SnapshotTestCase[],
 ): 'passed' | 'failed' | 'flaky' | 'skipped' {
   let everPassed = false;
   let everFailed = false;
+  let everFlaky = false;
   let everSkipped = false;
   for (const e of entries) {
-    if (e.status === 'passed' || e.status === 'flaky') everPassed = true;
-    else if (e.status === 'failed' || e.status === 'timedOut' || e.status === 'interrupted')
+    const status: string = e.status ?? '';
+    if (status === 'flaky') {
+      everFlaky = true;
+      everPassed = true;
+    } else if (status === 'passed') {
+      everPassed = true;
+    } else if (status === 'skipped' || status === 'pending' || status === '') {
+      everSkipped = true;
+    } else {
       everFailed = true;
-    else if (e.status === 'skipped') everSkipped = true;
+    }
   }
-  if (everPassed && everFailed) return 'flaky';
-  if (everPassed) return 'passed';
+  if (everFlaky || (everPassed && everFailed)) return 'flaky';
   if (everFailed) return 'failed';
+  if (everPassed) return 'passed';
   if (everSkipped) return 'skipped';
   return 'failed';
 }
 
 /**
  * Walk every test entry across ALL orchestration attempts on a unit and
- * return per-test aggregate statuses keyed by full_title. Used both for
- * spec-row chip counts and for the run-level summary.
+ * return per-test aggregate statuses keyed by full_title. Entries without
+ * a non-empty full_title are ignored. Used both for spec-row chip counts
+ * and for the run-level summary.
  */
-function aggregateUnitTests(
+export function aggregateUnitTests(
   unit: SnapshotUnit,
 ): Map<string, 'passed' | 'failed' | 'flaky' | 'skipped'> {
   const byTitle = new Map<string, SnapshotTestCase[]>();
   for (const a of unit.attempts) {
     for (const tc of a.test_cases ?? []) {
+      if (!tc.full_title?.trim()) continue;
       const list = byTitle.get(tc.full_title);
       if (list) list.push(tc);
       else byTitle.set(tc.full_title, [tc]);

@@ -20,7 +20,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/migrations"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
@@ -481,7 +480,7 @@ func TestConsolidate_ConcurrentSharedTestsAndSignatures(t *testing.T) {
 				FilePath:  &file,
 				StartTime: &now,
 				Cases:     cases,
-			}}, &now, &now, teststatus.RuleShared)
+			}}, &now, &now)
 			errs <- err
 		}(i)
 	}
@@ -695,7 +694,7 @@ func TestConsolidate_ConcurrentSignatureAttributionNoDeadlock(t *testing.T) {
 			<-start
 			_, err := ingest.Consolidate(ctx, env.Pool, reportIDs[idx], []ingest.ExtractedSuite{{
 				Title: "AttrConc", FilePath: &file, StartTime: &now, Cases: cases,
-			}}, &now, &now, teststatus.RuleShared)
+			}}, &now, &now)
 			errs <- err
 		}(i)
 	}
@@ -811,7 +810,7 @@ func TestIngestTestIDsAndFailureSignatures_SanitizesNULAndInvalidUTF8(t *testing
 			ErrorStack:   &badStack,
 			Sequence:     0,
 		}},
-	}}, &now, &now, teststatus.RuleShared); err != nil {
+	}}, &now, &now); err != nil {
 		t.Fatalf("Consolidate with raw NUL/invalid UTF-8 failed: %v", err)
 	}
 
@@ -913,7 +912,7 @@ func TestIngestTestIDsAndFailureSignatures_SanitizesNULAndInvalidUTF8(t *testing
 				Sequence:  1,
 			},
 		},
-	}}, &now, &now, teststatus.RuleShared)
+	}}, &now, &now)
 	if err != nil {
 		t.Fatalf("Consolidate regression case failed: %v", err)
 	}
@@ -969,7 +968,7 @@ func TestIngestTestIDsAndFailureSignatures_SanitizesNULAndInvalidUTF8(t *testing
 			{Title: "nul passed", FullTitle: "StatusSuite > nul passed", Status: "pas\x00sed", Sequence: 0},
 			{Title: "nul timedOut", FullTitle: "StatusSuite > nul timedOut", Status: "timed\x00Out", Sequence: 1},
 		},
-	}}, &now, &now, teststatus.RuleShared); err != nil {
+	}}, &now, &now); err != nil {
 		t.Fatalf("Consolidate NUL status cases failed: %v", err)
 	}
 	var sigCountAfter, bogusPassSigs int
@@ -1136,7 +1135,7 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 	})
 
 	// The deferred trigger fires at Commit, after case insert and attribution ran.
-	if _, err := ingest.Consolidate(ctx, env.Pool, report1, suites, &now, &now, teststatus.RuleShared); err == nil ||
+	if _, err := ingest.Consolidate(ctx, env.Pool, report1, suites, &now, &now); err == nil ||
 		!strings.Contains(err.Error(), "simulated phase-2 insert failure") {
 		t.Fatalf("Consolidate err = %v, want simulated phase-2 insert failure", err)
 	}
@@ -1171,7 +1170,7 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 	if _, err := env.Pool.Exec(ctx, `DROP TRIGGER trg_fail_phase2_case_insert ON test_cases`); err != nil {
 		t.Fatalf("drop phase-2 failure trigger: %v", err)
 	}
-	if _, err := ingest.Consolidate(ctx, env.Pool, report2, suites, &now, &now, teststatus.RuleShared); err != nil {
+	if _, err := ingest.Consolidate(ctx, env.Pool, report2, suites, &now, &now); err != nil {
 		t.Fatalf("retry Consolidate on report2 failed: %v", err)
 	}
 	if err := env.Pool.QueryRow(ctx, `
@@ -1186,7 +1185,7 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 	}
 
 	// A subsequent group hitting the same signature must not overwrite first_seen_report_group_id.
-	if _, err := ingest.Consolidate(ctx, env.Pool, report3, suites, &now, &now, teststatus.RuleShared); err != nil {
+	if _, err := ingest.Consolidate(ctx, env.Pool, report3, suites, &now, &now); err != nil {
 		t.Fatalf("Consolidate on report3 failed: %v", err)
 	}
 	if err := env.Pool.QueryRow(ctx, `

@@ -62,12 +62,7 @@ type Options struct {
 	SkipS3         bool
 	SkipStage      bool
 	SkipCases      bool
-	// StatusRule controls S3 case extraction. Ingestion always extracts with
-	// teststatus.RuleShared so stored test_cases.status values (including
-	// timedOut, interrupted, and flaky) are canonical; unset defaults to
-	// teststatus.RuleShared.
-	StatusRule teststatus.Rule
-	Logger     *slog.Logger
+	Logger         *slog.Logger
 }
 
 // Summary reports what Run scanned and changed (or would change on DryRun).
@@ -138,9 +133,6 @@ func (o *Options) normalize() error {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
-	if o.StatusRule == "" {
-		o.StatusRule = teststatus.RuleShared
-	}
 	cp, err := loadCheckpoint(o.CheckpointFile)
 	if err != nil {
 		return err
@@ -201,7 +193,7 @@ func (r *runner) stageBatch(ctx context.Context) (int, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, COALESCE(event_name, ''), branch, gh_pr_number
 		FROM report_groups
-		WHERE id > $1 AND stage = 'other'
+		WHERE id > $1 AND stage = 'other' AND NOT stage_explicit
 		  AND ($2::text = '' OR repository = $2)
 		  AND ($3::timestamptz IS NULL OR created_at >= $3)
 		  AND ($4::timestamptz IS NULL OR created_at < $4)
@@ -249,7 +241,7 @@ func (r *runner) updateStages(ctx context.Context, ids []uuid.UUID, stages []str
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE report_groups g SET stage = u.stage
 		FROM UNNEST($1::uuid[], $2::text[]) AS u(id, stage)
-		WHERE g.id = u.id AND g.stage = 'other'
+		WHERE g.id = u.id AND g.stage = 'other' AND NOT g.stage_explicit
 	`, ids, stages)
 	if err != nil {
 		return 0, fmt.Errorf("update report_groups stage: %w", err)
@@ -424,9 +416,9 @@ func (r *runner) loadExtracted(ctx context.Context, rep reportRow) ([]extCase, e
 			return nil, fmt.Errorf("read s3 %s: %w", key, err)
 		}
 		r.sum.S3FilesParsed++
-		s, _, _ := ingest.Extract(rep.Framework, body, &seq, r.opts.StatusRule)
+		s, _, _ := ingest.Extract(rep.Framework, body, &seq)
 		if len(s) == 0 {
-			s, _, _ = ingest.Extract("", body, &seq, r.opts.StatusRule)
+			s, _, _ = ingest.Extract("", body, &seq)
 		}
 		if len(s) == 0 {
 			r.opts.Logger.Warn("s3 json yielded no suites", "report_id", rep.ID, "object_key", key)

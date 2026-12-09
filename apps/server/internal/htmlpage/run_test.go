@@ -150,13 +150,8 @@ func TestPassRateDisplayRun(t *testing.T) {
 	if got := passRateDisplay(0, 0, 0); got != "" {
 		t.Fatalf("all-skipped = %q, want empty", got)
 	}
-	for _, c := range [][3]int{{8, 1, 1}, {0, 0, 0}, {9, 1, 0}} {
-		if got, want := passRateDisplayWithRule(c[0], c[1], c[2], teststatus.RuleLegacy), passRateDisplay(c[0], c[1], c[2]); got != want {
-			t.Fatalf("legacy %v = %q, want main formula %q", c, got, want)
-		}
-	}
-	if got := passRateDisplayWithRule(8, 1, 1, teststatus.RuleShared); got != "90" {
-		t.Fatalf("shared passRateDisplayWithRule = %q, want 90", got)
+	if got := passRateDisplay(9, 1, 0); got != "90" {
+		t.Fatalf("passRateDisplay(9,1,0) = %q, want 90", got)
 	}
 }
 

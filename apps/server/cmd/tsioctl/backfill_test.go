@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/backfill"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestBackfillFlagsOptions(t *testing.T) {
@@ -31,15 +30,8 @@ func TestBackfillFlagsOptions(t *testing.T) {
 	if got.BatchSize != 10 || got.MaxBatches != 3 || got.SleepInterval != time.Second ||
 		got.Repository != "mattermost/mattermost" || !got.Since.Equal(since) || !got.Until.Equal(until) ||
 		got.AfterReportID != reportID || got.AfterGroupID != groupID || got.CheckpointFile != "/tmp/cp.json" ||
-		!got.DryRun || !got.Force || !got.SkipS3 || !got.SkipStage || !got.SkipCases ||
-		got.StatusRule != teststatus.RuleShared {
+		!got.DryRun || !got.Force || !got.SkipS3 || !got.SkipStage || !got.SkipCases {
 		t.Fatalf("options mapped wrong: %+v", got)
-	}
-
-	// TSIO_STATUS_RULE only affects read-time views; ingestion and backfill always extract with RuleShared.
-	t.Setenv("TSIO_STATUS_RULE", "legacy")
-	if got, err := f.options(); err != nil || got.StatusRule != teststatus.RuleShared {
-		t.Fatalf("with TSIO_STATUS_RULE=legacy: rule=%q err=%v, want %q", got.StatusRule, err, teststatus.RuleShared)
 	}
 
 	for name, bad := range map[string]backfillFlags{

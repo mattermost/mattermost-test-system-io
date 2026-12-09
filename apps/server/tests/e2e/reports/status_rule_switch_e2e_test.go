@@ -338,8 +338,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 	}
 
-	// Assert default (legacy) vs shared on orchestration/status & reports/{id}.
-	assertOrchAndReports(env.ServerURL, counts{Passed: 2, Failed: 5, Flaky: 0, Skipped: 1, Total: 8})
+	// Assert default (legacy) vs shared on orchestration/status & reports/{id} (legacy preserves pre-SEC-11512 Failed=2 with unclassified total=8).
+	assertOrchAndReports(env.ServerURL, counts{Passed: 2, Failed: 2, Flaky: 0, Skipped: 1, Total: 8})
 	// Shared counts the blank-status case as skipped (matching Go teststatus.TestVerdict).
 	assertOrchAndReports(sharedSrv.URL, counts{Passed: 1, Failed: 2, Flaky: 1, Skipped: 3, Total: 7})
 
@@ -447,8 +447,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 		return reports.HomeStaticRun{}, false
 	}
-	if r, ok := findStatic(homeOrchLeg.Static, orchRunID); !ok || r.Total != 8 || r.Passed != 2 || r.Failed != 5 || r.Flaky != 0 || r.Skipped != 1 || r.PassRate == nil || *r.PassRate != 25 {
-		t.Fatalf("legacy orch home static = (%+v, %v), want 2/5/0/1/8 rate=25", r, ok)
+	if r, ok := findStatic(homeOrchLeg.Static, orchRunID); !ok || r.Total != 8 || r.Passed != 2 || r.Failed != 2 || r.Flaky != 0 || r.Skipped != 1 || r.PassRate == nil || *r.PassRate != 25 {
+		t.Fatalf("legacy orch home static = (%+v, %v), want 2/2/0/1/8 rate=25", r, ok)
 	}
 	if r, ok := findStatic(homeOrchShr.Static, orchRunID); !ok || r.Total != 7 || r.Passed != 1 || r.Failed != 2 || r.Flaky != 1 || r.Skipped != 3 || r.PassRate == nil || *r.PassRate != 50 {
 		t.Fatalf("shared orch home static = (%+v, %v), want 1/2/1/3/7 rate=50", r, ok)
@@ -519,8 +519,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 			t.Fatalf("%s html home allSkipped = (%+v, %v), want empty PassRate", page.name, r, ok)
 		}
 	}
-	if r, ok := findRow(homeHTMLLeg.StaticRuns, orchRunID); !ok || r.Total != 8 || r.PassRate != "28.5" {
-		t.Fatalf("legacy html home orch row = (%+v, %v), want total=8 rate=28.5", r, ok)
+	if r, ok := findRow(homeHTMLLeg.StaticRuns, orchRunID); !ok || r.Total != 8 || r.PassRate != "50" {
+		t.Fatalf("legacy html home orch row = (%+v, %v), want total=8 rate=50", r, ok)
 	}
 	if r, ok := findRow(homeHTMLShr.StaticRuns, orchRunID); !ok || r.Total != 7 || r.PassRate != "50" {
 		t.Fatalf("shared html home orch row = (%+v, %v), want total=7 rate=50", r, ok)

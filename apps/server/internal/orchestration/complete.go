@@ -155,15 +155,8 @@ func (s *Store) RecordCompletion(
 		}
 
 		if len(stateChanges) > 0 {
-			if err := recountRunCountersTx(ctx, tx, run.ID, false); err != nil {
+			if err := recountRunCountersTx(ctx, tx, run.ID, false, true); err != nil {
 				return err
-			}
-			if _, err := tx.Exec(ctx, `
-				UPDATE orchestration_runs
-				   SET last_activity_at = now()
-				 WHERE id = $1
-			`, run.ID); err != nil {
-				return fmt.Errorf("update run activity: %w", err)
 			}
 		}
 

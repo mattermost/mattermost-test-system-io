@@ -68,9 +68,9 @@ From [infra/lib/config.ts](../../infra/lib/config.ts) and [migrations/000028_sui
 | **SEC-11513** | Lease & attempt kinds (`fresh`, `reclaim`, `retest`), backfilled. Late-report guard: a unit is finalized only when `current_lease_id` matches the reporting lease (`FOR UPDATE`, lease locked first in reaper order). Late workers receive `200` with `late_report: true` and `superseded_unit_ids`. | Draft `[built]` · Renumber to `000031` |
 | **SEC-11505** | *Platform prerequisite:* `openapi.yaml` contract test failing in both directions (upload routes opt out of body validation so runtime stays unchanged). | Draft `[built]` |
 | **SEC-11518** | *Platform prerequisite:* Single minimum-role table per route; CI OIDC/API tokens restricted to `begin`/`register` (and later `/verdicts`) for their own repository. `TSIO_AUTHZ_MODE=off\|log-only\|enforce`. | Draft `[built]` |
-| **SEC-11525** | `TSIO_STATUS_RULE=legacy\|shared` toggle (default `legacy`) on read-time paths (JSON pass rate, orchestration counts, run page) plus a shadow comparison script over recent runs before flipping default to `shared`. | Not built `[guess]` |
+| **SEC-11525** | `TSIO_STATUS_RULE=legacy\|shared` toggle (default `legacy`) on read-time paths (JSON pass rate, orchestration counts, run page) plus `tsioctl status-shadow` comparison over recent runs before flipping default to `shared`. | Built (`#140`, `cmd/tsioctl/status_shadow.go`) |
 
-*Open items from Phase 0 draft:* resolve unexplained `package.json` / `tsconfig.json` diffs in the dispatch action, and verify/file a separate bug for the session issuer inserting text into the `inet` column in `sessions` ([000009_sessions.up.sql](../../apps/server/migrations/000009_sessions.up.sql#L8)) `[review]`.
+*Open items from Phase 0 draft (resolved):* dispatch-action `package.json` diff is clean (only test scripts added), and the `sessions.ip` `inet` cast bug in [session.go](../../apps/server/internal/auth/session/session.go) is fixed in `#135`.
 
 ### Canonical Status Rule `[built]`
 
@@ -79,7 +79,11 @@ From [infra/lib/config.ts](../../infra/lib/config.ts) and [migrations/000028_sui
 - **Spec verdict:** `failed` if any test failed, or if a spec reported zero tests (`spec-did-not-run`).
 - **Pass rate:** `(passed + flaky) / (passed + flaky + failed)` (skipped excluded from denominator).
 
-**Known Phase 0 TODOs to track explicitly:** cross-shard verdict aggregation (`SEC-11512-cross-shard-verdict`), retest shard identification via lease kind (`SEC-11512-retest-by-kind`), web UI status-rule parity (`SEC-11512-web-status-rule`), and verifying Cypress/Detox/Maestro workers for empty-spec handling.
+**Known Phase 0 TODOs (audited status):**
+- `SEC-11512-web-status-rule`: Fixed on `apps/web/src/components/orchestration/orchestration_tab.tsx` (`aggregateTestStatus` aligns with `tsio_test_verdict`, handles explicit `'flaky'`, `'pending'`, `''`, and fail-closed unknown statuses, and skips blank `full_title` in `aggregateUnitTests`).
+- Empty-spec handling (`Cypress` / `Detox` / `Maestro`): Playwright emits `failed` (`spec-did-not-run`) unless excluded by project; Cypress (`cypress.ts`), Detox (`detox.ts`), and Maestro (`maestro.ts`) still emit `skipped` on zero test cases (left as-is pending framework decision to avoid false reds).
+- `SEC-11512-retest-by-kind`: Implemented for orchestration duration breakdown via `attempts.kind = 'retest'` (`aggregations.go`); `aggregateWallClockSpans` (`handlers.go`) and `rollupTitleStatus` (`title_rollup.go`) still use `gh_job_name` regex for upload-only compatibility.
+- `SEC-11512-cross-shard-verdict`: Handled per unique title across shards in `title_rollup.go` (`rollupTitleStatus`); `aggregateGroupStats` (`handlers.go`) still sums per-report counts.
 
 ---
 
@@ -93,14 +97,13 @@ From [infra/lib/config.ts](../../infra/lib/config.ts) and [migrations/000028_sui
 - Add to `report_groups`: `stage` (`pr`, `main`, `release`, `nightly`, `manual`, `other`), `event_name`, `base_ref`, `head_ref`, `platform`, `server_version`, `app_version`, `edition`; plus `reports.platform` for mobile.
 - Existing columns `[verified]`: `repository`, `commit_sha`, `name` (lane), `gh_run_id`, `gh_run_attempt`, `gh_pr_number`, `branch`.
 - Backfill `stage` for historical rows using the branch/PR classification rules in [branch_filter.go](../../apps/server/internal/api/reports/branch_filter.go) `[verified]`.
-- Add `apps(repository, app)` config table: `mattermost/mattermost → mattermost`, `mattermost/mattermost-mobile → mobile`, `mattermost/desktop → desktop` `[guess, confirm]`.
+- Add `apps(repository, app)` config table (`000033`): `mattermost/mattermost → mattermost`, `mattermost/mattermost-mobile → mobile`, `mattermost/desktop → desktop`. KPI queries join via `LEFT JOIN LATERAL` with safe `NULL` fallback for unmapped repos; legacy `.git`-suffixed rows in `report_groups` do not match `apps.repository` until normalized.
 
-### 2.2 Validate Signature Rule on Real Data (`SEC-11524`) `[guess: 1–2 d]`
+### 2.2 Validate Signature Rule on Real Data (`SEC-11524`) `[verified]`
 
-Before freezing `algo_version = 1`, sample production failures across Playwright, Cypress, Detox, and Maestro to measure:
-- Signatures per failure and top-50 split/merge review (**specifically whether hashing `top_frame` splits single root causes or omitting it merges unrelated bugs**).
-- Failures with no usable error text by framework (especially Detox and Maestro).
-- Golden test corpus for the normalizer.
+Completed on a 592-failure live-production audit ([sec-11524-signature-validation.md](./sec-11524-signature-validation.md)):
+- Measured signatures per failure, top-50 split/merge behavior, and framework fallback rates across Playwright, Cypress, Detox, and Maestro.
+- Added golden corpus (`internal/errorsig/testdata/golden_corpus.json`) and promoted signature fingerprinting to **`algo_version = 2`** in `#145` (hashes `frame_file(top_frame)` + normalizes random hex IDs).
 
 ### 2.3 Test Identity & Failure Signature (`SEC-11519`, Migration `000034`)
 
@@ -131,15 +134,27 @@ CREATE TABLE failure_signatures (
   merged_into_id            uuid REFERENCES failure_signatures(id)
 );
 
+-- Indexes on test_cases(test_id) and test_cases(signature_id) are deferred to SEC-11506.
+-- Migration 000034 adds columns and attaches NOT VALID FKs; 000035 validates them
+-- without holding an ACCESS EXCLUSIVE table scan on test_cases.
 ALTER TABLE test_cases
-  ADD COLUMN test_id uuid REFERENCES tests(id),
-  ADD COLUMN signature_id uuid REFERENCES failure_signatures(id);
+  ADD COLUMN IF NOT EXISTS test_id uuid,
+  ADD COLUMN IF NOT EXISTS signature_id uuid;
+
+ALTER TABLE test_cases
+  ADD CONSTRAINT test_cases_test_id_fkey FOREIGN KEY (test_id) REFERENCES tests(id) NOT VALID;
+ALTER TABLE test_cases
+  ADD CONSTRAINT test_cases_signature_id_fkey FOREIGN KEY (signature_id) REFERENCES failure_signatures(id) NOT VALID;
+
+-- Migration 000035_validate_test_cases_fks:
+ALTER TABLE test_cases VALIDATE CONSTRAINT test_cases_test_id_fkey;
+ALTER TABLE test_cases VALIDATE CONSTRAINT test_cases_signature_id_fkey;
 ```
 
 - **Key design notes:**
   - `project` and `platform` stay on the execution row, not in `test_key`, so mobile iOS/Android failures on shared test titles aggregate cleanly while flakiness computes per `(test_id, project, platform)`.
   - First error line normalizer: strip ANSI; replace UUIDs, hex IDs, numbers, timestamps, URLs, temp paths, and durations; keep stable selectors; truncate to 500 characters.
-  - `top_frame` is always stored; inclusion in `fingerprint` hash (`sha256(algo_version | error_class | normalized_message [| top_frame])`) is finalized by **SEC-11524**.
+  - `top_frame` is always stored; `algo_version = 2` (`#145`, validated by `SEC-11524`) includes `frame_file(top_frame)` in the fingerprint hash (`sha256(algo_version | error_class | normalized_message | frame_file(top_frame))`).
   - Fallbacks when no usable error exists: `interrupted`, `timeout`, `spec-did-not-run`, `no-error:<class>:<framework>`.
   - Version bumps and manual/automated merges create a new row and set `merged_into_id` on old rows; lookups follow the chain.
 
@@ -231,7 +246,7 @@ Keep `openapi.yaml` updated in lockstep; the Phase 0 contract test enforces it.
 
 ## 4. Phase 3: Operational UI & Verification
 
-- **Report Page (`SEC-11508`):** Three views (`/kpi`, `/kpi/prs`, `/kpi/failures/:id`) with URL-persisted filters. **Recommend Go server-rendered HTML** (extending `apps/server/internal/htmlpage/`, merged in PR #130) rather than React, saving ~1.5x frontend effort and matching existing SSR report pages.
+- **Report Page (`SEC-11508` → `SEC-11648` / `SEC-11649`):** Three operational views (`/kpi`, `/kpi/prs`, `/kpi/failures/:id`) with URL-persisted filters. Initially shipped as Go SSR (`#151`, `internal/htmlpage/`) for Phase 3 velocity, then replaced by React KPI pages (`SEC-11648` `#160`) with Go SSR KPI pages retired (`SEC-11649` `#161`).
 - **Tests (`SEC-11515`):**
   - Unit: normalizer golden corpus, fallback signatures, KPI edge cases (zero runs, `< 500` runs, short windows).
   - Integration: rollup refresh & query accuracy against seeded data (multi-platform mobile case, retest chain, false-red attribution).

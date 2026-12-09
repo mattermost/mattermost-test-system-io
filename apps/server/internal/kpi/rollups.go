@@ -732,20 +732,37 @@ func aggregateGroupSlices(
 	verdicts []verdictRow,
 	ghRunAttempt string,
 ) (sliceCounts, map[string]*sliceCounts) {
+	type testSigPair struct {
+		testID uuid.UUID
+		sigID  uuid.UUID
+	}
 	triagedTests := map[uuid.UUID]struct{}{}
 	triagedSigs := map[uuid.UUID]struct{}{}
+	triagedPairs := map[testSigPair]struct{}{}
 	hasLaneVerdict := false
 	for _, v := range verdicts {
-		if v.TestID == nil && v.SignatureID == nil {
+		switch {
+		case v.TestID == nil && v.SignatureID == nil:
 			hasLaneVerdict = true
-			continue
-		}
-		if v.TestID != nil {
+		case v.TestID != nil && v.SignatureID != nil:
+			triagedPairs[testSigPair{*v.TestID, *v.SignatureID}] = struct{}{}
+		case v.TestID != nil:
 			triagedTests[*v.TestID] = struct{}{}
-		}
-		if v.SignatureID != nil {
+		case v.SignatureID != nil:
 			triagedSigs[*v.SignatureID] = struct{}{}
 		}
+	}
+
+	isPairTriaged := func(r testResultRow) bool {
+		if len(triagedPairs) == 0 {
+			return false
+		}
+		for _, sid := range r.SignatureIDs {
+			if _, ok := triagedPairs[testSigPair{r.TestID, sid}]; ok {
+				return true
+			}
+		}
+		return false
 	}
 
 	isAttempt1 := ghRunAttempt == "1" || ghRunAttempt == ""
@@ -773,7 +790,7 @@ func aggregateGroupSlices(
 			case "failed":
 				sc.TestsFailed++
 				sc.FailedTestOccurrences++
-				if isTriaged(r, hasLaneVerdict, triagedTests, triagedSigs) {
+				if isTriaged(r, hasLaneVerdict, triagedTests, triagedSigs) || isPairTriaged(r) {
 					sc.TriagedTestOccurrences++
 				}
 				tc.Run = 1
@@ -984,13 +1001,17 @@ func replaceGroupRollupsTx(
 
 	insertRow := func(isAll bool, platform string, sc sliceCounts, testCountsJSON []byte) error {
 		flags := computeGroupFlags(orch, statsPayload, sc, len(platforms), isAll, isAttempt1, isCompleted)
+		statsTotal := 0
+		if isAll || len(platforms) == 1 {
+			statsTotal = statsPayload.Total
+		}
 		_, execErr := tx.Exec(ctx, `
 			INSERT INTO kpi_group_rollups (
 				report_group_id, is_all_platforms, platform, metric_date, group_created_at,
 				repository, app, framework, stage, lane, commit_sha, gh_run_id, gh_run_attempt, gh_pr_number,
 				group_status, has_orchestration, orch_status, is_completed, is_red,
 				is_attempt1, is_attempt1_passed, is_attempt1_strict_passed, has_retried_unit,
-				total_duration_ms,
+				total_duration_ms, stats_total,
 				tests_total, tests_passed, tests_failed, tests_flaky, tests_skipped,
 				first_attempt_passed_count, attempt1_tests_run, attempt1_first_attempt_passed_count,
 				failed_test_occurrences, triaged_test_occurrences,
@@ -1001,19 +1022,19 @@ func replaceGroupRollupsTx(
 				$6, $7, $8, $9, $10, $11, $12, $13, $14,
 				$15, $16, $17, $18, $19,
 				$20, $21, $22, $23,
-				$24,
-				$25, $26, $27, $28, $29,
-				$30, $31, $32,
-				$33, $34,
-				$35, $36, $37, $38,
-				$39, now()
+				$24, $25,
+				$26, $27, $28, $29, $30,
+				$31, $32, $33,
+				$34, $35,
+				$36, $37, $38, $39,
+				$40, now()
 			)
 		`,
 			g.ID, isAll, platform, g.MetricDate, g.CreatedAt,
 			g.Repository, g.App, g.Framework, g.Stage, g.Lane, g.CommitSHA, g.GHRunID, g.GHRunAttempt, g.GHPRNumber,
 			g.Status, orch.HasOrchestration, orch.OrchStatus, isCompleted, flags.IsRed,
 			isAttempt1, flags.IsAttempt1Passed, flags.IsAttempt1StrictPassed, orch.HasRetriedUnit,
-			orch.TotalDurationMs,
+			orch.TotalDurationMs, statsTotal,
 			sc.TestsTotal, sc.TestsPassed, sc.TestsFailed, sc.TestsFlaky, sc.TestsSkipped,
 			sc.FirstAttemptPassedCount, sc.Attempt1TestsRun, sc.Attempt1FirstAttempt,
 			sc.FailedTestOccurrences, sc.TriagedTestOccurrences,

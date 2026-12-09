@@ -36,6 +36,7 @@ import {
   formatWindowLabel,
   getDirectionTone,
   KPI_DIRECTION_TEXT_CLASSES,
+  matchesRepoSlug,
   mergeKpiRepoOptions,
   mergeUniqueFilterStrings,
 } from '@/lib/kpi_bar';
@@ -142,7 +143,9 @@ export default function KpiFlakyPage() {
   const cursorResetKey = React.useMemo(
     () =>
       JSON.stringify({
+        app: flakySearch.app ?? '',
         repo: activeRepo,
+        stage: flakySearch.stage ?? '',
         window: activeWindow,
         platform: flakySearch.platform ?? '',
         lane: flakySearch.lane ?? '',
@@ -158,8 +161,10 @@ export default function KpiFlakyPage() {
       activeSort,
       activeState,
       activeWindow,
+      flakySearch.app,
       flakySearch.lane,
       flakySearch.platform,
+      flakySearch.stage,
     ],
   );
 
@@ -188,7 +193,7 @@ export default function KpiFlakyPage() {
   ]);
 
   const isMultiPlatformScope =
-    activeRepo === 'mattermost/mattermost-mobile' || Boolean(flakySearch.platform);
+    matchesRepoSlug(activeRepo, 'mattermost/mattermost-mobile') || Boolean(flakySearch.platform);
 
   const platformOptions = React.useMemo(
     () =>

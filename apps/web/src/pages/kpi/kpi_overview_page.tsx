@@ -382,7 +382,6 @@ function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) 
                     ...card,
                     grade: { ...card.grade, gap_text: formatGapText(card.grade.gap_text) },
                   }}
-                  isHighlighted={selectedMetric === card.metric}
                   persistentSearch={persistentFilters}
                 />
               ))}
@@ -544,25 +543,54 @@ export default function KpiOverviewPage() {
   const { search } = useKpiFilterNavigation();
   const overviewSearch = search as OverviewSearch;
   const trimmedRepo = overviewSearch.repo?.trim() ?? '';
+  const overviewFilterKey = JSON.stringify({
+    window: overviewSearch.window ?? '30d',
+    stage: overviewSearch.stage ?? '',
+    app: overviewSearch.app ?? '',
+    metric: overviewSearch.metric ?? '',
+  });
   const [unknownRepoFallback, setUnknownRepoFallback] = React.useState<{
-    repo: string;
+    suppressedRepo: string | null;
     notices: string[];
+    settledFilterKey: string | null;
   } | null>(null);
 
   React.useEffect(() => {
-    if (trimmedRepo.length > 0 && unknownRepoFallback && unknownRepoFallback.repo !== trimmedRepo) {
+    if (!unknownRepoFallback) return;
+    if (trimmedRepo.length > 0) {
+      if (
+        unknownRepoFallback.suppressedRepo !== null &&
+        unknownRepoFallback.suppressedRepo !== trimmedRepo
+      ) {
+        setUnknownRepoFallback(null);
+      }
+      return;
+    }
+    if (unknownRepoFallback.settledFilterKey === null) {
+      setUnknownRepoFallback({
+        ...unknownRepoFallback,
+        suppressedRepo: null,
+        settledFilterKey: overviewFilterKey,
+      });
+      return;
+    }
+    if (unknownRepoFallback.settledFilterKey !== overviewFilterKey) {
       setUnknownRepoFallback(null);
     }
-  }, [trimmedRepo, unknownRepoFallback]);
+  }, [overviewFilterKey, trimmedRepo, unknownRepoFallback]);
 
   const handleUnknownRepoFallback = React.useCallback(
     (notices: string[]) => {
-      setUnknownRepoFallback({ repo: trimmedRepo, notices });
+      setUnknownRepoFallback({
+        suppressedRepo: trimmedRepo,
+        notices,
+        settledFilterKey: null,
+      });
     },
     [trimmedRepo],
   );
 
-  if (trimmedRepo.length > 0 && unknownRepoFallback?.repo !== trimmedRepo) {
+  if (trimmedRepo.length > 0 && unknownRepoFallback?.suppressedRepo !== trimmedRepo) {
     return (
       <React.Suspense fallback={<KpiPageSkeleton />}>
         <LazyKpiRepoDetailPage

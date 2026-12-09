@@ -30,6 +30,7 @@ import {
   formatTriageOutcomeBadge,
   formatTriageReasonLabel,
   isSafeHttpUrl,
+  matchesRepoSlug,
   TRIAGE_BOILERPLATE_RE,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
@@ -38,7 +39,11 @@ import { cn } from '@/lib/utils';
 
 type TriageVerdictRow = components['schemas']['KPIPRTriageVerdictRow'];
 
-const UNTRACKED_TRIAGE_REPOS = new Set(['mattermost/desktop', 'mattermost/mattermost-mobile']);
+const UNTRACKED_TRIAGE_REPOS = ['mattermost/desktop', 'mattermost/mattermost-mobile'] as const;
+
+function isUntrackedTriageRepo(repo: string): boolean {
+  return UNTRACKED_TRIAGE_REPOS.some((r) => matchesRepoSlug(repo, r));
+}
 
 function formatTriagePercent(part: number, total: number): string {
   if (!Number.isFinite(total) || total <= 0) return '—';
@@ -72,6 +77,7 @@ export default function KpiTriagePage() {
   const cursorResetKey = React.useMemo(
     () =>
       JSON.stringify({
+        app: triageSearch.app ?? '',
         repo: activeRepo,
         window: activeWindow,
         platform: triageSearch.platform ?? '',
@@ -84,6 +90,7 @@ export default function KpiTriagePage() {
       activeRepo,
       activeVerdict,
       activeWindow,
+      triageSearch.app,
       triageSearch.lane,
       triageSearch.platform,
     ],
@@ -275,7 +282,7 @@ export default function KpiTriagePage() {
 
   const isUntrackedRepo =
     Boolean(activeRepo) &&
-    UNTRACKED_TRIAGE_REPOS.has(activeRepo.toLowerCase()) &&
+    isUntrackedTriageRepo(activeRepo) &&
     (summary?.total_verdicts ?? 0) === 0;
   const untrackedRepoLabel = isUntrackedRepo
     ? `AI triage is not tracked for ${formatRepoDisplayName(activeRepo)}`
@@ -363,7 +370,7 @@ export default function KpiTriagePage() {
       {notices.length > 0 && <NoticeBanner notices={notices} />}
 
       {isLoading && !data ? (
-        UNTRACKED_TRIAGE_REPOS.has(activeRepo.toLowerCase()) ? (
+        isUntrackedTriageRepo(activeRepo) ? (
           <Card className="min-h-[168px]" aria-busy="true" aria-label="Loading AI triage">
             <CardContent className="space-y-3 p-6">
               <Skeleton className="h-5 w-56" />

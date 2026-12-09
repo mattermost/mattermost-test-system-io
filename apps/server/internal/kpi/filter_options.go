@@ -65,13 +65,10 @@ func (s *Store) loadFilterOptionsScopedUncached(ctx context.Context, f FilterPar
 	repoBuilder := &sqlFilterBuilder{}
 	rFrom := repoBuilder.add(f.CurFromDate)
 	rTo := repoBuilder.add(f.CurToDate)
-	repoWhere := fmt.Sprintf("metric_date BETWEEN %s AND %s AND is_all_platforms = true AND repository <> ''", rFrom, rTo)
-	if f.App != "" {
-		appPH := repoBuilder.add(f.App)
-		repoWhere += " AND app = " + appPH
-	}
+	repoWhere := fmt.Sprintf("m.metric_date BETWEEN %s AND %s AND m.is_all_platforms = true AND m.repository <> ''", rFrom, rTo)
+	repoWhere += repoBuilder.appendCommonFilters("m", FilterParams{App: f.App}, false)
 	repos, err := s.queryDistinctStrings(ctx,
-		`SELECT DISTINCT repository FROM kpi_daily_lane_metrics WHERE `+repoWhere+` ORDER BY repository ASC`,
+		`SELECT DISTINCT m.repository FROM kpi_daily_lane_metrics m WHERE `+repoWhere+` ORDER BY m.repository ASC`,
 		repoBuilder.args...)
 	if err != nil {
 		return FilterOptions{}, err

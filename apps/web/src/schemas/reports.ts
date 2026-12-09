@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { components } from '@/types/kpi.generated';
 
 const runContextSchema = z.object({
-  stage: z.enum(['', 'pr', 'main', 'release', 'nightly', 'manual', 'other']).nullable().optional(),
+  stage: z.enum(['pr', 'main', 'release', 'nightly', 'manual', 'other']).nullable().optional(),
   event_name: z.string().nullable().optional(),
   base_ref: z.string().nullable().optional(),
   head_ref: z.string().nullable().optional(),

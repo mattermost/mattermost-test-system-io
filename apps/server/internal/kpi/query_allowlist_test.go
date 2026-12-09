@@ -23,11 +23,10 @@ func TestParseRawQueryPermissive_MalformedEscapes(t *testing.T) {
 func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	opts := AllowlistOptions{
-		DefaultWindow:    Window30d,
-		DefaultSort:      "impact_desc",
-		AllowedSorts:     []string{"impact_desc", SortFlakeRateDesc},
-		AllowedPlatforms: []string{"web", "ios", "android"},
-		WithPagination:   true,
+		DefaultWindow:  Window30d,
+		DefaultSort:    "impact_desc",
+		AllowedSorts:   []string{"impact_desc", SortFlakeRateDesc},
+		WithPagination: true,
 	}
 
 	// Valid 6m window + valid repo normalization + valid limit/cursor.
@@ -102,12 +101,12 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 
 	// "all" / "All" / "ALL" platform normalizes silently to "" (no notice); custom platforms preserve sanitized case.
 	for _, alias := range []string{allAlias, "All", "ALL"} {
-		allPlatRes := ParseKPIQuery(url.Values{"platform": {alias}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
+		allPlatRes := ParseKPIQuery(url.Values{"platform": {alias}}, now, AllowlistOptions{})
 		if allPlatRes.Filters.Platform != "" || len(allPlatRes.Notices) != 0 {
 			t.Fatalf("platform=%s -> %+v, want Platform=\"\" and 0 notices", alias, allPlatRes)
 		}
 	}
-	customPlatRes := ParseKPIQuery(url.Values{"platform": {"Linux-ARM64"}}, now, AllowlistOptions{AllowedPlatforms: DefaultAllowedPlatforms})
+	customPlatRes := ParseKPIQuery(url.Values{"platform": {"Linux-ARM64"}}, now, AllowlistOptions{})
 	if customPlatRes.Filters.Platform != "Linux-ARM64" || len(customPlatRes.Notices) != 0 {
 		t.Fatalf("platform=Linux-ARM64 -> %+v, want Platform=\"Linux-ARM64\" and 0 notices", customPlatRes)
 	}

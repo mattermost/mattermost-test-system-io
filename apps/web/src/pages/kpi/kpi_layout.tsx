@@ -215,7 +215,7 @@ export function useKpiFilterNavigation() {
           };
           return parseSearchWithNotices(merged, schema).search;
         }) as never,
-        replace: true,
+        replace: false,
         resetScroll: false,
       });
     },

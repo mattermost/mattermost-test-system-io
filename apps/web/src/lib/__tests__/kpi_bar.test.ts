@@ -1184,9 +1184,10 @@ describe('kpi_bar helpers', () => {
 
     expect(buildKpiScopeParts('mattermost/mattermost-mobile', 'arm64', 'custom-lane')).toEqual([
       'Mobile',
-      'arm64',
+      'Arm64',
       'custom-lane',
     ]);
+    expect(buildKpiScopeParts('mattermost/desktop', 'macos', '')).toEqual(['Desktop', 'macOS']);
     expect(buildKpiScopeParts('mattermost/mattermost-mobile', 'ios', '')).toEqual([
       'Mobile',
       'iOS',

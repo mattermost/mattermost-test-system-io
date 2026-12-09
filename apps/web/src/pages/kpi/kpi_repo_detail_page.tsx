@@ -22,6 +22,7 @@ import {
   formatGradeDisplayValue,
   formatPlatformLabel,
   formatWindowLabel,
+  matchesRepoSlug,
   mergeKpiRepoOptions,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName } from '@/lib/report_urls';
@@ -100,7 +101,10 @@ export default function KpiRepoDetailPage({ repo, onUnknownRepoFallback }: KpiRe
   const showPlatformComparison =
     Boolean(data?.platform_comparison.error) ||
     platformRows.length >= 2 ||
-    (isLoading && !data && canonicalRepo === 'mattermost/mattermost-mobile' && !search.platform);
+    (isLoading &&
+      !data &&
+      matchesRepoSlug(canonicalRepo, 'mattermost/mattermost-mobile') &&
+      !search.platform);
   const platformTitle =
     platformRows.length === 2 && platformRows[0] && platformRows[1]
       ? `${formatPlatformLabel(platformRows[0].platform)} vs ${formatPlatformLabel(platformRows[1].platform)}`
@@ -174,7 +178,7 @@ export default function KpiRepoDetailPage({ repo, onUnknownRepoFallback }: KpiRe
   const isInapplicablePlatform =
     Boolean(search.platform) &&
     canonicalRepo !== '' &&
-    canonicalRepo !== 'mattermost/mattermost-mobile';
+    !matchesRepoSlug(canonicalRepo, 'mattermost/mattermost-mobile');
 
   if (isUnknownRepoFallback) {
     return <KpiPageSkeleton />;

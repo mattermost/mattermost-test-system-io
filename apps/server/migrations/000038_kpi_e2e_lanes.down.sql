@@ -5,6 +5,7 @@ ALTER TABLE kpi_group_signature_rollups
 DROP INDEX IF EXISTS kpi_group_rollups_pr_red_idx;
 DROP INDEX IF EXISTS kpi_group_rollups_rerun_idx;
 ALTER TABLE kpi_group_rollups
+    DROP COLUMN IF EXISTS stats_total,
     DROP COLUMN IF EXISTS gh_run_attempt_num,
     DROP COLUMN IF EXISTS gh_run_id;
 

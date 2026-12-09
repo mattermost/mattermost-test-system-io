@@ -83,8 +83,9 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	if err := json.Unmarshal([]byte(getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sig.String()+"?window=7d")), &detail); err != nil {
 		t.Fatalf("unmarshal detail: %v", err)
 	}
-	if detail.OccurrenceCount != 1 || detail.AffectedTestCount != 1 || detail.AffectedTestRuns != 1 {
-		t.Fatalf("detail = occ:%d tests:%d runs:%d, want 1/1/1", detail.OccurrenceCount, detail.AffectedTestCount, detail.AffectedTestRuns)
+	if detail.OccurrenceCount != 1 || detail.AffectedTestCount != 1 || detail.AffectedTestRuns != 1 || detail.AffectedRuns7d != 1000 || detail.AffectedRuns14d != 1000 {
+		t.Fatalf("detail = occ:%d tests:%d runs:%d runs7d:%d runs14d:%d, want 1/1/1/1000/1000",
+			detail.OccurrenceCount, detail.AffectedTestCount, detail.AffectedTestRuns, detail.AffectedRuns7d, detail.AffectedRuns14d)
 	}
 	assertNearPtr(t, "detail rate_per_1k (7d)", detail.RatePer1k, 1000.0, 1e-6)
 	seriesRuns := 0

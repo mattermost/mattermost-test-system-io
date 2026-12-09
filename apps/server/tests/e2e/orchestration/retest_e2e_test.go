@@ -546,3 +546,95 @@ func TestConcurrentMarkRunTimedOutAndRecordCompletionNoDeadlock(t *testing.T) {
 		}
 	}
 }
+
+// TestConcurrentMarkRunTimedOutAndRetestCheckoutNoDeadlock stresses concurrent
+// run timeout (Store.MarkRunTimedOut) against AtomicRetestCheckout on the same
+// idle run (which inserts a retest lease FOR KEY SHARE and then recounts
+// FOR NO KEY UPDATE) to ensure zero 40P01 deadlocks and clean serialization.
+func TestConcurrentMarkRunTimedOutAndRetestCheckoutNoDeadlock(t *testing.T) {
+	env, tok := startEnv(t, testenv.WithReaperDisabled())
+	ctx := context.Background()
+
+	for iter := range 10 {
+		idMap := identity(map[string]any{"gh_run_id": fmt.Sprintf("ci-run-rt-deadlock-%d", iter)})
+		units := []string{"tests/rt-0.spec.ts", "tests/rt-1.spec.ts"}
+		expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin", merge(beginRunBody(units, map[string]any{
+			"retest_on_fail":   true,
+			"retest_budget":    1,
+			"lease_timeout_ms": 60_000,
+			"idle_timeout_ms":  1000,
+		}), idMap)), http.StatusCreated)
+
+		// Exhaust fresh queue: w0 fails rt-0 (retest-eligible); w1 remains leased on rt-1
+		// so the run stays in_progress with pending=0 and retest_eligible=1.
+		expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+			merge(checkoutBody("rt-w0", fmt.Sprintf("job-rt-w0-%d", iter), 1), idMap)), http.StatusOK)
+		expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/checkout",
+			merge(checkoutBody("rt-w1", fmt.Sprintf("job-rt-w1-%d", iter), 1), idMap)), http.StatusOK)
+		expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/complete",
+			merge(completeBody("rt-w0", fmt.Sprintf("job-rt-w0-%d", iter), failResults([]string{units[0]})), idMap)), http.StatusOK)
+
+		curRunID := runUUID(t, env, idMap)
+		if _, err := env.Pool.Exec(ctx, `
+			UPDATE orchestration_runs SET last_activity_at = now() - interval '10 minutes' WHERE id = $1
+		`, curRunID); err != nil {
+			t.Fatalf("backdate last_activity_at: %v", err)
+		}
+
+		iterCtx, iterCancel := context.WithTimeout(ctx, 15*time.Second)
+		startCh := make(chan struct{})
+		var wg sync.WaitGroup
+		errCh := make(chan string, 2)
+		var timedOut bool
+		var checkoutCode int
+		var checkoutResp string
+
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			var err error
+			timedOut, err = env.Orchestrator.MarkRunTimedOut(iterCtx, curRunID)
+			if err != nil {
+				errCh <- fmt.Sprintf("iter=%d MarkRunTimedOut err=%v", iter, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-startCh
+			req := merge(checkoutBody("rt-w0", fmt.Sprintf("job-rt-w0-ret-%d", iter), 1), idMap)
+			code, body, err := postJSONRaw(iterCtx, env.ServerURL, tok, "/api/v1/orchestration/checkout", req)
+			if err != nil {
+				errCh <- fmt.Sprintf("iter=%d checkout err=%v", iter, err)
+				return
+			}
+			checkoutCode = code
+			checkoutResp = body
+			if (code != http.StatusOK && code != http.StatusConflict) || strings.Contains(body, "40P01") {
+				errCh <- fmt.Sprintf("iter=%d checkout status=%d body=%s", iter, code, body)
+			}
+		}()
+		close(startCh)
+		wg.Wait()
+		iterCancel()
+		close(errCh)
+		for e := range errCh {
+			t.Fatalf("unexpected error/deadlock during concurrent timeout+retest-checkout: %s", e)
+		}
+
+		statBody := expectStatus(t, getJSON(t, env, tok, statusURL(idMap)), http.StatusOK)
+		st := statBody["status"]
+		c := counts(t, statBody)
+		if timedOut {
+			// Concurrent checkout either saw RUN_NOT_IN_PROGRESS (409) or queue_empty:true (200) after timeout abandoned units.
+			emptyOK := checkoutCode == http.StatusOK && strings.Contains(checkoutResp, `"queue_empty":true`)
+			if st != "timed_out" || (checkoutCode != http.StatusConflict && !emptyOK) || c["leased"] != 0 || c["abandoned"] != 1 {
+				t.Fatalf("iter=%d timedOut=true: code=%d status=%v counts=%s body=%s", iter, checkoutCode, st, fmtCounts(c), checkoutResp)
+			}
+		} else {
+			if st != "in_progress" || checkoutCode != http.StatusOK || c["leased"] != 2 || c["abandoned"] != 0 {
+				t.Fatalf("iter=%d timedOut=false: code=%d status=%v counts=%s", iter, checkoutCode, st, fmtCounts(c))
+			}
+		}
+	}
+}

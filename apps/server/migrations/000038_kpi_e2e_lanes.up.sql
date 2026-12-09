@@ -46,7 +46,8 @@ ALTER TABLE kpi_group_rollups
             WHEN btrim(gh_run_attempt) ~ '^[0-9]{1,9}$' THEN btrim(gh_run_attempt)::integer
             ELSE 0
         END
-    ) STORED;
+    ) STORED,
+    ADD COLUMN IF NOT EXISTS stats_total integer NOT NULL DEFAULT 0;
 
 UPDATE kpi_group_rollups gr
    SET gh_run_id = rg.gh_run_id
@@ -72,8 +73,19 @@ CREATE INDEX IF NOT EXISTS kpi_group_signature_rollups_sig_date_idx
 UPDATE report_groups rg
    SET kpi_rollups_refreshed_at = NULL
  WHERE rg.kpi_rollups_refreshed_at IS NOT NULL
-   AND EXISTS (
-       SELECT 1
-         FROM kpi_group_signature_rollups gs
-        WHERE gs.report_group_id = rg.id
+   AND (
+       EXISTS (
+           SELECT 1
+             FROM kpi_group_signature_rollups gs
+            WHERE gs.report_group_id = rg.id
+       )
+       OR (
+           rg.test_stats_json IS NOT NULL
+           AND EXISTS (
+               SELECT 1
+                 FROM kpi_group_rollups gr
+                WHERE gr.report_group_id = rg.id
+                  AND gr.tests_total = 0
+           )
+       )
    );

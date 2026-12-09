@@ -2502,9 +2502,6 @@ func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) 
 		t.Fatalf("%s = %.6f, want %.6f (tol %.6f)", label, *got, want, tol)
 	}
 }
-
-var _ = fmt.Sprintf
-
 func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()

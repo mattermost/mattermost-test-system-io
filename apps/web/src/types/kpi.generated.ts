@@ -696,7 +696,7 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Stream Playwright/Cypress/Detox result JSON files
+     * Stream Playwright/Cypress/Detox/Maestro result files
      * @description Send files in multipart parts named `files`. The handler stores each
      *     accepted part under its relative filename regardless of the field name.
      *     Parts with missing or invalid filenames are skipped. `files_total`
@@ -869,6 +869,8 @@ export interface paths {
           cause?: string;
           /** @description Optional run lane/group name filter (`report_groups.name`, max 256 chars). Oversized or invalid values are ignored safely. */
           lane?: string;
+          /** @description Optional effective platform filter (e.g. `ios`, `android`, `web`; max 64 chars, `all` clears). Oversized or invalid values are ignored safely with a notice. */
+          platform?: string;
           /** @description Optional UTC date window filter (`7d`, `14d`, `30d`, `90d`, `6m`) matching KPI windows. Unknown values are ignored safely. */
           window?: string;
           /** @description Optional boolean (`1`, `true`) restricting to settled (>24h) red PR E2E lanes matching KPI false-red counts. */
@@ -1515,9 +1517,11 @@ export interface paths {
      *
      *     Late reports (received after the lease deadline or after the lease was
      *     already released) are accepted and recorded on the corresponding attempts.
-     *     They do NOT change unit state if the unit's active ownership has moved
-     *     to another lease or the unit has already finalized; any such unit IDs are
-     *     returned in `superseded_unit_ids`.
+     *     Whether or not a report arrived late, `/complete` skips any unit no
+     *     longer leased to the reporting lease (for example, reset to `pending`
+     *     after expiry, re-leased to another worker, or already finalized); unit
+     *     state is preserved and those unit IDs are returned in
+     *     `superseded_unit_ids`.
      *
      *     Reports from a worker that never had a lease issued for this run
      *     (no matching (run, gh_job_id) row in `leases`) are rejected with 404.
@@ -2531,7 +2535,7 @@ export interface components {
     };
     RunContext: {
       /** @enum {string|null} */
-      stage?: '' | 'pr' | 'main' | 'release' | 'nightly' | 'manual' | 'other' | null;
+      stage?: 'pr' | 'main' | 'release' | 'nightly' | 'manual' | 'other' | null;
       event_name?: string | null;
       base_ref?: string | null;
       head_ref?: string | null;
@@ -2540,7 +2544,18 @@ export interface components {
       app_version?: string | null;
       edition?: string | null;
     };
-    ReportGroupKey: components['schemas']['RunContext'] & {
+    RunContextRequest: {
+      /** @description Run stage (case- and whitespace-insensitive; normalized by the handler to pr, main, release, nightly, manual, or other). */
+      stage?: string | null;
+      event_name?: string | null;
+      base_ref?: string | null;
+      head_ref?: string | null;
+      platform?: string | null;
+      server_version?: string | null;
+      app_version?: string | null;
+      edition?: string | null;
+    };
+    ReportGroupKey: components['schemas']['RunContextRequest'] & {
       /** @description GitHub 'owner/repo' slug. */
       repository: string;
       commit: string;
@@ -2636,7 +2651,7 @@ export interface components {
       gh_job_id: string;
     };
     BeginRunRequest: components['schemas']['CompositeIdentity'] &
-      components['schemas']['RunContext'] & {
+      components['schemas']['RunContextRequest'] & {
         playwright_project?: string;
         /** @default 300000 */
         lease_timeout_ms: number;
@@ -3301,16 +3316,6 @@ export interface components {
       last_run_url?: string;
       lanes: string[];
     };
-    KPIFlakyResponse: {
-      filters: components['schemas']['KPIFilters'];
-      window_days: number;
-      min_flaky_commits: number;
-      total_flaky_tests: number;
-      by_app: components['schemas']['KPIAppFlakyCount'][];
-      lane_coverage: components['schemas']['KPILaneCoverage'];
-      pagination: components['schemas']['KPIPagination'];
-      tests: components['schemas']['KPIFlakyTestRow'][];
-    };
     KPIPRFalseRedReasonMix: {
       went_green_on_rerun: number;
       failing_elsewhere: number;
@@ -3459,14 +3464,6 @@ export interface components {
       lanes: string[];
       pr_numbers: number[];
       latest_verdict_label: string | null;
-    };
-    KPIFailuresResponse: {
-      filters: components['schemas']['KPIFilters'];
-      window_days: number;
-      summary: components['schemas']['KPIRecurringFailuresSummary'];
-      lane_coverage: components['schemas']['KPILaneCoverage'];
-      pagination: components['schemas']['KPIPagination'];
-      failures: components['schemas']['KPIRecurringFailureRow'][];
     };
     KPIFailureVerdict: {
       /** Format: uuid */
@@ -4470,6 +4467,15 @@ export interface components {
     };
   };
   responses: {
+    /** @description Not Modified (empty body; `If-None-Match` matched the current `ETag`) */
+    NotModified: {
+      headers: {
+        ETag: components['headers']['ETag'];
+        'Cache-Control': components['headers']['CacheControl'];
+        [name: string]: unknown;
+      };
+      content?: never;
+    };
     /** @description Invalid request */
     BadRequest: {
       headers: {
@@ -4561,9 +4567,16 @@ export interface components {
     KpiCursor: string;
     /** @description Search query string (max 128 chars; truncated/sanitized with a notice). */
     KpiQuery: string;
+    /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+    IfNoneMatch: string;
   };
   requestBodies: never;
-  headers: never;
+  headers: {
+    /** @description Strong quoted SHA-256 entity tag emitted when HTTP caching is enabled and the response is not degraded. */
+    ETag: string;
+    /** @description `public, max-age=<ttl>, stale-while-revalidate=60` when cacheable, or `no-store` when degraded or caching is disabled. */
+    CacheControl: string;
+  };
   pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -4883,7 +4896,10 @@ export interface operations {
         /** @description Highlighted KPI metric (`main_pass_rate`, `first_try_test_rate`, `pr_false_red_rate`, `flaky_test_rate`, `pr_run_time_p50_ms` or slug alias). Invalid values fall back with a notice. */
         metric?: string;
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -4892,12 +4908,15 @@ export interface operations {
       /** @description Overview KPI payload (panels degrade independently with `degraded: true`) */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIOverviewResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiMetricDetail: {
@@ -4916,7 +4935,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Metric slug (`main-pass`, `first-try`, `run-time`, or canonical metric key). */
         metric: string;
@@ -4928,12 +4950,15 @@ export interface operations {
       /** @description Metric detail payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIMetricDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
       404: components['responses']['NotFound'];
     };
   };
@@ -4953,7 +4978,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -4962,12 +4990,15 @@ export interface operations {
       /** @description Main pass rate metric detail payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIMetricDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiFirstTryDetail: {
@@ -4986,7 +5017,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -4995,12 +5029,15 @@ export interface operations {
       /** @description First-try pass rate metric detail payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIMetricDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiRunTimeDetail: {
@@ -5019,7 +5056,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5028,12 +5068,15 @@ export interface operations {
       /** @description PR run time metric detail payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIMetricDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiRepoDetailBySlug: {
@@ -5050,7 +5093,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Short repository slug (e.g. `mattermost`, `mobile`, `desktop`) or URL-encoded `owner%2Frepo`. Unknown slugs safely fall back with a notice. */
         repo: string;
@@ -5062,12 +5108,15 @@ export interface operations {
       /** @description Repository KPI detail payload (unknown slugs safely fall back with `notices`) */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIRepoDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiRepoDetailByOwnerRepo: {
@@ -5084,7 +5133,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Repository owner (e.g. `mattermost`). */
         owner: string;
@@ -5098,12 +5150,15 @@ export interface operations {
       /** @description Repository KPI detail payload (unknown repos safely fall back with `notices`) */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIRepoDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiSummary: {
@@ -5124,7 +5179,10 @@ export interface operations {
         /** @description Sort order allowlisted per endpoint. Invalid values fall back to the endpoint default with a notice. */
         sort?: components['parameters']['KpiSort'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5133,12 +5191,15 @@ export interface operations {
       /** @description Pre-aggregated KPI summary */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPISummaryResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiFlaky: {
@@ -5167,7 +5228,10 @@ export interface operations {
         /** @description Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice. */
         limit?: components['parameters']['KpiLimit'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5176,12 +5240,15 @@ export interface operations {
       /** @description Flaky test index payload with keyset CursorPage */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIFlakyIndexResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiTestDetail: {
@@ -5200,7 +5267,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Test UUID from `tests`. */
         id: string;
@@ -5212,12 +5282,15 @@ export interface operations {
       /** @description Test KPI detail payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPITestDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
       400: components['responses']['BadRequest'];
       404: components['responses']['NotFound'];
     };
@@ -5242,7 +5315,10 @@ export interface operations {
         /** @description Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice. */
         limit?: components['parameters']['KpiLimit'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5251,18 +5327,24 @@ export interface operations {
       /** @description AI triage index payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPITriageIndexResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiTriageDetail: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Report group UUID. */
         id: string;
@@ -5274,12 +5356,15 @@ export interface operations {
       /** @description Report group AI triage detail */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPITriageGroupDetail'];
         };
       };
+      304: components['responses']['NotModified'];
       400: components['responses']['BadRequest'];
       404: components['responses']['NotFound'];
     };
@@ -5306,7 +5391,10 @@ export interface operations {
         /** @description Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice. */
         limit?: components['parameters']['KpiLimit'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5315,12 +5403,15 @@ export interface operations {
       /** @description PR false-red drill-down payload */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIFalseRedResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiPRsRed: {
@@ -5345,7 +5436,10 @@ export interface operations {
         /** @description Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice. */
         limit?: components['parameters']['KpiLimit'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5354,12 +5448,15 @@ export interface operations {
       /** @description Red PR E2E lanes and settled lower-bound false-red rate */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIPRRedResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiFailures: {
@@ -5392,7 +5489,10 @@ export interface operations {
         /** @description Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice. */
         limit?: components['parameters']['KpiLimit'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5401,12 +5501,15 @@ export interface operations {
       /** @description Recurring failure index payload with keyset CursorPage */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIFailuresIndexResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   kpiFailureDetail: {
@@ -5425,7 +5528,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Failure signature UUID (canonical or merged alias; resolves lineage automatically). */
         id: string;
@@ -5437,12 +5543,15 @@ export interface operations {
       /** @description Recurring failure signature details */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPIFailureDetailResponse'];
         };
       };
+      304: components['responses']['NotModified'];
       400: components['responses']['BadRequest'];
       404: components['responses']['NotFound'];
     };
@@ -5455,7 +5564,10 @@ export interface operations {
         /** @description Page size (`1..100`, default `25` on keyset endpoints, `5` default / `10` max on `/search`). Invalid or out-of-range values clamp/default with a notice. */
         limit?: components['parameters']['KpiLimit'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path?: never;
       cookie?: never;
     };
@@ -5464,12 +5576,15 @@ export interface operations {
       /** @description Grouped KPI search matches */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['KPISearchResponse'];
         };
       };
+      304: components['responses']['NotModified'];
     };
   };
   getTestState: {
@@ -5488,7 +5603,10 @@ export interface operations {
         /** @description Lookback window (`7d`, `14d`, `30d`, `90d`, `6m`). Invalid values fall back to the endpoint default with a notice. */
         window?: components['parameters']['KpiWindow'];
       };
-      header?: never;
+      header?: {
+        /** @description Conditional GET entity-tag list or `*`; returns `304 Not Modified` with an empty body when HTTP caching is enabled and the `ETag` matches. */
+        'If-None-Match'?: components['parameters']['IfNoneMatch'];
+      };
       path: {
         /** @description Test UUID from `tests`. */
         id: string;
@@ -5500,12 +5618,15 @@ export interface operations {
       /** @description Test state and summary metadata */
       200: {
         headers: {
+          ETag: components['headers']['ETag'];
+          'Cache-Control': components['headers']['CacheControl'];
           [name: string]: unknown;
         };
         content: {
           'application/json': components['schemas']['TestStateResponse'];
         };
       };
+      304: components['responses']['NotModified'];
       400: components['responses']['BadRequest'];
       404: components['responses']['NotFound'];
     };

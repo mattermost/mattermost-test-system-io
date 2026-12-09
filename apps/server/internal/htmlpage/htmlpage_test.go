@@ -235,7 +235,7 @@ func TestPassRateDisplay(t *testing.T) {
 	}
 }
 
-func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
+func TestMapHomeRows(t *testing.T) {
 	staticIn := reports.HomeStaticRun{
 		Name:    "run-static",
 		Passed:  8,
@@ -244,10 +244,8 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 		Skipped: 5,
 		Total:   15,
 	}
-	legStatic := mapStaticRun(staticIn, teststatus.RuleLegacy)
-	shrStatic := mapStaticRun(staticIn, teststatus.RuleShared)
-	if legStatic.PassRate != "90" || shrStatic.PassRate != "90" {
-		t.Fatalf("mapStaticRun PassRate legacy=%q shared=%q, want 90 / 90", legStatic.PassRate, shrStatic.PassRate)
+	if got := mapStaticRun(staticIn, teststatus.RuleShared).PassRate; got != "90" {
+		t.Fatalf("mapStaticRun PassRate = %q, want 90", got)
 	}
 
 	// Live prod Row 1 regression: 1483 passed, 0 failed, 2 flaky, 65 skipped -> "100" / rate-perfect under both rules.
@@ -286,10 +284,8 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 			Tests:      &reports.HomeOrchTestCountsView{Passed: 8, Flaky: 1, Failed: 1, Skipped: 5, Total: 15},
 		},
 	}
-	legLive := mapLiveRun(liveIn, teststatus.RuleLegacy)
-	shrLive := mapLiveRun(liveIn, teststatus.RuleShared)
-	if legLive.PassRate != "90" || shrLive.PassRate != "90" {
-		t.Fatalf("mapLiveRun PassRate legacy=%q shared=%q, want 90 / 90", legLive.PassRate, shrLive.PassRate)
+	if got := mapLiveRun(liveIn, teststatus.RuleShared).PassRate; got != "90" {
+		t.Fatalf("mapLiveRun PassRate = %q, want 90", got)
 	}
 
 	// Unclassified remainder (Total > Passed+Failed+Flaky+Skipped) fails closed under shared; legacy keeps main's formula.

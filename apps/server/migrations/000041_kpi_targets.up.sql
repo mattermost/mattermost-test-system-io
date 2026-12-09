@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS kpi_targets (
         'flaky_test_rate',
         'pr_run_time_p50_ms'
     )),
-    repository      text NOT NULL DEFAULT '',
+    repository      text NOT NULL DEFAULT '' CHECK (repository = lower(repository)),
     direction       text NOT NULL CHECK (direction IN ('gte', 'lte')),
     threshold       double precision NOT NULL,
     unit            text NOT NULL CHECK (unit IN ('percent', 'ms')),
@@ -18,9 +18,11 @@ CREATE TABLE IF NOT EXISTS kpi_targets (
     label           text NOT NULL DEFAULT 'Proposed target',
     effective_from  date NOT NULL,
     created_at      timestamptz NOT NULL DEFAULT now(),
-    updated_at      timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (metric, repository, effective_from)
+    updated_at      timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS kpi_targets_metric_repo_eff_uq
+    ON kpi_targets (metric, lower(repository), effective_from);
 
 CREATE INDEX IF NOT EXISTS kpi_targets_lookup_idx
     ON kpi_targets (metric, lower(repository), effective_from DESC);
@@ -32,4 +34,4 @@ VALUES
     ('pr_false_red_rate', '', 'lte', 5.0, 'percent', 5, 'Proposed target', '2026-01-01'),
     ('flaky_test_rate', '', 'lte', 1.5, 'percent', 5, 'Proposed target', '2026-01-01'),
     ('pr_run_time_p50_ms', '', 'lte', 900000.0, 'ms', 5, 'Proposed target', '2026-01-01')
-ON CONFLICT (metric, repository, effective_from) DO NOTHING;
+ON CONFLICT (metric, lower(repository), effective_from) DO NOTHING;

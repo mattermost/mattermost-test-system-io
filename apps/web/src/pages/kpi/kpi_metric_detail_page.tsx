@@ -28,6 +28,7 @@ import {
   KPI_DIRECTION_TEXT_CLASSES,
   KPI_METRIC_META,
   KPI_STATUS_BAR_COLORS,
+  matchesRepoSlug,
   normalizeDisplayValue,
   resolveCanonicalMetricKey,
   sumShareCounts,
@@ -141,7 +142,9 @@ export function KpiMetricDetailPage({ metricSlug }: { metricSlug: KpiMetricSlug 
     hero?.target ?? KPI_METRIC_META[resolveCanonicalMetricKey(metricSlug)].defaultTarget;
 
   const isInapplicablePlatform =
-    Boolean(search.platform) && activeRepo !== '' && activeRepo !== 'mattermost/mattermost-mobile';
+    Boolean(search.platform) &&
+    activeRepo !== '' &&
+    !matchesRepoSlug(activeRepo, 'mattermost/mattermost-mobile');
   const dataFreshnessEmptyLabel = isInapplicablePlatform
     ? 'Not applicable'
     : hero?.grade.status === 'not_applicable'

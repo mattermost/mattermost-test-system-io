@@ -361,12 +361,16 @@ type windowAggregateStats struct {
 
 type prFalseRedQueryFn func(ctx context.Context, f FilterParams, fromDate, toDate, settledCutoff time.Time) (int, int, error)
 
+func (s *Store) queryPRFalseRedRateForDatesPool(ctx context.Context, f FilterParams, fromDate, toDate, settledCutoff time.Time) (int, int, error) {
+	return s.queryPRFalseRedRateForDates(ctx, s.Pool, f, fromDate, toDate, settledCutoff)
+}
+
 func (s *Store) queryWindowAggregateStats(
 	ctx context.Context,
 	f FilterParams,
 	fromDate, toDate, settledCutoff time.Time,
 ) (windowAggregateStats, error) {
-	return s.queryWindowAggregateStatsWith(ctx, s.Pool, s.queryPRFalseRedRateForDates, f, fromDate, toDate, settledCutoff)
+	return s.queryWindowAggregateStatsWith(ctx, s.Pool, s.queryPRFalseRedRateForDatesPool, f, fromDate, toDate, settledCutoff)
 }
 
 func (s *Store) queryWindowAggregateStatsWith(
@@ -599,7 +603,7 @@ func (s *Store) computeOverviewCards(
 	refNow time.Time,
 	trendLoader *sharedWeeklyTrend,
 ) (OverviewCardsPanel, error) {
-	return s.computeOverviewCardsWith(ctx, s.Pool, s.queryPRFalseRedRateForDates, f, refNow, trendLoader)
+	return s.computeOverviewCardsWith(ctx, s.Pool, s.queryPRFalseRedRateForDatesPool, f, refNow, trendLoader)
 }
 
 func (s *Store) computeOverviewCardsWith(
@@ -1364,7 +1368,7 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 
 	// 2. Duration by repo (intrinsically PR-stage; empty when another stage is requested).
 	if f.Stage == "" || f.Stage == "pr" {
-		durByRepo, err := s.queryE2EDurationByRepo(ctx, f)
+		durByRepo, err := s.queryE2EDurationByRepo(ctx, s.Pool, f)
 		if err != nil {
 			return OverviewScorecardPanel{}, err
 		}

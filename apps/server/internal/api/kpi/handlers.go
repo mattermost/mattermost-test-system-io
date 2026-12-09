@@ -37,10 +37,9 @@ func (h *Handlers) Overview(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, q := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		DefaultSort:      kpi.SortLaneAsc,
-		AllowedSorts:     []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window30d,
+		DefaultSort:   kpi.SortLaneAsc,
+		AllowedSorts:  []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
 	})
 	metric := q.Get("metric")
 
@@ -88,8 +87,7 @@ func (h *Handlers) serveMetricDetail(w http.ResponseWriter, r *http.Request, met
 	defer cancel()
 
 	sq, _ := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window30d,
 	})
 
 	resp, err := h.Store.QueryMetricDetail(ctx, metricSlug, sq.Filters)
@@ -125,8 +123,7 @@ func (h *Handlers) RepoDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sq, _ := kpi.ParseKPIEndpointQuery(rawQueryString(r), h.Store.NowTime(), kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window30d,
 	})
 	if kpi.IsValidRepoSlug(repo) {
 		sq.Filters.Repo = repo
@@ -165,10 +162,9 @@ func (h *Handlers) Summary(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, _ := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		DefaultSort:      kpi.SortLaneAsc,
-		AllowedSorts:     []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window30d,
+		DefaultSort:   kpi.SortLaneAsc,
+		AllowedSorts:  []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
 	})
 
 	resp, err := h.Store.QuerySummary(ctx, sq.Filters)
@@ -196,8 +192,7 @@ func (h *Handlers) Flaky(w http.ResponseWriter, r *http.Request) {
 			kpi.SortImpactDesc, kpi.SortFlakyCommitsDesc, kpi.SortFlakeRateDesc,
 			kpi.SortTotalRunsDesc, kpi.SortLastFlakyDesc, kpi.SortNameAsc,
 		},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
-		WithPagination:   true,
+		WithPagination: true,
 	})
 
 	resp, err := h.Store.QueryFlakyIndex(ctx, sq.Filters, q.Get("state"), q.Get("q"), sq.Cursor)
@@ -224,8 +219,7 @@ func (h *Handlers) TestDetail(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, _ := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window30d,
 	})
 
 	resp, err := h.Store.QueryTestDetail(ctx, testID, sq.Filters)
@@ -247,9 +241,8 @@ func (h *Handlers) Triage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, q := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
-		WithPagination:   true,
+		DefaultWindow:  kpi.Window30d,
+		WithPagination: true,
 	})
 
 	resp, err := h.Store.QueryTriageIndex(ctx, sq.Filters, q.Get("verdict"), sq.Cursor)
@@ -294,11 +287,9 @@ func (h *Handlers) FalseRed(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, q := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		DefaultSort:      kpi.SortCreatedDesc,
-		AllowedSorts:     []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
-		WithPagination:   true,
+		DefaultWindow:  kpi.Window30d,
+		DefaultSort:    kpi.SortCreatedDesc,
+		WithPagination: true,
 	})
 
 	resp, err := h.Store.QueryFalseRed(ctx, sq.Filters, q.Get("cause"), sq.Cursor)
@@ -320,11 +311,10 @@ func (h *Handlers) PRsRed(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, q := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		DefaultSort:      kpi.SortCreatedDesc,
-		AllowedSorts:     []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
-		WithPagination:   true,
+		DefaultWindow:  kpi.Window30d,
+		DefaultSort:    kpi.SortCreatedDesc,
+		AllowedSorts:   []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
+		WithPagination: true,
 	})
 	sq.Filters.Page = parsePermissivePage(q.Get("page"), &sq.Notices)
 
@@ -353,8 +343,7 @@ func (h *Handlers) Failures(w http.ResponseWriter, r *http.Request) {
 			kpi.SortOccurrencesDesc, kpi.SortCountDesc, kpi.SortRateDesc,
 			kpi.SortTrendDesc, kpi.SortLastSeenDesc, kpi.SortNameAsc,
 		},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
-		WithPagination:   true,
+		WithPagination: true,
 	})
 
 	resp, err := h.Store.QueryFailuresIndex(
@@ -389,8 +378,7 @@ func (h *Handlers) FailureDetail(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, _ := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window30d,
 	})
 
 	resp, err := h.Store.QueryFailureDetail(ctx, sigID, sq.Filters)
@@ -446,8 +434,7 @@ func (h *Handlers) TestState(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sq, _ := h.parseKPIQuery(ctx, r, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window14d,
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
+		DefaultWindow: kpi.Window14d,
 	})
 
 	resp, err := h.Store.QueryTestState(ctx, testID, sq.Filters)

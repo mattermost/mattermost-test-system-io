@@ -1,19 +1,4 @@
--- Restores the 000032 tsio_test_verdict body and the 000037 kpi_test_results view.
-CREATE OR REPLACE FUNCTION tsio_test_verdict(statuses text[], framework_flaky boolean DEFAULT false) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-    SELECT CASE
-        WHEN COALESCE(cardinality(statuses), 0) = 0 THEN NULL
-        WHEN (
-            BOOL_OR(s IN ('passed', 'flaky'))
-            AND BOOL_OR(COALESCE(s, '') NOT IN ('passed', 'flaky', 'skipped', 'pending'))
-        ) OR BOOL_OR(s = 'flaky') OR COALESCE(framework_flaky, false) THEN 'flaky'
-        WHEN BOOL_OR(COALESCE(s, '') NOT IN ('passed', 'flaky', 'skipped', 'pending')) THEN 'failed'
-        WHEN BOOL_OR(s IN ('passed', 'flaky')) THEN 'passed'
-        ELSE 'skipped'
-    END
-    FROM unnest(statuses) AS s;
-$$;
-
+-- Restores the 000037 kpi_test_results view (000032 already fixed tsio_test_verdict for blank/flaky).
 CREATE OR REPLACE VIEW kpi_test_results AS
 SELECT
     g.id AS report_group_id,

@@ -36,7 +36,6 @@ type KPIFailureFirstSeenView struct {
 
 // KPIFailureTestRow summarizes one affected test.
 type KPIFailureTestRow struct {
-	TestID      string
 	Title       string
 	File        string
 	ZephyrKey   string
@@ -176,7 +175,6 @@ func BuildKPIFailureDetailPageWithShow(site SiteInfo, d kpi.FailureDetailRespons
 			runsText = fmt.Sprintf("%s (%s)", pluralize(t.RunCount, "run", "runs"), pluralize(t.GroupCount, "group", "groups"))
 		}
 		tests = append(tests, KPIFailureTestRow{
-			TestID:      t.TestID,
 			Title:       t.FullTitle,
 			File:        t.File,
 			ZephyrKey:   derefString(t.ZephyrKey),

@@ -267,7 +267,7 @@ func findURLUserinfoEnd(s string, authStart int) int {
 		}
 		if s[i] == ',' || s[i] == ';' || s[i] == '(' || s[i] == ')' {
 			if i >= validAtThrough {
-				stopOnEquals := lastAt >= 0 || looksLikeHostPort(s[authStart:i])
+				stopOnEquals := lastAt >= 0 || looksLikeHost(s[authStart:i])
 				atIdx, ok := separatorHasUserinfoAt(s, i, stopOnEquals)
 				if !ok {
 					break
@@ -283,34 +283,48 @@ func findURLUserinfoEnd(s string, authStart int) int {
 	return lastAt
 }
 
-func looksLikeHostPort(prefix string) bool {
+func looksLikeHost(prefix string) bool {
 	if prefix == "" {
 		return false
 	}
 	var host, port string
+	hasPort := false
 	if strings.HasPrefix(prefix, "[") {
 		end := strings.IndexByte(prefix, ']')
-		if end <= 1 || end+2 > len(prefix) || prefix[end+1] != ':' {
+		if end <= 1 {
 			return false
 		}
 		host = prefix[:end+1]
-		port = prefix[end+2:]
+		if end+1 < len(prefix) {
+			if prefix[end+1] != ':' {
+				return false
+			}
+			port = prefix[end+2:]
+			hasPort = true
+		}
 	} else {
 		var ok bool
 		host, port, ok = strings.Cut(prefix, ":")
-		if !ok || (!strings.Contains(host, ".") && host != "localhost") {
+		if ok {
+			hasPort = true
+		} else {
+			host = prefix
+		}
+		if !strings.Contains(host, ".") && host != "localhost" {
 			return false
 		}
 	}
-	if len(port) == 0 || len(port) > 5 {
-		return false
-	}
-	for i := 0; i < len(port); i++ {
-		if port[i] < '0' || port[i] > '9' {
+	if hasPort {
+		if len(port) == 0 || len(port) > 5 {
 			return false
 		}
+		for i := 0; i < len(port); i++ {
+			if port[i] < '0' || port[i] > '9' {
+				return false
+			}
+		}
 	}
-	return !strings.ContainsAny(host, "/?#@,; \t\n\r")
+	return !strings.ContainsAny(host, "/?#@,;() \t\n\r")
 }
 
 func separatorHasUserinfoAt(s string, sepIdx int, stopOnEquals bool) (int, bool) {

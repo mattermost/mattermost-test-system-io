@@ -406,3 +406,19 @@ test("discoverPlaywrightSpecs: ignores metadata.projects, string-embedded keys, 
     }
   });
 });
+
+test("discoverPlaywrightSpecs: supports character-class [jt] globs inside testMatch arrays", () => {
+  withTmpDir((dir) => {
+    writeFile(dir, "specs/a.spec.ts", "");
+    writeFile(dir, "specs/b.test.js", "");
+    writeFile(dir, "specs/c.other.ts", "");
+    fs.writeFileSync(
+      path.join(dir, "playwright.config.ts"),
+      `export default {
+  testDir: 'specs',
+  testMatch: ['**/*.@(spec|test).[jt]s'],
+};`,
+    );
+    assert.deepEqual(discoverPlaywrightSpecs(dir), ["specs/a.spec.ts", "specs/b.test.js"]);
+  });
+});

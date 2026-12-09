@@ -56,9 +56,7 @@ func TestRenderKPIOverview_PopulatedAndGuardrails(t *testing.T) {
 	}
 
 	opts := kpi.FilterOptions{
-		Apps:      []string{"mattermost", "mobile"},
 		Repos:     []string{"mattermost/mattermost"},
-		Stages:    []string{"pr", "main"},
 		Lanes:     []string{"e2e-pr"},
 		Platforms: []string{"linux"},
 	}
@@ -360,7 +358,7 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 		},
 	}
 
-	page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Apps: []string{"mattermost"}}, input, now)
+	page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, input, now)
 	htmlBytes, err := RenderKPIPRs(page)
 	if err != nil {
 		t.Fatalf("RenderKPIPRs: %v", err)
@@ -930,7 +928,7 @@ func TestKPICustomLimitPreservation(t *testing.T) {
 			t.Fatalf("ParsePRsRedParams: %v", err)
 		}
 
-		page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Apps: []string{"mattermost"}}, kpi.PRRedResponse{
+		page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, kpi.PRRedResponse{
 			Filters: params,
 			Pagination: kpi.Pagination{
 				Page:       2,
@@ -1349,7 +1347,7 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 	deltaZero := 0
 	_ = deltaZero
 	pulse := buildOverviewPulse(false, "Web & Server", "7d", nil, KPIMainPassCard{
-		HasData: true, PrimaryRate: "90.0%", LaneTotal: 0, TotalTests: 10,
+		HasData: true, PrimaryRate: "90.0%", LaneTotal: 0,
 	}, KPIFlakyCard{Count: 1}, 0)
 	if !strings.Contains(pulse, "First-try test pass 90.0%") {
 		t.Fatalf("expected First-try test pass label when LaneTotal==0, got %q", pulse)
@@ -1415,6 +1413,38 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 	if mixedRows[0].PRDurationText != "1m" || mixedRows[1].Repository != "mattermost/mattermost-mobile" || mixedRows[1].PRDurationText != kpiDash {
 		t.Fatalf("scorecard duration isolation failed: web=%q mobile=%q (want 1m and %q)",
 			mixedRows[0].PRDurationText, mixedRows[1].PRDurationText, kpiDash)
+	}
+	// Missing app entry in FlakyTests.ByApp renders N/A rather than 0.
+	if mixedRows[0].FlakyText != kpiNotAvailable {
+		t.Fatalf("scorecard FlakyText without ByApp entry = %q, want %q", mixedRows[0].FlakyText, kpiNotAvailable)
+	}
+
+	// Short ?repo= param must not duplicate the full-name tab and must keep ?show=all on All Repos tab.
+	shortParams, _ := kpi.ParseSummaryParams(url.Values{"repo": {"mattermost-mobile"}}, now)
+	shortBar := buildKPIFilterBarWithShow(shortParams, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost", "mattermost/mattermost-mobile"},
+	}, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, true)
+	if len(shortBar.RepoTabs) != 3 {
+		t.Fatalf("short repo tab count = %d, want 3 (no duplicate)", len(shortBar.RepoTabs))
+	}
+	if !shortBar.RepoTabs[2].Active || !strings.Contains(shortBar.RepoTabs[0].Href, "show=all") {
+		t.Fatalf("short repo tab active=%v allReposHref=%q", shortBar.RepoTabs[2].Active, shortBar.RepoTabs[0].Href)
+	}
+
+	// Filtering only by ?lane= populates ActiveRepoLabel and keeps ShowLaneSelect enabled.
+	laneOnlyParams, _ := kpi.ParseSummaryParams(url.Values{"lane": {"playwright-full"}}, now)
+	laneOnlyOv := BuildKPIOverviewPageWithShow(SiteInfo{}, kpi.FilterOptions{Lanes: []string{"playwright-full"}}, kpi.SummaryResponse{Filters: laneOnlyParams}, kpi.FailuresResponse{Filters: laneOnlyParams}, now, false)
+	if laneOnlyOv.ActiveRepoLabel != "playwright-full" || !laneOnlyOv.Filters.ShowLaneSelect {
+		t.Fatalf("lane-only overview = (label=%q, ShowLaneSelect=%v), want (playwright-full, true)", laneOnlyOv.ActiveRepoLabel, laneOnlyOv.Filters.ShowLaneSelect)
+	}
+
+	// Failure detail OverviewHref preserves Page/Limit when populated on d.Filters (as ServeKPIFailureDetail does).
+	roundTripParams := detailParams
+	roundTripParams.Page = 2
+	roundTripParams.Limit = 100
+	roundTripDetail := BuildKPIFailureDetailPageWithShow(SiteInfo{}, kpi.FailureDetailResponse{Filters: roundTripParams}, now, true)
+	if !strings.Contains(roundTripDetail.OverviewHref, "page=2") || !strings.Contains(roundTripDetail.OverviewHref, "limit=100") {
+		t.Fatalf("detail OverviewHref must preserve page/limit when set: %q", roundTripDetail.OverviewHref)
 	}
 }
 

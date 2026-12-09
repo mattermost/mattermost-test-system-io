@@ -195,7 +195,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	if code != http.StatusOK {
 		t.Fatalf("authorized POST /verdicts status = %d: %s", code, postBody)
 	}
-	assertNoSecretOrContextLeak(t, "POST /api/v1/verdicts", string(postBody), sentinels, true)
+	assertNoSecretOrContextLeak(t, "POST /api/v1/verdicts", string(postBody), sentinels)
 
 	// 3. Assert redacted DB storage in verdicts.error_context.
 	var storedErrCtx string
@@ -226,7 +226,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 
 	// 4. Assert merged_into_id traversal + zero leakage across ALL read APIs.
 	bySigBody := getRaw(t, env.ServerURL+"/api/v1/verdicts/by-signature/"+fpOld)
-	assertNoSecretOrContextLeak(t, "GET /api/v1/verdicts/by-signature/{fpOld}", bySigBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/verdicts/by-signature/{fpOld}", bySigBody, sentinels)
 	var bySigResp struct {
 		Fingerprint string `json:"fingerprint"`
 		Label       string `json:"label"`
@@ -234,8 +234,8 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	if err := json.Unmarshal([]byte(bySigBody), &bySigResp); err != nil {
 		t.Fatalf("decode by-signature: %v", err)
 	}
-	if bySigResp.Fingerprint != fpOld && bySigResp.Fingerprint != fpCanon {
-		t.Fatalf("unexpected fingerprint in by-signature response: %q", bySigResp.Fingerprint)
+	if bySigResp.Fingerprint != fpOld {
+		t.Fatalf("unexpected fingerprint in by-signature response: %q, want %q", bySigResp.Fingerprint, fpOld)
 	}
 	if bySigResp.Label != "flaky-infra" {
 		t.Fatalf("by-signature label = %q, want flaky-infra", bySigResp.Label)
@@ -243,7 +243,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 
 	// Also query canonical fingerprint via merged_into_id lineage!
 	byCanonBody := getRaw(t, env.ServerURL+"/api/v1/verdicts/by-signature/"+fpCanon)
-	assertNoSecretOrContextLeak(t, "GET /api/v1/verdicts/by-signature/{fpCanon}", byCanonBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/verdicts/by-signature/{fpCanon}", byCanonBody, sentinels)
 	var byCanonResp struct {
 		Fingerprint string `json:"fingerprint"`
 		Label       string `json:"label"`
@@ -251,15 +251,15 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	if err := json.Unmarshal([]byte(byCanonBody), &byCanonResp); err != nil {
 		t.Fatalf("decode by-signature canonical: %v", err)
 	}
-	if byCanonResp.Fingerprint != fpOld && byCanonResp.Fingerprint != fpCanon {
-		t.Fatalf("unexpected fingerprint in canonical by-signature response: %q", byCanonResp.Fingerprint)
+	if byCanonResp.Fingerprint != fpOld {
+		t.Fatalf("unexpected fingerprint in canonical by-signature response: %q, want %q", byCanonResp.Fingerprint, fpOld)
 	}
 	if byCanonResp.Label != "flaky-infra" {
 		t.Fatalf("canonical by-signature label = %q, want flaky-infra", byCanonResp.Label)
 	}
 
 	failuresBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures", failuresBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures", failuresBody, sentinels)
 	var failuresResp kpi.FailuresResponse
 	if err := json.Unmarshal([]byte(failuresBody), &failuresResp); err != nil {
 		t.Fatalf("decode /kpi/failures: %v", err)
@@ -269,7 +269,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	}
 
 	failOldDetailBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld.String()+"?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures/{sigOld}", failOldDetailBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures/{sigOld}", failOldDetailBody, sentinels)
 	var detailOld kpi.FailureDetailResponse
 	if err := json.Unmarshal([]byte(failOldDetailBody), &detailOld); err != nil {
 		t.Fatalf("decode /kpi/failures/{sigOld}: %v", err)
@@ -279,16 +279,16 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	}
 
 	failCanonDetailBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigCanon.String()+"?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures/{sigCanon}", failCanonDetailBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures/{sigCanon}", failCanonDetailBody, sentinels)
 
 	testStateBody := getRaw(t, env.ServerURL+"/api/v1/tests/"+testID.String()+"/state")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/tests/{id}/state", testStateBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/tests/{id}/state", testStateBody, sentinels)
 
 	summaryBody := getRaw(t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/summary", summaryBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/summary", summaryBody, sentinels)
 
 	prsRedBody := getRaw(t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/prs/red", prsRedBody, sentinels, true)
+	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/prs/red", prsRedBody, sentinels)
 
 	// 5. Assert zero leakage across ALL SSR HTML pages (/kpi, /kpi/prs, /kpi/failures/{id}).
 	for _, ssrPath := range []string{
@@ -298,7 +298,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 		"/kpi/failures/" + sigCanon.String(),
 	} {
 		htmlBody := getRaw(t, env.ServerURL+ssrPath)
-		assertNoSecretOrContextLeak(t, "SSR "+ssrPath, htmlBody, sentinels, true)
+		assertNoSecretOrContextLeak(t, "SSR "+ssrPath, htmlBody, sentinels)
 	}
 }
 
@@ -624,13 +624,13 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 		return uuid.Nil
 	}
 
-	beginOrch := func(lane, branch, commit, runID, attempt string, units []string, retest bool) uuid.UUID {
+	beginOrch := func(lane, branch, commit, runID, attempt, stage string, prNum *int, units []string, retest bool) uuid.UUID {
 		t.Helper()
 		du := make([]map[string]any, 0, len(units))
 		for _, u := range units {
 			du = append(du, map[string]any{"spec_path": u})
 		}
-		code, body := postJSONStatus(t, env.ServerURL+"/api/v1/orchestration/begin", tok, map[string]any{
+		payload := map[string]any{
 			"repository":             secMMRepo,
 			"commit_sha":             commit,
 			"gh_run_id":              runID,
@@ -644,7 +644,14 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 			"lease_timeout_ms":       60_000,
 			"idle_timeout_ms":        60_000,
 			"dispatch_units":         du,
-		})
+		}
+		if stage != "" {
+			payload["stage"] = stage
+		}
+		if prNum != nil {
+			payload["gh_pr_number"] = *prNum
+		}
+		code, body := postJSONStatus(t, env.ServerURL+"/api/v1/orchestration/begin", tok, payload)
 		if code != http.StatusCreated && code != http.StatusOK {
 			t.Fatalf("orchestration/begin %s/%s: %d %s", lane, runID, code, body)
 		}
@@ -718,7 +725,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	// 1a. Main Lane A ("e2e-main-reclaim", attempt=1):
 	//     Unit 0 checked out by job-rec-1 (fresh), lease expires -> reclaimed by job-rec-2 (reclaim) and passes!
 	//     Because there is NO failed attempt and NO 'retest' lease, strict lane pass rate MUST be TRUE!
-	orchReclaim := beginOrch("e2e-main-reclaim", "main", "sha-main-rec", "run-main-rec", "1", []string{"specs/reclaim.spec.ts"}, true)
+	orchReclaim := beginOrch("e2e-main-reclaim", "main", "sha-main-rec", "run-main-rec", "1", "main", nil, []string{"specs/reclaim.spec.ts"}, true)
 	coRec1 := checkoutOrch("e2e-main-reclaim", "sha-main-rec", "run-main-rec", "1", "shard-1", "job-rec-1")
 	if coRec1["is_retest"].(bool) {
 		t.Fatal("first checkout of reclaim lane must have is_retest=false")
@@ -750,7 +757,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	//     Test-level KPI 1: retry 0 failed + retry 1 passed -> first_attempt_passed = false!
 	//     Also carries errMainOutage on a separate failing test? No: keep unit 0 passing on retest, and have a dedicated
 	//     main outage lane ("e2e-main-outage") failing with errMainOutage so sigMain is on main!
-	orchRetest := beginOrch("e2e-main-retest", "main", "sha-main-ret", "run-main-ret", "1", []string{"specs/retest.spec.ts"}, true)
+	orchRetest := beginOrch("e2e-main-retest", "main", "sha-main-ret", "run-main-ret", "1", "main", nil, []string{"specs/retest.spec.ts"}, true)
 	_ = checkoutOrch("e2e-main-retest", "sha-main-ret", "run-main-ret", "1", "shard-1", "job-ret-1")
 	completeOrch("e2e-main-retest", "sha-main-ret", "run-main-ret", "1", "shard-1", "job-ret-1", "specs/retest.spec.ts", "failed")
 	coRet2 := checkoutOrch("e2e-main-retest", "sha-main-ret", "run-main-ret", "1", "shard-2", "job-ret-2")
@@ -780,7 +787,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	ageGroupAndOrch(gidRetAtt2, nil, settledTime.Add(time.Hour))
 
 	// 1d. Main Lane C ("e2e-main-timeout", attempt=1): timed_out via MarkRunTimedOut -> red, fails KPI 1 lane & strict!
-	orchTO := beginOrch("e2e-main-timeout", "main", "sha-main-to", "run-main-to", "1", []string{"specs/to.spec.ts"}, false)
+	orchTO := beginOrch("e2e-main-timeout", "main", "sha-main-to", "run-main-to", "1", "main", nil, []string{"specs/to.spec.ts"}, false)
 	_ = checkoutOrch("e2e-main-timeout", "sha-main-to", "run-main-to", "1", "shard-1", "job-to-1")
 	if _, err := env.Pool.Exec(ctx, `UPDATE orchestration_runs SET last_activity_at = now() - interval '10 minutes' WHERE id = $1`, orchTO); err != nil {
 		t.Fatalf("backdate orchTO: %v", err)
@@ -801,7 +808,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	ageGroupAndOrch(gidMainTO, &orchTO, settledTime)
 
 	// 1e. Main Lane D ("e2e-main-outage", attempt=1): fails with errMainOutage so sigMain is on main within 24h of settled PRs!
-	orchMainOut := beginOrch("e2e-main-outage", "main", "sha-main-out", "run-main-out", "1", []string{"specs/outage.spec.ts"}, false)
+	orchMainOut := beginOrch("e2e-main-outage", "main", "sha-main-out", "run-main-out", "1", "main", nil, []string{"specs/outage.spec.ts"}, false)
 	_ = checkoutOrch("e2e-main-outage", "sha-main-out", "run-main-out", "1", "shard-1", "job-out-1")
 	completeOrch("e2e-main-outage", "sha-main-out", "run-main-out", "1", "shard-1", "job-out-1", "specs/outage.spec.ts", "failed")
 	pwMainOut := buildPWPayload("specs/outage.spec.ts", "main outage check", []map[string]any{
@@ -814,7 +821,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	pr := func(n int) *int { return &n }
 
 	// PR #401: attempt 1 fails with errMainOutage, attempt 2 goes green -> priority MUST choose went_green_on_rerun over failing_elsewhere!
-	orch401a1 := beginOrch(secPWFullLane, "pr-401", "sha-pr-401", "run-pr-401", "1", []string{"specs/outage.spec.ts"}, false)
+	orch401a1 := beginOrch(secPWFullLane, "pr-401", "sha-pr-401", "run-pr-401", "1", "pr", pr(401), []string{"specs/outage.spec.ts"}, false)
 	_ = checkoutOrch(secPWFullLane, "sha-pr-401", "run-pr-401", "1", "shard-1", "job-401-a1")
 	completeOrch(secPWFullLane, "sha-pr-401", "run-pr-401", "1", "shard-1", "job-401-a1", "specs/outage.spec.ts", "failed")
 	pw401a1 := buildPWPayload("specs/outage.spec.ts", "main outage check", []map[string]any{
@@ -823,7 +830,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	gid401a1 := uploadShard(secMMRepo, secPWFullLane, "pr-401", "sha-pr-401", "run-pr-401", "1", "pr", pr(401), "job-401-a1", pw401a1)
 	ageGroupAndOrch(gid401a1, &orch401a1, settledTime)
 
-	orch401a2 := beginOrch(secPWFullLane, "pr-401", "sha-pr-401", "run-pr-401", "2", []string{"specs/outage.spec.ts"}, false)
+	orch401a2 := beginOrch(secPWFullLane, "pr-401", "sha-pr-401", "run-pr-401", "2", "pr", pr(401), []string{"specs/outage.spec.ts"}, false)
 	_ = checkoutOrch(secPWFullLane, "sha-pr-401", "run-pr-401", "2", "shard-1", "job-401-a2")
 	completeOrch(secPWFullLane, "sha-pr-401", "run-pr-401", "2", "shard-1", "job-401-a2", "specs/outage.spec.ts", "passed")
 	pw401a2 := buildPWPayload("specs/outage.spec.ts", "main outage check", []map[string]any{
@@ -833,7 +840,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	ageGroupAndOrch(gid401a2, &orch401a2, settledTime.Add(time.Hour))
 
 	// PR #402: fails with errMainOutage (same as main within 24h), no rerun -> failing_elsewhere (failing_on_main=true).
-	orch402 := beginOrch(secPWFullLane, "pr-402", "sha-pr-402", "run-pr-402", "1", []string{"specs/outage.spec.ts"}, false)
+	orch402 := beginOrch(secPWFullLane, "pr-402", "sha-pr-402", "run-pr-402", "1", "pr", pr(402), []string{"specs/outage.spec.ts"}, false)
 	_ = checkoutOrch(secPWFullLane, "sha-pr-402", "run-pr-402", "1", "shard-1", "job-402-a1")
 	completeOrch(secPWFullLane, "sha-pr-402", "run-pr-402", "1", "shard-1", "job-402-a1", "specs/outage.spec.ts", "failed")
 	gid402 := uploadShard(secMMRepo, secPWFullLane, "pr-402", "sha-pr-402", "run-pr-402", "1", "pr", pr(402), "job-402-a1", pw401a1)
@@ -847,7 +854,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 		sha := fmt.Sprintf("sha-pr-%d", prNum)
 		rID := fmt.Sprintf("run-pr-%d", prNum)
 		jID := fmt.Sprintf("job-%d-a1", prNum)
-		oID := beginOrch(secPWFullLane, fmt.Sprintf("pr-%d", prNum), sha, rID, "1", []string{"specs/cdn.spec.ts"}, false)
+		oID := beginOrch(secPWFullLane, fmt.Sprintf("pr-%d", prNum), sha, rID, "1", "pr", pr(prNum), []string{"specs/cdn.spec.ts"}, false)
 		_ = checkoutOrch(secPWFullLane, sha, rID, "1", "shard-1", jID)
 		completeOrch(secPWFullLane, sha, rID, "1", "shard-1", jID, "specs/cdn.spec.ts", "failed")
 		gID := uploadShard(secMMRepo, secPWFullLane, fmt.Sprintf("pr-%d", prNum), sha, rID, "1", "pr", pr(prNum), jID, pwMultiPR)
@@ -859,7 +866,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	pwUnique := buildPWPayload("specs/unique.spec.ts", "pr407 check", []map[string]any{
 		makePWSpecJSON("pr407 check", "failed", 0, errUnique, errUnique+"\n    at specs/unique.spec.ts:8:1"),
 	})
-	orch407Old := beginOrch(secPWFullLane, "pr-407", "sha-pr-407-old", "run-pr-407-old", "1", []string{"specs/unique.spec.ts"}, false)
+	orch407Old := beginOrch(secPWFullLane, "pr-407", "sha-pr-407-old", "run-pr-407-old", "1", "pr", pr(407), []string{"specs/unique.spec.ts"}, false)
 	_ = checkoutOrch(secPWFullLane, "sha-pr-407-old", "run-pr-407-old", "1", "shard-1", "job-407-old")
 	completeOrch(secPWFullLane, "sha-pr-407-old", "run-pr-407-old", "1", "shard-1", "job-407-old", "specs/unique.spec.ts", "failed")
 	gid407Old := uploadShard(secMMRepo, secPWFullLane, "pr-407", "sha-pr-407-old", "run-pr-407-old", "1", "pr", pr(407), "job-407-old", pwUnique)
@@ -868,14 +875,14 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	pw407New := buildPWPayload("specs/unique.spec.ts", "pr407 check", []map[string]any{
 		makePWSpecJSON("pr407 check", "passed", 0, "", ""),
 	})
-	orch407New := beginOrch(secPWFullLane, "pr-407", "sha-pr-407-new", "run-pr-407-new", "1", []string{"specs/unique.spec.ts"}, false)
+	orch407New := beginOrch(secPWFullLane, "pr-407", "sha-pr-407-new", "run-pr-407-new", "1", "pr", pr(407), []string{"specs/unique.spec.ts"}, false)
 	_ = checkoutOrch(secPWFullLane, "sha-pr-407-new", "run-pr-407-new", "1", "shard-1", "job-407-new")
 	completeOrch(secPWFullLane, "sha-pr-407-new", "run-pr-407-new", "1", "shard-1", "job-407-new", "specs/unique.spec.ts", "passed")
 	gid407New := uploadShard(secMMRepo, secPWFullLane, "pr-407", "sha-pr-407-new", "run-pr-407-new", "1", "pr", pr(407), "job-407-new", pw407New)
 	ageGroupAndOrch(gid407New, &orch407New, settledTime.Add(2*time.Hour))
 
 	// PR #408: timed_out configured PR E2E lane with 0 signatures -> reason="other", still_red=true.
-	orch408TO := beginOrch(secPWFullLane, "pr-408", "sha-pr-408", "run-pr-408", "1", []string{"specs/to-pr.spec.ts"}, false)
+	orch408TO := beginOrch(secPWFullLane, "pr-408", "sha-pr-408", "run-pr-408", "1", "pr", pr(408), []string{"specs/to-pr.spec.ts"}, false)
 	_ = checkoutOrch(secPWFullLane, "sha-pr-408", "run-pr-408", "1", "shard-1", "job-408-to")
 	if _, err := env.Pool.Exec(ctx, `UPDATE orchestration_runs SET last_activity_at = now() - interval '10 minutes' WHERE id = $1`, orch408TO); err != nil {
 		t.Fatalf("backdate orch408TO: %v", err)
@@ -885,12 +892,11 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	}
 	var gid408 uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
-		UPDATE report_groups
-		   SET status = 'completed', stage = 'pr', gh_pr_number = 408
+		SELECT id
+		  FROM report_groups
 		 WHERE repository = $1 AND commit_sha = 'sha-pr-408' AND gh_run_id = 'run-pr-408' AND name = $2 AND gh_run_attempt = '1'
-		 RETURNING id
 	`, secMMRepo, secPWFullLane).Scan(&gid408); err != nil {
-		t.Fatalf("update timed_out pr-408 report_group: %v", err)
+		t.Fatalf("query timed_out pr-408 report_group: %v", err)
 	}
 	ageGroupAndOrch(gid408, &orch408TO, settledTime)
 
@@ -1030,7 +1036,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 //	  - tMainFlaky (mattermost): mixed on sha-main-1 (-2d) and sha-pr-101 (-2d) => 1 flaky in mattermost.
 //	  - tMobileAndFlaky (mobile, android): mixed on sha-mob-1 (-2d) and sha-mob-2 (-2d), ios passed => 1 flaky in mobile.
 //	  - tMobileSplit (mobile): ios passed, android failed on sha-mob-1 & sha-mob-2 => 0 (NOT flaky across platforms!).
-//	  - Total = 2 (mattermost: 1, mobile: 1). Prior 14d baseline: mattermost=0 (from gPriorSigActive/gMain? Wait: gPriorSigActive is -20d -> mattermost prior=0, delta=+1), mobile=0 (from gPRMobPrior -20d -> mobile prior=0, delta=+1) => total prior=0, delta=+2!
+//	  - Total = 2 (mattermost: 1, mobile: 1). Prior 14d baseline: mattermost=0 (gPriorSigActive at -20d -> mattermost prior=0, delta=+1), mobile=0 (gPRMobPrior at -20d -> mobile prior=0, delta=+1) => total prior=0, delta=+2.
 //
 //	KPI 4 (Recurring failures):
 //	  - sigActive: 1 occ (-20d, 200 runs) + 3 occ (-2d, 100 runs) = 4 occ / 300 runs = 13.333333 / 1k (30d);
@@ -1314,8 +1320,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	insertCase(t, ctx, env.Pool, sMob2And, tMobileAndFlaky, "android flaky", "passed", 1, "", 2)
 	mustRefresh(t, ctx, env.Pool, gPRMob2)
 
-	// Prior-14d mobile run at -20d (gives mobile a prior 14d baseline of 0 flaky tests; passing so is_red=false!).
-	// Wait: day20 is inside 30d, so keeping it green avoids altering failed_runs_count; we account for +1 total_runs (16 total, 15 completed)!
+	// Prior-14d mobile run at -20d gives mobile a prior 14d baseline of 0 flaky tests; passing keeps failed_runs_count unchanged while adding +1 to 30d total_runs (16 total, 15 completed).
 	gPRMobPrior := insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "detox", Name: "detox-pr", Status: "completed",
 		Repo: secMobRepo, Branch: "pr-89", Commit: "sha-mob-prior", RunID: "u-mob-prior", Attempt: "1",
@@ -1424,7 +1429,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		if reusedFrom != nil {
 			item["reused_from_id"] = reusedFrom.String()
 		}
-		c, raw := postJSONWithAPIKey(t, env.ServerURL+"/api/v1/verdicts", apiKey, map[string]any{
+		c, raw := postJSONWithAuth(t, env.ServerURL+"/api/v1/verdicts", "X-API-Key", apiKey, map[string]any{
 			"repository":      secMMRepo,
 			"report_group_id": rgID.String(),
 			"verdicts":        []any{item},
@@ -1447,7 +1452,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 
 	// ---- Verify API: GET /api/v1/kpi/summary?window=30d ----
 	sumRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	assertNoSecretOrContextLeak(t, "unified /kpi/summary", sumRaw, []string{unifiedSecret}, true)
+	assertNoSecretOrContextLeak(t, "unified /kpi/summary", sumRaw, []string{unifiedSecret})
 	var sum kpi.SummaryResponse
 	if err := json.Unmarshal([]byte(sumRaw), &sum); err != nil {
 		t.Fatalf("decode summary: %v", err)
@@ -1562,6 +1567,18 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	assertNearPtr(t, "run_coverage_rate", tr.RunCoverageRate, 200.0/11.0, 1e-6)
 	assertNearPtr(t, "test_coverage_rate", tr.TestCoverageRate, 20.0, 1e-6)
 	assertNearPtr(t, "verdict_reuse_rate", tr.VerdictReuseRate, 50.0, 1e-6)
+	if tr.VerdictsTotal != 2 || tr.VerdictsReused != 1 {
+		t.Fatalf("verdicts = total=%d reused=%d, want 2 and 1", tr.VerdictsTotal, tr.VerdictsReused)
+	}
+	wantLabels := map[string]int{"flaky-infra": 1, "infra": 1}
+	if len(tr.LabelMix) != len(wantLabels) {
+		t.Fatalf("label_mix = %+v, want %v", tr.LabelMix, wantLabels)
+	}
+	for _, lm := range tr.LabelMix {
+		if wantLabels[lm.Label] != lm.Count || lm.Share < 49.99 || lm.Share > 50.01 {
+			t.Fatalf("unexpected label_mix entry %+v", lm)
+		}
+	}
 	if tr.RunCompletion.TotalRuns != 16 || tr.RunCompletion.CompletedRuns != 15 || tr.RunCompletion.TimedOutRuns != 1 {
 		t.Fatalf("run_completion = %+v, want total=16 completed=15 timed_out=1", tr.RunCompletion)
 	}
@@ -1583,7 +1600,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 
 	// ---- Verify ALL 3 SSR HTML routes + guardrails + URL-persisted filters ----
 	ovHTML := getRaw(t, env.ServerURL+"/kpi")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi", ovHTML, []string{unifiedSecret}, true)
+	assertNoSecretOrContextLeak(t, "unified SSR /kpi", ovHTML, []string{unifiedSecret})
 	for _, want := range []string{
 		`Repository Health Scorecard`,
 		`Web &amp; Server`,
@@ -1610,7 +1627,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	}
 
 	ovAllHTML := getRaw(t, env.ServerURL+"/kpi?show=all")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?show=all", ovAllHTML, []string{unifiedSecret}, true)
+	assertNoSecretOrContextLeak(t, "unified SSR /kpi?show=all", ovAllHTML, []string{unifiedSecret})
 	for _, want := range []string{`Quiet (10d)`, `Dormant`} {
 		if !strings.Contains(ovAllHTML, want) {
 			t.Fatalf("unified SSR /kpi?show=all missing %q", want)
@@ -1618,7 +1635,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	}
 
 	ovWebHTML := getRaw(t, env.ServerURL+"/kpi?repo=mattermost/mattermost")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?repo=mattermost/mattermost", ovWebHTML, []string{unifiedSecret}, true)
+	assertNoSecretOrContextLeak(t, "unified SSR /kpi?repo=mattermost/mattermost", ovWebHTML, []string{unifiedSecret})
 	for _, want := range []string{
 		`Main pass rate`,
 		`4m 10s`,
@@ -1631,7 +1648,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	}
 
 	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret}, true)
+	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret})
 	for _, want := range []string{
 		`at least 33.3%`,
 		`Went green on rerun`,
@@ -1648,7 +1665,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	}
 
 	detailHTML := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String())
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/failures/{id}", detailHTML, []string{unifiedSecret}, true)
+	assertNoSecretOrContextLeak(t, "unified SSR /kpi/failures/{id}", detailHTML, []string{unifiedSecret})
 	for _, want := range []string{
 		`TimeoutError`,
 		`waiting for #login-btn`,
@@ -1698,33 +1715,13 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 
 func postJSONStatus(t *testing.T, url, bearer string, body any) (int, []byte) {
 	t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("marshal %s: %v", url, err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("new req %s: %v", url, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+		return postJSONWithAuth(t, url, "Authorization", "Bearer "+bearer, body)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("do POST %s: %v", url, err)
-	}
-	defer resp.Body.Close()
-	out, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read POST %s: %v", url, err)
-	}
-	return resp.StatusCode, out
+	return postJSONWithAuth(t, url, "", "", body)
 }
 
-func postJSONWithAPIKey(t *testing.T, url, apiKey string, body any) (int, []byte) {
+func postJSONWithAuth(t *testing.T, url, headerName, headerValue string, body any) (int, []byte) {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -1737,7 +1734,9 @@ func postJSONWithAPIKey(t *testing.T, url, apiKey string, body any) (int, []byte
 		t.Fatalf("new req %s: %v", url, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-Key", apiKey)
+	if headerName != "" && headerValue != "" {
+		req.Header.Set(headerName, headerValue)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("do POST %s: %v", url, err)
@@ -1750,7 +1749,7 @@ func postJSONWithAPIKey(t *testing.T, url, apiKey string, body any) (int, []byte
 	return resp.StatusCode, out
 }
 
-func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []string, forbidRedactedToken bool) {
+func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []string) {
 	t.Helper()
 	for _, s := range sentinels {
 		if strings.Contains(body, s) {
@@ -1760,7 +1759,7 @@ func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []s
 	if strings.Contains(body, "error_context") {
 		t.Fatalf("%s leaked error_context field/string", label)
 	}
-	if forbidRedactedToken && strings.Contains(body, "[REDACTED]") {
+	if strings.Contains(body, "[REDACTED]") {
 		t.Fatalf("%s leaked [REDACTED] error_context placeholder", label)
 	}
 }

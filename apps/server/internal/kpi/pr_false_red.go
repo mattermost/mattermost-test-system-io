@@ -126,7 +126,7 @@ func (s *Store) QueryPRsRed(ctx context.Context, f FilterParams) (PRRedResponse,
 		notes = append(notes, fmt.Sprintf("stage=%q filter ignored for KPI 2: pr_false_red always evaluates PR lanes (gh_pr_number > 0)", f.Stage))
 	}
 
-	cov, err := s.queryPRLaneCoverage(ctx, f, notes)
+	cov, err := s.queryPRLaneCoverage(ctx, s.Pool, f, notes)
 	if err != nil {
 		return PRRedResponse{}, err
 	}
@@ -141,7 +141,7 @@ func (s *Store) QueryPRsRed(ctx context.Context, f FilterParams) (PRRedResponse,
 		return PRRedResponse{}, err
 	}
 
-	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, s.Pool, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
 		return PRRedResponse{}, err
 	}
@@ -188,11 +188,11 @@ func (s *Store) QueryPRsRed(ctx context.Context, f FilterParams) (PRRedResponse,
 	}, nil
 }
 
-func (s *Store) queryPRFalseRedSummary(ctx context.Context, f FilterParams, extraNotes []string) (PRFalseRedSummary, error) {
+func (s *Store) queryPRFalseRedSummary(ctx context.Context, q dbQuerier, f FilterParams, extraNotes []string) (PRFalseRedSummary, error) {
 	refNow := s.effectiveRefNow(f)
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
 
-	cov, err := s.queryPRLaneCoverage(ctx, f, extraNotes)
+	cov, err := s.queryPRLaneCoverage(ctx, q, f, extraNotes)
 	if err != nil {
 		return PRFalseRedSummary{}, err
 	}
@@ -209,7 +209,7 @@ func (s *Store) queryPRFalseRedSummary(ctx context.Context, f FilterParams, extr
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH red_lanes AS (
 			SELECT
 				gr.app,
@@ -270,7 +270,7 @@ func (s *Store) queryPRFalseRedSummary(ctx context.Context, f FilterParams, extr
 		return PRFalseRedSummary{}, err
 	}
 
-	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, q, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
 		return PRFalseRedSummary{}, err
 	}
@@ -359,6 +359,7 @@ func (s *Store) queryPRRedTotals(
 
 func (s *Store) queryPRFalseRedRateForDates(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 	fromDate, toDate, settledCutoff time.Time,
 ) (falseRed, settledRed int, err error) {
@@ -374,7 +375,7 @@ func (s *Store) queryPRFalseRedRateForDates(
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	err = s.Pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		SELECT
 			COUNT(*) FILTER (WHERE `+rerunGreenExpr("gr")+`)::integer,
 			COUNT(*)::integer
@@ -720,7 +721,7 @@ func (s *Store) queryConfiguredE2ELanes(ctx context.Context, f FilterParams) ([]
 	return out, rows.Err()
 }
 
-func (s *Store) queryPRLaneCoverage(ctx context.Context, f FilterParams, extraNotes []string) (LaneCoverage, error) {
+func (s *Store) queryPRLaneCoverage(ctx context.Context, q dbQuerier, f FilterParams, extraNotes []string) (LaneCoverage, error) {
 	override := parseConfiguredE2ELanes(s.E2ELanes)
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
@@ -732,7 +733,7 @@ func (s *Store) queryPRLaneCoverage(ctx context.Context, f FilterParams, extraNo
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT gr.repository, gr.lane,
 		       COUNT(*)::integer,
 		       COUNT(*) FILTER (WHERE gr.has_orchestration)::integer,
@@ -803,6 +804,7 @@ func rerunGreenExpr(alias string) string {
 		   AND (
 		       (r2.tests_passed + r2.tests_flaky) > 0
 		       OR (r2.has_orchestration AND r2.orch_status = 'completed' AND r2.tests_total = 0)
+		       OR (NOT r2.has_orchestration AND r2.tests_total = 0 AND r2.stats_total > 0)
 		   )
 		   AND (
 		       (r2.gh_run_id <> '' AND r2.gh_run_id = %s.gh_run_id AND (
@@ -834,6 +836,7 @@ func stillRedExpr(alias string) string {
 			   AND (
 			       (r3.tests_passed + r3.tests_flaky) > 0
 			       OR (r3.has_orchestration AND r3.orch_status = 'completed' AND r3.tests_total = 0)
+			       OR (NOT r3.has_orchestration AND r3.tests_total = 0 AND r3.stats_total > 0)
 			   )
 			   AND r3.group_created_at > %s.group_created_at
 		)

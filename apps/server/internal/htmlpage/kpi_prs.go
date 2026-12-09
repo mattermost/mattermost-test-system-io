@@ -18,7 +18,6 @@ var kpiPRSortOptions = []KPIFilterOption{
 
 // KPIReasonMixSegment represents one attribution category in the reason mix bar.
 type KPIReasonMixSegment struct {
-	Key        string
 	Label      string
 	Count      int
 	SharePct   string
@@ -29,7 +28,6 @@ type KPIReasonMixSegment struct {
 // KPIRedPRRow represents one red PR E2E lane in the "Red now" queue.
 // Author names are intentionally omitted; red statuses use "E2E red" (never "blocked").
 type KPIRedPRRow struct {
-	ReportGroupID string
 	PRNumber      int
 	Repository    string
 	RepoShort     string
@@ -62,7 +60,6 @@ type KPIPRsPage struct {
 	DeltaClass           string
 	SettledFalseRedLanes int
 	SettledRedLanes      int
-	UnsettledRedLanes    int
 	QueueSummary         string
 	SettledNote          string
 	ReasonMixTotal       int
@@ -125,9 +122,9 @@ func BuildKPIPRsPage(
 	settledNote := fmt.Sprintf("Settled >%dh runs; excludes failures resolved by pushing a new commit.", settledHours)
 
 	reasonSegments := []KPIReasonMixSegment{
-		buildReasonSegment(kpi.ReasonWentGreenOnRerun, "Went green on rerun", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
-		buildReasonSegment(kpi.ReasonFailingElsewhere, "Also failing elsewhere", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
-		buildReasonSegment(kpi.ReasonOther, "PR-specific / Unclassified", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
+		buildReasonSegment("Went green on rerun", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
+		buildReasonSegment("Also failing elsewhere", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
+		buildReasonSegment("PR-specific / Unclassified", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
 	}
 
 	rows := make([]KPIRedPRRow, 0, len(data.Lanes))
@@ -155,7 +152,6 @@ func BuildKPIPRsPage(
 		}
 
 		rows = append(rows, KPIRedPRRow{
-			ReportGroupID: lane.ReportGroupID,
 			PRNumber:      lane.GHPRNumber,
 			Repository:    lane.Repository,
 			RepoShort:     friendlyRepoName(lane.Repository),
@@ -195,7 +191,6 @@ func BuildKPIPRsPage(
 		DeltaClass:           deltaClass,
 		SettledFalseRedLanes: data.SettledFalseRedLanes,
 		SettledRedLanes:      data.SettledRedLanes,
-		UnsettledRedLanes:    data.UnsettledRedLanes,
 		QueueSummary:         queueSummary,
 		SettledNote:          settledNote,
 		ReasonMixTotal:       reasonTotal,
@@ -242,7 +237,7 @@ func resolvePRCause(lane kpi.RedPRLaneRow, settledHours int) (label, cssClass st
 	return "PR-specific / Unclassified", "kpi-badge kpi-reason-other"
 }
 
-func buildReasonSegment(key, label string, count, total int, colorClass string) KPIReasonMixSegment {
+func buildReasonSegment(label string, count, total int, colorClass string) KPIReasonMixSegment {
 	share := 0.0
 	width := 0
 	if total > 0 {
@@ -253,7 +248,6 @@ func buildReasonSegment(key, label string, count, total int, colorClass string) 
 		}
 	}
 	return KPIReasonMixSegment{
-		Key:        key,
 		Label:      label,
 		Count:      count,
 		SharePct:   fmt.Sprintf("%.1f%%", share),

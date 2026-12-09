@@ -23,7 +23,7 @@ const (
 	maxNormalizedRunes = 500
 	maxSampleRunes     = 1000
 
-	// ponytail: raw input capped at 64 KiB and first line at 16 KiB before regex passes; tokens, the top frame and the first meaningful line past the cap are dropped (e.g. a stack after a huge Received: value); raise only if a real signal sits that deep.
+	// Raw input is capped at 64 KiB and first line at 16 KiB before regex passes; tokens, the top frame and the first meaningful line past the cap are dropped (e.g. a stack after a huge Received: value).
 	maxRawBytes  = 64 << 10
 	maxLineBytes = 16 << 10
 
@@ -100,7 +100,7 @@ var (
 	calleeAliasRE           = regexp.MustCompile(`\s+\[as [^\]]+\]$`)
 	nodeModulesPathRE       = regexp.MustCompile(`(?:^|[/\\(\s])node_modules[/\\]`)
 
-	frameSuffixRE     = regexp.MustCompile(`\.(?:[cm]?[jt]sx?|cy\.[jt]s|ya?ml|kt|java|go):\d+(?::\d+)?$`)
+	frameSuffixRE     = regexp.MustCompile(`\.(?:[cm]?[jt]sx?|ya?ml|kt|java|go):\d+(?::\d+)?$`)
 	bareSimpleFrameRE = regexp.MustCompile(`^(?:webpack://[^/\s]*/|https?://[^\s/]+/)?[^/\\\s(:*][^\s(:]*$`)
 	copyNumberBaseRE  = regexp.MustCompile(`^[^ ()]+ \(\d+\)(?:\.[^ ()]+)+$`)
 	frameWorkRE       = regexp.MustCompile(`^(?:(?:/?[A-Za-z]:)?(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/?[A-Za-z]:/a/[^/\s]+/[^/\s]+/|/github/workspace/)`)
@@ -137,12 +137,12 @@ var runtimeCalleePrefixes = []string{
 // TopFrame is always extracted and populated on the returned Signature,
 // while Fingerprint hashes (AlgoVersion, ErrorClass, NormalizedMessage, frameFile(TopFrame)).
 func Compute(in Input) Signature {
-	return ComputeWithOptions(in, false)
+	return computeWithOptions(in, false)
 }
 
-// ComputeWithOptions computes a failure signature, optionally including
+// computeWithOptions computes a failure signature, optionally including
 // TopFrame inside the SHA-256 fingerprint for split/merge evaluation.
-func ComputeWithOptions(in Input, includeTopFrame bool) Signature {
+func computeWithOptions(in Input, includeTopFrame bool) Signature {
 	topFrame := ExtractTopFrame(in.ErrorStack, in.ErrorMessage)
 	firstLine := capBytes(firstMeaningfulLine(in.ErrorMessage, true), maxLineBytes)
 	norm := NormalizeMessage(firstLine)

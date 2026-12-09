@@ -15,62 +15,6 @@ import (
 const (
 	defaultShadowLimit = 50
 	maxShadowLimit     = 500
-
-	orchLegacyCountsCTE = `
-		legacy_per_test AS (
-			SELECT
-				a.run_id,
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				COALESCE(BOOL_OR(tc->>'status' IN ('passed', 'flaky')), false) AS ever_passed,
-				COALESCE(BOOL_OR(tc->>'status' IN ('failed', 'timedOut', 'interrupted')), false) AS ever_failed,
-				COALESCE(BOOL_OR(tc->>'status' = 'skipped'), false) AS ever_skipped
-			  FROM target_run_ids r
-			  JOIN attempts a ON a.run_id = r.run_id
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.test_cases IS NOT NULL
-			   AND jsonb_typeof(a.test_cases) = 'array'
-			   AND COALESCE(tc->>'full_title', '') <> ''
-			 GROUP BY a.run_id, a.dispatch_unit_id, tc->>'full_title'
-		),
-		legacy_agg AS (
-			SELECT
-				run_id,
-				COUNT(*) FILTER (WHERE ever_passed AND NOT ever_failed) AS passed,
-				COUNT(*) FILTER (WHERE NOT ever_passed AND (ever_failed OR NOT ever_skipped)) AS failed,
-				COUNT(*) FILTER (WHERE ever_passed AND ever_failed) AS flaky,
-				COUNT(*) FILTER (WHERE ever_skipped AND NOT ever_passed AND NOT ever_failed) AS skipped,
-				COUNT(*) AS total
-			  FROM legacy_per_test
-			 GROUP BY run_id
-		)`
-
-	orchSharedCountsCTE = `
-		shared_per_test AS (
-			SELECT
-				a.run_id,
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				tsio_test_verdict(ARRAY_AGG(tc->>'status')) AS verdict
-			  FROM target_run_ids r
-			  JOIN attempts a ON a.run_id = r.run_id
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.test_cases IS NOT NULL
-			   AND jsonb_typeof(a.test_cases) = 'array'
-			   AND BTRIM(COALESCE(tc->>'full_title', ''), E' \t\n\r\u000b\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') <> ''
-			 GROUP BY a.run_id, a.dispatch_unit_id, tc->>'full_title'
-		),
-		shared_agg AS (
-			SELECT
-				run_id,
-				COUNT(*) FILTER (WHERE verdict = 'passed') AS passed,
-				COUNT(*) FILTER (WHERE verdict = 'failed') AS failed,
-				COUNT(*) FILTER (WHERE verdict = 'flaky') AS flaky,
-				COUNT(*) FILTER (WHERE verdict = 'skipped') AS skipped,
-				COUNT(*) FILTER (WHERE verdict IS NOT NULL) AS total
-			  FROM shared_per_test
-			 GROUP BY run_id
-		)`
 )
 
 // StatusShadowOpts configures a read-only legacy-vs-shared shadow comparison.
@@ -219,8 +163,8 @@ func compareOrchestrationRunsTx(ctx context.Context, tx pgx.Tx, limit int, repo 
 		target_run_ids AS (
 			SELECT id AS run_id FROM target_runs
 		),
-		`+orchLegacyCountsCTE+`,
-		`+orchSharedCountsCTE+`
+		`+teststatus.OrchestrationTestCountsCTE("legacy", "FROM target_run_ids r JOIN attempts a ON a.run_id = r.run_id", "TRUE", teststatus.RuleLegacy)+`,
+		`+teststatus.OrchestrationTestCountsCTE("shared", "FROM target_run_ids r JOIN attempts a ON a.run_id = r.run_id", "TRUE", teststatus.RuleShared)+`
 		SELECT
 			r.id, r.repository, r.name, r.gh_run_id, r.gh_run_attempt,
 			COALESCE(l.passed, 0), COALESCE(l.failed, 0), COALESCE(l.flaky, 0), COALESCE(l.skipped, 0), COALESCE(l.total, 0),
@@ -312,8 +256,8 @@ func compareReportGroupsTx(ctx context.Context, tx pgx.Tx, limit int, repo strin
 		target_run_ids AS (
 			SELECT DISTINCT run_id FROM group_orch
 		),
-		`+orchLegacyCountsCTE+`,
-		`+orchSharedCountsCTE+`
+		`+teststatus.OrchestrationTestCountsCTE("legacy", "FROM target_run_ids r JOIN attempts a ON a.run_id = r.run_id", "TRUE", teststatus.RuleLegacy)+`,
+		`+teststatus.OrchestrationTestCountsCTE("shared", "FROM target_run_ids r JOIN attempts a ON a.run_id = r.run_id", "TRUE", teststatus.RuleShared)+`
 		SELECT
 			g.id, g.repository, g.name, g.gh_run_id, g.gh_run_attempt,
 			g.test_stats_json,
@@ -437,14 +381,6 @@ func buildOrchRunShadowDelta(
 		Delta:        delta,
 		Changed:      changed,
 	}
-}
-
-func buildReportGroupShadowDelta(
-	groupID uuid.UUID,
-	repository, name, ghRunID, ghRunAttempt string,
-	stats *testStats,
-) ReportGroupShadowDelta {
-	return buildReportGroupShadowDeltaWithRules(groupID, repository, name, ghRunID, ghRunAttempt, stats, stats)
 }
 
 func buildReportGroupShadowDeltaWithRules(

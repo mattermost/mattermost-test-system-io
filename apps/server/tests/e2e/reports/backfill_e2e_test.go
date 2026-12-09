@@ -213,6 +213,13 @@ func TestBackfill_StagesCasesDryRunAndIdempotency(t *testing.T) {
 	bfExec(t, env, `UPDATE report_groups SET branch = 'main' WHERE id = $1`, pw.groupID)
 	bfExec(t, env, `UPDATE report_groups SET event_name = 'pull_request' WHERE id = $1`, cy.groupID)
 	bfExec(t, env, `UPDATE report_groups SET stage = 'nightly', branch = 'main' WHERE id = $1`, ma.groupID)
+	var explicitOtherID string
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO report_groups (framework, name, repository, branch, commit_sha, gh_run_id, stage, stage_explicit)
+		VALUES ('playwright', 'bf-explicit-other', $1, 'main', 'deadbeef', 'bf-explicit-run', 'other', true)
+		RETURNING id::text`, defaultRepository).Scan(&explicitOtherID); err != nil {
+		t.Fatalf("insert explicit other group: %v", err)
+	}
 
 	var missingKey string
 	if err := env.Pool.QueryRow(ctx, `SELECT object_key FROM report_json_files WHERE report_id = $1`,
@@ -262,7 +269,7 @@ func TestBackfill_StagesCasesDryRunAndIdempotency(t *testing.T) {
 	}
 
 	for group, want := range map[string]string{
-		pw.groupID: "main", cy.groupID: "pr", ma.groupID: "nightly", missing.groupID: "other",
+		pw.groupID: "main", cy.groupID: "pr", ma.groupID: "nightly", missing.groupID: "other", explicitOtherID: "other",
 	} {
 		if got := bfStage(t, env, group); got != want {
 			t.Errorf("group %s stage = %q, want %q", group, got, want)
@@ -541,6 +548,121 @@ func TestBackfill_SkipS3ThenS3EnrichmentAndCypressSharedRule(t *testing.T) {
 		}
 		if after.errorStack == nil || !strings.Contains(*after.errorStack, "timeout.cy.ts:") {
 			t.Fatalf("cypress %q error_stack not enriched from S3: %+v", title, after)
+		}
+	}
+}
+
+func TestBackfill_ForceAndScopeFilters(t *testing.T) {
+	env, s := startBackfillEnv(t,
+		[4]string{"playwright", "bf-scope-target", "results.json", bfPlaywright},
+		[4]string{"playwright", "bf-scope-old", "results.json", bfPlaywright},
+		[4]string{"playwright", "bf-scope-other-repo", "results.json", bfPlaywright},
+	)
+	target, oldGroup, otherRepo := s[0], s[1], s[2]
+	ctx := context.Background()
+
+	now := time.Now().UTC()
+	oldTime := now.Add(-72 * time.Hour)
+	since := now.Add(-24 * time.Hour)
+	until := now.Add(24 * time.Hour)
+
+	// Make oldGroup fall outside [Since, Until), and otherRepo belong to a different repo.
+	bfExec(t, env, `UPDATE report_groups SET branch = 'main', created_at = $2 WHERE id = $1`, oldGroup.groupID, oldTime)
+	bfExec(t, env, `UPDATE reports SET created_at = $2 WHERE id = $1`, oldGroup.uploadID, oldTime)
+	bfExec(t, env, `UPDATE report_groups SET repository = 'mattermost/other-repo', branch = 'main' WHERE id = $1`, otherRepo.groupID)
+	bfExec(t, env, `UPDATE report_groups SET branch = 'main' WHERE id = $1`, target.groupID)
+
+	// Pass 1 scoped by Repository + Since + Until updates only target.
+	scoped, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{
+		Repository: defaultRepository,
+		Since:      &since,
+		Until:      &until,
+	})
+	if err != nil {
+		t.Fatalf("scoped backfill: %v", err)
+	}
+	if scoped.StageGroupsScanned != 1 || scoped.StageGroupsUpdated != 1 ||
+		scoped.ReportsScanned != 1 || scoped.ReportsUpdated != 1 {
+		t.Fatalf("scoped summary = %+v", scoped)
+	}
+	if got := bfStage(t, env, target.groupID); got != "main" {
+		t.Fatalf("target stage = %q, want main", got)
+	}
+	if got := bfStage(t, env, oldGroup.groupID); got != "other" {
+		t.Fatalf("oldGroup stage = %q, want other (outside Since/Until)", got)
+	}
+	if got := bfStage(t, env, otherRepo.groupID); got != "other" {
+		t.Fatalf("otherRepo stage = %q, want other (outside Repository)", got)
+	}
+	for _, repID := range []string{oldGroup.uploadID, otherRepo.uploadID} {
+		for title, c := range bfCases(t, env, repID) {
+			if c.testID != nil || c.sigID != nil {
+				t.Fatalf("out-of-scope report %s case %q mutated: %+v", repID, title, c)
+			}
+		}
+	}
+
+	// Corrupt target's resolved test_id and signature_id (including a false sig on the passing case).
+	var wrongTestID, wrongSigID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO tests (repository, framework, test_key, file, full_title)
+		VALUES ($1, 'playwright', 'wrong-key', 'e2e/wrong.spec.ts', 'wrong')
+		RETURNING id`, defaultRepository).Scan(&wrongTestID); err != nil {
+		t.Fatalf("insert wrong test: %v", err)
+	}
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at)
+		VALUES ('wrong-sig-fp', 1, 'wrong message', now())
+		RETURNING id`).Scan(&wrongSigID); err != nil {
+		t.Fatalf("insert wrong sig: %v", err)
+	}
+	targetBefore := bfCases(t, env, target.uploadID)
+	bfExec(t, env, `UPDATE test_cases SET test_id = $2, signature_id = $3
+		WHERE id IN ($1, $4)`,
+		targetBefore["MM-T101 logs in"].id, wrongTestID, wrongSigID, targetBefore["passes"].id)
+
+	// Without Force, scoped backfill skips the already-populated target report.
+	noForce, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{
+		SkipStage:  true,
+		Repository: defaultRepository,
+		Since:      &since,
+		Until:      &until,
+	})
+	if err != nil {
+		t.Fatalf("no-force scoped backfill: %v", err)
+	}
+	if noForce.ReportsUpdated != 0 || noForce.CasesUpdated != 0 {
+		t.Fatalf("no-force unexpectedly updated report: %+v", noForce)
+	}
+
+	// With Force + same scope filters, target is re-resolved and out-of-scope reports remain untouched.
+	forced, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{
+		SkipStage:  true,
+		Force:      true,
+		Repository: defaultRepository,
+		Since:      &since,
+		Until:      &until,
+	})
+	if err != nil {
+		t.Fatalf("forced scoped backfill: %v", err)
+	}
+	if forced.ReportsScanned != 1 || forced.ReportsUpdated != 1 || forced.CasesUpdated != 3 {
+		t.Fatalf("forced summary = %+v, want 1 report / 3 cases updated", forced)
+	}
+	targetAfter := bfCases(t, env, target.uploadID)
+	failAfter := targetAfter["MM-T101 logs in"]
+	if failAfter.testID == nil || *failAfter.testID == wrongTestID ||
+		failAfter.sigID == nil || *failAfter.sigID == wrongSigID {
+		t.Fatalf("Force did not re-resolve failing case: %+v", failAfter)
+	}
+	if passAfter := targetAfter["passes"]; passAfter.testID == nil || *passAfter.testID == wrongTestID || passAfter.sigID != nil {
+		t.Fatalf("Force did not re-resolve/clear passing case: %+v", passAfter)
+	}
+	for _, repID := range []string{oldGroup.uploadID, otherRepo.uploadID} {
+		for title, c := range bfCases(t, env, repID) {
+			if c.testID != nil || c.sigID != nil {
+				t.Fatalf("forced run leaked out-of-scope on report %s case %q: %+v", repID, title, c)
+			}
 		}
 	}
 }

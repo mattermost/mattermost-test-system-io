@@ -231,18 +231,12 @@ func basename(p string) string {
 // produces retry=0 entries for the same test, and the retry filter does
 // not catch the duplicates. Grouping by full_title catches both cases.
 //
-// The collapsed status uses the LAST entry per title (the test's terminal
-// outcome) and promotes to `flaky` when at least one earlier entry was a
-// failure but the final result is `passed` — same semantics as
-// Playwright's `test.outcome()`. A final entry whose Outcome the framework
-// gave as `flaky` is flaky whatever its own status.
+// The collapsed status rolls up each (full_title, project) retry chain
+// through teststatus.TestVerdict and folds multiple projects via
+// teststatus.CombineProjectVerdicts.
 func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, unique int) {
-	type projectGroup struct {
-		statuses       []string
-		frameworkFlaky bool
-	}
 	type titleGroup struct {
-		byProject    map[string]*projectGroup
+		byProject    map[string][]string
 		projectOrder []string
 	}
 	byTitle := make(map[string]*titleGroup, len(cases))
@@ -253,7 +247,7 @@ func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, uniqu
 		}
 		tg, ok := byTitle[c.FullTitle]
 		if !ok {
-			tg = &titleGroup{byProject: make(map[string]*projectGroup, 1)}
+			tg = &titleGroup{byProject: make(map[string][]string, 1)}
 			byTitle[c.FullTitle] = tg
 			order = append(order, c.FullTitle)
 		}
@@ -261,22 +255,15 @@ func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, uniqu
 		if c.Project != nil {
 			proj = *c.Project
 		}
-		pg, ok := tg.byProject[proj]
-		if !ok {
-			pg = &projectGroup{}
-			tg.byProject[proj] = pg
+		if _, exists := tg.byProject[proj]; !exists {
 			tg.projectOrder = append(tg.projectOrder, proj)
 		}
-		pg.statuses = append(pg.statuses, c.Status)
-		if c.Outcome == StatusFlaky {
-			pg.frameworkFlaky = true
-		}
+		tg.byProject[proj] = append(tg.byProject[proj], c.Status)
 	}
 	for _, k := range order {
 		tg := byTitle[k]
-		verdict := combineProjectVerdicts(tg.projectOrder, func(p string) string {
-			pg := tg.byProject[p]
-			return teststatus.TestVerdict(pg.statuses, pg.frameworkFlaky)
+		verdict := teststatus.CombineProjectVerdicts(tg.projectOrder, func(p string) string {
+			return teststatus.TestVerdict(tg.byProject[p], false)
 		})
 		if verdict == "" {
 			continue
@@ -294,36 +281,6 @@ func countStatuses(cases []ExtractedCase) (passed, failed, skipped, flaky, uniqu
 		}
 	}
 	return
-}
-
-// combineProjectVerdicts folds independent per-project verdicts for the same
-// full_title without letting a pass in one project mask a failure in another.
-func combineProjectVerdicts(projects []string, verdictOf func(string) string) string {
-	var anyPass, anyFail, anyFlaky, anySkip bool
-	for _, p := range projects {
-		switch verdictOf(p) {
-		case teststatus.Failed:
-			anyFail = true
-		case teststatus.Flaky:
-			anyFlaky = true
-		case teststatus.Passed:
-			anyPass = true
-		case teststatus.Skipped:
-			anySkip = true
-		}
-	}
-	switch {
-	case anyFail:
-		return teststatus.Failed
-	case anyFlaky:
-		return teststatus.Flaky
-	case anyPass:
-		return teststatus.Passed
-	case anySkip:
-		return teststatus.Skipped
-	default:
-		return ""
-	}
 }
 
 // encodeAttachments returns the JSON blob we write to test_cases.attachments,

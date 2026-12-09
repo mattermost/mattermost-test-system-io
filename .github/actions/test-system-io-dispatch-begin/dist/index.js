@@ -26950,22 +26950,10 @@ function stripJSComments(src) {
   while (i < src.length) {
     const ch = src[i];
     if (ch === "'" || ch === '"' || ch === "`") {
-      const quote = ch;
-      let j = i + 1;
-      while (j < src.length) {
-        if (src[j] === "\\") {
-          j += 2;
-          continue;
-        }
-        if (src[j] === quote) {
-          j++;
-          break;
-        }
-        j++;
-      }
-      out += src.slice(i, j);
-      lastSig = quote;
-      i = j;
+      const end = scanQuotedLiteral(src, i);
+      out += src.slice(i, end);
+      lastSig = ch;
+      i = end;
       continue;
     }
     if (ch === "/") {
@@ -26986,28 +26974,10 @@ function stripJSComments(src) {
         continue;
       }
       if (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig)) {
-        let j = i + 1;
-        let inClass = false;
-        while (j < src.length) {
-          const rc = src[j];
-          if (rc === "\\") {
-            j += 2;
-            continue;
-          }
-          if (rc === "[") inClass = true;
-          else if (rc === "]" && inClass) inClass = false;
-          else if (rc === "/" && !inClass) {
-            j++;
-            while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
-            break;
-          } else if (rc === "\n") {
-            break;
-          }
-          j++;
-        }
-        out += src.slice(i, j);
+        const end = scanRegexLiteral(src, i);
+        out += src.slice(i, end);
         lastSig = "/";
-        i = j;
+        i = end;
         continue;
       }
     }
@@ -27047,17 +27017,32 @@ function extractStringProp(text, key) {
   return m ? m[2] : null;
 }
 function extractStringOrArrayProp2(text, key) {
-  const pos = findObjectPropValueStart(text, 0, text.length, key);
+  let pos = findObjectPropValueStart(text, 0, text.length, key);
   if (pos === null) return [];
-  const rest = text.slice(pos);
-  if (rest[0] === "[") {
-    const close = rest.indexOf("]");
-    if (close === -1) return [];
-    const inner = rest.slice(1, close);
-    return [...inner.matchAll(/['"`]([^'"`]+)['"`]/g)].map((m) => m[1]);
+  if (text[pos] !== "[") {
+    const str = /^(['"`])((?:\\.|(?!\1)[^\\])*)\1(?=\s*(?:,|}|$))/.exec(text.slice(pos));
+    return str && str[2] ? [str[2]] : [];
   }
-  const str = /^(['"`])([^'"`]+)\1(?=\s*(?:,|}|$))/.exec(rest);
-  return str ? [str[2]] : [];
+  pos++;
+  const out = [];
+  for (; ; ) {
+    pos = skipWs(text, pos, text.length);
+    const ch = text[pos];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(text, pos);
+      if (end <= pos + 1 || text[end - 1] !== ch) return [];
+      const val = text.slice(pos + 1, end - 1);
+      if (val) out.push(val);
+      pos = skipWs(text, end, text.length);
+      if (text[pos] === ",") {
+        pos++;
+        continue;
+      }
+      break;
+    }
+    break;
+  }
+  return /^\s*\]\s*(?:,|}|$)/.test(text.slice(pos)) ? out : [];
 }
 
 // src/report_url.ts

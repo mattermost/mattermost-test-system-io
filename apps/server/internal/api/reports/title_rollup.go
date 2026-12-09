@@ -120,7 +120,7 @@ func rollupTitleStatus(cases []titleCase) string {
 
 	for _, id := range order {
 		rg := byReport[id]
-		out := combineProjectVerdicts(rg.projectOrder, func(p string) string {
+		out := teststatus.CombineProjectVerdicts(rg.projectOrder, func(p string) string {
 			return rollupAttemptStatuses(rg.byProject[p])
 		})
 		if isRetestShardLabel(rg.shardLabel) {
@@ -170,32 +170,4 @@ func rollupTitleStatus(cases []titleCase) string {
 		return teststatus.Skipped
 	}
 	return teststatus.Passed
-}
-
-func combineProjectVerdicts(projects []string, verdictOf func(string) string) string {
-	var anyPass, anyFail, anyFlaky, anySkip bool
-	for _, p := range projects {
-		switch verdictOf(p) {
-		case teststatus.Failed:
-			anyFail = true
-		case teststatus.Flaky:
-			anyFlaky = true
-		case teststatus.Passed:
-			anyPass = true
-		case teststatus.Skipped:
-			anySkip = true
-		}
-	}
-	switch {
-	case anyFail:
-		return teststatus.Failed
-	case anyFlaky:
-		return teststatus.Flaky
-	case anyPass:
-		return teststatus.Passed
-	case anySkip:
-		return teststatus.Skipped
-	default:
-		return ""
-	}
 }

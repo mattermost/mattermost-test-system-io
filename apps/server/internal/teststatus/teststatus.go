@@ -76,7 +76,7 @@ func TestVerdict(attempts []string, frameworkFlaky bool) string {
 		case ClassSkip:
 		}
 	}
-	if (anyPass && anyFail) || frameworkFlaky || anyFlaky {
+	if (anyPass && anyFail) || (frameworkFlaky && anyPass) || anyFlaky {
 		return Flaky
 	}
 	if anyFail {
@@ -110,4 +110,34 @@ func PassRatePercent(passed, failed, flaky int) int {
 		return -1
 	}
 	return (pass * 100) / denom
+}
+
+// CombineProjectVerdicts folds independent per-project verdicts for the same
+// full_title without letting a pass in one project mask a failure in another.
+func CombineProjectVerdicts(projects []string, verdictOf func(string) string) string {
+	var anyPass, anyFail, anyFlaky, anySkip bool
+	for _, p := range projects {
+		switch verdictOf(p) {
+		case Failed:
+			anyFail = true
+		case Flaky:
+			anyFlaky = true
+		case Passed:
+			anyPass = true
+		case Skipped:
+			anySkip = true
+		}
+	}
+	switch {
+	case anyFail:
+		return Failed
+	case anyFlaky:
+		return Flaky
+	case anyPass:
+		return Passed
+	case anySkip:
+		return Skipped
+	default:
+		return ""
+	}
 }

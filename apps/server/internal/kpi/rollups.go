@@ -715,20 +715,37 @@ func aggregateGroupSlices(
 	verdicts []verdictRow,
 	ghRunAttempt string,
 ) (sliceCounts, map[string]*sliceCounts) {
+	type testSigPair struct {
+		testID uuid.UUID
+		sigID  uuid.UUID
+	}
 	triagedTests := map[uuid.UUID]struct{}{}
 	triagedSigs := map[uuid.UUID]struct{}{}
+	triagedPairs := map[testSigPair]struct{}{}
 	hasLaneVerdict := false
 	for _, v := range verdicts {
-		if v.TestID == nil && v.SignatureID == nil {
+		switch {
+		case v.TestID == nil && v.SignatureID == nil:
 			hasLaneVerdict = true
-			continue
-		}
-		if v.TestID != nil {
+		case v.TestID != nil && v.SignatureID != nil:
+			triagedPairs[testSigPair{*v.TestID, *v.SignatureID}] = struct{}{}
+		case v.TestID != nil:
 			triagedTests[*v.TestID] = struct{}{}
-		}
-		if v.SignatureID != nil {
+		case v.SignatureID != nil:
 			triagedSigs[*v.SignatureID] = struct{}{}
 		}
+	}
+
+	isPairTriaged := func(r testResultRow) bool {
+		if len(triagedPairs) == 0 {
+			return false
+		}
+		for _, sid := range r.SignatureIDs {
+			if _, ok := triagedPairs[testSigPair{r.TestID, sid}]; ok {
+				return true
+			}
+		}
+		return false
 	}
 
 	isAttempt1 := ghRunAttempt == "1" || ghRunAttempt == ""
@@ -756,7 +773,7 @@ func aggregateGroupSlices(
 			case "failed":
 				sc.TestsFailed++
 				sc.FailedTestOccurrences++
-				if isTriaged(r, hasLaneVerdict, triagedTests, triagedSigs) {
+				if isTriaged(r, hasLaneVerdict, triagedTests, triagedSigs) || isPairTriaged(r) {
 					sc.TriagedTestOccurrences++
 				}
 				tc.Run = 1

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // QuerySummary computes GET /api/v1/kpi/summary strictly from pre-aggregated rollup tables.
@@ -15,7 +17,16 @@ func (s *Store) QuerySummary(ctx context.Context, f FilterParams) (SummaryRespon
 		return SummaryResponse{}, errors.New("kpi store pool is nil")
 	}
 
-	topCoverage, err := s.queryLaneCoverage(ctx, f, "", true, nil)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return SummaryResponse{}, fmt.Errorf("begin summary read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	topCoverage, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
@@ -24,7 +35,7 @@ func (s *Store) QuerySummary(ctx context.Context, f FilterParams) (SummaryRespon
 	if f.Stage != "" && f.Stage != "main" {
 		mainNotes = append(mainNotes, fmt.Sprintf("stage=%q filter ignored for KPI 1: main_pass_rate always evaluates stage='main'", f.Stage))
 	}
-	mainCoverage, err := s.queryLaneCoverage(ctx, f, "main", false, mainNotes)
+	mainCoverage, err := s.queryLaneCoverageQ(ctx, tx, f, "main", false, mainNotes)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
@@ -33,27 +44,27 @@ func (s *Store) QuerySummary(ctx context.Context, f FilterParams) (SummaryRespon
 	if f.Stage != "" && f.Stage != "pr" {
 		e2eNotes = append(e2eNotes, fmt.Sprintf("stage=%q filter ignored for KPI 5: e2e_duration always evaluates stage='pr'", f.Stage))
 	}
-	e2eCoverage, err := s.queryLaneCoverage(ctx, f, "pr", false, e2eNotes)
+	e2eCoverage, err := s.queryLaneCoverageQ(ctx, tx, f, "pr", false, e2eNotes)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
 
-	mainPassRate, err := s.queryMainPassRate(ctx, f, mainCoverage)
+	mainPassRate, err := s.queryMainPassRate(ctx, tx, f, mainCoverage)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
 
-	flakySummary, err := s.querySummaryFlaky(ctx, f)
+	flakySummary, err := s.querySummaryFlaky(ctx, tx, f)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
 
-	e2eDuration, err := s.queryE2EDuration(ctx, f, e2eCoverage)
+	e2eDuration, err := s.queryE2EDuration(ctx, tx, f, e2eCoverage)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
 
-	weekly, err := s.queryWeeklySeries(ctx, f)
+	weekly, err := s.queryWeeklySeries(ctx, tx, f)
 	if err != nil {
 		return SummaryResponse{}, err
 	}
@@ -74,16 +85,6 @@ func appendPlatformScope(b *sqlFilterBuilder, alias string, platform string) str
 	}
 	ph := b.add(platform)
 	return fmt.Sprintf(" AND %s.is_all_platforms = false AND %s.platform = %s", alias, alias, ph)
-}
-
-func (s *Store) queryLaneCoverage(
-	ctx context.Context,
-	f FilterParams,
-	overrideStage string,
-	useFilterStage bool,
-	extraNotes []string,
-) (LaneCoverage, error) {
-	return s.queryLaneCoverageQ(ctx, s.Pool, f, overrideStage, useFilterStage, extraNotes)
 }
 
 func (s *Store) queryLaneCoverageQ(
@@ -159,7 +160,7 @@ func (s *Store) queryLaneCoverageQ(
 	return cov, nil
 }
 
-func (s *Store) queryMainPassRate(ctx context.Context, f FilterParams, cov LaneCoverage) (MainPassRate, error) {
+func (s *Store) queryMainPassRate(ctx context.Context, q dbQuerier, f FilterParams, cov LaneCoverage) (MainPassRate, error) {
 	type mainAgg struct {
 		firstAttemptPassed int
 		testsRun           int
@@ -180,7 +181,7 @@ func (s *Store) queryMainPassRate(ctx context.Context, f FilterParams, cov LaneC
 		where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
 		var a mainAgg
-		err := s.Pool.QueryRow(ctx, `
+		err := q.QueryRow(ctx, `
 			SELECT
 				COALESCE(SUM(m.attempt1_first_attempt_passed_count), 0)::integer,
 				COALESCE(SUM(m.attempt1_tests_run), 0)::integer,
@@ -220,7 +221,7 @@ func (s *Store) queryMainPassRate(ctx context.Context, f FilterParams, cov LaneC
 	curStrictRate := pctPtr(cur.strictPassed, cur.strictTotal)
 	priorStrictRate := pctPtr(prior.strictPassed, prior.strictTotal)
 
-	byLane, err := s.queryMainByLane(ctx, f)
+	byLane, err := s.queryMainByLane(ctx, q, f)
 	if err != nil {
 		return MainPassRate{}, err
 	}
@@ -251,7 +252,7 @@ func (s *Store) queryMainPassRate(ctx context.Context, f FilterParams, cov LaneC
 	}, nil
 }
 
-func (s *Store) queryMainByLane(ctx context.Context, f FilterParams) ([]MainLaneRow, error) {
+func (s *Store) queryMainByLane(ctx context.Context, q dbQuerier, f FilterParams) ([]MainLaneRow, error) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -260,7 +261,7 @@ func (s *Store) queryMainByLane(ctx context.Context, f FilterParams) ([]MainLane
 	where.WriteString(b.appendCommonFilters("m", f, false))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT
 			MAX(m.app),
 			m.repository,
@@ -332,7 +333,7 @@ func sortMainLaneRows(rows []MainLaneRow, sortBy string) {
 	})
 }
 
-func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySummary, error) {
+func (s *Store) querySummaryFlaky(ctx context.Context, q dbQuerier, f FilterParams) (FlakySummary, error) {
 	const canonicalFlakyDays = 14
 	curTo := f.CurToDate
 	curFrom := curTo.AddDate(0, 0, -(canonicalFlakyDays - 1))
@@ -346,16 +347,16 @@ func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySum
 	if f.WindowDays != canonicalFlakyDays {
 		flakyNotes = append(flakyNotes, fmt.Sprintf("window=%q filter overridden for KPI 3: flaky_tests always evaluates trailing 14d", f.Window))
 	}
-	cov, err := s.queryLaneCoverage(ctx, flakyFilter, "", true, flakyNotes)
+	cov, err := s.queryLaneCoverageQ(ctx, q, flakyFilter, "", true, flakyNotes)
 	if err != nil {
 		return FlakySummary{}, err
 	}
 
-	curTotal, curByApp, err := s.queryFlakyCountsByApp(ctx, f, curFrom, curTo)
+	curTotal, curByApp, err := s.queryFlakyCountsByAppQ(ctx, q, f, curFrom, curTo)
 	if err != nil {
 		return FlakySummary{}, err
 	}
-	priorHasData, priorTotal, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByApp(ctx, f, priorFrom, priorTo)
+	priorHasData, priorTotal, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByAppQ(ctx, q, f, priorFrom, priorTo)
 	if err != nil {
 		return FlakySummary{}, err
 	}
@@ -367,39 +368,7 @@ func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySum
 		deltaPtr = &d
 	}
 
-	appSet := map[string]struct{}{}
-	for app := range curByApp {
-		appSet[app] = struct{}{}
-	}
-	if priorHasData {
-		for app := range priorByApp {
-			appSet[app] = struct{}{}
-		}
-	}
-
-	byApp := make([]AppFlakyCount, 0, len(appSet))
-	for app := range appSet {
-		c := curByApp[app]
-		var pPtr, dPtr *int
-		if priorHasDataByApp[app] {
-			p := priorByApp[app]
-			pPtr = &p
-			d := c - p
-			dPtr = &d
-		}
-		byApp = append(byApp, AppFlakyCount{
-			App:        app,
-			Count:      c,
-			PriorCount: pPtr,
-			Delta:      dPtr,
-		})
-	}
-	sort.Slice(byApp, func(i, j int) bool {
-		if byApp[i].Count != byApp[j].Count {
-			return byApp[i].Count > byApp[j].Count
-		}
-		return byApp[i].App < byApp[j].App
-	})
+	byApp := buildAppFlakyCounts(curByApp, priorByApp, priorHasData, priorHasDataByApp)
 
 	return FlakySummary{
 		WindowDays:        canonicalFlakyDays,
@@ -413,7 +382,7 @@ func (s *Store) querySummaryFlaky(ctx context.Context, f FilterParams) (FlakySum
 	}, nil
 }
 
-func (s *Store) queryE2EDuration(ctx context.Context, f FilterParams, cov LaneCoverage) (E2EDurationSummary, error) {
+func (s *Store) queryE2EDuration(ctx context.Context, q dbQuerier, f FilterParams, cov LaneCoverage) (E2EDurationSummary, error) {
 	fetchPercentiles := func(fromDate, toDate time.Time) (p50, p90 *float64, count int, err error) {
 		b := &sqlFilterBuilder{}
 		fromPH := b.add(fromDate)
@@ -423,7 +392,7 @@ func (s *Store) queryE2EDuration(ctx context.Context, f FilterParams, cov LaneCo
 		where.WriteString(b.appendCommonFilters("m", f, false))
 		where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
-		err = s.Pool.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			SELECT
 				PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d.val),
 				PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val),
@@ -448,7 +417,7 @@ func (s *Store) queryE2EDuration(ctx context.Context, f FilterParams, cov LaneCo
 		return E2EDurationSummary{}, err
 	}
 
-	byLane, err := s.queryE2EDurationByLane(ctx, f)
+	byLane, err := s.queryE2EDurationByLane(ctx, q, f)
 	if err != nil {
 		return E2EDurationSummary{}, err
 	}
@@ -466,7 +435,7 @@ func (s *Store) queryE2EDuration(ctx context.Context, f FilterParams, cov LaneCo
 	}, nil
 }
 
-func (s *Store) queryE2EDurationByLane(ctx context.Context, f FilterParams) ([]DurationLaneRow, error) {
+func (s *Store) queryE2EDurationByLane(ctx context.Context, q dbQuerier, f FilterParams) ([]DurationLaneRow, error) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -475,7 +444,7 @@ func (s *Store) queryE2EDurationByLane(ctx context.Context, f FilterParams) ([]D
 	where.WriteString(b.appendCommonFilters("m", f, false))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH lane_runs AS (
 			SELECT m.repository, m.lane,
 			       MAX(m.app) AS app,
@@ -549,7 +518,7 @@ func (s *Store) queryE2EDurationByLane(ctx context.Context, f FilterParams) ([]D
 	return out, nil
 }
 
-func (s *Store) queryWeeklySeries(ctx context.Context, f FilterParams) ([]WeeklyPoint, error) {
+func (s *Store) queryWeeklySeries(ctx context.Context, q dbQuerier, f FilterParams) ([]WeeklyPoint, error) {
 	firstWeek := truncateToUTCWeekMonday(f.CurFromDate)
 	lastWeek := truncateToUTCWeekMonday(f.CurToDate)
 
@@ -583,7 +552,7 @@ func (s *Store) queryWeeklySeries(ctx context.Context, f FilterParams) ([]Weekly
 		mainWhere.WriteString(appendPlatformScope(bMain, "m", f.Platform))
 
 		var firstPass, testsRun, lanesPass, lanesTotal, strictPass, strictTotal int
-		if err := s.Pool.QueryRow(ctx, `
+		if err := q.QueryRow(ctx, `
 			SELECT
 				COALESCE(SUM(m.attempt1_first_attempt_passed_count), 0)::integer,
 				COALESCE(SUM(m.attempt1_tests_run), 0)::integer,
@@ -605,7 +574,7 @@ func (s *Store) queryWeeklySeries(ctx context.Context, f FilterParams) ([]Weekly
 
 		// Flaky test count in trailing 14d ending at sliceTo.
 		flakyFrom := sliceTo.AddDate(0, 0, -13)
-		flakyCount, _, err := s.queryFlakyCountsByApp(ctx, f, flakyFrom, sliceTo)
+		flakyCount, _, err := s.queryFlakyCountsByAppQ(ctx, q, f, flakyFrom, sliceTo)
 		if err != nil {
 			return nil, fmt.Errorf("weekly flaky count: %w", err)
 		}
@@ -620,7 +589,7 @@ func (s *Store) queryWeeklySeries(ctx context.Context, f FilterParams) ([]Weekly
 		durWhere.WriteString(bDur.appendCommonFilters("m", f, false))
 		durWhere.WriteString(appendPlatformScope(bDur, "m", f.Platform))
 
-		if err := s.Pool.QueryRow(ctx, `
+		if err := q.QueryRow(ctx, `
 			SELECT
 				PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d.val),
 				PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val),

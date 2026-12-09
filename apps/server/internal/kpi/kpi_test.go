@@ -264,3 +264,21 @@ func TestSafePageOffset(t *testing.T) {
 		t.Fatal("expected limit=0 to fail")
 	}
 }
+
+func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
+	t1, t2 := uuid.New(), uuid.New()
+	s1, s2 := uuid.New(), uuid.New()
+	results := []testResultRow{
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1, s2}}, // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s2}},     // same test, diff sig -> untriaged
+		{TestID: t2, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // diff test, same sig -> untriaged
+	}
+	all, perPlat := aggregateGroupSlices(results, []string{""}, []verdictRow{{TestID: &t1, SignatureID: &s1}}, "1")
+	if all.FailedTestOccurrences != 4 || all.TriagedTestOccurrences != 2 {
+		t.Fatalf("all = %d failed / %d triaged, want 4 failed / 2 triaged", all.FailedTestOccurrences, all.TriagedTestOccurrences)
+	}
+	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
+		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
+	}
+}

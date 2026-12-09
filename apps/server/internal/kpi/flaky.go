@@ -41,38 +41,7 @@ func (s *Store) QueryFlaky(ctx context.Context, f FilterParams) (FlakyResponse, 
 		return FlakyResponse{}, err
 	}
 
-	appSet := map[string]struct{}{}
-	for app := range curByApp {
-		appSet[app] = struct{}{}
-	}
-	if priorHasData {
-		for app := range priorByApp {
-			appSet[app] = struct{}{}
-		}
-	}
-	byApp := make([]AppFlakyCount, 0, len(appSet))
-	for app := range appSet {
-		c := curByApp[app]
-		var pPtr, dPtr *int
-		if priorHasDataByApp[app] {
-			p := priorByApp[app]
-			pPtr = &p
-			d := c - p
-			dPtr = &d
-		}
-		byApp = append(byApp, AppFlakyCount{
-			App:        app,
-			Count:      c,
-			PriorCount: pPtr,
-			Delta:      dPtr,
-		})
-	}
-	sort.Slice(byApp, func(i, j int) bool {
-		if byApp[i].Count != byApp[j].Count {
-			return byApp[i].Count > byApp[j].Count
-		}
-		return byApp[i].App < byApp[j].App
-	})
+	byApp := buildAppFlakyCounts(curByApp, priorByApp, priorHasData, priorHasDataByApp)
 
 	tests, err := s.queryFlakyTestRows(ctx, tx, f)
 	if err != nil {
@@ -111,12 +80,45 @@ func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) stri
 	return sb.String()
 }
 
-func (s *Store) queryFlakyCountsByApp(
-	ctx context.Context,
-	f FilterParams,
-	fromDate, toDate time.Time,
-) (int, map[string]int, error) {
-	return s.queryFlakyCountsByAppQ(ctx, s.Pool, f, fromDate, toDate)
+func buildAppFlakyCounts(
+	curByApp map[string]int,
+	priorByApp map[string]int,
+	priorHasData bool,
+	priorHasDataByApp map[string]bool,
+) []AppFlakyCount {
+	appSet := map[string]struct{}{}
+	for app := range curByApp {
+		appSet[app] = struct{}{}
+	}
+	if priorHasData {
+		for app := range priorByApp {
+			appSet[app] = struct{}{}
+		}
+	}
+	byApp := make([]AppFlakyCount, 0, len(appSet))
+	for app := range appSet {
+		c := curByApp[app]
+		var pPtr, dPtr *int
+		if priorHasDataByApp[app] {
+			p := priorByApp[app]
+			pPtr = &p
+			d := c - p
+			dPtr = &d
+		}
+		byApp = append(byApp, AppFlakyCount{
+			App:        app,
+			Count:      c,
+			PriorCount: pPtr,
+			Delta:      dPtr,
+		})
+	}
+	sort.Slice(byApp, func(i, j int) bool {
+		if byApp[i].Count != byApp[j].Count {
+			return byApp[i].Count > byApp[j].Count
+		}
+		return byApp[i].App < byApp[j].App
+	})
+	return byApp
 }
 
 func (s *Store) queryFlakyCountsByAppQ(
@@ -178,14 +180,6 @@ func (s *Store) queryFlakyCountsByAppQ(
 		total += cnt
 	}
 	return total, byApp, rows.Err()
-}
-
-func (s *Store) queryPriorFlakyCountsByApp(
-	ctx context.Context,
-	f FilterParams,
-	fromDate, toDate time.Time,
-) (bool, int, map[string]int, map[string]bool, error) {
-	return s.queryPriorFlakyCountsByAppQ(ctx, s.Pool, f, fromDate, toDate)
 }
 
 func (s *Store) queryPriorFlakyCountsByAppQ(

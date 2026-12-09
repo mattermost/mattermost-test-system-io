@@ -47,22 +47,18 @@ type KPILaneBreakdownRow struct {
 
 // KPIMainPassCard holds KPI 1 card data (single-repo view).
 type KPIMainPassCard struct {
-	HasData            bool
-	HealthLabel        string
-	HealthClass        string
-	PrimaryRate        string
-	PrimaryDelta       string
-	DeltaClass         string
-	PrimaryMeta        string
-	FirstAttemptPassed int
-	TotalTests         int
-	LaneRate           string
-	LanePassed         int
-	LaneTotal          int
-	HasStrict          bool
-	StrictRate         string
-	StrictPassed       int
-	StrictTotal        int
+	HasData      bool
+	HealthLabel  string
+	HealthClass  string
+	PrimaryRate  string
+	PrimaryDelta string
+	DeltaClass   string
+	PrimaryMeta  string
+	LaneTotal    int
+	HasStrict    bool
+	StrictRate   string
+	StrictPassed int
+	StrictTotal  int
 }
 
 // KPIPRFalseRedCard holds KPI 2 card data (single-repo view).
@@ -108,7 +104,6 @@ type KPIDurationCard struct {
 
 // KPIRecurringFailureRow holds one row in the recurring failures table.
 type KPIRecurringFailureRow struct {
-	SignatureID        string
 	Href               string
 	Title              string
 	NormalizedMessage  string
@@ -117,7 +112,6 @@ type KPIRecurringFailureRow struct {
 	StateClass         string
 	OccurrenceCount    int
 	GroupCount         int
-	AffectedTestCount  int
 	MetaSummary        string
 	DeltaRate14d       string
 	DeltaClass         string
@@ -203,10 +197,13 @@ func BuildKPIOverviewPageWithShow(
 
 	isAllRepos := !filterBar.IsSingleRepo && filterBar.State.Lane == ""
 	activeRepoLabel := ""
-	if filterBar.State.Repo != "" {
+	switch {
+	case filterBar.State.Repo != "":
 		activeRepoLabel = friendlyRepoName(filterBar.State.Repo)
-	} else if filterBar.State.App != "" {
+	case filterBar.State.App != "":
 		activeRepoLabel = filterBar.State.App
+	case filterBar.State.Lane != "":
+		activeRepoLabel = filterBar.State.Lane
 	}
 
 	scorecard := buildRepoScorecard(opts, summary, filterBar.State)
@@ -234,22 +231,18 @@ func BuildKPIOverviewPageWithShow(
 		tl.TotalTests,
 	)
 	mainCard := KPIMainPassCard{
-		HasData:            tl.TotalTests > 0 || ll.TotalLanes > 0,
-		HealthLabel:        mainHealthLabel,
-		HealthClass:        mainHealthClass,
-		PrimaryRate:        mainRate,
-		PrimaryDelta:       mainDelta,
-		DeltaClass:         mainDeltaClass,
-		PrimaryMeta:        mainMeta,
-		FirstAttemptPassed: tl.FirstAttemptPassed,
-		TotalTests:         tl.TotalTests,
-		LaneRate:           formatPct(ll.PassRate),
-		LanePassed:         ll.PassedLanes,
-		LaneTotal:          ll.TotalLanes,
-		HasStrict:          ll.StrictTotalLanes > 0,
-		StrictRate:         formatPct(ll.StrictPassRate),
-		StrictPassed:       ll.StrictPassedLanes,
-		StrictTotal:        ll.StrictTotalLanes,
+		HasData:      tl.TotalTests > 0 || ll.TotalLanes > 0,
+		HealthLabel:  mainHealthLabel,
+		HealthClass:  mainHealthClass,
+		PrimaryRate:  mainRate,
+		PrimaryDelta: mainDelta,
+		DeltaClass:   mainDeltaClass,
+		PrimaryMeta:  mainMeta,
+		LaneTotal:    ll.TotalLanes,
+		HasStrict:    ll.StrictTotalLanes > 0,
+		StrictRate:   formatPct(ll.StrictPassRate),
+		StrictPassed: ll.StrictPassedLanes,
+		StrictTotal:  ll.StrictTotalLanes,
 	}
 
 	prCard := buildPRFalseRedCard(summary.PRFalseRed, prsHref)
@@ -400,13 +393,11 @@ type repoAccum struct {
 	firstPass, testsTotal               int
 	lanesPassed, lanesTotal             int
 	strictPassed, strictTotal           int
-	orchRuns, uploadRuns                int
+	orchRuns                            int
 	settledRed, settledFalse, unsettled int
-	wentGreen, failingElsewhere, other  int
+	wentGreen, failingElsewhere         int
 	prOrch, prUpload                    int
 	durSamples                          int
-	weightedP50                         float64
-	maxP90                              float64
 	exactP50, exactP90                  *float64
 	durLaneCount                        int
 }
@@ -438,7 +429,6 @@ func buildRepoScorecard(opts kpi.FilterOptions, summary kpi.SummaryResponse, bas
 		a.strictPassed += m.StrictLanesPassed
 		a.strictTotal += m.StrictLanesTotal
 		a.orchRuns += m.OrchestratedRuns
-		a.uploadRuns += m.UploadOnlyRuns
 	}
 	if summary.PRFalseRed != nil {
 		for _, p := range summary.PRFalseRed.ByLane {
@@ -448,7 +438,6 @@ func buildRepoScorecard(opts kpi.FilterOptions, summary kpi.SummaryResponse, bas
 			a.unsettled += p.UnsettledRedLanes
 			a.wentGreen += p.WentGreenOnRerun
 			a.failingElsewhere += p.FailingElsewhere
-			a.other += p.Other
 			a.prOrch += p.OrchestratedRuns
 			a.prUpload += p.UploadOnlyRuns
 		}
@@ -464,13 +453,9 @@ func buildRepoScorecard(opts kpi.FilterOptions, summary kpi.SummaryResponse, bas
 			}
 			a.durSamples += d.SampleCount
 			a.durLaneCount++
-			a.weightedP50 += *d.P50Ms * float64(d.SampleCount)
 			a.exactP50 = d.P50Ms
 			if d.P90Ms != nil {
 				a.exactP90 = d.P90Ms
-				if *d.P90Ms > a.maxP90 {
-					a.maxP90 = *d.P90Ms
-				}
 			}
 		}
 	}
@@ -504,7 +489,7 @@ func formatRepoScorecardRow(
 	flakyByApp map[string]kpi.AppFlakyCount,
 	base KPIFilterState,
 ) KPIRepoScorecardRow {
-	rState := KPIFilterState{Repo: a.repo, Window: base.Window, Limit: base.Limit, ActionPath: "/kpi"}
+	rState := KPIFilterState{Repo: a.repo, Window: base.Window, Limit: base.Limit}
 	isOrch := a.orchRuns+a.prOrch > 0
 	mode := "Upload-only"
 	if isOrch {
@@ -530,7 +515,7 @@ func formatRepoScorecardRow(
 
 	prText, prSub := formatRepoPRFalseRedCell(a)
 
-	flakyText := "0"
+	flakyText := kpiNotAvailable
 	if appName := resolveRepoApp(a.repo, a.app); appName != "" {
 		if fa, ok := flakyByApp[appName]; ok {
 			flakyText = strconv.Itoa(fa.Count)
@@ -770,7 +755,6 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 
 		deltaText, deltaClass := formatFailureDelta14d(r.DeltaRatePer1k, r.Occurrences14d, r.AffectedRuns14d, r.PriorOccurrences14d, r.PriorAffectedRuns14d)
 		out = append(out, KPIRecurringFailureRow{
-			SignatureID:        r.SignatureID,
 			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, state.Page, state.Sort, true),
 			Title:              title,
 			NormalizedMessage:  normMsg,
@@ -779,7 +763,6 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 			StateClass:         stateClass,
 			OccurrenceCount:    r.OccurrenceCount,
 			GroupCount:         r.GroupCount,
-			AffectedTestCount:  r.AffectedTestCount,
 			MetaSummary:        pluralize(r.AffectedTestCount, "test", "tests") + " · " + pluralize(r.GroupCount, "CI run", "CI runs"),
 			DeltaRate14d:       deltaText,
 			DeltaClass:         deltaClass,

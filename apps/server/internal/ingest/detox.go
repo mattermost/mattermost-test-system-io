@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type detoxReport struct {
@@ -38,7 +36,7 @@ type detoxTestResult struct {
 // extractDetox parses a Detox (Jest) JSON report. Jest reports per-file with
 // a nested ancestorTitles describe chain; we group by the joined chain into
 // one ExtractedSuite per unique chain within a file.
-func extractDetox(body []byte, seq *int, _ teststatus.Rule) []ExtractedSuite {
+func extractDetox(body []byte, seq *int) []ExtractedSuite {
 	var r detoxReport
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil

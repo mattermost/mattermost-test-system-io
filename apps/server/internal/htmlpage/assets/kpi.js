@@ -8,7 +8,7 @@
       var name = sel.getAttribute('name');
       if (!name) return;
       var val = (sel.value || '').trim();
-      if (!val || (name === 'window' && val === '30d')) {
+      if (!val) {
         params.delete(name);
       } else {
         params.set(name, val);

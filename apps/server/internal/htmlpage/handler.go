@@ -420,7 +420,8 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	now := h.KPI.NowTime()
-	params, err := kpi.ParseFailureDetailParams(r.URL.Query(), now)
+	q := r.URL.Query()
+	params, err := kpi.ParseFailureDetailParams(q, now)
 	if err != nil {
 		if errors.Is(err, kpi.ErrValidation) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -428,6 +429,20 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		}
 		http.Error(w, "invalid query", http.StatusBadRequest)
 		return
+	}
+	var listPage, listLimit int
+	if q.Has("page") || q.Has("limit") {
+		listParams, lpErr := kpi.ParseFailuresParams(q, now)
+		if lpErr != nil {
+			if errors.Is(lpErr, kpi.ErrValidation) {
+				http.Error(w, lpErr.Error(), http.StatusBadRequest)
+				return
+			}
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
+		listPage = listParams.Page
+		listLimit = listParams.Limit
 	}
 	detail, err := h.KPI.QueryFailureDetail(r.Context(), sigID, params)
 	if err != nil {
@@ -441,8 +456,14 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "failed to load failure signature", http.StatusInternalServerError)
 		return
 	}
+	if listPage > 0 {
+		detail.Filters.Page = listPage
+	}
+	if listLimit > 0 {
+		detail.Filters.Limit = listLimit
+	}
 
-	showAll := strings.TrimSpace(r.URL.Query().Get("show")) == "all"
+	showAll := strings.TrimSpace(q.Get("show")) == "all"
 	page := BuildKPIFailureDetailPageWithShow(h.Site, detail, now, showAll)
 	html, err := RenderKPIFailureDetail(page)
 	if err != nil {

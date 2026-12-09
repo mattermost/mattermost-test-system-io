@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
-
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // Extract dispatches to the framework-specific parser and returns the parsed
@@ -14,21 +12,21 @@ import (
 // per-test). seq is a running counter the caller keeps across all JSON files
 // in a single upload so case ordinals stay globally monotonic.
 //
-// Production uploads pass teststatus.RuleShared so stored test_cases.status
-// values preserve canonical classifications regardless of TSIO_STATUS_RULE.
-func Extract(framework string, body []byte, seq *int, rule teststatus.Rule) (suites []ExtractedSuite, reportStart, reportEnd *time.Time) {
+// Write-time ingest always applies canonical shared status rules so stored
+// test_cases.status values remain lossless regardless of TSIO_STATUS_RULE.
+func Extract(framework string, body []byte, seq *int) (suites []ExtractedSuite, reportStart, reportEnd *time.Time) {
 	framework = strings.ToLower(strings.TrimSpace(framework))
 	switch framework {
 	case "playwright":
-		suites = extractPlaywright(body, seq, rule)
+		suites = extractPlaywright(body, seq)
 	case "cypress":
-		suites = extractCypress(body, seq, rule)
+		suites = extractCypress(body, seq)
 	case "detox":
-		suites = extractDetox(body, seq, rule)
+		suites = extractDetox(body, seq)
 	case "maestro":
 		suites = extractMaestro(body, seq)
 	default:
-		suites = autoDetect(body, seq, rule)
+		suites = autoDetect(body, seq)
 	}
 	reportStart, reportEnd = parseReportStats(body)
 	return
@@ -37,11 +35,10 @@ func Extract(framework string, body []byte, seq *int, rule teststatus.Rule) (sui
 // autoDetect runs structural sniffing across the supported frameworks,
 // returning the first extractor whose parse yields at least one suite.
 // Defensive fallback when the framework column is mis-set.
-func autoDetect(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite {
-	maestro := func(b []byte, s *int, _ teststatus.Rule) []ExtractedSuite { return extractMaestro(b, s) }
-	for _, f := range []func([]byte, *int, teststatus.Rule) []ExtractedSuite{extractPlaywright, extractCypress, extractDetox, maestro} {
+func autoDetect(body []byte, seq *int) []ExtractedSuite {
+	for _, f := range []func([]byte, *int) []ExtractedSuite{extractPlaywright, extractCypress, extractDetox, extractMaestro} {
 		scratch := *seq
-		if out := f(body, &scratch, rule); len(out) > 0 {
+		if out := f(body, &scratch); len(out) > 0 {
 			*seq = scratch
 			return out
 		}

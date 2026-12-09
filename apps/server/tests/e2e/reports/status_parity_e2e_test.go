@@ -51,11 +51,11 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 		jobName    = "worker-1"
 
 		wantPassed   = 1
-		wantFailed   = 4
+		wantFailed   = 5
 		wantFlaky    = 3
 		wantSkipped  = 2
-		wantTotal    = 10
-		wantPassRate = 50
+		wantTotal    = 11
+		wantPassRate = 44 // 4/9 = 44.44% -> 44
 	)
 
 	// 1. Go teststatus verification on the canonical fixture.
@@ -68,8 +68,9 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 	fixture := []fixtureTest{
 		{title: "passed", attempts: []string{"passed"}, wantVerdict: teststatus.Passed},
 		{title: "flaky fail+pass", attempts: []string{"failed", "passed"}, wantVerdict: teststatus.Flaky},
-		{title: "flaky pass+fail", attempts: []string{"passed", "failed"}, frameworkFlaky: true, wantVerdict: teststatus.Flaky},
-		{title: "flaky framework", attempts: []string{"flaky"}, frameworkFlaky: true, wantVerdict: teststatus.Flaky},
+		{title: "flaky pass+fail", attempts: []string{"passed", "failed"}, wantVerdict: teststatus.Flaky},
+		{title: "flaky framework", attempts: []string{"flaky"}, wantVerdict: teststatus.Flaky},
+		{title: "test.fail all-failed despite framework flaky", attempts: []string{"timedOut", "failed"}, frameworkFlaky: true, wantVerdict: teststatus.Failed},
 		{title: "failed", attempts: []string{"failed"}, wantVerdict: teststatus.Failed},
 		{title: "timedOut", attempts: []string{"timedOut"}, wantVerdict: teststatus.Failed},
 		{title: "interrupted", attempts: []string{"interrupted"}, wantVerdict: teststatus.Failed},
@@ -221,17 +222,19 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 		{"title": "flaky2", "full_title": "parity > flaky pass+fail", "status": "passed", "retry_count": 0, "duration_ms": 10, "ordinal": 3},
 		{"title": "flaky2", "full_title": "parity > flaky pass+fail", "status": "failed", "retry_count": 1, "duration_ms": 10, "ordinal": 4},
 		{"title": "flaky3", "full_title": "parity > flaky framework", "status": "flaky", "retry_count": 0, "duration_ms": 10, "ordinal": 5},
-		{"title": "failed", "full_title": "parity > failed", "status": "failed", "retry_count": 0, "duration_ms": 10, "ordinal": 6},
-		{"title": "timedOut", "full_title": "parity > timedOut", "status": "timedOut", "retry_count": 0, "duration_ms": 10, "ordinal": 7},
-		{"title": "interrupted", "full_title": "parity > interrupted", "status": "interrupted", "retry_count": 0, "duration_ms": 10, "ordinal": 8},
-		{"title": "skipped", "full_title": "parity > skipped", "status": "skipped", "retry_count": 0, "duration_ms": 0, "ordinal": 9},
-		{"title": "pending", "full_title": "parity > pending", "status": "pending", "retry_count": 0, "duration_ms": 0, "ordinal": 10},
-		{"title": "unknown", "full_title": "parity > unknown", "status": "unknown", "retry_count": 0, "duration_ms": 10, "ordinal": 11},
+		{"title": "all-failed-test-fail", "full_title": "parity > test.fail all-failed", "status": "timedOut", "retry_count": 0, "duration_ms": 10, "ordinal": 6},
+		{"title": "all-failed-test-fail", "full_title": "parity > test.fail all-failed", "status": "failed", "retry_count": 1, "duration_ms": 10, "ordinal": 7},
+		{"title": "failed", "full_title": "parity > failed", "status": "failed", "retry_count": 0, "duration_ms": 10, "ordinal": 8},
+		{"title": "timedOut", "full_title": "parity > timedOut", "status": "timedOut", "retry_count": 0, "duration_ms": 10, "ordinal": 9},
+		{"title": "interrupted", "full_title": "parity > interrupted", "status": "interrupted", "retry_count": 0, "duration_ms": 10, "ordinal": 10},
+		{"title": "skipped", "full_title": "parity > skipped", "status": "skipped", "retry_count": 0, "duration_ms": 0, "ordinal": 11},
+		{"title": "pending", "full_title": "parity > pending", "status": "pending", "retry_count": 0, "duration_ms": 0, "ordinal": 12},
+		{"title": "unknown", "full_title": "parity > unknown", "status": "unknown", "retry_count": 0, "duration_ms": 10, "ordinal": 13},
 		// Edge cases: empty/whitespace full_title must not be counted.
-		{"title": "empty-title", "full_title": "   ", "status": "passed", "retry_count": 0, "duration_ms": 1, "ordinal": 12},
-		{"title": "tab_only", "full_title": "\t\n", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 13},
-		{"title": "nbsp-title", "full_title": "\u00a0", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 14},
-		{"title": "vtab-title", "full_title": "\v", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 15},
+		{"title": "empty-title", "full_title": "   ", "status": "passed", "retry_count": 0, "duration_ms": 1, "ordinal": 14},
+		{"title": "tab_only", "full_title": "\t\n", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 15},
+		{"title": "nbsp-title", "full_title": "\u00a0", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 16},
+		{"title": "vtab-title", "full_title": "\v", "status": "failed", "retry_count": 0, "duration_ms": 1, "ordinal": 17},
 	}
 	code, raw = postAPI("/api/v1/orchestration/complete", map[string]any{
 		"repository":     defaultRepository,
@@ -312,6 +315,7 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 					{"title": "flaky fail+pass", "tests": [{"status": "flaky", "results": [{"status": "failed", "retry": 0, "duration": 10}, {"status": "passed", "retry": 1, "duration": 10}]}]},
 					{"title": "flaky pass+fail", "tests": [{"status": "flaky", "results": [{"status": "passed", "retry": 0, "duration": 10}, {"status": "failed", "retry": 1, "duration": 10}]}]},
 					{"title": "flaky framework", "tests": [{"status": "flaky", "results": [{"status": "flaky", "retry": 0, "duration": 10}]}]},
+					{"title": "test.fail all-failed", "tests": [{"status": "flaky", "expectedStatus": "failed", "results": [{"status": "timedOut", "retry": 0, "duration": 10}, {"status": "failed", "retry": 1, "duration": 10}]}]},
 					{"title": "failed", "tests": [{"status": "unexpected", "results": [{"status": "failed", "retry": 0, "duration": 10}]}]},
 					{"title": "timedOut", "tests": [{"status": "unexpected", "results": [{"status": "timedOut", "retry": 0, "duration": 10}]}]},
 					{"title": "interrupted", "tests": [{"status": "unexpected", "results": [{"status": "interrupted", "retry": 0, "duration": 10}]}]},
@@ -462,8 +466,8 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 			page.TestPassed, page.TestFailed, page.TestFlaky, page.TestSkipped, page.TestTotal,
 			wantPassed, wantFailed, wantFlaky, wantSkipped, wantTotal)
 	}
-	if page.PassRate != "50" {
-		t.Fatalf("SSR RunPage PassRate = %q, want \"50\"", page.PassRate)
+	if page.PassRate != "44.4" {
+		t.Fatalf("SSR RunPage PassRate = %q, want \"44.4\"", page.PassRate)
 	}
 	if page.TestStatus != "failed" || page.UnitFail != 2 {
 		t.Fatalf("SSR RunPage TestStatus=%q UnitFail=%d, want failed and 2", page.TestStatus, page.UnitFail)
@@ -478,7 +482,7 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 		t.Fatalf("GET %s = %d, want 200", homeRow.Href, rec.Code)
 	}
 	bodyStr := rec.Body.String()
-	for _, want := range []string{"50%", ">10</span> total", "4 failed", "3 flaky", ">2</span> skipped"} {
+	for _, want := range []string{"44.4%", ">11</span> total", "5 failed", "3 flaky", ">2</span> skipped"} {
 		if !strings.Contains(bodyStr, want) {
 			t.Fatalf("SSR ServeRun HTML missing %q", want)
 		}

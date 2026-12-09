@@ -912,54 +912,14 @@ func utcOrNil(t *time.Time) *time.Time {
 // reports.aggregateOrchestrationTestCounts).
 // Returns (nil, nil) when no attempts have yet reported test_cases.
 func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID, rule teststatus.Rule) (*testCounts, error) {
-	query := `
-		WITH per_test AS (
-			SELECT
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				COALESCE(BOOL_OR(tc->>'status' IN ('passed', 'flaky')), false) AS ever_passed,
-				COALESCE(BOOL_OR(tc->>'status' IN ('failed', 'timedOut', 'interrupted')), false) AS ever_failed,
-				COALESCE(BOOL_OR(tc->>'status' = 'skipped'), false) AS ever_skipped
-			  FROM attempts a
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.run_id = $1
-			   AND a.test_cases IS NOT NULL
-			   AND jsonb_typeof(a.test_cases) = 'array'
-			   AND COALESCE(tc->>'full_title', '') <> ''
-			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
-		)
+	query := "WITH " + teststatus.OrchestrationTestCountsCTE("counts", "FROM attempts a", "a.run_id = $1", rule) + `
 		SELECT
-			COUNT(*) FILTER (WHERE ever_passed AND NOT ever_failed) AS passed,
-			COUNT(*) FILTER (WHERE NOT ever_passed AND (ever_failed OR NOT ever_skipped)) AS failed,
-			COUNT(*) FILTER (WHERE ever_passed AND ever_failed) AS flaky,
-			COUNT(*) FILTER (WHERE ever_skipped AND NOT ever_passed AND NOT ever_failed) AS skipped,
-			COUNT(*) AS total
-		  FROM per_test
-	`
-	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
-		query = `
-		WITH per_test AS (
-			SELECT
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				tsio_test_verdict(ARRAY_AGG(tc->>'status')) AS verdict
-			  FROM attempts a
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.run_id = $1
-			   AND a.test_cases IS NOT NULL
-			   AND jsonb_typeof(a.test_cases) = 'array'
-			   AND BTRIM(COALESCE(tc->>'full_title', ''), E' \t\n\r\u000b\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') <> ''
-			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
-		)
-		SELECT
-			COUNT(*) FILTER (WHERE verdict = 'passed') AS passed,
-			COUNT(*) FILTER (WHERE verdict = 'failed') AS failed,
-			COUNT(*) FILTER (WHERE verdict = 'flaky') AS flaky,
-			COUNT(*) FILTER (WHERE verdict = 'skipped') AS skipped,
-			COUNT(*) FILTER (WHERE verdict IS NOT NULL) AS total
-		  FROM per_test
-	`
-	}
+			COALESCE(SUM(passed), 0),
+			COALESCE(SUM(failed), 0),
+			COALESCE(SUM(flaky), 0),
+			COALESCE(SUM(skipped), 0),
+			COALESCE(SUM(total), 0)
+		  FROM counts_agg`
 	var t testCounts
 	err := pool.QueryRow(ctx, query, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
 	if err != nil {

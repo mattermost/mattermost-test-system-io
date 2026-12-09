@@ -2,8 +2,6 @@ package ingest
 
 import (
 	"testing"
-
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestExtractCypress_StatusesAndRetries(t *testing.T) {
@@ -107,7 +105,7 @@ func TestExtractCypress_StatusesAndRetries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seq := 0
 			body := []byte(`{"results":[{"title":"root","file":"cypress/e2e/login.cy.ts","suites":[{"title":"Login","tests":[` + tc.testJSON + `]}]}]}`)
-			suites := extractCypress(body, &seq, teststatus.RuleLegacy)
+			suites := extractCypress(body, &seq)
 			if len(suites) != 1 || len(suites[0].Cases) != 1 {
 				t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
 			}
@@ -118,7 +116,7 @@ func TestExtractCypress_StatusesAndRetries(t *testing.T) {
 			if got.RetryCount != tc.wantRetry {
 				t.Errorf("retry_count = %d, want %d", got.RetryCount, tc.wantRetry)
 			}
-			passed, failed, skipped, flaky, unique := countStatuses(suites[0].Cases, teststatus.RuleLegacy)
+			passed, failed, skipped, flaky, unique := countStatuses(suites[0].Cases)
 			if unique != 1 || passed != tc.wantPassed || failed != tc.wantFailed || skipped != tc.wantSkip || flaky != tc.wantFlaky {
 				t.Errorf("counts p/f/s/fl/u = %d/%d/%d/%d/%d, want %d/%d/%d/%d/1",
 					passed, failed, skipped, flaky, unique, tc.wantPassed, tc.wantFailed, tc.wantSkip, tc.wantFlaky)
@@ -206,7 +204,7 @@ func TestExtractCypress_Errors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seq := 0
 			body := []byte(`{"results":[{"title":"root","file":"a.cy.ts","tests":[` + tc.testJSON + `]}]}`)
-			suites := extractCypress(body, &seq, teststatus.RuleLegacy)
+			suites := extractCypress(body, &seq)
 			if len(suites) != 1 || len(suites[0].Cases) != 1 {
 				t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
 			}

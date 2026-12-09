@@ -625,3 +625,49 @@ func TestPaginateRecurringFailures_OverflowAndBounds(t *testing.T) {
 		t.Fatalf("overflow page=MaxInt limit=50 got %+v, want non-nil empty slice", got)
 	}
 }
+
+func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
+	t1, t2 := uuid.New(), uuid.New()
+	s1, s2 := uuid.New(), uuid.New()
+	results := []testResultRow{
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1, s2}}, // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s2}},     // same test, diff sig -> untriaged
+		{TestID: t2, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // diff test, same sig -> untriaged
+	}
+	all, perPlat := aggregateGroupSlices(results, []string{""}, []verdictRow{{TestID: &t1, SignatureID: &s1}}, "1")
+	if all.FailedTestOccurrences != 4 || all.TriagedTestOccurrences != 2 {
+		t.Fatalf("all = %d failed / %d triaged, want 4 failed / 2 triaged", all.FailedTestOccurrences, all.TriagedTestOccurrences)
+	}
+	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
+		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
+	}
+}
+
+func TestComputeWindowRates_AffectedRuns7dUsesAllHistoryTests(t *testing.T) {
+	today := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	todayDay := utcDayNum(today)
+	curFromDay := utcDayNum(today.AddDate(0, 0, -6))
+
+	acc := newSigAccum(nil)
+	acc.addMetricRow(dailySigMetricRow{
+		MetricDate:      today.AddDate(0, 0, -10),
+		OccurrenceCount: 1,
+		RawAttemptCount: 1,
+		GroupCount:      1,
+		LastSeenAt:      today.AddDate(0, 0, -10),
+	}, curFromDay, todayDay)
+
+	runsByDay := map[int64]int{
+		todayDay - 2: 550,
+	}
+	winRunsByDay := map[int64]int{}
+
+	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, todayDay, nil)
+	if rates.state != FailureStateQuiet {
+		t.Fatalf("state = %q, want Quiet", rates.state)
+	}
+	if rates.affectedRuns7d != 550 || rates.affectedRunsWin != 0 {
+		t.Fatalf("affectedRuns7d=%d affectedRunsWin=%d, want 550 and 0", rates.affectedRuns7d, rates.affectedRunsWin)
+	}
+}

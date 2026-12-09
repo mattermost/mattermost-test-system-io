@@ -23,7 +23,6 @@ DROP TABLE IF EXISTS kpi_group_rollups;
 
 DROP VIEW IF EXISTS kpi_test_results;
 
-DROP INDEX IF EXISTS verdicts_group_idx;
 DROP INDEX IF EXISTS report_groups_kpi_unrefreshed_idx;
 
 ALTER TABLE report_groups

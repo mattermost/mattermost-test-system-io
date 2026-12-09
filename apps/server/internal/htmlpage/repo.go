@@ -50,13 +50,13 @@ func BuildRepoPageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInf
 
 	liveRuns := make([]HomeRunRow, 0, len(data.Live))
 	for i, r := range data.Live {
-		row := mapLiveRun(r, rule)
+		row := mapLiveRun(r)
 		row.RowNum = i + 1
 		liveRuns = append(liveRuns, row)
 	}
 	staticRuns := make([]HomeRunRow, 0, len(data.Static))
 	for i, r := range data.Static {
-		row := mapStaticRun(r, rule)
+		row := mapStaticRun(r)
 		row.RowNum = data.Offset + i + 1
 		staticRuns = append(staticRuns, row)
 	}

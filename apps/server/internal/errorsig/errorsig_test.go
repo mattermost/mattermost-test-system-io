@@ -228,7 +228,7 @@ func evaluateCorpus(samples []validationSample, includeTopFrame bool) validation
 	sigClusters := map[string]map[string]bool{}
 
 	for _, s := range samples {
-		sig := ComputeWithOptions(Input{
+		sig := computeWithOptions(Input{
 			Framework:    s.Framework,
 			Status:       s.Status,
 			ErrorMessage: s.ErrorMessage,
@@ -646,7 +646,7 @@ func TestEdgeCaseRegressions(t *testing.T) {
 	})
 }
 
-func TestCodeRabbitRound1Regressions(t *testing.T) {
+func TestSelectorAndFrameRegressions(t *testing.T) {
 	t.Parallel()
 
 	t.Run("protect_selectors_before_dynamic_tokens_and_nested_markers", func(t *testing.T) {
@@ -698,8 +698,8 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 	})
 
 	t.Run("comparison_mode_length_prefixed_and_bare_header_runtime_detail", func(t *testing.T) {
-		s1 := ComputeWithOptions(Input{Framework: "playwright", Status: "failed", ErrorMessage: "Error: A|B", ErrorStack: "    at specs/c.ts:10:2"}, true)
-		s2 := ComputeWithOptions(Input{Framework: "playwright", Status: "failed", ErrorMessage: "Error: A", ErrorStack: "    at B|specs/c.ts:10:2"}, true)
+		s1 := computeWithOptions(Input{Framework: "playwright", Status: "failed", ErrorMessage: "Error: A|B", ErrorStack: "    at specs/c.ts:10:2"}, true)
+		s2 := computeWithOptions(Input{Framework: "playwright", Status: "failed", ErrorMessage: "Error: A", ErrorStack: "    at B|specs/c.ts:10:2"}, true)
 		if s1.Fingerprint == s2.Fingerprint {
 			t.Fatalf("pipe-delimited comparison hash collision: %s", s1.Fingerprint)
 		}
@@ -714,7 +714,7 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("coderabbit_round2_url_frame_prose_and_resplit", func(t *testing.T) {
+	t.Run("url_frame_prose_and_resplit", func(t *testing.T) {
 		if got := NormalizeMessage("Error: fetch https://host/files/550e8400-e29b-41d4-a716-446655440000/run-a failed"); got != "Error: fetch <url> failed" {
 			t.Fatalf("url with embedded uuid got %q, want Error: fetch <url> failed", got)
 		}
@@ -737,7 +737,7 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("coderabbit_round3_ipv6_ws_nodemodules_strict_at_frame", func(t *testing.T) {
+	t.Run("ipv6_ws_nodemodules_strict_at_frame", func(t *testing.T) {
 		if got := NormalizeMessage("Error: connect http://[::1]:8065/login failed"); got != "Error: connect <url> failed" {
 			t.Fatalf("ipv6 url with path got %q", got)
 		}
@@ -760,7 +760,7 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("coderabbit_round4_url_parens_css_sibling_native_frames", func(t *testing.T) {
+	t.Run("url_parens_css_sibling_native_frames", func(t *testing.T) {
 		a := NormalizeMessage("Error: download https://ci.example/artifacts/run(1)/worker-a.log failed")
 		b := NormalizeMessage("Error: download https://ci.example/artifacts/run(1)/worker-b.log failed")
 		if a != "Error: download <url> failed" || a != b {
@@ -819,7 +819,7 @@ func TestCodeRabbitRound1Regressions(t *testing.T) {
 	})
 }
 
-func TestCodeRabbitRound2Regressions(t *testing.T) {
+func TestNormalizationAndHeadingRegressions(t *testing.T) {
 	t.Parallel()
 
 	t.Run("windows_temp_profile_with_spaces", func(t *testing.T) {
@@ -890,7 +890,7 @@ func TestCodeRabbitRound2Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("coderabbit_round5_pr142_fixes", func(t *testing.T) {
+	t.Run("selectors_capped_decor_prefix_and_native_fallback", func(t *testing.T) {
 		gotAttr := NormalizeMessage(`Error: request-id="550e8400-e29b-41d4-a716-446655440000" for id="row_9" data-testid="item-1" data-cy="cy-2" data-test="t-3" data-qa="q-4" testID="btn_1" accessibilityLabel="tab-2"`)
 		wantAttr := `Error: request-id="<uuid>" for id="row_9" data-testid="item-1" data-cy="cy-2" data-test="t-3" data-qa="q-4" testID="btn_1" accessibilityLabel="tab-2"`
 		if gotAttr != wantAttr {

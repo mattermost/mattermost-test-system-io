@@ -247,24 +247,11 @@ func passRateDisplayForTotals(total, passed, failed, flaky, skipped int, rule te
 			failed += rem
 		}
 	}
-	return passRateDisplayWithRule(passed, failed, flaky, rule)
+	return passRateDisplay(passed, failed, flaky)
 }
 
-func passRateDisplayWithRule(passed, failed, flaky int, rule teststatus.Rule) string {
-	var (
-		rate float64
-		ok   bool
-	)
-	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
-		rate, ok = teststatus.PassRate(passed, failed, flaky)
-	} else {
-		pass := passed + flaky
-		denom := pass + failed
-		if denom > 0 {
-			rate = float64(pass*100) / float64(denom)
-			ok = true
-		}
-	}
+func passRateDisplay(passed, failed, flaky int) string {
+	rate, ok := teststatus.PassRate(passed, failed, flaky)
 	if !ok {
 		return ""
 	}
@@ -272,10 +259,6 @@ func passRateDisplayWithRule(passed, failed, flaky int, rule teststatus.Rule) st
 		return "100"
 	}
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.1f", math.Floor(rate*10)/10), "0"), ".")
-}
-
-func passRateDisplay(passed, failed, flaky int) string {
-	return passRateDisplayWithRule(passed, failed, flaky, teststatus.RuleShared)
 }
 
 func passRateColorClass(rate string) string {

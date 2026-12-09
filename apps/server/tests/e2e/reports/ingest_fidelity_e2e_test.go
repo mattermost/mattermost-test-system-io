@@ -46,7 +46,7 @@ const fidelityPlaywrightJSON = `{
                   "retry": 0,
                   "startTime": "2026-01-01T00:00:00.000Z",
                   "annotations": [{"type": "slow", "description": "waited"}],
-                  "errors": [{"message": "Error: Expected 200\n    at login.spec.ts:14:5", "location": {"file": "login.spec.ts", "line": 14, "column": 5}}]
+                  "errors": [{"message": "Error: Expected 200\n    at login.spec.ts:14:5", "stack": "Error: Expected 200\n    at login.spec.ts:14:5\n    at runAuth (auth.ts:42:9)", "location": {"file": "login.spec.ts", "line": 14, "column": 5}}]
                 }
               ]
             }
@@ -211,8 +211,8 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 	if len(sso.annotations) != 2 {
 		t.Fatalf("pw annotations len = %d, want 2: %+v", len(sso.annotations), sso.annotations)
 	}
-	if sso.errorStack != nil {
-		t.Fatalf("pw error_stack = %v, want NULL", *sso.errorStack)
+	if sso.errorStack == nil || !strings.Contains(*sso.errorStack, "runAuth (auth.ts:42:9)") {
+		t.Fatalf("pw error_stack = %v, want stack trace", sso.errorStack)
 	}
 
 	clean := pwCases["renders login page"]
@@ -275,6 +275,9 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 	if !reflect.DeepEqual(apiCases[0].Tags, []string{"smoke", "auth"}) {
 		t.Errorf("/cases[0].tags = %v, want [smoke auth]", apiCases[0].Tags)
 	}
+	if apiCases[0].ErrorStack == nil || !strings.Contains(*apiCases[0].ErrorStack, "runAuth (auth.ts:42:9)") {
+		t.Errorf("/cases[0].error_stack = %v, want stack trace", apiCases[0].ErrorStack)
+	}
 	if apiCases[1].Project != nil || apiCases[1].Tags == nil || len(apiCases[1].Tags) != 0 {
 		t.Errorf("/cases[1] project=%v tags=%v, want nil and []", apiCases[1].Project, apiCases[1].Tags)
 	}
@@ -299,7 +302,7 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 	if r0.ProjectName != "chromium" {
 		t.Errorf("specs[0].results[0].project_name = %q, want chromium", r0.ProjectName)
 	}
-	if !strings.Contains(r0.ErrorsJSON, "Expected 200") || !strings.Contains(r0.ErrorsJSON, "login.spec.ts:14:5") {
+	if !strings.Contains(r0.ErrorsJSON, "Expected 200") || !strings.Contains(r0.ErrorsJSON, `"estack"`) || !strings.Contains(r0.ErrorsJSON, "runAuth (auth.ts:42:9)") {
 		t.Errorf("specs[0].results[0].errors_json = %q, want message and estack", r0.ErrorsJSON)
 	}
 

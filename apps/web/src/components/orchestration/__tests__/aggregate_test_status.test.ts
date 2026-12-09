@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   aggregateTestStatus,
   aggregateUnitTests,
+  mapAttemptStatusToUnitState,
 } from '@/components/orchestration/orchestration_tab';
 import type { SnapshotTestCase, SnapshotUnit, TestCaseStatus } from '@/types/orchestration';
 
@@ -83,5 +84,14 @@ describe('aggregateUnitTests', () => {
     );
 
     expect(Array.from(out.entries())).toEqual([['valid title', 'passed']]);
+  });
+});
+
+describe('mapAttemptStatusToUnitState', () => {
+  it('maps pending and blank statuses to completed_skipped and fails closed on unknown', () => {
+    expect(mapAttemptStatusToUnitState('pending')).toBe('completed_skipped');
+    expect(mapAttemptStatusToUnitState('')).toBe('completed_skipped');
+    expect(mapAttemptStatusToUnitState(null)).toBe('completed_skipped');
+    expect(mapAttemptStatusToUnitState('crashed')).toBe('completed_fail');
   });
 });

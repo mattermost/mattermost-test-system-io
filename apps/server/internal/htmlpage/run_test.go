@@ -139,28 +139,11 @@ func TestPassRateDisplayRun(t *testing.T) {
 	if got := passRateDisplay(10, 0, 0); got != "100" {
 		t.Fatalf("got %q", got)
 	}
-	for _, c := range []struct {
-		name                           string
-		passed, failed, flaky, skipped int
-	}{
-		{"mixed with skipped", 8, 1, 1, 5},
-		{"all skipped", 0, 0, 0, 4},
-		{"zero total", 0, 0, 0, 0},
-		{"no skipped", 9, 1, 0, 0},
-	} {
-		want := passRateDisplay(c.passed, c.failed, c.flaky)
-		if c.name == "mixed with skipped" && want != "90" {
-			t.Fatalf("%s: main formula = %q, want 90", c.name, want)
-		}
-		if got := passRateDisplayWithRule(c.passed, c.failed, c.flaky, teststatus.RuleLegacy); got != want {
-			t.Fatalf("%s: legacy = %q, want main passRateDisplay %q", c.name, got, want)
-		}
+	if got := passRateDisplay(8, 1, 1); got != "90" {
+		t.Fatalf("mixed with skipped = %q, want 90", got)
 	}
-	if got := passRateDisplayWithRule(8, 1, 1, teststatus.RuleShared); got != "90" {
-		t.Fatalf("shared passRateDisplayWithRule = %q, want 90", got)
-	}
-	if got := passRateDisplayWithRule(0, 0, 0, teststatus.RuleShared); got != "" {
-		t.Fatalf("shared all-skipped = %q, want empty", got)
+	if got := passRateDisplay(0, 0, 0); got != "" {
+		t.Fatalf("all skipped = %q, want empty", got)
 	}
 }
 

@@ -60,7 +60,7 @@ func extractPlaywright(body []byte, seq *int) []ExtractedSuite {
 	}
 	var out []ExtractedSuite
 	for _, s := range r.Suites {
-		out = append(out, walkPlaywrightSuite(s, "", "", nil, seq)...)
+		out = append(out, walkPlaywrightSuite(s, "", "", seq)...)
 	}
 	return out
 }
@@ -73,7 +73,6 @@ func extractPlaywright(body []byte, seq *int) []ExtractedSuite {
 func walkPlaywrightSuite(
 	s playwrightSuite,
 	ancestorPrefix, ancestorFile string,
-	ancestorTags []string,
 	seq *int,
 ) []ExtractedSuite {
 	title := s.Title
@@ -94,17 +93,16 @@ func walkPlaywrightSuite(
 	if ancestorPrefix != "" {
 		fullPrefix = ancestorPrefix + " > " + title
 	}
-	suiteTags := mergeTags(ancestorTags)
 
 	var cases []ExtractedCase
 	for _, spec := range s.Specs {
+		tags := mergeTags(spec.Tags)
 		for _, t := range spec.Tests {
 			var project *string
 			if t.ProjectName != "" {
 				p := t.ProjectName
 				project = &p
 			}
-			tags := mergeTags(suiteTags, spec.Tags)
 			for _, res := range t.Results {
 				tc := ExtractedCase{
 					Title:       spec.Title,
@@ -128,6 +126,10 @@ func walkPlaywrightSuite(
 				if pwErr != nil {
 					if msg := firstNonEmpty(pwErr.Message, pwErr.Stack); msg != "" {
 						tc.ErrorMessage = &msg
+					}
+					if pwErr.Stack != "" {
+						stk := pwErr.Stack
+						tc.ErrorStack = &stk
 					}
 				}
 				if res.StartTime != "" {
@@ -162,7 +164,7 @@ func walkPlaywrightSuite(
 		out = append(out, suite)
 	}
 	for _, nested := range s.Suites {
-		out = append(out, walkPlaywrightSuite(nested, fullPrefix, currentFile, suiteTags, seq)...)
+		out = append(out, walkPlaywrightSuite(nested, fullPrefix, currentFile, seq)...)
 	}
 	return out
 }

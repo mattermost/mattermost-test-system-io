@@ -40,7 +40,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // ---------- request/response bodies ----------
@@ -770,9 +769,9 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 		}
 		// Write-time shard ingest stays on canonical shared rules regardless of
 		// TSIO_STATUS_RULE so stored test_cases.status values remain lossless.
-		suites, ps, pe := ingest.Extract(framework, body, &seq, teststatus.RuleShared)
+		suites, ps, pe := ingest.Extract(framework, body, &seq)
 		if len(suites) == 0 {
-			suites, ps, pe = ingest.Extract("", body, &seq, teststatus.RuleShared)
+			suites, ps, pe = ingest.Extract("", body, &seq)
 		}
 		allSuites = append(allSuites, suites...)
 		reportStart = earlier(reportStart, ps)
@@ -786,7 +785,7 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 	// dashboard for the same file.
 	allSuites = ingest.MergeSuitesByFile(allSuites)
 
-	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd, teststatus.RuleShared)
+	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd)
 	if err != nil {
 		return 0, fmt.Errorf("consolidate: %w", err)
 	}

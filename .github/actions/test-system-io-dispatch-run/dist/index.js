@@ -25442,14 +25442,20 @@ function detoxStatus(s) {
   switch (s) {
     case "passed":
       return "passed";
-    case "failed":
-      return "failed";
+    case "flaky":
+      return "flaky";
+    case "timedOut":
+      return "timedOut";
+    case "interrupted":
+      return "interrupted";
+    case void 0:
+    case "":
     case "pending":
     case "skipped":
     case "todo":
       return "skipped";
     default:
-      return "skipped";
+      return "failed";
   }
 }
 function aggregateDetoxFile(file, specPath) {

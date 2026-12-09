@@ -40,4 +40,20 @@ describe('refresh racing another tab', () => {
     );
     expect(await screen.findByText('Octo Cat')).toBeTruthy();
   });
+
+  it('skips /auth/refresh when /auth/me reports can_refresh: false', async () => {
+    const fetchMock = vi.fn((_url: string) =>
+      Promise.resolve(
+        new Response(JSON.stringify({ user: null, can_refresh: false }), { status: 200 }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <AuthProvider>
+        <LoginButton />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText(/Sign in/i)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([u]) => u.endsWith('/auth/refresh'))).toBe(false);
+  });
 });

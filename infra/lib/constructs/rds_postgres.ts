@@ -70,7 +70,12 @@ export class RdsPostgres extends Construct {
     this.instance = new rds.DatabaseInstance(this, "Instance", {
       engine,
       parameterGroup,
+      // Matches the live instance: Database Insights Advanced, which requires
+      // 15-month Performance Insights retention. CDK's defaults (Standard, 7
+      // days) would be rejected as a downgrade.
       enablePerformanceInsights: true,
+      databaseInsightsMode: rds.DatabaseInsightsMode.ADVANCED,
+      performanceInsightRetention: rds.PerformanceInsightRetention.MONTHS_15,
       instanceType: instanceClass,
       vpc: props.vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },

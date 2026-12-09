@@ -820,6 +820,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `https://api.example.com:8443,owner=[REDACTED]`,
 		},
 		{
+			name: "portless host URL followed by comma or paren and email does not bridge",
+			in:   `https://foo.com,email=alice@example.com and (https://foo.com),email=bob@example.com`,
+			want: `https://foo.com,email=[REDACTED] and (https://foo.com),email=[REDACTED]`,
+		},
+		{
 			name: "URL with userinfo without password separator is redacted",
 			in:   `https://deploy-token@gitlab/path`,
 			want: `https://[REDACTED]@gitlab/path`,

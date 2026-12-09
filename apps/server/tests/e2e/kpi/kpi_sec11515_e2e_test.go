@@ -1620,9 +1620,9 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	}
 
 	// KPI 3 assertions (on summary?window=30d, summary?window=14d, and /kpi/flaky).
-	// KPI 3 always evaluates trailing 14d even when window=30d is requested: both mattermost (prior -35d/none) and mobile (prior -20d) -> delta=+2.
-	if sum.FlakyTests.WindowDays != 14 || sum.FlakyTests.Count != 2 || sum.FlakyTests.PriorCount == nil || *sum.FlakyTests.PriorCount != 0 || sum.FlakyTests.Delta == nil || *sum.FlakyTests.Delta != 2 {
-		t.Fatalf("KPI 3 flaky summary (30d) = %+v, want window=14 count=2 prior=0 delta=2", sum.FlakyTests)
+	// On window=30d: mattermost has a prior 30d baseline (priorMain at -35d), while mobile's prior run (-20d) is inside current 30d -> delta=1 across comparable apps.
+	if sum.FlakyTests.WindowDays != 30 || sum.FlakyTests.Count != 2 || sum.FlakyTests.PriorCount == nil || *sum.FlakyTests.PriorCount != 0 || sum.FlakyTests.Delta == nil || *sum.FlakyTests.Delta != 1 {
+		t.Fatalf("KPI 3 flaky summary (30d) = %+v, want window=30 count=2 prior=0 delta=1", sum.FlakyTests)
 	}
 	sum14 := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=14d")
 	if sum14.FlakyTests.WindowDays != 14 || sum14.FlakyTests.Count != 2 || sum14.FlakyTests.PriorCount == nil || *sum14.FlakyTests.PriorCount != 0 || sum14.FlakyTests.Delta == nil || *sum14.FlakyTests.Delta != 2 {

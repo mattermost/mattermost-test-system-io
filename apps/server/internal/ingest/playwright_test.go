@@ -122,7 +122,6 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 							{
 								"status": "failed",
 								"retry": 1,
-								"errors": [{"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}],
 								"error": {"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}
 							}
 						]
@@ -155,8 +154,8 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 	if c0.ErrorMessage == nil || *c0.ErrorMessage != "Error: boom\n    at auth.spec.ts:10:3" {
 		t.Errorf("case 0: error_message = %v, want boom message", c0.ErrorMessage)
 	}
-	if c0.ErrorStack != nil {
-		t.Errorf("case 0: error_stack = %v, want nil", *c0.ErrorStack)
+	if c0.ErrorStack == nil || *c0.ErrorStack != "Error: boom\n    at auth.spec.ts:10:3" {
+		t.Errorf("case 0: error_stack = %v, want boom stack", c0.ErrorStack)
 	}
 
 	c1 := suites[0].Cases[1]
@@ -166,8 +165,8 @@ func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
 	if c1.ErrorMessage == nil || *c1.ErrorMessage != "Error: singular boom\n    at auth.spec.ts:12:3" {
 		t.Errorf("case 1: error_message = %v, want singular boom", c1.ErrorMessage)
 	}
-	if c1.ErrorStack != nil {
-		t.Errorf("case 1: error_stack = %v, want nil", *c1.ErrorStack)
+	if c1.ErrorStack == nil || *c1.ErrorStack != "Error: singular boom\n    at auth.spec.ts:12:3" {
+		t.Errorf("case 1: error_stack = %v, want singular boom stack", c1.ErrorStack)
 	}
 }
 
@@ -191,6 +190,9 @@ func TestExtractPlaywright_StackOnlyErrorFallback(t *testing.T) {
 	c := suites[0].Cases[0]
 	if c.ErrorMessage == nil || *c.ErrorMessage != "Error: stack only\n    at a.spec.ts:5:1" {
 		t.Errorf("error_message = %v, want stack fallback", c.ErrorMessage)
+	}
+	if c.ErrorStack == nil || *c.ErrorStack != "Error: stack only\n    at a.spec.ts:5:1" {
+		t.Errorf("error_stack = %v, want stack", c.ErrorStack)
 	}
 }
 

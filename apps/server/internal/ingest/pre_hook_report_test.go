@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // testdata/pre_hook_failed holds, byte for byte, the reports dispatch-run's preHookFailedReport
@@ -41,7 +39,7 @@ func TestPreHookFailedReports(t *testing.T) {
 				t.Fatal(err)
 			}
 			seq := 0
-			suites, _, _ := Extract(tc.framework, body, &seq, teststatus.RuleLegacy)
+			suites, _, _ := Extract(tc.framework, body, &seq)
 			var got [][2]string
 			for _, s := range suites {
 				for _, c := range s.Cases {

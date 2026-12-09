@@ -85,7 +85,6 @@ type KPIFilterState struct {
 	ShowAll       bool
 	ShowActive    bool
 	DefaultSort   string
-	ActionPath    string
 	ResetHref     string
 }
 
@@ -110,12 +109,7 @@ type KPIFilterBar struct {
 	ShowPlatforms    bool
 	ShowLaneSelect   bool
 	IsSingleRepo     bool
-	Apps             []KPIFilterOption
-	Repos            []KPIFilterOption
-	Stages           []KPIFilterOption
 	Lanes            []KPIFilterOption
-	Platforms        []KPIFilterOption
-	Windows          []KPIFilterOption
 	Sorts            []KPIFilterOption
 	HasSorts         bool
 	HasActiveFilters bool
@@ -196,9 +190,21 @@ func kpiFilterStateFromParams(f kpi.FilterParams, actionPath, defaultSort string
 		Page:          page,
 		Limit:         limit,
 		DefaultSort:   defaultSort,
-		ActionPath:    actionPath,
 		ResetHref:     actionPath,
 	}
+}
+
+func repoMatchesParam(repo, param string) bool {
+	if param == "" {
+		return false
+	}
+	if strings.EqualFold(repo, param) {
+		return true
+	}
+	if !strings.Contains(param, "/") {
+		return strings.HasSuffix(strings.ToLower(repo), "/"+strings.ToLower(param))
+	}
+	return false
 }
 
 func friendlyRepoName(repo string) string {
@@ -277,19 +283,15 @@ func buildKPIFilterBarWithShowMode(
 	state.ShowAll = showMode == kpiShowAll && (actionPath == kpiPathOverview || strings.HasPrefix(actionPath, "/kpi/failures/"))
 	state.ShowActive = showMode == kpiShowActive
 
-	windows := make([]KPIFilterOption, len(kpiWindowOptions))
 	windowPills := make([]KPIWindowPill, len(kpiWindowOptions))
 	for i, w := range kpiWindowOptions {
-		w.Selected = w.Value == state.Window
-		windows[i] = w
-
 		wState := state
 		wState.Window = w.Value
 		windowPills[i] = KPIWindowPill{
 			Value:  w.Value,
 			Label:  w.Label,
 			Href:   kpiHref(actionPath, wState, 1, state.Sort, true),
-			Active: w.Selected,
+			Active: w.Value == state.Window,
 		}
 	}
 
@@ -303,13 +305,17 @@ func buildKPIFilterBarWithShowMode(
 
 	repoList := make([]string, 0, len(opts.Repos)+1)
 	seenRepo := map[string]bool{}
+	matchedStateRepo := state.Repo == ""
 	for _, r := range opts.Repos {
 		if r != "" && !seenRepo[r] {
 			seenRepo[r] = true
 			repoList = append(repoList, r)
+			if repoMatchesParam(r, state.Repo) {
+				matchedStateRepo = true
+			}
 		}
 	}
-	if state.Repo != "" && !seenRepo[state.Repo] {
+	if state.Repo != "" && !matchedStateRepo {
 		repoList = append(repoList, state.Repo)
 	}
 
@@ -319,7 +325,6 @@ func buildKPIFilterBarWithShowMode(
 		ShowAll:     state.ShowAll,
 		ShowActive:  state.ShowActive,
 		DefaultSort: state.DefaultSort,
-		ActionPath:  actionPath,
 		ResetHref:   actionPath,
 	}
 	repoTabs := []KPIRepoTab{{
@@ -330,7 +335,7 @@ func buildKPIFilterBarWithShowMode(
 	for _, r := range repoList {
 		rState := allState
 		rState.Repo = r
-		active := state.Repo == r || (state.Repo == "" && repoMatchesApp(r, state.App))
+		active := repoMatchesParam(r, state.Repo) || (state.Repo == "" && repoMatchesApp(r, state.App))
 		repoTabs = append(repoTabs, KPIRepoTab{
 			Label:  friendlyRepoName(r),
 			Repo:   r,
@@ -355,12 +360,7 @@ func buildKPIFilterBarWithShowMode(
 		ShowPlatforms:    len(platformPills) > 0,
 		ShowLaneSelect:   (isSingleRepo && len(opts.Lanes) >= 2) || state.Lane != "",
 		IsSingleRepo:     isSingleRepo,
-		Apps:             buildStringFilterOptions(opts.Apps, state.App),
-		Repos:            buildStringFilterOptions(opts.Repos, state.Repo),
-		Stages:           buildStringFilterOptions(opts.Stages, state.Stage),
 		Lanes:            buildStringFilterOptions(opts.Lanes, state.Lane),
-		Platforms:        buildStringFilterOptions(opts.Platforms, state.Platform),
-		Windows:          windows,
 		Sorts:            sorts,
 		HasSorts:         len(sorts) > 0,
 		HasActiveFilters: hasActive,

@@ -149,9 +149,6 @@ func (h *Handler) ServeRepo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
 		return
 	}
-	if page.TotalPages > maxHTMLPage {
-		page.TotalPages = maxHTMLPage
-	}
 	html, err := RenderRepo(page)
 	if err != nil {
 		if h.Logger != nil {
@@ -529,6 +526,20 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid query", http.StatusBadRequest)
 		return
 	}
+	var listPage, listLimit int
+	if q.Has("page") || q.Has("limit") {
+		listParams, lpErr := kpi.ParseFailuresParams(q, now)
+		if lpErr != nil {
+			if errors.Is(lpErr, kpi.ErrValidation) {
+				http.Error(w, lpErr.Error(), http.StatusBadRequest)
+				return
+			}
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
+		listPage = listParams.Page
+		listLimit = listParams.Limit
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
 	defer cancel()
@@ -541,6 +552,12 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 		}
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi failure detail failed", "failed to load failure signature", err)
 		return
+	}
+	if listPage > 0 {
+		detail.Filters.Page = listPage
+	}
+	if listLimit > 0 {
+		detail.Filters.Limit = listLimit
 	}
 
 	showMode := parseKPIShowMode(q.Get("show"))
@@ -559,8 +576,8 @@ func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) 
 
 // ServeKPITriageDetail serves GET /kpi/triage/{id}.
 func (h *Handler) ServeKPITriageDetail(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil {
-		http.NotFound(w, r)
+	if h.KPI == nil || h.KPI.Pool == nil {
+		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	groupID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))

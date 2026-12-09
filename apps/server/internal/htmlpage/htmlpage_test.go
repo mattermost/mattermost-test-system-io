@@ -229,7 +229,7 @@ func TestPassRateDisplay(t *testing.T) {
 	}
 }
 
-func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
+func TestMapHomeRows(t *testing.T) {
 	staticIn := reports.HomeStaticRun{
 		Name:    "run-static",
 		Passed:  8,
@@ -238,10 +238,8 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 		Skipped: 5,
 		Total:   15,
 	}
-	legStatic := mapStaticRun(staticIn, teststatus.RuleLegacy)
-	shrStatic := mapStaticRun(staticIn, teststatus.RuleShared)
-	if legStatic.PassRate != "90" || shrStatic.PassRate != "90" {
-		t.Fatalf("mapStaticRun PassRate legacy=%q shared=%q, want 90 / 90", legStatic.PassRate, shrStatic.PassRate)
+	if got := mapStaticRun(staticIn, teststatus.RuleShared).PassRate; got != "90" {
+		t.Fatalf("mapStaticRun PassRate = %q, want 90", got)
 	}
 
 	// Live prod Row 1 regression: 1483 passed, 0 failed, 2 flaky, 65 skipped -> "100" / rate-perfect under both rules.
@@ -280,10 +278,8 @@ func TestMapHomeRowsRespectsStatusRule(t *testing.T) {
 			Tests:      &reports.HomeOrchTestCountsView{Passed: 8, Flaky: 1, Failed: 1, Skipped: 5, Total: 15},
 		},
 	}
-	legLive := mapLiveRun(liveIn, teststatus.RuleLegacy)
-	shrLive := mapLiveRun(liveIn, teststatus.RuleShared)
-	if legLive.PassRate != "90" || shrLive.PassRate != "90" {
-		t.Fatalf("mapLiveRun PassRate legacy=%q shared=%q, want 90 / 90", legLive.PassRate, shrLive.PassRate)
+	if got := mapLiveRun(liveIn, teststatus.RuleShared).PassRate; got != "90" {
+		t.Fatalf("mapLiveRun PassRate = %q, want 90", got)
 	}
 
 	// Unclassified remainder (Total > Passed+Failed+Flaky+Skipped) fails closed under shared; legacy keeps main's formula.
@@ -316,21 +312,20 @@ func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
 
 func TestComputeTotalPagesCapsAtMaxHTMLPage(t *testing.T) {
 	cases := []struct {
-		total      int
-		limit      int
-		wantPages  int
-		wantCapped bool
+		total     int
+		limit     int
+		wantPages int
 	}{
-		{0, 50, 1, false},
-		{50000, 50, maxHTMLPage, false},
-		{50001, 50, maxHTMLPage, true},
-		{100000, 50, maxHTMLPage, true},
+		{0, 50, 1},
+		{50000, 50, maxHTMLPage},
+		{50001, 50, maxHTMLPage},
+		{100000, 50, maxHTMLPage},
 	}
 	for _, tc := range cases {
-		gotPages, gotCapped := computeTotalPages(tc.total, tc.limit)
-		if gotPages != tc.wantPages || gotCapped != tc.wantCapped {
-			t.Fatalf("computeTotalPages(%d, %d) = (%d, %v), want (%d, %v)",
-				tc.total, tc.limit, gotPages, gotCapped, tc.wantPages, tc.wantCapped)
+		gotPages := computeTotalPages(tc.total, tc.limit)
+		if gotPages != tc.wantPages {
+			t.Fatalf("computeTotalPages(%d, %d) = %d, want %d",
+				tc.total, tc.limit, gotPages, tc.wantPages)
 		}
 	}
 

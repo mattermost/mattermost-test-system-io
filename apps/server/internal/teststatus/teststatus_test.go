@@ -58,7 +58,8 @@ func TestTestVerdict(t *testing.T) {
 		{"passed then unknown", []string{Passed, "unknown"}, false, Flaky},
 		{"single flaky attempt", []string{Flaky}, false, Flaky},
 		{"framework flaky with passed", []string{Passed}, true, Flaky},
-		{"framework flaky with failed", []string{Failed}, true, Flaky},
+		{"framework flaky with failed does not override attempt-only failures", []string{Failed}, true, Failed},
+		{"framework flaky with timedOut and failed does not override", []string{TimedOut, Failed}, true, Failed},
 		{"failed and skipped", []string{Failed, Skipped}, false, Failed},
 	}
 
@@ -114,5 +115,24 @@ func TestParseAndNormalizeRule(t *testing.T) {
 	}
 	if NormalizeRule(RuleShared) != RuleShared {
 		t.Fatal("expected RuleShared to stay RuleShared")
+	}
+}
+
+func TestCombineProjectVerdicts(t *testing.T) {
+	t.Parallel()
+
+	verdicts := map[string]string{"chromium": Passed, "firefox": Failed}
+	if got := CombineProjectVerdicts([]string{"chromium", "firefox"}, func(p string) string { return verdicts[p] }); got != Failed {
+		t.Fatalf("CombineProjectVerdicts(passed+failed) = %q, want failed", got)
+	}
+	verdicts["firefox"] = Flaky
+	if got := CombineProjectVerdicts([]string{"chromium", "firefox"}, func(p string) string { return verdicts[p] }); got != Flaky {
+		t.Fatalf("CombineProjectVerdicts(passed+flaky) = %q, want flaky", got)
+	}
+	if got := CombineProjectVerdicts([]string{"a", "b"}, func(string) string { return Skipped }); got != Skipped {
+		t.Fatalf("CombineProjectVerdicts(skipped) = %q, want skipped", got)
+	}
+	if got := CombineProjectVerdicts(nil, func(string) string { return "" }); got != "" {
+		t.Fatalf("CombineProjectVerdicts(empty) = %q, want empty", got)
 	}
 }

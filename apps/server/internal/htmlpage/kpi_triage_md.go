@@ -67,23 +67,57 @@ func renderTriageDetailsTag(sb *strings.Builder, trimmed string, depth *int) (bo
 		*depth++
 		rest := strings.TrimSpace(trimmed[len("<details>"):])
 		if rest != "" {
-			_, _ = renderTriageDetailsTag(sb, rest, depth)
+			if handled, _ := renderTriageDetailsTag(sb, rest, depth); !handled {
+				sb.WriteString("<p>")
+				sb.WriteString(renderSafeInlineMarkdown(rest))
+				sb.WriteString("</p>\n")
+			}
 		}
 		return true, 1
 	}
-	if strings.HasPrefix(lower, "<summary>") && strings.HasSuffix(lower, "</summary>") {
-		inner := strings.TrimSpace(trimmed[len("<summary>") : len(trimmed)-len("</summary>")])
-		sb.WriteString("<summary>")
-		sb.WriteString(renderSafeInlineMarkdown(inner))
-		sb.WriteString("</summary>\n")
-		return true, 1
+	if strings.HasPrefix(lower, "<summary>") {
+		if closeIdx := strings.Index(lower, "</summary>"); closeIdx >= 0 {
+			inner := strings.TrimSpace(trimmed[len("<summary>"):closeIdx])
+			sb.WriteString("<summary>")
+			sb.WriteString(renderSafeInlineMarkdown(inner))
+			sb.WriteString("</summary>\n")
+			rest := strings.TrimSpace(trimmed[closeIdx+len("</summary>"):])
+			if rest != "" {
+				if handled, _ := renderTriageDetailsTag(sb, rest, depth); !handled {
+					sb.WriteString("<p>")
+					sb.WriteString(renderSafeInlineMarkdown(rest))
+					sb.WriteString("</p>\n")
+				}
+			}
+			return true, 1
+		}
 	}
 	if strings.HasPrefix(lower, "</details>") {
 		if *depth > 0 {
 			sb.WriteString("</details>\n")
 			*depth--
 		}
+		rest := strings.TrimSpace(trimmed[len("</details>"):])
+		if rest != "" {
+			if handled, _ := renderTriageDetailsTag(sb, rest, depth); !handled {
+				sb.WriteString("<p>")
+				sb.WriteString(renderSafeInlineMarkdown(rest))
+				sb.WriteString("</p>\n")
+			}
+		}
 		return true, 1
+	}
+	if *depth > 0 {
+		if closeIdx := strings.Index(lower, "</details>"); closeIdx >= 0 {
+			before := strings.TrimSpace(trimmed[:closeIdx])
+			if before != "" {
+				sb.WriteString("<p>")
+				sb.WriteString(renderSafeInlineMarkdown(before))
+				sb.WriteString("</p>\n")
+			}
+			_, _ = renderTriageDetailsTag(sb, trimmed[closeIdx:], depth)
+			return true, 1
+		}
 	}
 	return false, 0
 }
@@ -312,7 +346,7 @@ func renderSafeInlineMarkdown(s string) string {
 }
 
 func allowTriageMarkdownHref(raw string) (href string, external bool, ok bool) {
-	if isSafeLocalReportHref(raw) || strings.HasPrefix(raw, "/kpi/") || raw == kpiPathOverview {
+	if isSafeLocalReportHref(raw) || (!hasASCIIControl(raw) && (strings.HasPrefix(raw, "/kpi/") || raw == kpiPathOverview)) {
 		return raw, false, true
 	}
 	if ext := safeExternalURL(&raw); ext != "" {

@@ -83,7 +83,6 @@ var pageTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 		}
 		return a / b
 	},
-	"kpiQuery": kpiPageQuery,
 	"homeQuery": func(page int, repository, branchFilter string) string {
 		v := url.Values{}
 		if page > 1 {

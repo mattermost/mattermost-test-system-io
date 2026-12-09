@@ -40,7 +40,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // ---------- request/response bodies ----------
@@ -511,14 +510,19 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 	if extractErr != nil {
 		// Results that were not all read never complete the shard: it stays
 		// `processing` with the reason, and the reaper or a re-upload retries it.
+		// Record the failure on `reports` while still holding the shard lock and slot,
+		// then release before refreshing group/KPI projections.
 		if h.Logger != nil {
 			h.Logger.Warn("json extraction failed",
 				slog.String("report_id", reportID.String()),
 				slog.String("error", extractErr.Error()))
 		}
+		errCtx, errCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer errCancel()
+		h.recordResultsNotRead(errCtx, groupID, reportID, extractErr.Error())
 		releaseShard()
 		releaseSlot()
-		h.resultsNotRead(groupID, reportID, extractErr.Error())
+		h.refreshGroupSummaryBestEffort(errCtx, groupID)
 		return
 	}
 	if !h.tryAutoFinalize(ctx, groupID, reportID, "json") && stillProcessing(ctx, h.Pool, reportID) {
@@ -548,12 +552,16 @@ func (h *Handlers) finalizeTimeout() time.Duration {
 func (h *Handlers) resultsNotRead(groupID, reportID uuid.UUID, reason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	h.recordResultsNotRead(ctx, groupID, reportID, reason)
+	h.refreshGroupSummaryBestEffort(ctx, groupID)
+}
+
+func (h *Handlers) recordResultsNotRead(ctx context.Context, groupID, reportID uuid.UUID, reason string) {
 	res, err := h.Pool.Exec(ctx, `UPDATE reports SET error_message=$2, updated_at=now() WHERE id=$1 AND status='processing'`,
 		reportID, resultsErrorPrefix+reason)
 	if err == nil && res.RowsAffected() == 1 {
 		h.Publisher.ReportEntryUpdated(groupID, reportID, "processing", time.Now().UTC())
 	}
-	h.refreshGroupSummaryBestEffort(ctx, groupID)
 }
 
 // UploadScreenshots serves POST /api/v1/reports/upload/{rid}/{uid}/screenshots.
@@ -865,9 +873,9 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 		}
 		// Write-time shard ingest stays on canonical shared rules regardless of
 		// TSIO_STATUS_RULE so stored test_cases.status values remain lossless.
-		suites, ps, pe := ingest.Extract(framework, body, &seq, teststatus.RuleShared)
+		suites, ps, pe := ingest.Extract(framework, body, &seq)
 		if len(suites) == 0 {
-			suites, ps, pe = ingest.Extract("", body, &seq, teststatus.RuleShared)
+			suites, ps, pe = ingest.Extract("", body, &seq)
 		}
 		allSuites = append(allSuites, suites...)
 		reportStart = earlier(reportStart, ps)
@@ -881,7 +889,7 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 	// dashboard for the same file.
 	allSuites = ingest.MergeSuitesByFile(allSuites)
 
-	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd, teststatus.RuleShared)
+	totals, err := ingest.Consolidate(ctx, h.Pool, reportID, allSuites, reportStart, reportEnd)
 	if err != nil {
 		return 0, fmt.Errorf("consolidate: %w", err)
 	}

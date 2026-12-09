@@ -289,24 +289,15 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	}, shouldCache, nil
 }
 
-func (s *Store) queryRecurringFailuresSummary(ctx context.Context, f FilterParams) (*RecurringFailuresSummary, error) {
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("begin recurring failures summary read tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, summary, err := s.computeRecurringFailures(ctx, tx, f, false)
+func (s *Store) queryRecurringFailuresSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*RecurringFailuresSummary, error) {
+	_, summary, err := s.computeRecurringFailures(ctx, q, f, false)
 	if err != nil {
 		return nil, err
 	}
 	return &summary, nil
 }
 
-func (s *Store) queryWeeklyRecurringFailureCounts(ctx context.Context, f FilterParams, weeks []time.Time) (map[string]int, error) {
+func (s *Store) queryWeeklyRecurringFailureCountsQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]int, error) {
 	counts := make(map[string]int, len(weeks))
 	if len(weeks) == 0 {
 		return counts, nil
@@ -318,7 +309,7 @@ func (s *Store) queryWeeklyRecurringFailureCounts(ctx context.Context, f FilterP
 	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
 		fromPH, toPH, b.appendSignatureExecFilters("m", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH RECURSIVE
 		window_sigs AS (
 			SELECT m.metric_date, m.signature_id
@@ -531,7 +522,7 @@ func computeWindowRates(
 	curFromDay, curToDay int64,
 	firstSeenBoundDay *int64,
 ) windowRates {
-	trailing7dStart := max(curFromDay, curToDay-(StateWindowDays-1))
+	trailing7dStart := curToDay - (StateWindowDays - 1)
 	trailing14dStart := curToDay - (TrendWindowDays - 1)
 	prior14dEnd := trailing14dStart - 1
 	prior14dStart := trailing14dStart - TrendWindowDays
@@ -539,7 +530,7 @@ func computeWindowRates(
 	runsWin := sumDays(winRunsByDay, curFromDay, curToDay)
 	runs14d := sumDays(runsByDay, trailing14dStart, curToDay)
 	priorRuns14d := sumDays(runsByDay, prior14dStart, prior14dEnd)
-	runs7d := sumDays(winRunsByDay, trailing7dStart, curToDay)
+	runs7d := sumDays(runsByDay, trailing7dStart, curToDay)
 
 	rate14d := ratePer1kPtr(acc.occ14d, runs14d)
 	priorRate14d := ratePer1kPtr(acc.priorOcc14d, priorRuns14d)
@@ -665,8 +656,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, q dbQuerier, f Fil
 }
 
 func failureHistoryStart(f FilterParams) time.Time {
-	historyDays := max(f.WindowDays+30, failureHistoryMaxDays)
-	historyFrom := f.CurToDate.AddDate(0, 0, -historyDays)
+	historyFrom := f.CurToDate.AddDate(0, 0, -failureHistoryMaxDays)
 	if f.CurFromDate.Before(historyFrom) {
 		return f.CurFromDate
 	}

@@ -40,7 +40,6 @@ type KPIFailureFirstSeenView struct {
 
 // KPIFailureTestRow summarizes one affected test.
 type KPIFailureTestRow struct {
-	TestID      string
 	Title       string
 	File        string
 	ZephyrKey   string
@@ -135,7 +134,7 @@ func BuildKPIFailureDetailPageWithShowMode(site SiteInfo, d kpi.FailureDetailRes
 	filterState := kpiFilterStateFromParams(d.Filters, "/kpi", kpi.SortOccurrencesDesc)
 	filterState.ShowAll = showMode == kpiShowAll
 	filterState.ShowActive = showMode == kpiShowActive
-	overviewHref := kpiHref("/kpi", filterState, 1, "", false)
+	overviewHref := kpiHref("/kpi", filterState, filterState.Page, filterState.Sort, true)
 	prsHref := kpiHref("/kpi/prs", filterState, 1, "", false)
 
 	stateLabel, stateClass := mapFailureStateBadge(d.State, d.QuietDays)
@@ -356,7 +355,6 @@ func buildFailureAffectedTests(src []kpi.FailureAffectedTest, filterState KPIFil
 			repoHref = kpiScopeHref(filterState, t.Repository, "")
 		}
 		tests = append(tests, KPIFailureTestRow{
-			TestID:      t.TestID,
 			Title:       t.FullTitle,
 			File:        t.File,
 			ZephyrKey:   derefString(t.ZephyrKey),

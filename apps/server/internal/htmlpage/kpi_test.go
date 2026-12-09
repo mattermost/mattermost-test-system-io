@@ -59,9 +59,7 @@ func TestRenderKPIOverview_PopulatedAndGuardrails(t *testing.T) {
 	}
 
 	opts := kpi.FilterOptions{
-		Apps:      []string{"mattermost", "mobile"},
 		Repos:     []string{"mattermost/mattermost"},
-		Stages:    []string{"pr", "main"},
 		Lanes:     []string{"e2e-pr"},
 		Platforms: []string{"linux"},
 	}
@@ -379,7 +377,7 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 		},
 	}
 
-	page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Apps: []string{"mattermost"}}, input, now)
+	page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, input, now)
 	htmlBytes, err := RenderKPIPRs(page)
 	if err != nil {
 		t.Fatalf("RenderKPIPRs: %v", err)
@@ -954,7 +952,7 @@ func TestKPICustomLimitPreservation(t *testing.T) {
 			t.Fatalf("ParsePRsRedParams: %v", err)
 		}
 
-		page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Apps: []string{"mattermost"}}, kpi.PRRedResponse{
+		page := BuildKPIPRsPage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, kpi.PRRedResponse{
 			Filters: params,
 			Pagination: kpi.Pagination{
 				Page:       2,
@@ -1433,6 +1431,38 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 		t.Fatalf("scorecard duration isolation failed: web=%q mobile=%q (want 1m and %q)",
 			mixedRows[0].PRDurationText, mixedRows[1].PRDurationText, kpiDash)
 	}
+	// Missing app entry in FlakyTests.ByApp renders N/A rather than 0.
+	if mixedRows[0].FlakyText != kpiNotAvailable {
+		t.Fatalf("scorecard FlakyText without ByApp entry = %q, want %q", mixedRows[0].FlakyText, kpiNotAvailable)
+	}
+
+	// Short ?repo= param must not duplicate the full-name tab and must keep ?show=all on All Repos tab.
+	shortParams, _ := kpi.ParseSummaryParams(url.Values{"repo": {"mattermost-mobile"}}, now)
+	shortBar := buildKPIFilterBarWithShowMode(shortParams, kpi.FilterOptions{
+		Repos: []string{"mattermost/mattermost", "mattermost/mattermost-mobile"},
+	}, "/kpi", kpi.SortOccurrencesDesc, kpiOverviewSortOptions, kpiShowAll)
+	if len(shortBar.RepoTabs) != 3 {
+		t.Fatalf("short repo tab count = %d, want 3 (no duplicate)", len(shortBar.RepoTabs))
+	}
+	if !shortBar.RepoTabs[2].Active || !strings.Contains(shortBar.RepoTabs[0].Href, "show=all") {
+		t.Fatalf("short repo tab active=%v allReposHref=%q", shortBar.RepoTabs[2].Active, shortBar.RepoTabs[0].Href)
+	}
+
+	// Filtering only by ?lane= populates ActiveRepoLabel and keeps ShowLaneSelect enabled.
+	laneOnlyParams, _ := kpi.ParseSummaryParams(url.Values{"lane": {"playwright-full"}}, now)
+	laneOnlyOv := BuildKPIOverviewPageWithShow(SiteInfo{}, kpi.FilterOptions{Lanes: []string{"playwright-full"}}, kpi.SummaryResponse{Filters: laneOnlyParams}, kpi.FailuresResponse{Filters: laneOnlyParams}, now, false)
+	if laneOnlyOv.ActiveRepoLabel != "playwright-full" || !laneOnlyOv.Filters.ShowLaneSelect {
+		t.Fatalf("lane-only overview = (label=%q, ShowLaneSelect=%v), want (playwright-full, true)", laneOnlyOv.ActiveRepoLabel, laneOnlyOv.Filters.ShowLaneSelect)
+	}
+
+	// Failure detail OverviewHref preserves Page/Limit when populated on d.Filters (as ServeKPIFailureDetail does).
+	roundTripParams := detailParams
+	roundTripParams.Page = 2
+	roundTripParams.Limit = 100
+	roundTripDetail := BuildKPIFailureDetailPageWithShow(SiteInfo{}, kpi.FailureDetailResponse{Filters: roundTripParams}, now, true)
+	if !strings.Contains(roundTripDetail.OverviewHref, "page=2") || !strings.Contains(roundTripDetail.OverviewHref, "limit=100") {
+		t.Fatalf("detail OverviewHref must preserve page/limit when set: %q", roundTripDetail.OverviewHref)
+	}
 }
 
 func floatTimePtr(t time.Time) *time.Time { return &t }
@@ -1871,8 +1901,8 @@ func TestKPIOverviewAndPRs_TriageVerdicts(t *testing.T) {
 	for _, want := range []string{
 		`AI triage verdicts`,
 		`1 PR triaged · 3 verdicts`,
-		`2 runs`,
-		`1 run`,
+		`2 verdicts`,
+		`1 verdict`,
 		`R-04 (1)`,
 		`#ai-triage`,
 	} {
@@ -1893,7 +1923,7 @@ func TestKPIOverviewAndPRs_TriageVerdicts(t *testing.T) {
 		`AI triage verdicts`,
 		`Unblocked`,
 		`Blocked`,
-		`1 run`,
+		`1 verdict`,
 		`Known infra flake unrelated to PR diff.`,
 		`Regression matches modified plugin API handler.`,
 		`R-04`,
@@ -1955,6 +1985,22 @@ func TestKPITriageDetail_RenderMarkdownAndSafety(t *testing.T) {
 	} {
 		if !strings.Contains(edgeMD, want) {
 			t.Fatalf("edge renderSafeTriageMarkdown missing %q in:\n%s", want, edgeMD)
+		}
+	}
+	// Single-line <details><summary>Title</summary>body</details> preserves body, and /kpi/ control chars are rejected.
+	inlineDetails := string(renderSafeTriageMarkdown("<details><summary>Title</summary>inline body</details>\n[bad](/kpi/foo\tbar)"))
+	if !strings.Contains(inlineDetails, `<summary>Title</summary>`) || !strings.Contains(inlineDetails, `<p>inline body</p>`) || !strings.Contains(inlineDetails, `</details>`) {
+		t.Fatalf("single-line details dropped body/closing tag: %s", inlineDetails)
+	}
+	if strings.Contains(inlineDetails, `href="/kpi/foo`) {
+		t.Fatalf("/kpi/ href with control char must be rejected: %s", inlineDetails)
+	}
+	for _, h := range []*Handler{{}, {KPI: &kpi.Store{}}} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/kpi/triage/01a220ad-cc60-4f7c-823a-111111111111", nil)
+		h.ServeKPITriageDetail(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("ServeKPITriageDetail nil KPI/pool status = %d, want 503", rec.Code)
 		}
 	}
 
@@ -2100,7 +2146,7 @@ func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) 
 	if exactText != "1m" || !strings.Contains(exactSub, "2m (105)") {
 		t.Fatalf("exact ByRepo duration = (%q, %q), want (1m, p90: 2m (105))", exactText, exactSub)
 	}
-	approxText, _ := formatRepoDurationCell(&repoAccum{repo: "mattermost/mattermost", durSamples: 10, durLaneCount: 2, weightedP50: 1000000}, 2, kpi.E2EDurationSummary{})
+	approxText, _ := formatRepoDurationCell(&repoAccum{repo: "mattermost/mattermost", durSamples: 10, durLaneCount: 2}, 2, kpi.E2EDurationSummary{})
 	if approxText != kpiDash {
 		t.Fatalf("multi-lane without exact repo duration = %q, want %q", approxText, kpiDash)
 	}
@@ -2134,7 +2180,7 @@ func TestKPIMetricsBackport_ScorecardDurationFlakyAndFailureDaily(t *testing.T) 
 				{Repository: "mattermost/mattermost", App: "mattermost", Lane: "l1", P50Ms: floatPtr(60000), P90Ms: floatPtr(120000), SampleCount: 10},
 			},
 		},
-	}, KPIFilterState{Window: failParams.Window, Limit: failParams.Limit, ActionPath: "/kpi"})
+	}, KPIFilterState{Window: failParams.Window, Limit: failParams.Limit})
 	if len(mixedRows) != 2 {
 		t.Fatalf("expected 2 mixed scorecard rows, got %d", len(mixedRows))
 	}
@@ -2469,12 +2515,15 @@ func TestKPIPRsTriagePagination(t *testing.T) {
 	for _, want := range []string{
 		`No verdicts on page 99 (63 pages total).`,
 		`Page 99 of 63 (1250 verdicts)`,
-		`data-kpi-anchor="#ai-triage"`,
+		`data-kpi-anchor="ai-triage"`,
 		`triage_page=63`,
 	} {
 		if !strings.Contains(outHTML, want) {
 			t.Fatalf("out-of-range rendered HTML missing %q", want)
 		}
+	}
+	if strings.Contains(outHTML, `data-kpi-anchor="#ai-triage"`) {
+		t.Fatalf("pagination links must not set data-kpi-anchor=\"#ai-triage\"")
 	}
 
 	// Bare Red PR page 2 -> page 1 returns "?" which must not become "?&triage=..."

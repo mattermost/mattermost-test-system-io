@@ -54,7 +54,7 @@ type HomeRunRow struct {
 	FilterBranch      string
 }
 
-func mapLiveRun(r reports.HomeLiveRun, rule teststatus.Rule) HomeRunRow {
+func mapLiveRun(r reports.HomeLiveRun) HomeRunRow {
 	row := HomeRunRow{
 		GroupID:        r.GroupID,
 		Href:           r.Href,
@@ -75,13 +75,13 @@ func mapLiveRun(r reports.HomeLiveRun, rule teststatus.Rule) HomeRunRow {
 	}
 	if r.Orch != nil {
 		fillSpecProgress(&row, r.Orch)
-		fillStatsFromOrchView(&row, r.Orch, rule)
+		fillStatsFromOrchView(&row, r.Orch)
 		fillDurationFromOrch(&row, r.Orch, nil, nil)
 	}
 	return row
 }
 
-func mapStaticRun(r reports.HomeStaticRun, rule teststatus.Rule) HomeRunRow {
+func mapStaticRun(r reports.HomeStaticRun) HomeRunRow {
 	row := HomeRunRow{
 		Href:           r.Href,
 		Name:           r.Name,
@@ -106,7 +106,7 @@ func mapStaticRun(r reports.HomeStaticRun, rule teststatus.Rule) HomeRunRow {
 		row.Flaky = r.Flaky
 		row.Skipped = r.Skipped
 		row.Total = r.Total
-		if rate := passRateDisplayWithRule(r.Passed, r.Failed, r.Flaky, rule); rate != "" {
+		if rate := passRateDisplay(r.Passed, r.Failed, r.Flaky); rate != "" {
 			row.PassRate = rate
 			row.PassRateClass = passRateColorClass(rate)
 		}
@@ -150,7 +150,7 @@ func fillSpecProgress(row *HomeRunRow, orch *reports.HomeOrchView) {
 	}
 }
 
-func fillStatsFromOrchView(row *HomeRunRow, orch *reports.HomeOrchView, rule teststatus.Rule) {
+func fillStatsFromOrchView(row *HomeRunRow, orch *reports.HomeOrchView) {
 	if orch == nil || orch.Tests == nil || orch.Tests.Total <= 0 {
 		return
 	}
@@ -162,7 +162,7 @@ func fillStatsFromOrchView(row *HomeRunRow, orch *reports.HomeOrchView, rule tes
 	row.Skipped = t.Skipped
 	row.Total = t.Total
 	row.HasFailed = t.Failed > 0
-	if rate := passRateDisplayWithRule(t.Passed, t.Failed, t.Flaky, rule); rate != "" {
+	if rate := passRateDisplay(t.Passed, t.Failed, t.Flaky); rate != "" {
 		row.PassRate = rate
 		row.PassRateClass = passRateColorClass(rate)
 	}
@@ -240,21 +240,8 @@ func statusIconForRun(groupStatus string, orch *reports.HomeOrchView, total int,
 	return statusPassed
 }
 
-func passRateDisplayWithRule(passed, failed, flaky int, rule teststatus.Rule) string {
-	var (
-		rate float64
-		ok   bool
-	)
-	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
-		rate, ok = teststatus.PassRate(passed, failed, flaky)
-	} else {
-		pass := passed + flaky
-		denom := pass + failed
-		if denom > 0 {
-			rate = float64(pass*100) / float64(denom)
-			ok = true
-		}
-	}
+func passRateDisplay(passed, failed, flaky int) string {
+	rate, ok := teststatus.PassRate(passed, failed, flaky)
 	if !ok {
 		return ""
 	}
@@ -262,10 +249,6 @@ func passRateDisplayWithRule(passed, failed, flaky int, rule teststatus.Rule) st
 		return "100"
 	}
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.1f", math.Floor(rate*10)/10), "0"), ".")
-}
-
-func passRateDisplay(passed, failed, flaky int) string {
-	return passRateDisplayWithRule(passed, failed, flaky, teststatus.RuleShared)
 }
 
 func passRateColorClass(rate string) string {

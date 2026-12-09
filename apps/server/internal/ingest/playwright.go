@@ -3,8 +3,6 @@ package ingest
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type playwrightReport struct {
@@ -55,14 +53,14 @@ type playwrightAttachment struct {
 // extractPlaywright parses a Playwright JSON report and returns a flat slice
 // of suites keyed by the leaf spec title. Nested describe blocks become
 // ancestor prefixes in full_title.
-func extractPlaywright(body []byte, seq *int, rule teststatus.Rule) []ExtractedSuite {
+func extractPlaywright(body []byte, seq *int) []ExtractedSuite {
 	var r playwrightReport
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil
 	}
 	var out []ExtractedSuite
 	for _, s := range r.Suites {
-		out = append(out, walkPlaywrightSuite(s, "", "", nil, seq, rule)...)
+		out = append(out, walkPlaywrightSuite(s, "", "", seq)...)
 	}
 	return out
 }
@@ -75,9 +73,7 @@ func extractPlaywright(body []byte, seq *int, rule teststatus.Rule) []ExtractedS
 func walkPlaywrightSuite(
 	s playwrightSuite,
 	ancestorPrefix, ancestorFile string,
-	ancestorTags []string,
 	seq *int,
-	rule teststatus.Rule,
 ) []ExtractedSuite {
 	title := s.Title
 	if title == "" {
@@ -97,23 +93,21 @@ func walkPlaywrightSuite(
 	if ancestorPrefix != "" {
 		fullPrefix = ancestorPrefix + " > " + title
 	}
-	suiteTags := mergeTags(ancestorTags)
 
 	var cases []ExtractedCase
 	for _, spec := range s.Specs {
+		tags := mergeTags(spec.Tags)
 		for _, t := range spec.Tests {
 			var project *string
 			if t.ProjectName != "" {
 				p := t.ProjectName
 				project = &p
 			}
-			tags := mergeTags(suiteTags, spec.Tags)
 			for _, res := range t.Results {
 				tc := ExtractedCase{
 					Title:       spec.Title,
 					FullTitle:   combine(fullPrefix, spec.Title),
-					Status:      mapPlaywrightStatus(res.Status, rule),
-					Outcome:     playwrightOutcome(t.Status),
+					Status:      mapPlaywrightStatus(res.Status),
 					DurationMs:  res.Duration,
 					RetryCount:  res.Retry,
 					Project:     project,
@@ -131,6 +125,10 @@ func walkPlaywrightSuite(
 				if pwErr != nil {
 					if msg := firstNonEmpty(pwErr.Message, pwErr.Stack); msg != "" {
 						tc.ErrorMessage = &msg
+					}
+					if pwErr.Stack != "" {
+						stk := pwErr.Stack
+						tc.ErrorStack = &stk
 					}
 				}
 				if res.StartTime != "" {
@@ -165,7 +163,7 @@ func walkPlaywrightSuite(
 		out = append(out, suite)
 	}
 	for _, nested := range s.Suites {
-		out = append(out, walkPlaywrightSuite(nested, fullPrefix, currentFile, suiteTags, seq, rule)...)
+		out = append(out, walkPlaywrightSuite(nested, fullPrefix, currentFile, seq)...)
 	}
 	return out
 }
@@ -217,45 +215,23 @@ func mergeAnnotations(groups ...[]json.RawMessage) []json.RawMessage {
 // one attempt and keeps that attempt's own status, as Detox's retries do: a test
 // that passed after retry is a failed row then a passed one, which
 // countStatuses and the report rollups read as flaky.
-func mapPlaywrightStatus(resultStatus string, rule teststatus.Rule) string {
-	shared := teststatus.NormalizeRule(rule) == teststatus.RuleShared
+func mapPlaywrightStatus(resultStatus string) string {
 	switch resultStatus {
 	case "passed", "expected":
 		return StatusPassed
 	case "failed", "unexpected":
 		return StatusFailed
 	case StatusFlaky:
-		if shared {
-			return StatusFlaky
-		}
-		return StatusPassed
-	case "":
-		if shared {
-			return StatusSkipped
-		}
-		return StatusPassed
-	case StatusSkipped, cypressStatePending:
+		return StatusFlaky
+	case "", StatusSkipped, cypressStatePending:
 		return StatusSkipped
 	case "timedOut":
 		return StatusTimedOut
 	case "interrupted":
 		return StatusInterrupted
 	default:
-		if shared {
-			return StatusFailed
-		}
-		return StatusPassed
+		return StatusFailed
 	}
-}
-
-// playwrightOutcome keeps Playwright's test-level "flaky" verdict. The attempts
-// alone can't always give it: a test.fail() test that passed and then failed is
-// flaky to Playwright, though its last attempt failed.
-func playwrightOutcome(testStatus string) string {
-	if testStatus == StatusFlaky {
-		return StatusFlaky
-	}
-	return ""
 }
 
 func combine(prefix, title string) string {

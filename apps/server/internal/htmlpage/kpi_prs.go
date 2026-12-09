@@ -22,7 +22,6 @@ var kpiPRSortOptions = []KPIFilterOption{
 
 // KPIReasonMixSegment represents one attribution category in the reason mix bar.
 type KPIReasonMixSegment struct {
-	Key        string
 	Label      string
 	Tooltip    string
 	Count      int
@@ -34,7 +33,6 @@ type KPIReasonMixSegment struct {
 // KPIRedPRRow represents one red PR E2E lane in the "Red PR runs" queue.
 // Author names are intentionally omitted; red statuses use "E2E red" (never "blocked").
 type KPIRedPRRow struct {
-	ReportGroupID   string
 	PRNumber        int
 	Repository      string
 	RepoShort       string
@@ -98,14 +96,9 @@ type KPITriagePRSection struct {
 	HeaderSubtitle        string
 	UnblockedRunsText     string
 	BlockedRunsText       string
-	UnblockedPRCount      int
 	UnblockedVerdictCount int
-	BlockedPRCount        int
 	BlockedVerdictCount   int
-	OtherVerdictCount     int
-	TotalTriagedPRCount   int
 	TotalVerdicts         int
-	ReusedCount           int
 	UnblockReasons        []KPITriageReasonChip
 	BlockReasons          []KPITriageReasonChip
 	FilterMode            string // "" | "unblocked" | "blocked"
@@ -224,9 +217,9 @@ func BuildKPIPRsPageWithTriage(
 	settledNote := fmt.Sprintf("Excludes runs <%dh old and failures resolved on a new commit.", settledHours)
 
 	reasonSegments := []KPIReasonMixSegment{
-		buildReasonSegment(kpi.ReasonWentGreenOnRerun, "Flaky rerun", "Same PR & commit later passed on CI rerun without new commits", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
-		buildReasonSegment(kpi.ReasonFailingElsewhere, "Shared / main issue", "Every failing error signature on this run also failed on main or ≥3 other PRs within ±24h", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
-		buildReasonSegment(kpi.ReasonOther, "PR-specific", "Failure only seen on this PR (not shared by main or ≥3 other PRs within ±24h)", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
+		buildReasonSegment("Flaky rerun", "Same PR & commit later passed on CI rerun without new commits", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
+		buildReasonSegment("Shared / main issue", "Every failing error signature on this run also failed on main or ≥3 other PRs within ±24h", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
+		buildReasonSegment("PR-specific", "Failure only seen on this PR (not shared by main or ≥3 other PRs within ±24h)", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
 	}
 
 	rows := make([]KPIRedPRRow, 0, len(data.Lanes))
@@ -252,7 +245,6 @@ func BuildKPIPRsPageWithTriage(
 		}
 		runHref := safeRunHref(lane.RunURL)
 		rows = append(rows, KPIRedPRRow{
-			ReportGroupID:   lane.ReportGroupID,
 			PRNumber:        lane.GHPRNumber,
 			Repository:      lane.Repository,
 			RepoShort:       friendlyRepoName(lane.Repository),
@@ -440,16 +432,11 @@ func buildKPITriagePRSection(
 	return KPITriagePRSection{
 		HasAny:                data.TotalVerdicts > 0,
 		HeaderSubtitle:        headerSub,
-		UnblockedRunsText:     pluralize(data.UnblockedVerdictCount, "run", "runs"),
-		BlockedRunsText:       pluralize(data.BlockedVerdictCount, "run", "runs"),
-		UnblockedPRCount:      data.UnblockedPRCount,
+		UnblockedRunsText:     pluralize(data.UnblockedVerdictCount, "verdict", "verdicts"),
+		BlockedRunsText:       pluralize(data.BlockedVerdictCount, "verdict", "verdicts"),
 		UnblockedVerdictCount: data.UnblockedVerdictCount,
-		BlockedPRCount:        data.BlockedPRCount,
 		BlockedVerdictCount:   data.BlockedVerdictCount,
-		OtherVerdictCount:     data.OtherVerdictCount,
-		TotalTriagedPRCount:   data.TotalTriagedPRCount,
 		TotalVerdicts:         data.TotalVerdicts,
-		ReusedCount:           data.ReusedCount,
 		UnblockReasons:        mapReasons(data.UnblockReasons),
 		BlockReasons:          mapReasons(data.BlockReasons),
 		FilterMode:            triageFilter,
@@ -554,7 +541,7 @@ func buildKPITriageVerdictViews(
 	return views
 }
 
-func buildReasonSegment(key, label, tooltip string, count, total int, colorClass string) KPIReasonMixSegment {
+func buildReasonSegment(label, tooltip string, count, total int, colorClass string) KPIReasonMixSegment {
 	share := 0.0
 	width := 0
 	if total > 0 {
@@ -565,7 +552,6 @@ func buildReasonSegment(key, label, tooltip string, count, total int, colorClass
 		}
 	}
 	return KPIReasonMixSegment{
-		Key:        key,
 		Label:      label,
 		Tooltip:    tooltip,
 		Count:      count,

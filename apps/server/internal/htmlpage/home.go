@@ -70,7 +70,7 @@ func BuildHomePageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInf
 	if data.Limit > 0 {
 		currentPage = data.Offset/data.Limit + 1
 	}
-	totalPages, _ := computeTotalPages(data.Total, data.Limit)
+	totalPages := computeTotalPages(data.Total, data.Limit)
 	showEnd := data.Offset + len(staticRuns)
 	rowStart := data.Offset + 1
 	if len(staticRuns) == 0 {
@@ -116,13 +116,13 @@ func BuildHomeLiveRowsWithRule(ctx context.Context, pool *pgxpool.Pool, reposito
 	return runs, nil
 }
 
-func computeTotalPages(total, limit int) (totalPages int, capped bool) {
+func computeTotalPages(total, limit int) int {
 	if total <= 0 || limit <= 0 {
-		return 1, false
+		return 1
 	}
-	totalPages = (total + limit - 1) / limit
+	totalPages := (total + limit - 1) / limit
 	if totalPages > maxHTMLPage {
-		return maxHTMLPage, true
+		return maxHTMLPage
 	}
-	return totalPages, false
+	return totalPages
 }

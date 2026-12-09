@@ -153,6 +153,9 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, verdicts.ErrRepoMismatch):
 			api.WriteError(w, r, api.ErrForbidden)
 		default:
+			if h.Logger != nil {
+				h.Logger.Error("verdicts create failed", "err", err)
+			}
 			api.WriteError(w, r, err)
 		}
 		return
@@ -206,6 +209,9 @@ func (h *Handlers) BySignature(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, verdicts.ErrValidation):
 			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		default:
+			if h.Logger != nil {
+				h.Logger.Error("verdicts lookup failed", "err", err)
+			}
 			api.WriteError(w, r, err)
 		}
 		return

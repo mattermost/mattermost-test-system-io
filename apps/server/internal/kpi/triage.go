@@ -35,25 +35,16 @@ type timedOutSplit struct {
 	inProgress int
 }
 
-func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*TriageSummary, error) {
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("begin triage summary tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	agg, whereStr, whereArgs, err := queryDailyTriageAgg(ctx, tx, f)
+func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*TriageSummary, error) {
+	agg, whereStr, whereArgs, err := queryDailyTriageAgg(ctx, q, f)
 	if err != nil {
 		return nil, err
 	}
-	toSplit, timedOutByRepo, err := queryTimedOutSplit(ctx, tx, f)
+	toSplit, timedOutByRepo, err := queryTimedOutSplit(ctx, q, f)
 	if err != nil {
 		return nil, err
 	}
-	labelCounts, err := queryVerdictLabelMix(ctx, tx, whereStr, whereArgs)
+	labelCounts, err := queryVerdictLabelMix(ctx, q, whereStr, whereArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +59,11 @@ func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*Triage
 	case "":
 		prFilter := f
 		prFilter.Stage = "pr"
-		prAgg, _, _, err := queryDailyTriageAgg(ctx, tx, prFilter)
+		prAgg, _, _, err := queryDailyTriageAgg(ctx, q, prFilter)
 		if err != nil {
 			return nil, err
 		}
-		prSplit, _, err := queryTimedOutSplit(ctx, tx, prFilter)
+		prSplit, _, err := queryTimedOutSplit(ctx, q, prFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +73,7 @@ func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*Triage
 	return &summary, nil
 }
 
-func queryDailyTriageAgg(ctx context.Context, tx pgx.Tx, f FilterParams) (dailyTriageAgg, string, []any, error) {
+func queryDailyTriageAgg(ctx context.Context, q dbQuerier, f FilterParams) (dailyTriageAgg, string, []any, error) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -93,7 +84,7 @@ func queryDailyTriageAgg(ctx context.Context, tx pgx.Tx, f FilterParams) (dailyT
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
 	var agg dailyTriageAgg
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT
 			COALESCE(SUM(m.total_runs), 0)::integer,
 			COALESCE(SUM(m.completed_runs), 0)::integer,
@@ -120,7 +111,7 @@ func queryDailyTriageAgg(ctx context.Context, tx pgx.Tx, f FilterParams) (dailyT
 	return agg, where.String(), b.args, nil
 }
 
-func queryTimedOutSplit(ctx context.Context, tx pgx.Tx, f FilterParams) (timedOutSplit, map[string]int, error) {
+func queryTimedOutSplit(ctx context.Context, q dbQuerier, f FilterParams) (timedOutSplit, map[string]int, error) {
 	// Query kpi_group_rollups only for the explicit orch_status='timed_out' split
 	// so timed-out runs are neither double-counted nor dropped from completion_rate.
 	bt := &sqlFilterBuilder{}
@@ -133,7 +124,7 @@ func queryTimedOutSplit(ctx context.Context, tx pgx.Tx, f FilterParams) (timedOu
 
 	var toSplit timedOutSplit
 	timedOutByRepo := map[string]int{}
-	toRows, err := tx.Query(ctx, `
+	toRows, err := q.Query(ctx, `
 		SELECT
 			gr.repository,
 			COUNT(*)::integer,
@@ -171,8 +162,8 @@ func queryTimedOutSplit(ctx context.Context, tx pgx.Tx, f FilterParams) (timedOu
 	return toSplit, timedOutByRepo, nil
 }
 
-func queryVerdictLabelMix(ctx context.Context, tx pgx.Tx, where string, args []any) (map[string]int, error) {
-	rows, err := tx.Query(ctx, `
+func queryVerdictLabelMix(ctx context.Context, q dbQuerier, where string, args []any) (map[string]int, error) {
+	rows, err := q.Query(ctx, `
 		SELECT e.key, COALESCE(SUM(e.value::bigint), 0)::integer
 		  FROM kpi_daily_lane_metrics m
 		 CROSS JOIN LATERAL jsonb_each_text(m.verdict_label_counts) AS e(key, value)
@@ -253,7 +244,7 @@ func buildTriageSummary(agg dailyTriageAgg, toSplit timedOutSplit, rawLabels map
 	}
 }
 
-func (s *Store) queryWeeklyTriageCoverage(ctx context.Context, f FilterParams, weeks []time.Time) (map[string]*float64, error) {
+func (s *Store) queryWeeklyTriageCoverageQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]*float64, error) {
 	out := make(map[string]*float64, len(weeks))
 	if len(weeks) == 0 {
 		return out, nil
@@ -268,7 +259,7 @@ func (s *Store) queryWeeklyTriageCoverage(ctx context.Context, f FilterParams, w
 	where.WriteString(b.appendCommonFilters("m", f, true))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT
 			date_trunc('week', m.metric_date::timestamp)::date AS week_start,
 			COALESCE(SUM(m.failed_runs_count), 0)::integer,

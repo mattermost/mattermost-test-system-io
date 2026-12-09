@@ -1083,3 +1083,18 @@ func TestKPIBulkhead_RetainsSlotUntilDetachedNestedSQLFinishes(t *testing.T) {
 		}
 	})
 }
+
+func TestKPICache_BoundedRetryOnCanceledCompute(t *testing.T) {
+	s := &Store{CacheTTL: 5 * time.Second, CacheMaxEntries: 8}
+	var calls atomic.Int32
+	_, err := cachedQuery(t.Context(), s, "always-canceled", func(context.Context) (int, error) {
+		calls.Add(1)
+		return 0, context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got := calls.Load(); got != int32(maxInvalidationRetries+1) {
+		t.Fatalf("calls = %d, want %d (bounded)", got, maxInvalidationRetries+1)
+	}
+}

@@ -149,7 +149,7 @@ func (s *Store) AtomicCheckout(
 			return err
 		}
 
-		// Recompute run counters from dispatch_units under FOR UPDATE on the
+		// Recompute run counters from dispatch_units under FOR NO KEY UPDATE on the
 		// run row and bump last_activity_at so the reaper's idle window starts from now.
 		if err := recountInProgressRunActivityTx(ctx, tx, run.ID); err != nil {
 			return err
@@ -287,7 +287,7 @@ func (s *Store) AtomicRetestCheckout(
 			return err
 		}
 
-		// Recompute run counters from dispatch_units under FOR UPDATE on the
+		// Recompute run counters from dispatch_units under FOR NO KEY UPDATE on the
 		// run row and bump last_activity_at.
 		if err := recountInProgressRunActivityTx(ctx, tx, run.ID); err != nil {
 			return err
@@ -732,15 +732,8 @@ func recountInProgressRunActivityTx(ctx context.Context, tx pgx.Tx, runID uuid.U
 	if status != RunStatusInProgress {
 		return ErrRunNotInProgress
 	}
-	if err := recountRunCountersTx(ctx, tx, runID, false); err != nil {
+	if err := recountLockedRunCountersTx(ctx, tx, runID, false, true, nil); err != nil {
 		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE orchestration_runs
-		   SET last_activity_at = now()
-		 WHERE id = $1
-	`, runID); err != nil {
-		return fmt.Errorf("update run activity: %w", err)
 	}
 	return nil
 }

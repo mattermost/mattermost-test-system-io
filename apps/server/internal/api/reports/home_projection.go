@@ -288,12 +288,8 @@ func overlayOrchestrationCountsForProjectionRows(
 		return nil
 	}
 
-	cte := orchLegacyCountsCTE
-	aggAlias := "legacy_agg"
-	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
-		cte = orchSharedCountsCTE
-		aggAlias = "shared_agg"
-	}
+	cte := teststatus.OrchestrationTestCountsCTE("counts", "FROM target_run_ids r JOIN attempts a ON a.run_id = r.run_id", "TRUE", rule)
+	aggAlias := "counts_agg"
 	query := `
 		WITH target_groups AS (
 			SELECT DISTINCT ON (g.id)

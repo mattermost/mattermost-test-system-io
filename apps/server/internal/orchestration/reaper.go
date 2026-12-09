@@ -369,7 +369,7 @@ func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireL
 					return fmt.Errorf("reset reclaimed units: %w", err)
 				}
 			}
-			if err := recountRunCountersTx(ctx, tx, lease.RunID, false); err != nil {
+			if err := recountRunCountersTx(ctx, tx, lease.RunID, false, false); err != nil {
 				return err
 			}
 		}
@@ -442,17 +442,12 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 			return fmt.Errorf("lock active leases: %w", err)
 		}
 
-		unitRows, err := tx.Query(ctx, `
+		if _, err := tx.Exec(ctx, `
 			SELECT id FROM dispatch_units
 			 WHERE run_id = $1 AND state IN ('pending', 'leased')
 			 ORDER BY dispatch_seq
 			 FOR UPDATE
-		`, runID)
-		if err != nil {
-			return fmt.Errorf("lock open dispatch_units: %w", err)
-		}
-		unitRows.Close()
-		if err := unitRows.Err(); err != nil {
+		`, runID); err != nil {
 			return fmt.Errorf("lock open dispatch_units: %w", err)
 		}
 
@@ -465,7 +460,7 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 			       (last_activity_at + (idle_timeout_ms || ' milliseconds')::interval < now())
 			  FROM orchestration_runs
 			 WHERE id = $1
-			 FOR UPDATE
+			 FOR NO KEY UPDATE
 		`, runID).Scan(&status, &stillIdle)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -548,18 +543,8 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 			return fmt.Errorf("abandon active units: %w", err)
 		}
 
-		if err := recountRunCountersTx(ctx, tx, runID, true); err != nil {
+		if err := recountLockedRunCountersTx(ctx, tx, runID, true, false, &now); err != nil {
 			return err
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs r
-			   SET status = 'timed_out',
-			       terminal_at = $2,
-			       updated_at = clock_timestamp()
-			 WHERE id = $1 AND status = 'in_progress'
-		`, runID, now); err != nil {
-			return fmt.Errorf("transition run timed_out: %w", err)
 		}
 
 		// Re-read for the returned outcome.

@@ -244,16 +244,6 @@ func classifyTestState(flakyCommits14d, totalCommits int, firstSeenAt, curFrom14
 	return TestStateKnown, false
 }
 
-func classifyTestStateWithHistory(
-	flakyCommits14d, totalCommits, historicalFlakyCommits, runsAfterLastFlaky int,
-	firstSeenAt, curFrom14d time.Time,
-) (string, bool) {
-	return classifyTestStateWithWindowHistory(
-		flakyCommits14d, flakyCommits14d, totalCommits, historicalFlakyCommits, runsAfterLastFlaky,
-		firstSeenAt, curFrom14d,
-	)
-}
-
 func classifyTestStateWithWindowHistory(
 	flakyCommits14d, flakyCommitsWin, totalCommits, historicalFlakyCommits, runsAfterLastFlaky int,
 	firstSeenAt, curFrom14d time.Time,

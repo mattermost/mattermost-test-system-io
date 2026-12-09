@@ -729,16 +729,22 @@ func (s *Store) computeMetricTopReasons(ctx context.Context, stage string, f Fil
 		fromPH, toPH, b.appendSignatureExecFilters("m", fScoped))
 
 	rows, err := s.Pool.Query(ctx, `
+		WITH RECURSIVE
+		rollups AS (
+			SELECT m.signature_id, m.occurrence_count, m.report_group_id
+			  FROM kpi_group_signature_rollups m
+			 WHERE `+where+`
+		),
+		`+sigRootCTEsBodySQL("WHERE fs.id IN (SELECT DISTINCT signature_id FROM rollups)")+`
 		SELECT
-			COALESCE(fs.merged_into_id, fs.id)::text AS canonical_id,
+			sr.canonical_id::text AS canonical_id,
 			c.error_class,
 			c.normalized_message,
-			COALESCE(SUM(m.occurrence_count), 0)::integer AS occ,
-			ARRAY_AGG(DISTINCT m.report_group_id) AS group_ids
-		  FROM kpi_group_signature_rollups m
-		  JOIN failure_signatures fs ON fs.id = m.signature_id
-		  JOIN failure_signatures c ON c.id = COALESCE(fs.merged_into_id, fs.id)
-		 WHERE `+where+`
+			COALESCE(SUM(r.occurrence_count), 0)::integer AS occ,
+			ARRAY_AGG(DISTINCT r.report_group_id) AS group_ids
+		  FROM rollups r
+		  JOIN sig_root sr ON sr.sig_id = r.signature_id
+		  JOIN failure_signatures c ON c.id = sr.canonical_id
 		 GROUP BY canonical_id, c.error_class, c.normalized_message
 		 ORDER BY occ DESC, canonical_id ASC
 	`, b.args...)
@@ -897,19 +903,28 @@ func buildMetricRetriedTestsQuery(f FilterParams) (string, []any) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
-	var where strings.Builder
-	fmt.Fprintf(&where, "gr.stage = 'main' AND gr.is_attempt1 = true AND gr.metric_date >= %s AND gr.metric_date <= %s AND tc.retry_count > 0 AND tc.test_id IS NOT NULL", fromPH, toPH)
-	where.WriteString(b.appendCommonFilters("gr", f, false))
-	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
+	var groupWhere strings.Builder
+	fmt.Fprintf(&groupWhere, "gr.stage = 'main' AND gr.is_attempt1 = true AND gr.metric_date >= %s AND gr.metric_date <= %s", fromPH, toPH)
+	groupWhere.WriteString(b.appendCommonFilters("gr", f, false))
+	groupWhere.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
 	reportGroupJoin := ""
+	outerWhere := "tc.retry_count > 0 AND tc.test_id IS NOT NULL"
 	if f.Platform != "" {
 		platPH := b.add(f.Platform)
 		reportGroupJoin = "\n\t\t  JOIN report_groups rg ON rg.id = gr.report_group_id"
-		fmt.Fprintf(&where, " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = %s", platPH)
+		outerWhere += " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = " + platPH
 	}
 
+	// Cap scanned main groups before joining reports/suites/test_cases on wide windows.
 	query := `
+		WITH candidate_groups AS (
+			SELECT gr.report_group_id, gr.repository, gr.lane
+			  FROM kpi_group_rollups gr
+			 WHERE ` + groupWhere.String() + `
+			 ORDER BY gr.group_created_at DESC, gr.report_group_id DESC
+			 LIMIT 500
+		)
 		SELECT
 			tc.test_id::text,
 			t.full_title,
@@ -917,12 +932,12 @@ func buildMetricRetriedTestsQuery(f FilterParams) (string, []any) {
 			COUNT(*)::integer AS retry_count,
 			COUNT(DISTINCT gr.report_group_id)::integer AS runs_count,
 			COALESCE(ARRAY_AGG(DISTINCT gr.lane ORDER BY gr.lane), '{}'::text[]) AS lanes
-		  FROM kpi_group_rollups gr` + reportGroupJoin + `
+		  FROM candidate_groups gr` + reportGroupJoin + `
 		  JOIN reports r ON r.report_group_id = gr.report_group_id
 		  JOIN suites s ON s.report_id = r.id
 		  JOIN test_cases tc ON tc.suite_id = s.id
 		  JOIN tests t ON t.id = tc.test_id
-		 WHERE ` + where.String() + `
+		 WHERE ` + outerWhere + `
 		 GROUP BY tc.test_id, t.full_title, gr.repository
 		 ORDER BY retry_count DESC, runs_count DESC, tc.test_id ASC
 		 LIMIT 15

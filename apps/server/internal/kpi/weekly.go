@@ -196,7 +196,7 @@ func (s *Store) queryWeeklyTrendUncached(ctx context.Context, f FilterParams) ([
 	if err != nil {
 		return nil, err
 	}
-	weeklyMain, err := s.queryWeeklyMainPassRates(ctx, f)
+	weeklyMain, err := s.queryWeeklyMainPassRatesQ(ctx, s.Pool, f)
 	if err != nil {
 		return nil, err
 	}
@@ -204,19 +204,19 @@ func (s *Store) queryWeeklyTrendUncached(ctx context.Context, f FilterParams) ([
 	if err != nil {
 		return nil, err
 	}
-	weeklyDur, err := s.queryWeeklyE2EDuration(ctx, f)
+	weeklyDur, err := s.queryWeeklyE2EDurationQ(ctx, s.Pool, f)
 	if err != nil {
 		return nil, err
 	}
-	weeklyFalseRed, err := s.queryWeeklyPRFalseRedRates(ctx, f, settledCutoff)
+	weeklyFalseRed, err := s.queryWeeklyPRFalseRedRatesQ(ctx, s.Pool, f, settledCutoff)
 	if err != nil {
 		return nil, err
 	}
-	weeklyFailures, err := s.queryWeeklyRecurringFailureCounts(ctx, f, weeks)
+	weeklyFailures, err := s.queryWeeklyRecurringFailureCountsQ(ctx, s.Pool, f, weeks)
 	if err != nil {
 		return nil, err
 	}
-	weeklyTriage, err := s.queryWeeklyTriageCoverage(ctx, f, weeks)
+	weeklyTriage, err := s.queryWeeklyTriageCoverageQ(ctx, s.Pool, f, weeks)
 	if err != nil {
 		return nil, err
 	}

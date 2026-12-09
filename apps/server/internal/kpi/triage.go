@@ -55,25 +55,16 @@ type timedOutSplit struct {
 	inProgress int
 }
 
-func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*TriageSummary, error) {
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("begin triage summary tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	agg, whereStr, whereArgs, err := queryDailyTriageAgg(ctx, tx, f)
+func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*TriageSummary, error) {
+	agg, whereStr, whereArgs, err := queryDailyTriageAgg(ctx, q, f)
 	if err != nil {
 		return nil, err
 	}
-	toSplit, timedOutByRepo, err := queryTimedOutSplit(ctx, tx, f)
+	toSplit, timedOutByRepo, err := queryTimedOutSplit(ctx, q, f)
 	if err != nil {
 		return nil, err
 	}
-	labelCounts, err := queryVerdictLabelMix(ctx, tx, whereStr, whereArgs)
+	labelCounts, err := queryVerdictLabelMix(ctx, q, whereStr, whereArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +79,11 @@ func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*Triage
 	case "":
 		prFilter := f
 		prFilter.Stage = "pr"
-		prAgg, _, _, err := queryDailyTriageAgg(ctx, tx, prFilter)
+		prAgg, _, _, err := queryDailyTriageAgg(ctx, q, prFilter)
 		if err != nil {
 			return nil, err
 		}
-		prSplit, _, err := queryTimedOutSplit(ctx, tx, prFilter)
+		prSplit, _, err := queryTimedOutSplit(ctx, q, prFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +93,7 @@ func (s *Store) queryTriageSummary(ctx context.Context, f FilterParams) (*Triage
 	return &summary, nil
 }
 
-func queryDailyTriageAgg(ctx context.Context, tx pgx.Tx, f FilterParams) (dailyTriageAgg, string, []any, error) {
+func queryDailyTriageAgg(ctx context.Context, q dbQuerier, f FilterParams) (dailyTriageAgg, string, []any, error) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -113,7 +104,7 @@ func queryDailyTriageAgg(ctx context.Context, tx pgx.Tx, f FilterParams) (dailyT
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
 	var agg dailyTriageAgg
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT
 			COALESCE(SUM(m.total_runs), 0)::integer,
 			COALESCE(SUM(m.completed_runs), 0)::integer,
@@ -140,7 +131,7 @@ func queryDailyTriageAgg(ctx context.Context, tx pgx.Tx, f FilterParams) (dailyT
 	return agg, where.String(), b.args, nil
 }
 
-func queryTimedOutSplit(ctx context.Context, tx pgx.Tx, f FilterParams) (timedOutSplit, map[string]int, error) {
+func queryTimedOutSplit(ctx context.Context, q dbQuerier, f FilterParams) (timedOutSplit, map[string]int, error) {
 	// Query kpi_group_rollups only for the explicit orch_status='timed_out' split
 	// so timed-out runs are neither double-counted nor dropped from completion_rate.
 	bt := &sqlFilterBuilder{}
@@ -153,7 +144,7 @@ func queryTimedOutSplit(ctx context.Context, tx pgx.Tx, f FilterParams) (timedOu
 
 	var toSplit timedOutSplit
 	timedOutByRepo := map[string]int{}
-	toRows, err := tx.Query(ctx, `
+	toRows, err := q.Query(ctx, `
 		SELECT
 			gr.repository,
 			COUNT(*)::integer,
@@ -191,8 +182,8 @@ func queryTimedOutSplit(ctx context.Context, tx pgx.Tx, f FilterParams) (timedOu
 	return toSplit, timedOutByRepo, nil
 }
 
-func queryVerdictLabelMix(ctx context.Context, tx pgx.Tx, where string, args []any) (map[string]int, error) {
-	rows, err := tx.Query(ctx, `
+func queryVerdictLabelMix(ctx context.Context, q dbQuerier, where string, args []any) (map[string]int, error) {
+	rows, err := q.Query(ctx, `
 		SELECT e.key, COALESCE(SUM(e.value::bigint), 0)::integer
 		  FROM kpi_daily_lane_metrics m
 		 CROSS JOIN LATERAL jsonb_each_text(m.verdict_label_counts) AS e(key, value)
@@ -273,7 +264,7 @@ func buildTriageSummary(agg dailyTriageAgg, toSplit timedOutSplit, rawLabels map
 	}
 }
 
-func (s *Store) queryWeeklyTriageCoverage(ctx context.Context, f FilterParams, weeks []time.Time) (map[string]*float64, error) {
+func (s *Store) queryWeeklyTriageCoverageQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]*float64, error) {
 	out := make(map[string]*float64, len(weeks))
 	if len(weeks) == 0 {
 		return out, nil
@@ -288,7 +279,7 @@ func (s *Store) queryWeeklyTriageCoverage(ctx context.Context, f FilterParams, w
 	where.WriteString(b.appendCommonFilters("m", f, true))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT
 			date_trunc('week', m.metric_date::timestamp)::date AS week_start,
 			COALESCE(SUM(m.failed_runs_count), 0)::integer,
@@ -462,39 +453,68 @@ func (s *Store) queryTriageSummaryByGroupUncached(ctx context.Context, groupID u
 	d.RunURL = buildRunURL(d.Repository, branch, d.CommitSHA, d.Lane, runGroup, d.GHRunID, d.GHRunAttempt)
 
 	rows, err := tx.Query(ctx, `
+		WITH RECURSIVE
+		group_verdicts AS (
+			SELECT
+				v.id,
+				v.report_group_id,
+				COALESCE(rg.triage_summary, '') AS triage_summary,
+				COALESCE(rg.repository, '') AS repository,
+				COALESCE(rg.gh_pr_number, 0) AS gh_pr_number,
+				COALESCE(rg.name, '') AS lane,
+				COALESCE(rg.commit_sha, '') AS commit_sha,
+				COALESCE(rg.branch, '') AS branch,
+				COALESCE(rg.run_group, '') AS run_group,
+				COALESCE(rg.gh_run_id, '') AS gh_run_id,
+				COALESCE(rg.gh_run_attempt, '') AS gh_run_attempt,
+				v.test_id,
+				v.signature_id,
+				v.label,
+				COALESCE(v.decided_by, '') AS decided_by,
+				COALESCE(v.rule, '') AS rule,
+				v.confidence,
+				COALESCE(v.model, '') AS model,
+				COALESCE(v.summary, '') AS summary,
+				COALESCE(v.triage_url, '') AS triage_url,
+				v.reused_from_id,
+				v.created_at
+			  FROM verdicts v
+			  JOIN report_groups rg ON rg.id = v.report_group_id
+			 WHERE v.report_group_id = $1
+			   AND v.superseded_at IS NULL
+		),
+		`+sigRootCTEsBodySQL("WHERE fs.id IN (SELECT DISTINCT signature_id FROM group_verdicts WHERE signature_id IS NOT NULL)")+`
 		SELECT
-			v.id::text,
-			v.report_group_id::text,
-			(COALESCE(rg.triage_summary, '')),
-			COALESCE(rg.repository, ''),
-			COALESCE(rg.gh_pr_number, 0),
-			COALESCE(rg.name, ''),
-			COALESCE(rg.commit_sha, ''),
-			COALESCE(rg.branch, ''),
-			COALESCE(rg.run_group, ''),
-			COALESCE(rg.gh_run_id, ''),
-			COALESCE(rg.gh_run_attempt, ''),
+			gv.id::text,
+			gv.report_group_id::text,
+			gv.triage_summary,
+			gv.repository,
+			gv.gh_pr_number,
+			gv.lane,
+			gv.commit_sha,
+			gv.branch,
+			gv.run_group,
+			gv.gh_run_id,
+			gv.gh_run_attempt,
 			COALESCE(t.full_title, ''),
-			COALESCE(COALESCE(fs.merged_into_id, fs.id)::text, ''),
+			COALESCE(sr.canonical_id::text, gv.signature_id::text, ''),
 			COALESCE(c.error_class, fs.error_class, ''),
 			COALESCE(c.normalized_message, fs.normalized_message, ''),
-			v.label,
-			COALESCE(v.decided_by, ''),
-			COALESCE(v.rule, ''),
-			v.confidence::double precision,
-			COALESCE(v.model, ''),
-			COALESCE(v.summary, ''),
-			COALESCE(v.triage_url, ''),
-			(v.reused_from_id IS NOT NULL),
-			v.created_at
-		  FROM verdicts v
-		  JOIN report_groups rg ON rg.id = v.report_group_id
-		  LEFT JOIN tests t ON t.id = v.test_id
-		  LEFT JOIN failure_signatures fs ON fs.id = v.signature_id
-		  LEFT JOIN failure_signatures c ON c.id = fs.merged_into_id
-		 WHERE v.report_group_id = $1
-		   AND v.superseded_at IS NULL
-		 ORDER BY v.created_at DESC, v.id DESC
+			gv.label,
+			gv.decided_by,
+			gv.rule,
+			gv.confidence::double precision,
+			gv.model,
+			gv.summary,
+			gv.triage_url,
+			(gv.reused_from_id IS NOT NULL),
+			gv.created_at
+		  FROM group_verdicts gv
+		  LEFT JOIN tests t ON t.id = gv.test_id
+		  LEFT JOIN failure_signatures fs ON fs.id = gv.signature_id
+		  LEFT JOIN sig_root sr ON sr.sig_id = gv.signature_id
+		  LEFT JOIN failure_signatures c ON c.id = sr.canonical_id
+		 ORDER BY gv.created_at DESC, gv.id DESC
 	`, groupID)
 	if err != nil {
 		return TriageGroupDetail{}, fmt.Errorf("query group triage verdicts: %w", err)
@@ -642,7 +662,10 @@ func (s *Store) QueryTriageIndex(
 	if err != nil {
 		return TriageIndexResponse{}, err
 	}
-	res.Notices = notices
+	if f.Stage != "" && f.Stage != "pr" {
+		notices = append(notices, fmt.Sprintf("stage=%q filter ignored for triage: triage index always evaluates PR verdicts", f.Stage))
+	}
+	res.Notices = append(notices, res.Notices...)
 	return res, nil
 }
 
@@ -676,40 +699,70 @@ func (s *Store) queryTriageIndexUncached(
 
 	// Load all matching non-superseded PR verdicts (bounded & indexed on metric_date/report_group_id, no error_context).
 	rows, err := tx.Query(ctx, `
+		WITH RECURSIVE
+		filtered_verdicts AS (
+			SELECT
+				v.id,
+				v.report_group_id,
+				COALESCE(rg.triage_summary, '') AS triage_summary,
+				gr.repository,
+				gr.gh_pr_number,
+				gr.lane,
+				gr.commit_sha,
+				COALESCE(rg.branch, '') AS branch,
+				COALESCE(rg.run_group, '') AS run_group,
+				COALESCE(rg.gh_run_id, '') AS gh_run_id,
+				COALESCE(rg.gh_run_attempt, '') AS gh_run_attempt,
+				v.test_id,
+				v.signature_id,
+				v.label,
+				COALESCE(v.decided_by, '') AS decided_by,
+				COALESCE(v.rule, '') AS rule,
+				v.confidence,
+				COALESCE(v.model, '') AS model,
+				COALESCE(v.summary, '') AS summary,
+				COALESCE(v.triage_url, '') AS triage_url,
+				v.reused_from_id,
+				v.created_at,
+				gr.metric_date
+			  FROM verdicts v
+			  JOIN report_groups rg ON rg.id = v.report_group_id
+			  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
+			 WHERE `+where.String()+`
+		),
+		`+sigRootCTEsBodySQL("WHERE fs.id IN (SELECT DISTINCT signature_id FROM filtered_verdicts WHERE signature_id IS NOT NULL)")+`
 		SELECT
-			v.id::text,
-			v.report_group_id::text,
-			(COALESCE(rg.triage_summary, '')),
-			gr.repository,
-			gr.gh_pr_number,
-			gr.lane,
-			gr.commit_sha,
-			COALESCE(rg.branch, ''),
-			COALESCE(rg.run_group, ''),
-			COALESCE(rg.gh_run_id, ''),
-			COALESCE(rg.gh_run_attempt, ''),
+			fv.id::text,
+			fv.report_group_id::text,
+			fv.triage_summary,
+			fv.repository,
+			fv.gh_pr_number,
+			fv.lane,
+			fv.commit_sha,
+			fv.branch,
+			fv.run_group,
+			fv.gh_run_id,
+			fv.gh_run_attempt,
 			COALESCE(t.full_title, ''),
-			COALESCE(COALESCE(fs.merged_into_id, fs.id)::text, ''),
+			COALESCE(sr.canonical_id::text, fv.signature_id::text, ''),
 			COALESCE(c.error_class, fs.error_class, ''),
 			COALESCE(c.normalized_message, fs.normalized_message, ''),
-			v.label,
-			COALESCE(v.decided_by, ''),
-			COALESCE(v.rule, ''),
-			v.confidence::double precision,
-			COALESCE(v.model, ''),
-			COALESCE(v.summary, ''),
-			COALESCE(v.triage_url, ''),
-			(v.reused_from_id IS NOT NULL),
-			v.created_at,
-			gr.metric_date
-		  FROM verdicts v
-		  JOIN report_groups rg ON rg.id = v.report_group_id
-		  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
-		  LEFT JOIN tests t ON t.id = v.test_id
-		  LEFT JOIN failure_signatures fs ON fs.id = v.signature_id
-		  LEFT JOIN failure_signatures c ON c.id = fs.merged_into_id
-		 WHERE `+where.String()+`
-		 ORDER BY v.created_at DESC, v.id DESC
+			fv.label,
+			fv.decided_by,
+			fv.rule,
+			fv.confidence::double precision,
+			fv.model,
+			fv.summary,
+			fv.triage_url,
+			(fv.reused_from_id IS NOT NULL),
+			fv.created_at,
+			fv.metric_date
+		  FROM filtered_verdicts fv
+		  LEFT JOIN tests t ON t.id = fv.test_id
+		  LEFT JOIN failure_signatures fs ON fs.id = fv.signature_id
+		  LEFT JOIN sig_root sr ON sr.sig_id = fv.signature_id
+		  LEFT JOIN failure_signatures c ON c.id = sr.canonical_id
+		 ORDER BY fv.created_at DESC, fv.id DESC
 	`, b.args...)
 	if err != nil {
 		return TriageIndexResponse{}, fmt.Errorf("query triage index rows: %w", err)

@@ -269,7 +269,7 @@ func (s *Store) QuerySummaryWithRecurring(
 		return resp, nil
 	}
 	recurring, err := cachedQuery(ctx, s, filterCacheKey("summary-recurring", f, ""), func(ctx context.Context) (*RecurringFailuresSummary, error) {
-		return s.queryRecurringFailuresSummary(ctx, f)
+		return s.queryRecurringFailuresSummaryQ(ctx, s.Pool, f)
 	})
 	if err != nil {
 		return SummaryResponse{}, err

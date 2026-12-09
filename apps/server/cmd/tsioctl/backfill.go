@@ -16,7 +16,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/config"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/db"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 type backfillFlags struct {
@@ -139,7 +138,6 @@ func (f backfillFlags) options() (backfill.Options, error) {
 		Repository: strings.TrimSpace(f.repo), Since: since, Until: until,
 		AfterReportID: afterReport, AfterGroupID: afterGroup, CheckpointFile: f.checkpointFile,
 		DryRun: f.dryRun, Force: f.force, SkipS3: f.skipS3, SkipStage: f.skipStage, SkipCases: f.skipCases,
-		StatusRule: teststatus.RuleShared,
 	}, nil
 }
 

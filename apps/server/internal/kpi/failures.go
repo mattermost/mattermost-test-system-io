@@ -36,6 +36,37 @@ const canonicalRootExprSQL = `CASE
 	ELSE cur_id
 END`
 
+// sigRootCTEsBodySQL builds the recursive sig_up / terminal_up / sig_root CTE chain
+// resolving multi-hop merged_into_id links for the seed rows selected by seedFromJoinWhere.
+func sigRootCTEsBodySQL(seedFromJoinWhere string) string {
+	return `
+		sig_up AS (
+			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
+			  FROM failure_signatures fs
+			 ` + seedFromJoinWhere + `
+			UNION ALL
+			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
+			  FROM sig_up u
+			  JOIN failure_signatures p ON p.id = u.merged_into_id
+			 WHERE u.merged_into_id IS NOT NULL
+			   AND NOT (p.id = ANY(u.path))
+		),
+		terminal_up AS (
+			SELECT DISTINCT ON (start_id)
+			       start_id,
+			       cur_id,
+			       merged_into_id,
+			       path
+			  FROM sig_up
+			 ORDER BY start_id, depth DESC
+		),
+		sig_root AS (
+			SELECT start_id AS sig_id,
+			       ` + canonicalRootExprSQL + ` AS canonical_id
+			  FROM terminal_up
+		)`
+}
+
 // QueryFailureDetail computes GET /api/v1/kpi/failures/{id} strictly from pre-aggregated rollup tables.
 func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, error) {
 	if s == nil || s.Pool == nil {
@@ -225,24 +256,15 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	}, shouldCache, nil
 }
 
-func (s *Store) queryRecurringFailuresSummary(ctx context.Context, f FilterParams) (*RecurringFailuresSummary, error) {
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("begin recurring failures summary read tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, summary, err := s.computeRecurringFailures(ctx, tx, f, false)
+func (s *Store) queryRecurringFailuresSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*RecurringFailuresSummary, error) {
+	_, summary, err := s.computeRecurringFailures(ctx, q, f, false)
 	if err != nil {
 		return nil, err
 	}
 	return &summary, nil
 }
 
-func (s *Store) queryWeeklyRecurringFailureCounts(ctx context.Context, f FilterParams, weeks []time.Time) (map[string]int, error) {
+func (s *Store) queryWeeklyRecurringFailureCountsQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]int, error) {
 	counts := make(map[string]int, len(weeks))
 	if len(weeks) == 0 {
 		return counts, nil
@@ -254,7 +276,7 @@ func (s *Store) queryWeeklyRecurringFailureCounts(ctx context.Context, f FilterP
 	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
 		fromPH, toPH, b.appendSignatureExecFilters("m", f))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH RECURSIVE
 		window_sigs AS (
 			SELECT m.metric_date, m.signature_id
@@ -469,7 +491,7 @@ func computeWindowRates(
 	curFromDay, curToDay int64,
 	firstSeenBoundDay *int64,
 ) windowRates {
-	trailing7dStart := max(curFromDay, curToDay-(StateWindowDays-1))
+	trailing7dStart := curToDay - (StateWindowDays - 1)
 	trailing14dStart := curToDay - (TrendWindowDays - 1)
 	prior14dEnd := trailing14dStart - 1
 	prior14dStart := trailing14dStart - TrendWindowDays
@@ -477,7 +499,7 @@ func computeWindowRates(
 	runsWin := sumDays(winRunsByDay, curFromDay, curToDay)
 	runs14d := sumDays(runsByDay, trailing14dStart, curToDay)
 	priorRuns14d := sumDays(runsByDay, prior14dStart, prior14dEnd)
-	runs7d := sumDays(winRunsByDay, trailing7dStart, curToDay)
+	runs7d := sumDays(runsByDay, trailing7dStart, curToDay)
 
 	rate14d := ratePer1kPtr(acc.occ14d, runs14d)
 	priorRate14d := ratePer1kPtr(acc.priorOcc14d, priorRuns14d)
@@ -604,8 +626,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, q dbQuerier, f Fil
 }
 
 func failureHistoryStart(f FilterParams) time.Time {
-	historyDays := max(f.WindowDays+30, failureHistoryMaxDays)
-	historyFrom := f.CurToDate.AddDate(0, 0, -historyDays)
+	historyFrom := f.CurToDate.AddDate(0, 0, -failureHistoryMaxDays)
 	if f.CurFromDate.Before(historyFrom) {
 		return f.CurFromDate
 	}

@@ -25,6 +25,7 @@ import {
   isDisplayableDirection,
   KPI_DIRECTION_TEXT_CLASSES,
   KPI_STATUS_BAR_COLORS,
+  matchesRepoSlug,
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
 import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
@@ -86,7 +87,9 @@ export default function KpiFalseRedPage() {
   const cursorResetKey = React.useMemo(
     () =>
       JSON.stringify({
+        app: falseRedSearch.app ?? '',
         repo: activeRepo,
+        stage: falseRedSearch.stage ?? '',
         window: activeWindow,
         platform: falseRedSearch.platform ?? '',
         lane: falseRedSearch.lane ?? '',
@@ -98,8 +101,10 @@ export default function KpiFalseRedPage() {
       activeLimit,
       activeRepo,
       activeWindow,
+      falseRedSearch.app,
       falseRedSearch.lane,
       falseRedSearch.platform,
+      falseRedSearch.stage,
     ],
   );
 
@@ -364,7 +369,7 @@ export default function KpiFalseRedPage() {
   const isInapplicablePlatform =
     Boolean(falseRedSearch.platform) &&
     activeRepo !== '' &&
-    activeRepo !== 'mattermost/mattermost-mobile';
+    !matchesRepoSlug(activeRepo, 'mattermost/mattermost-mobile');
   const dataFreshnessEmptyLabel = isInapplicablePlatform
     ? 'Not applicable'
     : hero?.grade.status === 'not_applicable'

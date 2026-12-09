@@ -94,6 +94,8 @@ func (c *groupedCache) get(
 	key := fmt.Sprintf("%d:%d:%q:%q:%q:%q:%q:%q:%q:%q:%t",
 		limit, offset, repository, branchFilter, runFilters.Event, runFilters.Status, runFilters.Cause, runFilters.Lane, runFilters.Platform, runFilters.Window, runFilters.Settled)
 
+	const maxGroupedCacheRetries = 3
+	retries := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -111,8 +113,9 @@ func (c *groupedCache) get(
 			} else {
 				e.active++
 				c.mu.Unlock()
-				body, retry, err := c.waitEntry(ctx, key, e)
+				body, retry, err := c.waitEntry(ctx, key, e, retries < maxGroupedCacheRetries)
 				if retry {
+					retries++
 					continue
 				}
 				return body, err
@@ -185,19 +188,20 @@ func (c *groupedCache) get(
 			c.mu.Unlock()
 		}()
 
-		body, retry, err := c.waitEntry(ctx, key, e)
+		body, retry, err := c.waitEntry(ctx, key, e, retries < maxGroupedCacheRetries)
 		if retry {
+			retries++
 			continue
 		}
 		return body, err
 	}
 }
 
-func (c *groupedCache) waitEntry(ctx context.Context, key string, e *groupedCacheEntry) ([]byte, bool, error) {
+func (c *groupedCache) waitEntry(ctx context.Context, key string, e *groupedCacheEntry, allowRetry bool) ([]byte, bool, error) {
 	select {
 	case <-e.done:
 		if e.err != nil {
-			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil {
+			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil && allowRetry {
 				return nil, true, nil
 			}
 			return nil, false, e.err
@@ -208,7 +212,10 @@ func (c *groupedCache) waitEntry(ctx context.Context, key string, e *groupedCach
 				c.deleteEntryLocked(key, e)
 			}
 			c.mu.Unlock()
-			return nil, true, nil
+			if allowRetry {
+				return nil, true, nil
+			}
+			return e.body, false, nil
 		}
 		return e.body, false, nil
 	case <-ctx.Done():

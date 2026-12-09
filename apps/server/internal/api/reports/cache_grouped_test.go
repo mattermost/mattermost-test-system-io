@@ -341,3 +341,22 @@ func TestGroupedCache_AllCallersCancelCancelsFlight(t *testing.T) {
 		t.Fatalf("entries after all callers canceled = %d, want 0", remaining)
 	}
 }
+
+func TestGroupedCache_BoundedRetryOnCanceledCompute(t *testing.T) {
+	c := &groupedCache{
+		ttl:        5 * time.Second,
+		maxEntries: 8,
+		entries:    map[string]*groupedCacheEntry{},
+	}
+	var calls atomic.Int32
+	_, err := c.get(t.Context(), 50, 0, "", "", RunFilterParams{}, func(context.Context) ([]byte, error) {
+		calls.Add(1)
+		return nil, context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got := calls.Load(); got > 4 {
+		t.Fatalf("calls = %d, want bounded (<= 4)", got)
+	}
+}

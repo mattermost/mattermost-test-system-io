@@ -36,7 +36,6 @@ import {
   type SnapshotAttempt,
   type SnapshotTestCase,
   type SnapshotUnit,
-  type TestCaseStatus,
   type UnitState,
 } from '@/types/orchestration';
 import { ReportSummary } from '@/components/report_summary';
@@ -60,49 +59,55 @@ function formatDuration(ms: number | null | undefined): string {
 
 /**
  * Aggregate the per-test status across every entry that ran for a single
- * test (across ALL orchestration leases AND any Playwright internal
- * retries). The rule:
+ * test (across ALL orchestration leases AND any internal retries), using
+ * the canonical SEC-11512 status rule:
  *
- *   - any passed AND any failed     → flaky (counted as a green outcome)
- *   - any passed (no failures)      → passed
- *   - any failed (no passes)        → failed
- *   - only skipped (no pass/fail)   → skipped
- *
- * This is the canonical "if any attempt passed, the test is at-worst
- * flaky" rule the Reports tab uses for its overall stats. Failures
- * include 'failed', 'timedOut', and 'interrupted'; an explicit 'flaky'
- * status from Playwright is treated the same as passed-with-history.
+ *   - 'flaky' OR (any pass AND any fail) → flaky
+ *   - any fail ('failed', 'timedOut', 'interrupted', or unknown) → failed
+ *   - any 'passed' (no fail) → passed
+ *   - only skip ('skipped', 'pending', '') → skipped
+ *   - empty / no entries → failed (fail-closed)
  */
-function aggregateTestStatus(
+export function aggregateTestStatus(
   entries: SnapshotTestCase[],
 ): 'passed' | 'failed' | 'flaky' | 'skipped' {
   let everPassed = false;
   let everFailed = false;
+  let everFlaky = false;
   let everSkipped = false;
   for (const e of entries) {
-    if (e.status === 'passed' || e.status === 'flaky') everPassed = true;
-    else if (e.status === 'failed' || e.status === 'timedOut' || e.status === 'interrupted')
+    const status: string = e.status ?? '';
+    if (status === 'flaky') {
+      everFlaky = true;
+      everPassed = true;
+    } else if (status === 'passed') {
+      everPassed = true;
+    } else if (status === 'skipped' || status === 'pending' || status === '') {
+      everSkipped = true;
+    } else {
       everFailed = true;
-    else if (e.status === 'skipped') everSkipped = true;
+    }
   }
-  if (everPassed && everFailed) return 'flaky';
-  if (everPassed) return 'passed';
+  if (everFlaky || (everPassed && everFailed)) return 'flaky';
   if (everFailed) return 'failed';
+  if (everPassed) return 'passed';
   if (everSkipped) return 'skipped';
   return 'failed';
 }
 
 /**
  * Walk every test entry across ALL orchestration attempts on a unit and
- * return per-test aggregate statuses keyed by full_title. Used both for
- * spec-row chip counts and for the run-level summary.
+ * return per-test aggregate statuses keyed by full_title. Entries without
+ * a non-empty full_title are ignored. Used both for spec-row chip counts
+ * and for the run-level summary.
  */
-function aggregateUnitTests(
+export function aggregateUnitTests(
   unit: SnapshotUnit,
 ): Map<string, 'passed' | 'failed' | 'flaky' | 'skipped'> {
   const byTitle = new Map<string, SnapshotTestCase[]>();
   for (const a of unit.attempts) {
     for (const tc of a.test_cases ?? []) {
+      if (!tc.full_title?.trim()) continue;
       const list = byTitle.get(tc.full_title);
       if (list) list.push(tc);
       else byTitle.set(tc.full_title, [tc]);
@@ -299,16 +304,16 @@ export function buildSpecRows(units: SnapshotUnit[]): SpecRow[] {
   });
 }
 
-function mapAttemptStatusToUnitState(s: TestCaseStatus): UnitState {
-  switch (s) {
+export function mapAttemptStatusToUnitState(s: string | null | undefined): UnitState {
+  switch (s ?? '') {
     case 'passed':
     case 'flaky':
       return 'completed_pass';
     case 'skipped':
+    case 'pending':
+    case '':
       return 'completed_skipped';
-    case 'failed':
-    case 'timedOut':
-    case 'interrupted':
+    default:
       return 'completed_fail';
   }
 }
@@ -678,7 +683,7 @@ interface TestCaseEntry {
   attemptIdx: number;
 }
 
-function TestCasesList({
+export function TestCasesList({
   row,
   rowNumber,
   searchQuery,
@@ -692,6 +697,7 @@ function TestCasesList({
   for (let attemptIdx = 0; attemptIdx < row.attempts.length; attemptIdx++) {
     const a = row.attempts[attemptIdx]!;
     for (const tc of a.test_cases ?? []) {
+      if (!tc.full_title?.trim()) continue;
       const entry: TestCaseEntry = { tc, ghJobName: a.gh_job_name, attemptIdx };
       const list = byTitle.get(tc.full_title);
       if (list) {
@@ -731,14 +737,9 @@ function TestCaseRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const final = entries[entries.length - 1]!.tc;
-  const everFailed = entries.some(
-    ({ tc }) => tc.status === 'failed' || tc.status === 'timedOut' || tc.status === 'interrupted',
-  );
-  // Final pass after an earlier failure → flaky. Otherwise inherit final.
-  const flaky = final.status === 'flaky' || (final.status === 'passed' && everFailed);
-  const effectiveState: UnitState = flaky
-    ? 'completed_pass'
-    : mapAttemptStatusToUnitState(final.status);
+  const agg = aggregateTestStatus(entries.map((e) => e.tc));
+  const flaky = agg === 'flaky';
+  const effectiveState: UnitState = mapAttemptStatusToUnitState(agg);
   const ai = statusIconForRow(effectiveState, flaky);
   const TestIcon = ai.Icon;
 
@@ -800,10 +801,10 @@ function TestCaseRow({
       {expanded && (
         <div className="ml-16 mt-1 space-y-2 border-l-2 border-gray-200 pl-3 dark:border-gray-600">
           {entries.map(({ tc, ghJobName, attemptIdx }, i) => {
-            const isFailure =
-              tc.status === 'failed' || tc.status === 'timedOut' || tc.status === 'interrupted';
-            const isSkipped = tc.status === 'skipped';
-            const isPassed = tc.status === 'passed' || tc.status === 'flaky';
+            const attemptOutcome = aggregateTestStatus([tc]);
+            const isFailure = attemptOutcome === 'failed';
+            const isSkipped = attemptOutcome === 'skipped';
+            const isPassed = attemptOutcome === 'passed' || attemptOutcome === 'flaky';
             const AttemptIcon = isSkipped ? MinusCircle : isPassed ? CheckCircle2 : XCircle;
             const attemptColor = isSkipped
               ? 'text-gray-400'
@@ -991,6 +992,7 @@ function SpecList({ run }: { run: RunSnapshot }) {
         if (row.unit.spec_path.toLowerCase().includes(q)) return true;
         for (const a of row.attempts) {
           for (const tc of a.test_cases ?? []) {
+            if (!tc.full_title?.trim()) continue;
             if (tc.title.toLowerCase().includes(q) || tc.full_title.toLowerCase().includes(q)) {
               return true;
             }
@@ -1387,25 +1389,24 @@ export function OrchestrationTab({ identity }: OrchestrationTabProps) {
   }
 
   // Test-case-level counts for the canonical Reports-style summary line.
-  // Walks every unit's LATEST attempt, dedupes test_cases by full_title
-  // (Playwright's internal retries surface as duplicate full_titles), and
-  // buckets the FINAL status. A test that had at least one failed entry
-  // before its final passed entry is counted as flaky — this catches
-  // Playwright's internal retry-then-pass flow that the tsio reporter
-  // records as separate per-result rows. Pending/leased units contribute
-  // nothing (no test_cases yet); total grows as each unit completes.
+  // Walks every unit's attempts via aggregateUnitTests / aggregateTestStatus,
+  // dedupes test_cases by non-empty full_title, and classifies each test across
+  // all attempts. Pending/leased units contribute nothing until results arrive.
   const tc = computeTestCaseCounts(run.units ?? []);
   const { setupDurationMs, durationMs, retestDurationMs, firstTestAt, firstRetestAt, lastTestAt } =
     computeTestDurations(run.units ?? [], run.started_at);
   // Overall verdict is Passed / Failed / Timed Out / nothing (still in
   // flight). Flaky is per-test-case detail, not a run-level outcome — a
-  // run with flaky-but-eventually-passed tests rolls up as Passed.
+  // run with flaky-but-eventually-passed tests rolls up as Passed, while
+  // completed_fail / abandoned units (e.g. empty-spec spec-did-not-run) fail
+  // the run even when tc.failed === 0.
+  const hasUnitFailure = (run.counts.completed_fail ?? 0) > 0 || (run.counts.abandoned ?? 0) > 0;
   const testStatus: 'passed' | 'failed' | 'timed_out' | undefined =
     run.status === 'in_progress'
       ? undefined
       : run.status === 'timed_out'
         ? 'timed_out'
-        : tc.failed > 0
+        : tc.failed > 0 || hasUnitFailure
           ? 'failed'
           : 'passed';
 

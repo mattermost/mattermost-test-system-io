@@ -78,9 +78,8 @@ func TestBuildOrchRunShadowDelta(t *testing.T) {
 func TestBuildReportGroupShadowDelta(t *testing.T) {
 	id := uuid.MustParse("019f8aaf-ba43-78c0-99ba-716d7ea2f1f2")
 
-	got := buildReportGroupShadowDelta(id, "mattermost/mattermost", "cypress", "200", "1", &testStats{
-		Passed: 8, Flaky: 1, Failed: 1, Skipped: 5, Total: 15,
-	})
+	st := &testStats{Passed: 8, Flaky: 1, Failed: 1, Skipped: 5, Total: 15}
+	got := buildReportGroupShadowDeltaWithRules(id, "mattermost/mattermost", "cypress", "200", "1", st, st)
 	if !got.Changed {
 		t.Fatal("expected Changed = true")
 	}
@@ -94,9 +93,8 @@ func TestBuildReportGroupShadowDelta(t *testing.T) {
 		t.Fatalf("delta rate = %v, want 30", got.DeltaPassRate)
 	}
 
-	unchanged := buildReportGroupShadowDelta(id, "mattermost/mattermost", "cypress", "201", "1", &testStats{
-		Passed: 9, Failed: 1, Total: 10,
-	})
+	unchangedSt := &testStats{Passed: 9, Failed: 1, Total: 10}
+	unchanged := buildReportGroupShadowDeltaWithRules(id, "mattermost/mattermost", "cypress", "201", "1", unchangedSt, unchangedSt)
 	if unchanged.Changed {
 		t.Fatalf("expected Changed = false, got %+v", unchanged)
 	}

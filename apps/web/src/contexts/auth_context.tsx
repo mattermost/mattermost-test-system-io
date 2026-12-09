@@ -43,26 +43,22 @@ async function fetchUserWithRefresh(): Promise<AuthUser | null> {
     let response = await fetch(`${API_URL}/auth/me`, {
       credentials: 'include',
     });
+    if (!response.ok) return null;
 
-    if (response.ok) {
-      const data = (await response.json()) as { user?: AuthUser | null; can_refresh?: boolean };
-      if (data.user) return data.user;
-      if (data.can_refresh !== true) return null;
-    } else if (response.status !== 401) {
-      return null;
-    }
+    const data = (await response.json()) as { user?: AuthUser | null; can_refresh?: boolean };
+    if (data.user) return data.user;
+    if (data.can_refresh !== true) return null;
 
-    // Access token might be expired while refresh cookie exists — try refresh
+    // Access token expired but a refresh token exists — rotate session and retry /auth/me.
     const refreshed = await tryRefresh();
     if (!refreshed) return null;
 
-    // Retry /auth/me with the new access token
     response = await fetch(`${API_URL}/auth/me`, {
       credentials: 'include',
     });
     if (response.ok) {
-      const data = (await response.json()) as { user?: AuthUser | null };
-      return data.user || null;
+      const retryData = (await response.json()) as { user?: AuthUser | null };
+      return retryData.user || null;
     }
 
     return null;

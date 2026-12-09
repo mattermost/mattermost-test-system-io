@@ -1231,7 +1231,7 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     overview.unmount();
 
     const metric = await renderFullAppAt('/kpi/main-pass?platform=arm64&lane=custom-lane');
-    expect(await screen.findByText(/Scoped to arm64 · custom-lane/)).toBeInTheDocument();
+    expect(await screen.findByText(/Scoped to Arm64 · custom-lane/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Filter by platform')).toBeNull();
     expect(screen.queryByLabelText('Filter by lane')).toBeNull();
     expect(screen.getByRole('button', { name: 'Clear scope' })).toBeInTheDocument();
@@ -1327,6 +1327,24 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     ).toBeInTheDocument();
     const repoGroup = screen.getByRole('group', { name: 'Repository filter' });
     expect(within(repoGroup).queryByRole('button', { name: 'org' })).toBeNull();
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty('repo');
+    });
+
+    // Changing window on Overview clears the stale fallback notice, and revisiting the
+    // same invalid repo re-runs validation and strips ?repo again.
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => {
+      expect(screen.queryByText('unknown repo "unknown/org"; showing fallback summary')).toBeNull();
+    });
+
+    await router.navigate({
+      to: '/kpi',
+      search: { repo: 'unknown/org', window: '30d' } as never,
+    });
+    expect(
+      await screen.findByText('unknown repo "unknown/org"; showing fallback summary'),
+    ).toBeInTheDocument();
     await waitFor(() => {
       expect(router.state.location.search).not.toHaveProperty('repo');
     });

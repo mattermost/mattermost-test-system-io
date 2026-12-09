@@ -2018,10 +2018,7 @@ export function buildKpiScopeParts(
 ): string[] {
   const parts: string[] = [];
   if (repo) parts.push(formatRepoDisplayName(repo));
-  if (platform) {
-    const low = platform.toLowerCase();
-    parts.push(low === 'ios' ? 'iOS' : low === 'android' ? 'Android' : platform);
-  }
+  if (platform) parts.push(formatPlatformLabel(platform));
   if (lane) parts.push(lane);
   return parts;
 }

@@ -13,10 +13,6 @@ CREATE INDEX IF NOT EXISTS report_groups_kpi_unrefreshed_idx
     ON report_groups (created_at DESC)
     WHERE kpi_rollups_refreshed_at IS NULL;
 
-CREATE INDEX IF NOT EXISTS verdicts_group_idx
-    ON verdicts (report_group_id)
-    WHERE report_group_id IS NOT NULL;
-
 -- Canonical per-test execution view within each report_group, grouped by
 -- (report_group_id, test_id, project, platform) using tsio_test_verdict().
 -- Intentionally excludes orchestration_runs/leases/attempts so results remain

@@ -31,6 +31,7 @@ import {
   formatFailureTrendBadge,
   formatRelativeAge,
   formatTriageOutcomeBadge,
+  matchesRepoSlug,
   mergeKpiRepoOptions,
   mergeUniqueFilterStrings,
   shortFrameLocation,
@@ -159,7 +160,9 @@ export default function KpiFailuresPage() {
   const cursorResetKey = React.useMemo(
     () =>
       JSON.stringify({
+        app: failuresSearch.app ?? '',
         repo: activeRepo,
+        stage: failuresSearch.stage ?? '',
         window: activeWindow,
         platform: failuresSearch.platform ?? '',
         lane: failuresSearch.lane ?? '',
@@ -179,8 +182,10 @@ export default function KpiFailuresPage() {
       activeState,
       activeToken,
       activeWindow,
+      failuresSearch.app,
       failuresSearch.lane,
       failuresSearch.platform,
+      failuresSearch.stage,
     ],
   );
 
@@ -209,7 +214,7 @@ export default function KpiFailuresPage() {
   ]);
 
   const isMultiPlatformScope =
-    activeRepo === 'mattermost/mattermost-mobile' || Boolean(failuresSearch.platform);
+    matchesRepoSlug(activeRepo, 'mattermost/mattermost-mobile') || Boolean(failuresSearch.platform);
 
   const platformOptions = React.useMemo(
     () =>

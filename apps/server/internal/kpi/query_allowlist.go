@@ -14,20 +14,16 @@ import (
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 )
 
-// DefaultAllowedPlatforms lists the canonical CI platforms accepted by KPI endpoints.
-var DefaultAllowedPlatforms = []string{"web", "ios", "android", "linux", "macos", "windows", "arm64"}
-
 const allAlias = "all"
 
 // AllowlistOptions configures permissive allowlist query parsing for redesigned KPI endpoints.
 type AllowlistOptions struct {
-	DefaultWindow    string
-	AllowedWindows   []string
-	DefaultSort      string
-	AllowedSorts     []string
-	AllowedPlatforms []string
-	AllowedStages    []string
-	WithPagination   bool
+	DefaultWindow  string
+	AllowedWindows []string
+	DefaultSort    string
+	AllowedSorts   []string
+	AllowedStages  []string
+	WithPagination bool
 }
 
 // SanitizedQuery holds safe fallback FilterParams, optional opaque cursor, and user-facing
@@ -124,9 +120,6 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 	if strings.EqualFold(platform, allAlias) {
 		platform = ""
 	}
-	// Preserve sanitized platform filters (including case) even outside DefaultAllowedPlatforms
-	// so uploaded values like "Linux-ARM64" remain scoped instead of widening to all-platform aggregates.
-	_ = opts.AllowedPlatforms
 
 	sortBy := strings.TrimSpace(q.Get("sort"))
 	switch {

@@ -507,27 +507,44 @@ func TestClassifyTestStateWithHistory(t *testing.T) {
 	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays)
 
 	// Fixed: 0 flaky commits in trailing 14d, historical flakiness > 0, and >= 5 runs after last_flaky_date.
-	state, flaky := classifyTestStateWithHistory(0, 8, 1, 5, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	state, flaky := classifyTestStateWithWindowHistory(0, 0, 8, 1, 5, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
 	if state != TestStateFixed || flaky {
 		t.Fatalf("fixed got (%q, %v), want (fixed, false)", state, flaky)
 	}
 
 	// Not enough runs after last flaky (< 5) falls back to known when older than 14d and >= 2 commits.
-	state, flaky = classifyTestStateWithHistory(0, 4, 1, 4, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	state, flaky = classifyTestStateWithWindowHistory(0, 0, 4, 1, 4, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
 	if state != TestStateKnown || flaky {
 		t.Fatalf("under-threshold runs got (%q, %v), want (known, false)", state, flaky)
 	}
 
 	// 1 flaky commit in trailing 14d is not fixed even with >= 5 runs.
-	state, flaky = classifyTestStateWithHistory(1, 8, 1, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	state, flaky = classifyTestStateWithWindowHistory(1, 1, 8, 1, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
 	if state != TestStateKnown || flaky {
 		t.Fatalf("1 recent flaky commit got (%q, %v), want (known, false)", state, flaky)
 	}
 
 	// >= 2 flaky commits in trailing 14d stays flaky even with >= 5 runs.
-	state, flaky = classifyTestStateWithHistory(2, 8, 2, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
+	state, flaky = classifyTestStateWithWindowHistory(2, 2, 8, 2, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
 	if state != TestStateFlaky || !flaky {
 		t.Fatalf("flaky got (%q, %v), want (flaky, true)", state, flaky)
+	}
+
+	// Blank status attempts are skipped (never failed/flaky) in buildTestDetailRunPoint.
+	pt, affected := buildTestDetailRunPoint(
+		testGroupMeta{id: uuid.New(), createdAt: now},
+		[]testAttemptRec{{status: "passed", retry: 0}, {status: "  ", retry: 1}},
+		"",
+	)
+	if pt.Outcome != testOutcomePassed || affected {
+		t.Fatalf("blank retry status misclassified: affected=%v pt=%+v", affected, pt)
+	}
+	if ptBlank, affBlank := buildTestDetailRunPoint(
+		testGroupMeta{id: uuid.New(), createdAt: now},
+		[]testAttemptRec{{status: "   ", retry: 0}},
+		"",
+	); ptBlank.Outcome != testOutcomeSkipped || affBlank {
+		t.Fatalf("blank-only attempt misclassified: affected=%v pt=%+v", affBlank, ptBlank)
 	}
 
 	// RepoDisplayName("") remains safe empty string for non-header callers.
@@ -659,5 +676,51 @@ func TestFailureHistoryStart_CoversFullClassifierWindow(t *testing.T) {
 	want := to.AddDate(0, 0, -failureHistoryMaxDays)
 	if !got.Equal(want) {
 		t.Fatalf("failureHistoryStart(14d) = %s, want %s (365d classifier history)", got, want)
+	}
+}
+
+func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
+	t1, t2 := uuid.New(), uuid.New()
+	s1, s2 := uuid.New(), uuid.New()
+	results := []testResultRow{
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1, s2}}, // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s2}},     // same test, diff sig -> untriaged
+		{TestID: t2, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // diff test, same sig -> untriaged
+	}
+	all, perPlat := aggregateGroupSlices(results, []string{""}, []verdictRow{{TestID: &t1, SignatureID: &s1}}, "1")
+	if all.FailedTestOccurrences != 4 || all.TriagedTestOccurrences != 2 {
+		t.Fatalf("all = %d failed / %d triaged, want 4 failed / 2 triaged", all.FailedTestOccurrences, all.TriagedTestOccurrences)
+	}
+	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
+		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
+	}
+}
+
+func TestComputeWindowRates_AffectedRuns7dUsesAllHistoryTests(t *testing.T) {
+	today := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	todayDay := utcDayNum(today)
+	curFromDay := utcDayNum(today.AddDate(0, 0, -6))
+
+	acc := newSigAccum(nil)
+	acc.addMetricRow(dailySigMetricRow{
+		MetricDate:      today.AddDate(0, 0, -10),
+		OccurrenceCount: 1,
+		RawAttemptCount: 1,
+		GroupCount:      1,
+		LastSeenAt:      today.AddDate(0, 0, -10),
+	}, curFromDay, todayDay)
+
+	runsByDay := map[int64]int{
+		todayDay - 2: 550,
+	}
+	winRunsByDay := map[int64]int{}
+
+	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, todayDay, nil)
+	if rates.state != FailureStateQuiet {
+		t.Fatalf("state = %q, want Quiet", rates.state)
+	}
+	if rates.affectedRuns7d != 550 || rates.affectedRunsWin != 0 {
+		t.Fatalf("affectedRuns7d=%d affectedRunsWin=%d, want 550 and 0", rates.affectedRuns7d, rates.affectedRunsWin)
 	}
 }

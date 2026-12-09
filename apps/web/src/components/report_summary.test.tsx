@@ -47,7 +47,7 @@ describe('ReportSummary KPI links', () => {
     expect(screen.queryByRole('link', { name: 'Lane KPIs' })).not.toBeInTheDocument();
   });
 
-  it('hides Repo KPIs and Lane KPIs when htmlViewEnabled is false', async () => {
+  it('keeps Repo KPIs and Lane KPIs visible when htmlViewEnabled is false', async () => {
     await renderWithTestRouter(
       <HtmlViewEnabledContext.Provider value={false}>
         <ReportSummary
@@ -62,7 +62,13 @@ describe('ReportSummary KPI links', () => {
       </HtmlViewEnabledContext.Provider>,
     );
 
-    expect(screen.queryByRole('link', { name: 'Repo KPIs' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Lane KPIs' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Repo KPIs' })).toHaveAttribute(
+      'href',
+      '/kpi?repo=mattermost%2Fmattermost-mobile',
+    );
+    expect(screen.getByRole('link', { name: 'Lane KPIs' })).toHaveAttribute(
+      'href',
+      '/kpi?lane=mobile-main-detox-android&repo=mattermost%2Fmattermost-mobile',
+    );
   });
 });

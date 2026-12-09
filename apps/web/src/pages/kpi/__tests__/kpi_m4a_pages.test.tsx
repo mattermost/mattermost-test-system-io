@@ -948,4 +948,59 @@ describe('M4a Drill-Down Pages Part 1', () => {
     expect(screen.getByText('No flaky tests recorded in this window.')).toBeInTheDocument();
     emptyFlaky.unmount();
   });
+
+  it('pushes browser history entries on setCursor pagination and matches mobile repo aliases', async () => {
+    const flakyPage1 = makeFlakyFixture({
+      page: {
+        items: makeFlakyFixture().page.items,
+        next_cursor: 'cursor-page-2',
+        prev_cursor: null,
+        has_next: true,
+        total_count: 50,
+      },
+    });
+    flakyPage1.filter_options = {
+      apps: flakyPage1.filter_options?.apps ?? [],
+      repos: flakyPage1.filter_options?.repos ?? [],
+      stages: flakyPage1.filter_options?.stages ?? [],
+      lanes: flakyPage1.filter_options?.lanes ?? [],
+      platforms: ['Android', 'iOS'],
+    };
+    useKpiFlakyMock.mockReturnValue({
+      data: flakyPage1,
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+
+    const flaky = await renderFullAppAt('/kpi/flaky?repo=mattermost-mobile');
+    expect(await screen.findByLabelText(/Platform/i)).toBeInTheDocument();
+    expect(flaky.router.history.canGoBack()).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => {
+      expect(flaky.router.state.location.search).toMatchObject({ cursor: 'cursor-page-2' });
+    });
+    expect(flaky.router.history.canGoBack()).toBe(true);
+
+    flaky.router.history.back();
+    await waitFor(() => {
+      expect(flaky.router.state.location.search).not.toHaveProperty('cursor');
+    });
+    flaky.unmount();
+
+    const falseRedMobile = makeFalseRedFixture();
+    falseRedMobile.filters.repo = 'mattermost/mattermost-mobile';
+    falseRedMobile.filters.platform = 'ios';
+    useKpiFalseRedMock.mockReturnValue({
+      data: falseRedMobile,
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const fr = await renderFullAppAt('/kpi/false-red?repo=mattermost-mobile&platform=ios');
+    expect(await screen.findByRole('heading', { name: 'PR false-red rate' })).toBeInTheDocument();
+    expect(screen.queryByText('Not applicable')).toBeNull();
+    fr.unmount();
+  });
 });

@@ -119,7 +119,7 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	}
 }
 
-func insertFailureSig(t *testing.T, ctx context.Context, env *testenv.Env, _ string, fingerprint string) uuid.UUID {
+func insertFailureSig(t *testing.T, ctx context.Context, env *testenv.Env, fingerprint string) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
@@ -152,7 +152,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// 0. Empty DB / zero-settled-red division guard.
 	emptyResp, err := store.QueryPRsRed(ctx, kpi.FilterParams{
-		Window: window30dForTest(), Sort: kpi.SortCreatedDesc, Page: 1, Limit: 50, WindowDays: 30,
+		Window: kpi.Window30d, Sort: kpi.SortCreatedDesc, Page: 1, Limit: 50, WindowDays: 30,
 		From: fixedNow.AddDate(0, 0, -29), To: fixedNow,
 		CurFromDate:   time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -29),
 		CurToDate:     time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), 0, 0, 0, 0, time.UTC),
@@ -179,16 +179,16 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	tFlaky := insertTest(t, ctx, env.Pool, mmRepo, "playwright", "h:pr-flaky", "PR > flaky")
 	tMob := insertTest(t, ctx, env.Pool, mobRepo, "detox", "h:mob-t1", "Mob > t1")
 
-	sigMain := insertFailureSig(t, ctx, env, mmRepo, "fp-main-outage")
-	sig3PRs := insertFailureSig(t, ctx, env, mmRepo, "fp-3prs-outage")
-	sig2PRs := insertFailureSig(t, ctx, env, mmRepo, "fp-2prs-only")
-	sigUnique := insertFailureSig(t, ctx, env, mmRepo, "fp-unique")
-	sigUnique108 := insertFailureSig(t, ctx, env, mmRepo, "fp-unique-108")
-	sigUnique109 := insertFailureSig(t, ctx, env, mmRepo, "fp-unique-109")
-	sigUnique201 := insertFailureSig(t, ctx, env, mmRepo, "fp-unique-201")
-	sigUnique500 := insertFailureSig(t, ctx, env, mmRepo, "fp-unique-500")
-	sigUnique501 := insertFailureSig(t, ctx, env, mmRepo, "fp-unique-501")
-	sigOldMain := insertFailureSig(t, ctx, env, mmRepo, "fp-old-main")
+	sigMain := insertFailureSig(t, ctx, env, "fp-main-outage")
+	sig3PRs := insertFailureSig(t, ctx, env, "fp-3prs-outage")
+	sig2PRs := insertFailureSig(t, ctx, env, "fp-2prs-only")
+	sigUnique := insertFailureSig(t, ctx, env, "fp-unique")
+	sigUnique108 := insertFailureSig(t, ctx, env, "fp-unique-108")
+	sigUnique109 := insertFailureSig(t, ctx, env, "fp-unique-109")
+	sigUnique201 := insertFailureSig(t, ctx, env, "fp-unique-201")
+	sigUnique500 := insertFailureSig(t, ctx, env, "fp-unique-500")
+	sigUnique501 := insertFailureSig(t, ctx, env, "fp-unique-501")
+	sigOldMain := insertFailureSig(t, ctx, env, "fp-old-main")
 
 	prPtr := func(n int) *int { return &n }
 
@@ -915,10 +915,10 @@ func TestKPI_PRFalseRedCrossRunAttemptNotTreatedAsRerun(t *testing.T) {
 	}
 	repo := "mattermost/mattermost"
 	t1 := insertTest(t, ctx, env.Pool, repo, "playwright", "h:cross-run", "PR > cross-run")
-	sig401 := insertFailureSig(t, ctx, env, repo, "fp-cross-run-401")
-	sig402 := insertFailureSig(t, ctx, env, repo, "fp-cross-run-402")
-	sig403 := insertFailureSig(t, ctx, env, repo, "fp-cross-run-403")
-	sig404 := insertFailureSig(t, ctx, env, repo, "fp-cross-run-404")
+	sig401 := insertFailureSig(t, ctx, env, "fp-cross-run-401")
+	sig402 := insertFailureSig(t, ctx, env, "fp-cross-run-402")
+	sig403 := insertFailureSig(t, ctx, env, "fp-cross-run-403")
+	sig404 := insertFailureSig(t, ctx, env, "fp-cross-run-404")
 	prPtr := func(n int) *int { return &n }
 
 	t48h := fixedNow.Add(-48 * time.Hour)
@@ -1047,8 +1047,8 @@ func TestKPI_PRFalseRedSamePRSkippedOnlyAndPaginationGuard(t *testing.T) {
 
 	const repo = "mattermost/mattermost"
 	t1 := insertTest(t, ctx, env.Pool, repo, "playwright", "h:pr-guard-t1", "Guard > t1")
-	sig405 := insertFailureSig(t, ctx, env, repo, "fp-guard-405")
-	sig406 := insertFailureSig(t, ctx, env, repo, "fp-guard-406")
+	sig405 := insertFailureSig(t, ctx, env, "fp-guard-405")
+	sig406 := insertFailureSig(t, ctx, env, "fp-guard-406")
 	prPtr := func(n int) *int { return &n }
 
 	t30h := fixedNow.Add(-30 * time.Hour)
@@ -1128,11 +1128,10 @@ func TestKPI_PRFalseRedSamePRSkippedOnlyAndPaginationGuard(t *testing.T) {
 
 func testKPIFilters(q url.Values, now time.Time, withPagination bool) kpi.FilterParams {
 	f := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
-		DefaultWindow:    kpi.Window30d,
-		DefaultSort:      kpi.SortCreatedDesc,
-		AllowedSorts:     []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
-		AllowedPlatforms: kpi.DefaultAllowedPlatforms,
-		WithPagination:   withPagination,
+		DefaultWindow:  kpi.Window30d,
+		DefaultSort:    kpi.SortCreatedDesc,
+		AllowedSorts:   []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
+		WithPagination: withPagination,
 	}).Filters
 	if withPagination {
 		f.Page = 1
@@ -1142,3 +1141,62 @@ func testKPIFilters(q url.Values, now time.Time, withPagination bool) kpi.Filter
 }
 
 func window30dForTest() string { return kpi.Window30d }
+
+func TestKPI_PRFalseRedTestStatsJSONGreenRerunAndSinglePlatform(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	fixedNow := time.Now().UTC().Truncate(time.Second)
+	store := &kpi.Store{
+		Pool: env.Pool,
+		Now:  func() time.Time { return fixedNow },
+	}
+	deskRepo := "mattermost/desktop"
+	t30h := fixedNow.Add(-30 * time.Hour)
+	t25h := fixedNow.Add(-25 * time.Hour)
+
+	var gRed, gGreenRerun uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO report_groups (
+			framework, name, status, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
+			gh_pr_number, stage, platform, test_stats_json, created_at, updated_at, last_upload_at
+		) VALUES ('playwright', 'desktop-pr', 'completed', $1, 'pr-407', 'sha-stats', 'run-407', '1', 407, 'pr',
+		          'windows', '{"total":10,"failed":2}'::jsonb, $2, $2, $2)
+		RETURNING id
+	`, deskRepo, t30h).Scan(&gRed); err != nil {
+		t.Fatalf("insert test_stats_json red: %v", err)
+	}
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO report_groups (
+			framework, name, status, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
+			gh_pr_number, stage, platform, test_stats_json, created_at, updated_at, last_upload_at
+		) VALUES ('playwright', 'desktop-pr', 'completed', $1, 'pr-407', 'sha-stats', 'run-407', '2', 407, 'pr',
+		          'windows', '{"total":10,"failed":0}'::jsonb, $2, $2, $2)
+		RETURNING id
+	`, deskRepo, t25h).Scan(&gGreenRerun); err != nil {
+		t.Fatalf("insert test_stats_json green rerun: %v", err)
+	}
+	mustRefresh(t, ctx, env.Pool, gRed)
+	mustRefresh(t, ctx, env.Pool, gGreenRerun)
+
+	for _, platform := range []string{"", "windows"} {
+		params, err := kpi.ParsePRsRedParams(url.Values{
+			"window":   {kpi.Window30d},
+			"platform": {platform},
+		}, fixedNow)
+		if err != nil {
+			t.Fatalf("ParsePRsRedParams(platform=%q): %v", platform, err)
+		}
+		res, err := store.QueryPRsRed(ctx, params)
+		if err != nil {
+			t.Fatalf("QueryPRsRed(platform=%q): %v", platform, err)
+		}
+		if res.SettledRedLanes != 1 || res.SettledFalseRedLanes != 1 || res.StillRedLanes != 0 {
+			t.Fatalf("platform=%q counts = settled:%d falseRed:%d stillRed:%d, want 1/1/0",
+				platform, res.SettledRedLanes, res.SettledFalseRedLanes, res.StillRedLanes)
+		}
+		if len(res.Lanes) != 1 || !res.Lanes[0].WentGreenOnRerun || res.Lanes[0].StillRed || res.Lanes[0].Reason != "went_green_on_rerun" {
+			t.Fatalf("platform=%q lane = %+v, want went_green_on_rerun & !still_red", platform, res.Lanes)
+		}
+	}
+}

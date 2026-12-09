@@ -21,17 +21,11 @@ import { cn } from '@/lib/utils';
 
 export interface KpiCardProps {
   card: KpiOverviewCard;
-  isHighlighted?: boolean;
   persistentSearch?: KpiBaseSearch;
   className?: string;
 }
 
-export function KpiCard({
-  card,
-  isHighlighted = false,
-  persistentSearch,
-  className,
-}: KpiCardProps) {
+export function KpiCard({ card, persistentSearch, className }: KpiCardProps) {
   const isNumberFlowSupported = useIsSupported();
   const prefersReducedMotion =
     typeof window !== 'undefined' &&
@@ -65,7 +59,6 @@ export function KpiCard({
 
   return (
     <article
-      data-highlighted={isHighlighted ? 'true' : undefined}
       className={cn(
         'kpi-card group relative flex flex-col justify-between gap-3 rounded-xl border-2 bg-[var(--kpi-bg-card)] p-4 transition-colors hover:border-[var(--kpi-text-muted)]',
         isNotTracked

@@ -227,7 +227,7 @@ func (c *kpiCache) waitEntry(
 			return val, false, nil
 		}
 		if e.err != nil {
-			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil {
+			if errors.Is(e.err, context.Canceled) && ctx.Err() == nil && allowInvalidationRetry {
 				if cur, ok := c.entries[key]; ok && cur == e {
 					c.deleteEntryLocked(key, e)
 				}

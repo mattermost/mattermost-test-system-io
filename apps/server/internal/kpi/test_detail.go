@@ -554,12 +554,12 @@ func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFi
 	sigSet := map[string]struct{}{}
 	for _, a := range atts {
 		parts = append(parts, fmt.Sprintf("a%d:%s", a.retry+1, a.status))
-		switch strings.ToLower(a.status) {
+		switch strings.TrimSpace(strings.ToLower(a.status)) {
 		case testOutcomePassed:
 			hasPass = true
 		case TestStateFlaky:
 			hasFlaky = true
-		case testOutcomeSkipped, "pending":
+		case testOutcomeSkipped, "pending", "":
 			hasSkip = true
 		default:
 			hasFail = true
@@ -643,32 +643,7 @@ func (s *Store) loadTestHowItFails(
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		WITH RECURSIVE
-		sig_up AS (
-			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
-			  FROM failure_signatures fs
-			 WHERE fs.id = ANY($1)
-			UNION ALL
-			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
-			  FROM sig_up u
-			  JOIN failure_signatures p ON p.id = u.merged_into_id
-			 WHERE u.merged_into_id IS NOT NULL
-			   AND NOT (p.id = ANY(u.path))
-		),
-		terminal_up AS (
-			SELECT DISTINCT ON (start_id)
-			       start_id,
-			       cur_id,
-			       merged_into_id,
-			       path
-			  FROM sig_up
-			 ORDER BY start_id, depth DESC
-		),
-		sig_root AS (
-			SELECT start_id AS sig_id,
-			       `+canonicalRootExprSQL+` AS canonical_id
-			  FROM terminal_up
-		)
+		WITH RECURSIVE `+sigRootCTEsBodySQL("WHERE fs.id = ANY($1)")+`
 		SELECT sr.sig_id, sr.canonical_id,
 		       c.error_class, c.normalized_message, c.top_frame
 		  FROM sig_root sr

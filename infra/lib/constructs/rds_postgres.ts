@@ -12,6 +12,7 @@ export interface RdsPostgresProps {
   readonly instanceClass?: ec2.InstanceType;
   readonly engineVersion?: rds.PostgresEngineVersion;
   readonly allocatedStorage?: number;
+  readonly maxAllocatedStorage?: number;
   readonly dbName?: string;
   readonly dbUsername?: string;
   readonly backupRetention?: cdk.Duration;
@@ -34,6 +35,11 @@ export class RdsPostgres extends Construct {
       props.instanceClass ?? ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO);
     const engineVersion = props.engineVersion ?? rds.PostgresEngineVersion.VER_18_1;
     const allocatedStorage = props.allocatedStorage ?? 20;
+    if (props.maxAllocatedStorage !== undefined && props.maxAllocatedStorage <= allocatedStorage) {
+      throw new Error(
+        `maxAllocatedStorage (${props.maxAllocatedStorage}) must exceed allocatedStorage (${allocatedStorage})`,
+      );
+    }
     const dbName = props.dbName ?? "tsio";
     const dbUsername = props.dbUsername ?? "tsio";
     const backupRetention = props.backupRetention ?? cdk.Duration.days(7);
@@ -78,6 +84,7 @@ export class RdsPostgres extends Construct {
       credentials: rds.Credentials.fromGeneratedSecret(dbUsername),
       databaseName: dbName,
       allocatedStorage,
+      maxAllocatedStorage: props.maxAllocatedStorage,
       publiclyAccessible: false,
       storageEncrypted: true,
       multiAz,

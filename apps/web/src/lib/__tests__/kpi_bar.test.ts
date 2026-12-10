@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 import {
   buildFailureDailyTrendChartModel,
   buildFailureSparklineModel,
@@ -74,7 +73,6 @@ import { splitPathAndSearch } from '@/lib/report_urls';
 import { ApiError } from '@/services/api';
 import { fetchKpiJson } from '@/services/kpi';
 import { createAppQueryClient, shouldRetryQuery } from '@/lib/query_client';
-import { SchemaValidationError } from '@/schemas/parse';
 
 describe('kpi_bar helpers', () => {
   it('computes clamped percent bar layout and duration target centering', () => {
@@ -162,28 +160,16 @@ describe('kpi_bar helpers', () => {
     expect(stripLastLogLines(null)).toBe('');
   });
 
-  it('never retries 4xx ApiError or SchemaValidationError and retries network/5xx up to 2 times', async () => {
+  it('never retries 4xx ApiError and retries network/5xx up to 2 times', () => {
     expect(shouldRetryQuery(0, new ApiError(400, 'BAD_REQUEST', 'bad'))).toBe(false);
     expect(shouldRetryQuery(0, new ApiError(404, 'NOT_FOUND', 'missing'))).toBe(false);
-    expect(shouldRetryQuery(0, new SchemaValidationError('/api/v1/kpi/overview', []))).toBe(false);
     expect(shouldRetryQuery(0, new ApiError(500, 'INTERNAL', 'boom'))).toBe(true);
     expect(shouldRetryQuery(1, new ApiError(503, 'UNAVAILABLE', 'retry'))).toBe(true);
     expect(shouldRetryQuery(2, new ApiError(503, 'UNAVAILABLE', 'done'))).toBe(false);
     expect(shouldRetryQuery(1, new TypeError('Failed to fetch'))).toBe(true);
-
-    const client = createAppQueryClient();
-    const queryFn = vi
-      .fn()
-      .mockRejectedValue(new SchemaValidationError('/api/v1/kpi/overview', []));
-    await expect(client.fetchQuery({ queryKey: ['schema-err-test'], queryFn })).rejects.toThrow(
-      SchemaValidationError,
-    );
-    expect(queryFn).toHaveBeenCalledTimes(1);
-    client.clear();
   });
 
-  it('exercises fetchKpiJson + createAppQueryClient against mocked HTTP 404, 503, and invalid schema payloads', async () => {
-    const testSchema = z.object({ ok: z.boolean() });
+  it('exercises fetchKpiJson + createAppQueryClient against mocked HTTP 404 and 503 payloads', async () => {
     const client = createAppQueryClient();
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
@@ -199,7 +185,7 @@ describe('kpi_bar helpers', () => {
       await expect(
         client.fetchQuery({
           queryKey: ['fetch-404'],
-          queryFn: () => fetchKpiJson('/kpi/overview', testSchema),
+          queryFn: () => fetchKpiJson('/kpi/overview'),
         }),
       ).rejects.toMatchObject({ name: 'ApiError', status: 404, code: 'NOT_FOUND' });
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -216,25 +202,12 @@ describe('kpi_bar helpers', () => {
       const p503 = expect(
         client.fetchQuery({
           queryKey: ['fetch-503'],
-          queryFn: () => fetchKpiJson('/kpi/overview', testSchema),
+          queryFn: () => fetchKpiJson('/kpi/overview'),
         }),
       ).rejects.toMatchObject({ name: 'ApiError', status: 503, code: 'UNAVAILABLE' });
       await vi.runAllTimersAsync();
       await p503;
       expect(fetchSpy).toHaveBeenCalledTimes(3);
-
-      // HTTP 200 with malformed schema payload -> SchemaValidationError, fetch called once (no retry)
-      fetchSpy.mockClear();
-      fetchSpy.mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: 'not-a-boolean' }), { status: 200 }),
-      );
-      await expect(
-        client.fetchQuery({
-          queryKey: ['fetch-malformed'],
-          queryFn: () => fetchKpiJson('/kpi/overview', testSchema),
-        }),
-      ).rejects.toThrow(SchemaValidationError);
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
       vi.restoreAllMocks();

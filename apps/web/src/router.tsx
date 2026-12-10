@@ -23,8 +23,6 @@ import { ThemeToggle } from '@/components/theme_toggle';
 import { ConnectionStatus } from '@/components/connection_status';
 import { LoginButton } from '@/components/login_button';
 import { Footer } from '@/components/footer';
-import { CommandMenu } from '@/components/kpi/command_menu';
-import { Toaster } from '@/components/ui/sonner';
 import {
   failuresSearchSchema,
   falseRedSearchSchema,
@@ -113,7 +111,6 @@ function AppShell() {
                   <PrimaryNav />
                 </div>
                 <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-                  <CommandMenu />
                   <ConnectionStatus />
                   <LoginButton />
                   <ThemeToggle />
@@ -130,7 +127,6 @@ function AppShell() {
           </main>
           <Footer />
         </div>
-        <Toaster />
       </ThemeProvider>
     </HtmlViewEnabledContext.Provider>
   );

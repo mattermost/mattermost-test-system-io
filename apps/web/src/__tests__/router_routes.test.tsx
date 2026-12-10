@@ -3,11 +3,7 @@ import type * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RepoGroupCard } from '@/components/repo_group_card';
 import { RunAttemptSelector } from '@/components/run_attempt_selector';
-import type {
-  KpiMetricDetailResponse,
-  KpiOverviewResponse,
-  KpiRepoDetailResponse,
-} from '@/schemas/kpi';
+import type { KpiMetricDetailResponse, KpiOverviewResponse } from '@/schemas/kpi';
 import { renderFullAppAt, renderWithTestRouter } from '@/test_utils/router';
 
 vi.mock('@/contexts/auth_context', () => ({
@@ -45,7 +41,6 @@ vi.mock('@/services/api', async (importOriginal) => {
 
 const useKpiOverviewMock = vi.fn();
 const useKpiMetricDetailMock = vi.fn();
-const useKpiRepoDetailMock = vi.fn();
 
 vi.mock('@/services/kpi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/kpi')>();
@@ -53,7 +48,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
     ...actual,
     useKpiOverview: (...args: unknown[]) => useKpiOverviewMock(...args),
     useKpiMetricDetail: (...args: unknown[]) => useKpiMetricDetailMock(...args),
-    useKpiRepoDetail: (...args: unknown[]) => useKpiRepoDetailMock(...args),
     useKpiFalseRed: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
     useKpiFlaky: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
     useKpiTestDetail: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
@@ -71,7 +65,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
       error: null,
       refetch: vi.fn(),
     }),
-    useKpiSearch: () => ({ data: undefined, isFetching: false, isError: false }),
   };
 });
 
@@ -237,47 +230,6 @@ function makeMetricDetailFixture(): KpiMetricDetailResponse {
   };
 }
 
-function makeRepoDetailFixture(): KpiRepoDetailResponse {
-  return {
-    computed_at: '2026-12-01T10:00:00Z',
-    repository: 'mattermost/mattermost',
-    filters: {
-      app: '',
-      repo: 'mattermost/mattermost',
-      stage: '',
-      lane: '',
-      platform: '',
-      window: '30d',
-      sort: 'lane_asc',
-      window_days: 30,
-      from: '2026-11-01T00:00:00Z',
-      to: '2026-12-01T10:00:00Z',
-    },
-    sample_size: 24,
-    notices: [],
-    degraded: false,
-    header: {
-      data: {
-        repository: 'mattermost/mattermost',
-        display_name: 'Web & Server',
-        tracking_mode: 'orchestrated',
-        is_orchestrated: true,
-        available_platforms: ['linux'],
-        main_runs_count: 10,
-        pr_runs_count: 14,
-        total_runs_count: 24,
-      },
-      error: null,
-    },
-    tiles: { data: [], error: null },
-    weekly_trends: { data: null, error: null },
-    platform_comparison: { data: [], error: null },
-    lanes: { data: null, error: null },
-    top_failures: { data: null, error: null },
-    top_flaky: { data: null, error: null },
-  };
-}
-
 describe('TanStack Router route resolution & KPI lazy shells/stubs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -289,12 +241,6 @@ describe('TanStack Router route resolution & KPI lazy shells/stubs', () => {
       refetch: vi.fn(),
     });
     useKpiMetricDetailMock.mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
-    useKpiRepoDetailMock.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: null,
@@ -457,15 +403,9 @@ describe('TanStack Router route resolution & KPI lazy shells/stubs', () => {
     overviewInvalid.unmount();
   });
 
-  it('renders Overview chart title, server target, and Repo Drill-Down active repo pills across short and canonical slugs', async () => {
+  it('renders Overview chart title, server target, and active repo pills across short and canonical slugs', async () => {
     useKpiOverviewMock.mockReturnValue({
       data: makeOverviewFixture(),
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
-    useKpiRepoDetailMock.mockReturnValue({
-      data: makeRepoDetailFixture(),
       isLoading: false,
       error: null,
       refetch: vi.fn(),
@@ -482,9 +422,7 @@ describe('TanStack Router route resolution & KPI lazy shells/stubs', () => {
     overview.unmount();
 
     const shortSlugRepo = await renderFullAppAt('/kpi?repo=mattermost');
-    expect(
-      await screen.findByRole('heading', { name: 'Web & Server' }, { timeout: 10000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Main pass rate · last 30 days')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Web & Server' })).toHaveAttribute(
       'aria-pressed',
       'true',

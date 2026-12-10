@@ -51,7 +51,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
   return {
     ...actual,
     useKpiOverview: (...args: unknown[]) => useKpiOverviewMock(...args),
-    useKpiRepoDetail: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
     useKpiMetricDetail: () => ({
       data: undefined,
       isLoading: false,
@@ -75,7 +74,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
       error: null,
       refetch: vi.fn(),
     }),
-    useKpiSearch: () => ({ data: undefined, isFetching: false, isError: false }),
   };
 });
 

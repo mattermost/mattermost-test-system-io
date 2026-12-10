@@ -4,6 +4,7 @@ import type { ColumnDef } from '@tanstack/react-table';
 import type {
   KpiGradeResult as GradeResult,
   KpiOverviewScorecardRow as ScorecardRow,
+  KpiRepoPlatformRow,
 } from '@/schemas/kpi';
 import { pickPersistentKpiFilters, type OverviewSearch } from '@/schemas/search_params';
 import { useKpiOverview } from '@/services/kpi';
@@ -28,6 +29,7 @@ import {
   formatDurationPrecise,
   formatGapText,
   formatGradeDisplayValue,
+  formatPlatformLabel,
   formatTargetThresholdText,
   formatWindowLabel,
   KPI_DIRECTION_TEXT_CLASSES,
@@ -37,10 +39,8 @@ import {
   resolveCanonicalMetricKey,
   type MoMKpiRowView,
 } from '@/lib/kpi_bar';
-import { KpiPageSkeleton, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
+import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-const LazyKpiRepoDetailPage = React.lazy(() => import('@/pages/kpi/kpi_repo_detail_page'));
 
 function ScorecardGradeCell({ grade, unit }: { grade: GradeResult; unit: 'percent' | 'ms' }) {
   const display = formatGradeDisplayValue(grade, unit);
@@ -61,11 +61,12 @@ function ScorecardGradeCell({ grade, unit }: { grade: GradeResult; unit: 'percen
   );
 }
 
-function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) {
+export default function KpiOverviewPage() {
   const { search, updateFilters } = useKpiFilterNavigation();
   const overviewSearch = search as OverviewSearch;
   const activeWindow = overviewSearch.window ?? '30d';
   const activeRepo = overviewSearch.repo ?? '';
+  const activePlatform = overviewSearch.platform ?? '';
   const persistentFilters = pickPersistentKpiFilters(overviewSearch);
 
   const { data, isLoading, error, refetch } = useKpiOverview({
@@ -190,6 +191,76 @@ function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) 
 
     return [kpiCol, targetCol, ...monthCols, changeCol, statusCol];
   }, [momModel.comparisonHeader, momModel.monthHeaders]);
+
+  const platformRows = data?.platform_comparison?.data ?? [];
+
+  const platformColumns = React.useMemo<ColumnDef<KpiRepoPlatformRow, unknown>[]>(
+    () => [
+      {
+        accessorKey: 'platform',
+        header: 'Platform',
+        cell: ({ row }) => {
+          const p = row.original.platform;
+          const isSelected = activePlatform === p;
+          return (
+            <button
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => updateFilters({ platform: isSelected ? undefined : p })}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-left font-medium transition-colors',
+                isSelected
+                  ? 'bg-[var(--kpi-bg-inset)] text-[var(--kpi-link-hover)] underline'
+                  : 'text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline',
+              )}
+            >
+              <span>{formatPlatformLabel(p)}</span>
+            </button>
+          );
+        },
+      },
+      {
+        accessorKey: 'runs_count',
+        header: 'Runs',
+        cell: ({ row }) => (
+          <span className="kpi-tabular">{row.original.runs_count.toLocaleString('en-US')}</span>
+        ),
+      },
+      {
+        id: 'main_pass_rate',
+        header: 'Main pass rate',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <ScorecardGradeCell grade={row.original.main_pass_rate} unit="percent" />
+        ),
+      },
+      {
+        id: 'first_try_test_rate',
+        header: 'First-try tests',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <ScorecardGradeCell grade={row.original.first_try_test_rate} unit="percent" />
+        ),
+      },
+      {
+        id: 'pr_false_red_rate',
+        header: 'PR false-red',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <ScorecardGradeCell grade={row.original.pr_false_red_rate} unit="percent" />
+        ),
+      },
+      {
+        id: 'flaky_test_rate',
+        header: 'Flaky test rate',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <ScorecardGradeCell grade={row.original.flaky_test_rate} unit="percent" />
+        ),
+      },
+    ],
+    [activePlatform, updateFilters],
+  );
 
   const scorecardRows = data?.scorecard.data?.repos ?? [];
 
@@ -324,10 +395,7 @@ function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) 
         onWindowChange={(w) => updateFilters({ window: w })}
       />
 
-      {(() => {
-        const merged = Array.from(new Set([...(data?.notices ?? []), ...extraNotices]));
-        return merged.length > 0 ? <NoticeBanner notices={merged} /> : null;
-      })()}
+      {data?.notices && data.notices.length > 0 ? <NoticeBanner notices={data.notices} /> : null}
 
       <PanelBoundary
         title="KPI Summary Cards"
@@ -502,6 +570,34 @@ function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) 
         </Card>
       </PanelBoundary>
 
+      {/* Platform comparison table (single-repo scope with >= 2 platforms) */}
+      {activeRepo !== '' &&
+        (Boolean(data?.platform_comparison?.error) || platformRows.length >= 2) && (
+          <PanelBoundary
+            title="Platform comparison"
+            isLoading={isLoading}
+            error={error ?? data?.platform_comparison?.error ?? null}
+            onRetry={() => void refetch()}
+          >
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <CardTitle>Platform comparison · {formatWindowLabel(activeWindow)}</CardTitle>
+                  <CardDescription>Click a platform to filter this overview</CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <KpiDataTable
+                  data={platformRows}
+                  columns={platformColumns}
+                  caption={`Platform comparison for ${activeRepo}`}
+                  emptyMessage="No platform data recorded in this window."
+                />
+              </CardContent>
+            </Card>
+          </PanelBoundary>
+        )}
+
       {/* Bottom 3 action cards, each in its own PanelBoundary */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="min-w-0">
@@ -537,69 +633,4 @@ function KpiOverviewContent({ extraNotices = [] }: { extraNotices?: string[] }) 
       </div>
     </div>
   );
-}
-
-export default function KpiOverviewPage() {
-  const { search } = useKpiFilterNavigation();
-  const overviewSearch = search as OverviewSearch;
-  const trimmedRepo = overviewSearch.repo?.trim() ?? '';
-  const overviewFilterKey = JSON.stringify({
-    window: overviewSearch.window ?? '30d',
-    stage: overviewSearch.stage ?? '',
-    app: overviewSearch.app ?? '',
-    metric: overviewSearch.metric ?? '',
-  });
-  const [unknownRepoFallback, setUnknownRepoFallback] = React.useState<{
-    suppressedRepo: string | null;
-    notices: string[];
-    settledFilterKey: string | null;
-  } | null>(null);
-
-  React.useEffect(() => {
-    if (!unknownRepoFallback) return;
-    if (trimmedRepo.length > 0) {
-      if (
-        unknownRepoFallback.suppressedRepo !== null &&
-        unknownRepoFallback.suppressedRepo !== trimmedRepo
-      ) {
-        setUnknownRepoFallback(null);
-      }
-      return;
-    }
-    if (unknownRepoFallback.settledFilterKey === null) {
-      setUnknownRepoFallback({
-        ...unknownRepoFallback,
-        suppressedRepo: null,
-        settledFilterKey: overviewFilterKey,
-      });
-      return;
-    }
-    if (unknownRepoFallback.settledFilterKey !== overviewFilterKey) {
-      setUnknownRepoFallback(null);
-    }
-  }, [overviewFilterKey, trimmedRepo, unknownRepoFallback]);
-
-  const handleUnknownRepoFallback = React.useCallback(
-    (notices: string[]) => {
-      setUnknownRepoFallback({
-        suppressedRepo: trimmedRepo,
-        notices,
-        settledFilterKey: null,
-      });
-    },
-    [trimmedRepo],
-  );
-
-  if (trimmedRepo.length > 0 && unknownRepoFallback?.suppressedRepo !== trimmedRepo) {
-    return (
-      <React.Suspense fallback={<KpiPageSkeleton />}>
-        <LazyKpiRepoDetailPage
-          repo={trimmedRepo}
-          onUnknownRepoFallback={handleUnknownRepoFallback}
-        />
-      </React.Suspense>
-    );
-  }
-
-  return <KpiOverviewContent extraNotices={unknownRepoFallback?.notices} />;
 }

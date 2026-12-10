@@ -53,7 +53,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
   return {
     ...actual,
     useKpiOverview: (...args: unknown[]) => useKpiOverviewMock(...args),
-    useKpiRepoDetail: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
     useKpiMetricDetail: () => ({
       data: undefined,
       isLoading: false,
@@ -67,7 +66,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
     useKpiTriageDetail: (...args: unknown[]) => useKpiTriageDetailMock(...args),
     useKpiFailures: (...args: unknown[]) => useKpiFailuresMock(...args),
     useKpiFailureDetail: (...args: unknown[]) => useKpiFailureDetailMock(...args),
-    useKpiSearch: () => ({ data: undefined, isFetching: false, isError: false }),
   };
 });
 
@@ -587,7 +585,7 @@ describe('M4b KPI drill-down pages', () => {
     unmount();
   });
 
-  it('renders /kpi/triage/$id with safe Markdown summary, metadata, and 404/400 states', async () => {
+  it('renders /kpi/triage/$id with plain-text summary, metadata, and 404/400 states', async () => {
     const { container, unmount } = await renderFullAppAt('/kpi/triage/rg-unblocked-1');
 
     expect(
@@ -595,10 +593,10 @@ describe('M4b KPI drill-down pages', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/PR #40217/)).toBeInTheDocument();
     expect(screen.getByText('AI Triage Summary')).toBeInTheDocument();
-    expect(screen.getByText('AI Decision')).toBeInTheDocument();
-    // Script tag in Markdown is neutralized to plain text
+    expect(screen.getByText(/## AI Decision/)).toBeInTheDocument();
+    // Script tag in summary is neutralized to plain text
     expect(container.querySelector('script')).toBeNull();
-    expect(screen.getByText('<script>alert(1)</script>')).toBeInTheDocument();
+    expect(screen.getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Open test report/i })).toHaveAttribute(
       'href',
       '/reports/mattermost/pr-40217/8ef4397/upgrade-from-release-12.0?gh_run_id=9001',

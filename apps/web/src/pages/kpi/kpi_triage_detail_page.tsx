@@ -11,7 +11,6 @@ import { DataFreshness } from '@/components/kpi/data_freshness';
 import { GradePill } from '@/components/kpi/grade_pill';
 import { KpiDataTable } from '@/components/kpi/kpi_data_table';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
-import { SafeTriageMarkdown } from '@/components/kpi/safe_triage_markdown';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -362,7 +361,9 @@ export default function KpiTriageDetailPage() {
               </CardHeader>
               <CardContent>
                 {data?.triage_summary && data.triage_summary.trim() ? (
-                  <SafeTriageMarkdown content={data.triage_summary} />
+                  <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--kpi-text-primary)]">
+                    {data.triage_summary}
+                  </div>
                 ) : (
                   <p className="text-sm text-[var(--kpi-text-muted)]">
                     No Markdown workflow summary stored for this run. Individual recorded verdicts

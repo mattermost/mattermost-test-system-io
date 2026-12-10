@@ -16,7 +16,7 @@ ALTER TABLE attempts
 -- database-generated UUIDv7 attempts.id, which reflects actual row insertion
 -- order rather than transaction-start created_at):
 --   1. First attempt on a unit -> 'fresh'
---   2. Prior attempt expired or prior lease expired -> 'reclaim'
+--   2. Prior attempt expired or prior lease expired / timed out -> 'reclaim'
 --   3. Otherwise (prior attempt completed without expiry) -> 'retest'
 --
 -- Historical backfill limitation: pre-000031 attempts rows have no separate
@@ -45,7 +45,7 @@ classified AS (
     SELECT id,
            CASE
                WHEN rn = 1 THEN 'fresh'
-               WHEN prev_expired IS TRUE OR prev_release_reason = 'expired' THEN 'reclaim'
+               WHEN prev_expired IS TRUE OR prev_release_reason IN ('expired', 'run_timed_out') THEN 'reclaim'
                ELSE 'retest'
            END AS computed_kind
       FROM ordered

@@ -1,1 +1,0 @@
--- Validation state has no independent rollback; 000034 drops the FKs and columns.

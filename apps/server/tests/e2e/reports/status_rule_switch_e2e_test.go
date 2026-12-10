@@ -600,9 +600,10 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildHomeLiveRowsWithRule(shared): %v", err)
 	}
-	// Unclassified "unknown" counts as failed under both rules (Passed=1, Failed=2 -> 33.3%).
-	if r, ok := findRow(liveRowsLeg, liveRunID); !ok || r.PassRate != "33.3" {
-		t.Fatalf("legacy live row = (%+v, %v), want rate=33.3", r, ok)
+	// Under RuleLegacy, unclassified "unknown" stays out of the denominator (Passed=1, Failed=1 -> 50%);
+	// under RuleShared it fails closed as Failed (Passed=1, Failed=2 -> 33.3%).
+	if r, ok := findRow(liveRowsLeg, liveRunID); !ok || r.PassRate != "50" {
+		t.Fatalf("legacy live row = (%+v, %v), want rate=50", r, ok)
 	}
 	if r, ok := findRow(liveRowsShr, liveRunID); !ok || r.PassRate != "33.3" {
 		t.Fatalf("shared live row = (%+v, %v), want rate=33.3", r, ok)
@@ -623,8 +624,8 @@ func TestStatusRuleSwitch_DefaultLegacyVsShared(t *testing.T) {
 		}
 		return payload.HTML
 	}
-	if frag := serveLiveFragment(teststatus.RuleLegacy); !strings.Contains(frag, "33.3%") {
-		t.Fatalf("legacy live fragment missing 33.3%%: %s", frag)
+	if frag := serveLiveFragment(teststatus.RuleLegacy); !strings.Contains(frag, "50%") {
+		t.Fatalf("legacy live fragment missing 50%%: %s", frag)
 	}
 	if frag := serveLiveFragment(teststatus.RuleShared); !strings.Contains(frag, "33.3%") {
 		t.Fatalf("shared live fragment missing 33.3%%: %s", frag)

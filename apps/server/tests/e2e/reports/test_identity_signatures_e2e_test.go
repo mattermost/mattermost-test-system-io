@@ -1227,3 +1227,143 @@ func TestConsolidate_DeferredSignatureAttributionOnPhase2Failure(t *testing.T) {
 		t.Fatalf("first_seen_report_group_id after report3 = %v, want %s", firstGroupID, group2)
 	}
 }
+
+func TestIngestTestIDs_UpsertSkipsNoOpAndPreservesFirstMetadata(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	seenAt := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	var g1, g2, r1, r2 uuid.UUID
+	for _, item := range []struct {
+		g     *uuid.UUID
+		r     *uuid.UUID
+		runID string
+		fw    string
+	}{
+		{&g1, &r1, "run-noop-1", "detox"},
+		{&g2, &r2, "run-noop-2", "playwright"},
+	} {
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO report_groups (framework, name, repository, branch, commit_sha, gh_run_id)
+			VALUES ($1, 'mobile', 'mattermost/mobile', 'main', 'sha1234', $2)
+			RETURNING id
+		`, item.fw, item.runID).Scan(item.g); err != nil {
+			t.Fatalf("insert group: %v", err)
+		}
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO reports (report_group_id, name, gh_job_id)
+			VALUES ($1, 'mobile', $2)
+			RETURNING id
+		`, *item.g, "job-"+item.runID).Scan(item.r); err != nil {
+			t.Fatalf("insert report: %v", err)
+		}
+	}
+
+	firstFile := "e2e/first.spec.ts"
+	firstSuites := []ingest.ExtractedSuite{{
+		Title:     "First Suite",
+		FilePath:  &firstFile,
+		StartTime: &seenAt,
+		Cases: []ingest.ExtractedCase{{
+			Title:     "MM-T9100 login works",
+			FullTitle: "First Suite > MM-T9100 login works",
+			Status:    ingest.StatusPassed,
+			StartTime: &seenAt,
+			Sequence:  0,
+		}},
+	}}
+	tx1, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, err := ingest.ResolveCaseIdentities(ctx, tx1, ingest.IdentityMeta{
+		Repository:    "mattermost/mobile",
+		Framework:     "detox",
+		ReportGroupID: g1,
+		SeenAt:        seenAt,
+	}, toInputs(firstSuites))
+	if err != nil {
+		t.Fatalf("ResolveCaseIdentities #1: %v", err)
+	}
+	if err := tx1.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var xmin1, fw, file, fullTitle string
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT xmin::text, framework, file, full_title
+		FROM tests WHERE id = $1
+	`, id1[0].TestID).Scan(&xmin1, &fw, &file, &fullTitle); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second ingest with same repository+zephyr key, identical timestamps, and different framework/file/full_title
+	// must skip the row update (xmin unchanged) and preserve first-seen non-empty metadata.
+	secondFile := "e2e/second.spec.ts"
+	secondSuites := []ingest.ExtractedSuite{{
+		Title:     "Second Suite",
+		FilePath:  &secondFile,
+		StartTime: &seenAt,
+		Cases: []ingest.ExtractedCase{{
+			Title:     "MM-T9100 login works",
+			FullTitle: "Second Suite > MM-T9100 login works (ios)",
+			Status:    ingest.StatusPassed,
+			StartTime: &seenAt,
+			Sequence:  0,
+		}},
+	}}
+	tx2, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := ingest.ResolveCaseIdentities(ctx, tx2, ingest.IdentityMeta{
+		Repository:    "mattermost/mobile",
+		Framework:     "playwright",
+		ReportGroupID: g2,
+		SeenAt:        seenAt,
+	}, toInputs(secondSuites))
+	if err != nil {
+		t.Fatalf("ResolveCaseIdentities #2: %v", err)
+	}
+	if err := tx2.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id2[0].TestID != id1[0].TestID {
+		t.Fatalf("expected same TestID across zephyr key conflict, got %s vs %s", id2[0].TestID, id1[0].TestID)
+	}
+
+	var xmin2, fw2, file2, fullTitle2 string
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT xmin::text, framework, file, full_title
+		FROM tests WHERE id = $1
+	`, id1[0].TestID).Scan(&xmin2, &fw2, &file2, &fullTitle2); err != nil {
+		t.Fatal(err)
+	}
+	if xmin2 != xmin1 {
+		t.Fatalf("expected no-op upsert to skip write (xmin %s -> %s)", xmin1, xmin2)
+	}
+	if fw2 != fw || file2 != file || fullTitle2 != fullTitle {
+		t.Fatalf("expected first non-empty metadata preserved (%q,%q,%q), got (%q,%q,%q)", fw, file, fullTitle, fw2, file2, fullTitle2)
+	}
+}
+
+func toInputs(suites []ingest.ExtractedSuite) []ingest.CaseIdentityInput {
+	var out []ingest.CaseIdentityInput
+	for _, s := range suites {
+		file := ""
+		if s.FilePath != nil {
+			file = *s.FilePath
+		}
+		for _, c := range s.Cases {
+			out = append(out, ingest.CaseIdentityInput{
+				File:      file,
+				Title:     c.Title,
+				FullTitle: c.FullTitle,
+				Tags:      c.Tags,
+				Status:    c.Status,
+				StartTime: c.StartTime,
+			})
+		}
+	}
+	return out
+}

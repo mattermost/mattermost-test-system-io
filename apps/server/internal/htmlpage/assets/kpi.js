@@ -25,9 +25,7 @@
       params.set(name, val);
     }
     params.delete('page');
-    if (name !== 'sort') {
-      params.delete('triage_page');
-    }
+    params.delete('cursor');
     var q = params.toString();
     return base.pathname + (q ? '?' + q : '');
   }
@@ -116,7 +114,7 @@
       return;
     }
     var link = e.target && e.target.closest
-      ? e.target.closest('#' + MAIN_ID + ' a.kpi-repo-tab, #' + MAIN_ID + ' a.kpi-pill, #' + MAIN_ID + ' a.kpi-btn-ghost, #' + MAIN_ID + ' a.btn-page')
+      ? e.target.closest('#' + MAIN_ID + ' a.kpi-subnav-link, #' + MAIN_ID + ' a.kpi-pill, #' + MAIN_ID + ' a.kpi-btn-ghost, #' + MAIN_ID + ' a.btn-page')
       : null;
     if (!link) return;
     if (link.target && link.target !== '_self') return;
@@ -144,6 +142,44 @@
     if (!targetUrl) return;
     navigateInPlace(targetUrl, captureAnchor(sel), true);
   });
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-kpi-dismiss]') : null;
+    if (!btn) return;
+    var box = btn.closest('.kpi-banner');
+    if (box) box.remove();
+  });
+
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target : null;
+    if (!t) return;
+    var opener = t.closest('button[data-kpi-dialog-open]');
+    if (opener) {
+      var dlg = document.getElementById(opener.getAttribute('data-kpi-dialog-open'));
+      if (dlg && dlg.showModal && !dlg.open) dlg.showModal();
+      return;
+    }
+    var copy = t.closest('button[data-kpi-copy]');
+    if (!copy) return;
+    var status = copy.closest('dialog').querySelector('[data-kpi-copy-status]');
+    var text = copy.getAttribute('data-kpi-copy').split(' ').map(function (id) {
+      return document.getElementById(id).value;
+    }).join('\n\n');
+    function say(msg) { if (status) status.textContent = msg; }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      say('Clipboard unavailable — copy from the fields above.');
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      function () { say('Copied Jira summary and description.'); },
+      function () { say('Clipboard permission denied — copy from the fields above.'); }
+    );
+  });
+
+  document.addEventListener('close', function (e) {
+    var status = e.target && e.target.querySelector ? e.target.querySelector('[data-kpi-copy-status]') : null;
+    if (status) status.textContent = '';
+  }, true);
 
   window.addEventListener('popstate', function () {
     pendingUrl = null;

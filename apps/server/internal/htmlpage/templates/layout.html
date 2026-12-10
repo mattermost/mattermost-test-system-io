@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>{{if .KPIOverview}}{{.KPIOverview.Title}}{{else if .KPIPRs}}{{.KPIPRs.Title}}{{else if .KPIFlaky}}{{.KPIFlaky.Title}}{{else if .KPIFailure}}{{.KPIFailure.Title}}{{else if .KPITriage}}{{.KPITriage.Title}}{{else if .Run}}{{.Run.Title}}{{else if .Repo}}{{.Repo.Title}}{{else}}{{.Home.Title}}{{end}}</title>
+  <title>{{if .KPIOverview}}{{.KPIOverview.Title}}{{else if .KPIMetric}}{{.KPIMetric.Title}}{{else if .KPIFalseRed}}{{.KPIFalseRed.Title}}{{else if .KPIFlaky}}{{.KPIFlaky.Title}}{{else if .KPITestDetail}}{{.KPITestDetail.Title}}{{else if .KPIFailures}}{{.KPIFailures.Title}}{{else if .KPIFailure}}{{.KPIFailure.Title}}{{else if .KPITriageIndex}}{{.KPITriageIndex.Title}}{{else if .KPITriage}}{{.KPITriage.Title}}{{else if .Run}}{{.Run.Title}}{{else if .Repo}}{{.Repo.Title}}{{else}}{{.Home.Title}}{{end}}</title>
   <script>(function(){try{var t=localStorage.getItem('theme');var d=t==='dark'||((!t||t==='system')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d)document.documentElement.classList.add('dark');}catch(_){}})();</script>
   <style>{{.CSS}}</style>
 </head>
@@ -50,12 +50,20 @@
   <main class="site-main" id="tsio-page-main"{{if .Repo}} data-repository="{{.Repo.RepoSlug}}"{{else if .Run}} data-orch-repository="{{.Run.Identity.Repository}}" data-orch-commit="{{.Run.Identity.CommitSHA}}" data-orch-gh-run-id="{{.Run.Identity.GHRunID}}" data-orch-name="{{.Run.Identity.Name}}" data-orch-gh-run-attempt="{{.Run.Identity.GHRunAttempt}}" data-orch-live="{{if .Run.IsLive}}1{{else}}0{{end}}" data-orch-page="{{.Run.UnitPage}}"{{end}}>
     {{if .KPIOverview}}
     {{template "kpi-overview-content" .KPIOverview}}
-    {{else if .KPIPRs}}
-    {{template "kpi-prs-content" .KPIPRs}}
+    {{else if .KPIMetric}}
+    {{template "kpi-metric-content" .KPIMetric}}
+    {{else if .KPIFalseRed}}
+    {{template "kpi-false-red-content" .KPIFalseRed}}
     {{else if .KPIFlaky}}
     {{template "kpi-flaky-content" .KPIFlaky}}
+    {{else if .KPITestDetail}}
+    {{template "kpi-test-detail-content" .KPITestDetail}}
+    {{else if .KPIFailures}}
+    {{template "kpi-failures-content" .KPIFailures}}
     {{else if .KPIFailure}}
     {{template "kpi-failure-content" .KPIFailure}}
+    {{else if .KPITriageIndex}}
+    {{template "kpi-triage-index-content" .KPITriageIndex}}
     {{else if .KPITriage}}
     {{template "kpi-triage-content" .KPITriage}}
     {{else if .Run}}

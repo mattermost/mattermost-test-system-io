@@ -247,9 +247,9 @@ func renderTriageTable(sb *strings.Builder, lines []string, start int, remaining
 		sb.WriteString("<p class=\"kpi-muted-text\">Table truncated to display limit.</p>\n")
 		return i
 	}
-	sb.WriteString("<div class=\"kpi-table-scroll\"><table class=\"kpi-table kpi-triage-md-table\">\n<thead><tr>")
+	sb.WriteString("<div class=\"kpi-table-scroll\"><table class=\"kpi-table kpi-triage-md-table\">\n<caption class=\"kpi-sr-only\">Table from triage summary</caption>\n<thead><tr>")
 	for _, h := range headers {
-		sb.WriteString("<th>")
+		sb.WriteString("<th scope=\"col\">")
 		sb.WriteString(renderSafeInlineMarkdown(h))
 		sb.WriteString("</th>")
 	}

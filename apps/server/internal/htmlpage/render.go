@@ -27,8 +27,14 @@ var kpiPartialsHTML string
 //go:embed templates/kpi_overview.html
 var kpiOverviewHTML string
 
-//go:embed templates/kpi_prs.html
-var kpiPRsHTML string
+//go:embed templates/kpi_metric.html
+var kpiMetricHTML string
+
+//go:embed templates/kpi_false_red.html
+var kpiFalseRedHTML string
+
+//go:embed templates/kpi_test_detail.html
+var kpiTestDetailHTML string
 
 //go:embed templates/kpi_flaky.html
 var kpiFlakyHTML string
@@ -137,7 +143,7 @@ var pageTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 		}
 		return queryURL(v)
 	},
-}).Parse(layoutHTML + homeHTML + repoHTML + runHTML + kpiPartialsHTML + kpiOverviewHTML + kpiPRsHTML + kpiFlakyHTML + kpiFailureHTML + kpiTriageHTML))
+}).Parse(layoutHTML + homeHTML + repoHTML + runHTML + kpiPartialsHTML + kpiOverviewHTML + kpiMetricHTML + kpiFalseRedHTML + kpiFlakyHTML + kpiTestDetailHTML + kpiFailureHTML + kpiTriageHTML))
 
 type layoutData struct {
 	Site           SiteInfo
@@ -147,9 +153,13 @@ type layoutData struct {
 	Repo           *RepoPage
 	Run            *RunPage
 	KPIOverview    *KPIOverviewPage
-	KPIPRs         *KPIPRsPage
+	KPIMetric      *KPIMetricPage
+	KPIFalseRed    *KPIFalseRedPage
 	KPIFlaky       *KPIFlakyPage
+	KPITestDetail  *KPITestDetailPage
+	KPIFailures    *KPIFailuresPage
 	KPIFailure     *KPIFailureDetailPage
+	KPITriageIndex *KPITriagePage
 	KPITriage      *KPITriageDetailPage
 	CSS            template.CSS
 	ThemeJS        template.JS
@@ -242,15 +252,15 @@ func RenderKPIOverview(page KPIOverviewPage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderKPIPRs renders the KPI PR E2E reliability page HTML.
-func RenderKPIPRs(page KPIPRsPage) ([]byte, error) {
+// RenderKPIMetric renders a KPI metric detail page HTML.
+func RenderKPIMetric(page KPIMetricPage) ([]byte, error) {
 	data := layoutData{
-		Site:    page.Site,
-		IsKPI:   true,
-		KPIPRs:  &page,
-		CSS:     styleAsset,
-		ThemeJS: themeAsset,
-		PageJS:  kpiAsset,
+		Site:      page.Site,
+		IsKPI:     true,
+		KPIMetric: &page,
+		CSS:       styleAsset,
+		ThemeJS:   themeAsset,
+		PageJS:    kpiAsset,
 	}
 	var buf bytes.Buffer
 	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
@@ -259,7 +269,24 @@ func RenderKPIPRs(page KPIPRsPage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderKPIFlaky renders the minimal KPI flaky tests page HTML.
+// RenderKPIFalseRed renders the KPI PR false-red page HTML.
+func RenderKPIFalseRed(page KPIFalseRedPage) ([]byte, error) {
+	data := layoutData{
+		Site:        page.Site,
+		IsKPI:       true,
+		KPIFalseRed: &page,
+		CSS:         styleAsset,
+		ThemeJS:     themeAsset,
+		PageJS:      kpiAsset,
+	}
+	var buf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderKPIFlaky renders the KPI flaky tests page HTML.
 func RenderKPIFlaky(page KPIFlakyPage) ([]byte, error) {
 	data := layoutData{
 		Site:     page.Site,
@@ -268,6 +295,40 @@ func RenderKPIFlaky(page KPIFlakyPage) ([]byte, error) {
 		CSS:      styleAsset,
 		ThemeJS:  themeAsset,
 		PageJS:   kpiAsset,
+	}
+	var buf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderKPITestDetail renders the KPI test detail page HTML.
+func RenderKPITestDetail(page KPITestDetailPage) ([]byte, error) {
+	data := layoutData{
+		Site:          page.Site,
+		IsKPI:         true,
+		KPITestDetail: &page,
+		CSS:           styleAsset,
+		ThemeJS:       themeAsset,
+		PageJS:        kpiAsset,
+	}
+	var buf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderKPIFailures renders the KPI failure patterns index page HTML.
+func RenderKPIFailures(page KPIFailuresPage) ([]byte, error) {
+	data := layoutData{
+		Site:        page.Site,
+		IsKPI:       true,
+		KPIFailures: &page,
+		CSS:         styleAsset,
+		ThemeJS:     themeAsset,
+		PageJS:      kpiAsset,
 	}
 	var buf bytes.Buffer
 	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
@@ -293,7 +354,24 @@ func RenderKPIFailureDetail(page KPIFailureDetailPage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderKPITriageDetail renders the native workflow triage summary detail page HTML.
+// RenderKPITriage renders the KPI AI triage index page HTML.
+func RenderKPITriage(page KPITriagePage) ([]byte, error) {
+	data := layoutData{
+		Site:           page.Site,
+		IsKPI:          true,
+		KPITriageIndex: &page,
+		CSS:            styleAsset,
+		ThemeJS:        themeAsset,
+		PageJS:         kpiAsset,
+	}
+	var buf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderKPITriageDetail renders the AI triage run detail page HTML.
 func RenderKPITriageDetail(page KPITriageDetailPage) ([]byte, error) {
 	data := layoutData{
 		Site:      page.Site,

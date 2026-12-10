@@ -7,12 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
@@ -394,63 +394,36 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	q, err := parseRawQuery(r)
+	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
+	defer cancel()
+
+	rawQ, err := parseRawQuery(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	now := h.KPI.NowTime()
-	failuresParams, err := kpi.ParseFailuresParams(q, now)
-	if err != nil {
-		if errors.Is(err, kpi.ErrValidation) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "invalid query", http.StatusBadRequest)
-		return
+	sq := kpi.ParseKPIQuery(rawQ, now, kpi.AllowlistOptions{
+		DefaultWindow: kpi.Window30d,
+		DefaultSort:   kpi.SortLaneAsc,
+		AllowedSorts:  []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
+	})
+	q := rawQ
+	if sq.Filters.Repo != "" {
+		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
 	}
-	summaryParams := failuresParams
-	summaryParams.Sort = kpi.SortLaneAsc
-	showMode := parseKPIShowMode(q.Get("show"))
+	kpiSyncQuery(q, sq.Filters)
 
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	opts, err := h.KPI.LoadFilterOptions(ctx, summaryParams)
+	resp, err := h.KPI.QueryOverview(ctx, sq.Filters, q.Get("metric"))
 	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi filter options failed", "failed to load kpi filters", err)
+		handleKPIHTMLError(w, h.Logger, "htmlpage kpi overview failed", "failed to load kpi overview", err)
 		return
 	}
-	failures, err := h.KPI.QueryFailuresFiltered(ctx, failuresParams, showMode != kpiShowAll)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi failures failed", "failed to load recurring failures", err)
-		return
+	notices := slices.Clone(sq.Notices)
+	for _, n := range resp.Notices {
+		kpi.AppendNoticeUnique(&notices, n)
 	}
-	// If a narrow scope (e.g. a single lane) has 0 Active/Resurfaced rows but dormant
-	// patterns exist, show All automatically unless the user explicitly chose ?show=active.
-	if showMode == "" && failures.Pagination.Total == 0 && failures.Summary.TotalSignatures > 0 {
-		showMode = kpiShowAll
-		failures, err = h.KPI.QueryFailuresFiltered(ctx, failuresParams, false)
-		if err != nil {
-			handleKPIHTMLError(w, h.Logger, "htmlpage kpi failures failed", "failed to load recurring failures", err)
-			return
-		}
-	}
-	summary, err := h.KPI.QuerySummaryWithRecurring(ctx, summaryParams, &failures.Summary)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi summary failed", "failed to load kpi summary", err)
-		return
-	}
-	triagePR, triageErr := h.KPI.QueryPRTriageVerdicts(ctx, summaryParams, "", 0)
-	if triageErr != nil && h.Logger != nil {
-		h.Logger.Warn("htmlpage kpi pr triage summary failed", slog.String("error", triageErr.Error()))
-	}
-
-	page := BuildKPIOverviewPageWithShowMode(h.Site, opts, summary, failures, now, showMode)
-	if triageErr == nil {
-		ApplyPRTriageOverview(&page, triagePR)
-	}
-	html, err := RenderKPIOverview(page)
+	html, err := RenderKPIOverview(BuildKPIOverviewPage(h.Site, resp, q, notices, now))
 	if err != nil {
 		if h.Logger != nil {
 			h.Logger.Warn("htmlpage kpi overview render failed", slog.String("error", err.Error()))
@@ -458,228 +431,8 @@ func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
 		return
 	}
-	writeKPIHTML(w, html)
-}
-
-// ServeKPIPRs serves GET /kpi/prs.
-func (h *Handler) ServeKPIPRs(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	params, err := kpi.ParsePRsRedParams(q, now)
-	if err != nil {
-		if errors.Is(err, kpi.ErrValidation) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "invalid query", http.StatusBadRequest)
-		return
-	}
-	triageFilter := parseKPITriageFilter(q.Get("triage"))
-	triagePage, err := kpi.ParseTriagePage(q.Get("triage_page"))
-	if err != nil {
-		if errors.Is(err, kpi.ErrValidation) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "invalid triage_page parameter", http.StatusBadRequest)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	opts, err := h.KPI.LoadFilterOptions(ctx, params)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi prs filter options failed", "failed to load kpi filters", err)
-		return
-	}
-
-	prResp, err := h.KPI.QueryPRsRed(ctx, params)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi prs failed", "failed to load pr e2e metrics", err)
-		return
-	}
-	triagePR, triageErr := h.KPI.QueryPRTriageVerdictsPage(ctx, params, triageFilter, triagePage, kpiDefaultTriageLimit)
-	if triageErr != nil && h.Logger != nil {
-		h.Logger.Warn("htmlpage kpi pr triage failed", slog.String("error", triageErr.Error()))
-	}
-
-	page := BuildKPIPRsPageWithTriage(h.Site, opts, prResp, triagePR, triageFilter, now)
-	html, err := RenderKPIPRs(page)
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi prs render failed", slog.String("error", err.Error()))
-		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
-}
-
-// ServeKPIFlaky serves GET /kpi/flaky.
-func (h *Handler) ServeKPIFlaky(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	params, err := kpi.ParseFlakyParams(q, now)
-	if err != nil {
-		if errors.Is(err, kpi.ErrValidation) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "invalid query", http.StatusBadRequest)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	opts, err := h.KPI.LoadFilterOptions(ctx, params)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi flaky filter options failed", "failed to load kpi filters", err)
-		return
-	}
-
-	flResp, err := h.KPI.QueryFlakyWithRunURLs(ctx, params)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi flaky failed", "failed to load flaky tests", err)
-		return
-	}
-
-	page := BuildKPIFlakyPage(h.Site, opts, flResp, now)
-	html, err := RenderKPIFlaky(page)
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi flaky render failed", slog.String("error", err.Error()))
-		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
-}
-
-// ServeKPIFailureDetail serves GET /kpi/failures/{id}.
-func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	rawID := strings.TrimSpace(chi.URLParam(r, "id"))
-	sigID, err := uuid.Parse(rawID)
-	if err != nil {
-		http.Error(w, "invalid failure signature id", http.StatusBadRequest)
-		return
-	}
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	params, err := kpi.ParseFailureDetailParams(q, now)
-	if err != nil {
-		if errors.Is(err, kpi.ErrValidation) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "invalid query", http.StatusBadRequest)
-		return
-	}
-	var listPage, listLimit int
-	if q.Has("page") || q.Has("limit") {
-		listParams, lpErr := kpi.ParseFailuresParams(q, now)
-		if lpErr != nil {
-			if errors.Is(lpErr, kpi.ErrValidation) {
-				http.Error(w, lpErr.Error(), http.StatusBadRequest)
-				return
-			}
-			http.Error(w, "invalid query", http.StatusBadRequest)
-			return
-		}
-		listPage = listParams.Page
-		listLimit = listParams.Limit
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	detail, err := h.KPI.QueryFailureDetail(ctx, sigID, params)
-	if err != nil {
-		if errors.Is(err, kpi.ErrNotFound) {
-			http.Error(w, "failure signature not found", http.StatusNotFound)
-			return
-		}
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi failure detail failed", "failed to load failure signature", err)
-		return
-	}
-	if listPage > 0 {
-		detail.Filters.Page = listPage
-	}
-	if listLimit > 0 {
-		detail.Filters.Limit = listLimit
-	}
-
-	showMode := parseKPIShowMode(q.Get("show"))
-
-	page := BuildKPIFailureDetailPageWithShowMode(h.Site, detail, now, showMode)
-	html, err := RenderKPIFailureDetail(page)
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi failure detail render failed", slog.String("error", err.Error()))
-		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
-}
-
-// ServeKPITriageDetail serves GET /kpi/triage/{id}.
-func (h *Handler) ServeKPITriageDetail(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	groupID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
-	if err != nil {
-		http.Error(w, "invalid report group id", http.StatusBadRequest)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	detail, err := h.KPI.QueryTriageSummaryByGroup(ctx, groupID)
-	if err != nil {
-		if errors.Is(err, kpi.ErrNotFound) {
-			http.Error(w, "triage summary not found", http.StatusNotFound)
-			return
-		}
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi triage detail failed", "failed to load triage summary", err)
-		return
-	}
-
-	page := BuildKPITriageDetailPage(h.Site, detail, h.KPI.NowTime())
-	html, err := RenderKPITriageDetail(page)
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi triage detail render failed", slog.String("error", err.Error()))
-		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
+	if resp.Degraded {
+		writeHTML(w, html)
 		return
 	}
 	writeKPIHTML(w, html)

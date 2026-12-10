@@ -555,7 +555,7 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 //   - timed_out lane handling
 //   - new-commit fix exclusion
 //   - false-red attribution priority (went_green_on_rerun > failing_elsewhere [main or >=3 PRs in 24h] > other)
-//   - verified via /api/v1/kpi/summary, /api/v1/kpi/prs/red, and SSR /kpi/prs.
+//   - verified via /api/v1/kpi/summary, /api/v1/kpi/prs/red, and SSR /kpi/false-red.
 func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testing.T) {
 	env := testenv.Start(
 		t,
@@ -1024,7 +1024,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	}
 	ageGroupAndOrch(gid408, &orch408TO, settledTime)
 
-	// ---- 3. Assert KPI 1 (main) & KPI 2 (PR false-red) via /api/v1/kpi/summary, /api/v1/kpi/prs/red, and SSR /kpi/prs ----
+	// ---- 3. Assert KPI 1 (main) & KPI 2 (PR false-red) via /api/v1/kpi/summary, /api/v1/kpi/prs/red, and SSR /kpi/false-red ----
 	sum := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
 
 	// Main attempt=1 tests:
@@ -1124,7 +1124,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 // TestSEC11515_HandComputedUnifiedKPIFixtureSuite seeds a single realistic multi-repo
 // (mattermost/mattermost, mattermost/mattermost-mobile, mattermost/desktop), multi-app,
 // multi-stage (main, pr), multi-day dataset and verifies EVERY hand-computed KPI (1-5),
-// supporting triage metrics, /api/v1/tests/{id}/state, and all 3 SSR routes (/kpi, /kpi/prs,
+// supporting triage metrics, /api/v1/tests/{id}/state, and all 3 SSR routes (/kpi, /kpi/false-red,
 // /kpi/failures/{id}) simultaneously against the exact same seeded state.
 //
 // Hand-computed derivations (window=30d, anchor todayMidnight UTC):
@@ -1790,14 +1790,17 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatal("unified /api/v1/kpi/failures/{id} violated copy guardrails")
 	}
 
-	// Additive backend keeps SSR /kpi/prs serving 200 OK until SEC-11649 retires SSR routes.
-	ssrResp, ssrErr := http.Get(env.ServerURL + "/kpi/prs?app=mattermost&window=14d") //nolint:gosec
-	if ssrErr != nil {
-		t.Fatalf("GET /kpi/prs: %v", ssrErr)
+	// Verify /kpi/prs 301 redirect preserves filter params.
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	_ = ssrResp.Body.Close()
-	if ssrResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /kpi/prs status = %d, want 200", ssrResp.StatusCode)
+	redirResp, rerr := noRedir.Get(env.ServerURL + "/kpi/prs?app=mattermost&window=14d") //nolint:gosec
+	if rerr != nil {
+		t.Fatalf("GET /kpi/prs redirect: %v", rerr)
+	}
+	_ = redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusMovedPermanently || redirResp.Header.Get("Location") != "/kpi/false-red?app=mattermost&window=14d" {
+		t.Fatalf("GET /kpi/prs redirect = (%d, %q)", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 }
 
@@ -1861,7 +1864,7 @@ func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []s
 //   - A terminal orchestration run with 0 dispatch units and uploaded reports delegates to SPA fallback
 //     instead of rendering "No spec files dispatched", while an in_progress run with 0 units still renders SSR.
 //   - PR AI triage verdicts (`cleared` unblocked + `kept_red` blocked) render counts, reasons, AI analysis,
-//     and ?triage=unblocked / ?triage=blocked filters on /kpi and /kpi/prs without leaking error_context.
+//     and ?triage=unblocked / ?triage=blocked filters on /kpi and /kpi/false-red without leaking error_context.
 func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	const triageSecret = "TRIAGE_SECRET_DO_NOT_LEAK_9911"
 

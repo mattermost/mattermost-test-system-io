@@ -1180,13 +1180,10 @@ func TestKPI_PRFalseRedTestStatsJSONGreenRerunAndSinglePlatform(t *testing.T) {
 	mustRefresh(t, ctx, env.Pool, gGreenRerun)
 
 	for _, platform := range []string{"", "windows"} {
-		params, err := kpi.ParsePRsRedParams(url.Values{
+		params := testKPIFilters(url.Values{
 			"window":   {kpi.Window30d},
 			"platform": {platform},
-		}, fixedNow)
-		if err != nil {
-			t.Fatalf("ParsePRsRedParams(platform=%q): %v", platform, err)
-		}
+		}, fixedNow, true)
 		res, err := store.QueryPRsRed(ctx, params)
 		if err != nil {
 			t.Fatalf("QueryPRsRed(platform=%q): %v", platform, err)

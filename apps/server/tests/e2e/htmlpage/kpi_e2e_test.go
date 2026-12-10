@@ -18,15 +18,38 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
+const (
+	kpiPageTitleMarker = `class="kpi-page-title"`
+	unknownUUID        = "019a0000-0000-7000-8000-000000000999"
+)
+
+var kpiV2Pages = []struct {
+	path    string
+	heading string
+}{
+	{"/kpi", "Test Health KPIs"},
+	{"/kpi/main-pass", "Main pass rate"},
+	{"/kpi/first-try", "First-try test pass rate"},
+	{"/kpi/run-time", "PR run time (median)"},
+	{"/kpi/flaky", "Flaky tests"},
+	{"/kpi/false-red", "PR false-red rate"},
+	{"/kpi/triage", "AI triage"},
+	{"/kpi/failures", "Failure patterns"},
+}
+
 func TestKPISSRPages_DisabledWhenHTMLViewFalse(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 
-	for _, path := range []string{
-		"/kpi",
+	paths := []string{
 		"/kpi/prs",
-		"/kpi/flaky",
+		"/kpi/tests/" + unknownUUID,
+		"/kpi/triage/" + unknownUUID,
 		"/kpi/failures/019a1234-5678-7abc-8def-0123456789ab",
-	} {
+	}
+	for _, p := range kpiV2Pages {
+		paths = append(paths, p.path)
+	}
+	for _, path := range paths {
 		resp, err := http.Get(env.ServerURL + path) //nolint:gosec
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
@@ -36,9 +59,9 @@ func TestKPISSRPages_DisabledWhenHTMLViewFalse(t *testing.T) {
 
 		s := string(body)
 		for _, ssrMarker := range []string{
+			kpiPageTitleMarker,
 			`Test Health KPIs`,
-			`PR E2E Reliability`,
-			`Flaky Tests`,
+			`PR false-red rate`,
 			`kpi-failure-hero`,
 			`kpi-cards-grid`,
 		} {
@@ -49,40 +72,58 @@ func TestKPISSRPages_DisabledWhenHTMLViewFalse(t *testing.T) {
 	}
 }
 
-func TestKPISSRPages_EmptyZeroDenominatorStates(t *testing.T) {
+func TestKPISSRPages_EmptyStates(t *testing.T) {
 	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithReaperDisabled())
 
-	overviewHTML := getHTML(t, env.ServerURL+"/kpi", http.StatusOK)
-	for _, want := range []string{
-		`Test Health KPIs`,
-		`Repository Health Scorecard`,
-		`No data`,
-		`No active failure patterns`,
+	for _, p := range kpiV2Pages {
+		body := getHTML(t, env.ServerURL+p.path, http.StatusOK)
+		for _, want := range []string{kpiPageTitleMarker, p.heading} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("empty %s missing %q", p.path, want)
+			}
+		}
+		assertNoKPIGuardrailViolations(t, p.path+" (empty)", body, nil)
+	}
+
+	getHTML(t, env.ServerURL+"/kpi/tests/not-a-uuid", http.StatusBadRequest)
+	getHTML(t, env.ServerURL+"/kpi/tests/"+unknownUUID, http.StatusNotFound)
+	getHTML(t, env.ServerURL+"/kpi/triage/not-a-uuid", http.StatusBadRequest)
+	getHTML(t, env.ServerURL+"/kpi/triage/"+unknownUUID, http.StatusNotFound)
+	getHTML(t, env.ServerURL+"/kpi/failures/not-a-uuid", http.StatusBadRequest)
+	getHTML(t, env.ServerURL+"/kpi/failures/"+unknownUUID, http.StatusNotFound)
+}
+
+func TestKPISSRPages_PRsRedirectsToFalseRed(t *testing.T) {
+	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithReaperDisabled())
+	noRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	for _, tc := range []struct{ req, want string }{
+		{"/kpi/prs", "/kpi/false-red"},
+		{"/kpi/prs?app=mattermost&window=14d", "/kpi/false-red?app=mattermost&window=14d"},
 	} {
-		if !strings.Contains(overviewHTML, want) {
-			t.Fatalf("empty /kpi missing %q", want)
+		resp, err := noRedir.Get(env.ServerURL + tc.req) //nolint:gosec
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.req, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusMovedPermanently || resp.Header.Get("Location") != tc.want {
+			t.Fatalf("GET %s = (%d, %q), want (301, %q)", tc.req, resp.StatusCode, resp.Header.Get("Location"), tc.want)
 		}
 	}
-	assertNoKPIGuardrailViolations(t, "/kpi (empty)", overviewHTML, nil)
+}
 
-	prsHTML := getHTML(t, env.ServerURL+"/kpi/prs", http.StatusOK)
-	for _, want := range []string{
-		`PR E2E Reliability`,
-		`N/A`,
-		`No settled red PR runs to classify in this window`,
-		`No E2E red PR runs`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("empty /kpi/prs missing %q", want)
+func TestKPISSRPages_LenientQueryParams(t *testing.T) {
+	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithReaperDisabled())
+
+	for _, p := range kpiV2Pages {
+		for _, q := range []string{"?window=3d", "?sort=bogus", "?page=-1", "?page=999999999999999999", "?limit=abc"} {
+			body := getHTML(t, env.ServerURL+p.path+q, http.StatusOK)
+			if !strings.Contains(body, p.heading) {
+				t.Fatalf("GET %s%s missing %q", p.path, q, p.heading)
+			}
 		}
 	}
-	assertNoKPIGuardrailViolations(t, "/kpi/prs (empty)", prsHTML, nil)
-
-	flakyHTML := getHTML(t, env.ServerURL+"/kpi/flaky", http.StatusOK)
-	if !strings.Contains(flakyHTML, `Flaky Tests`) || !strings.Contains(flakyHTML, `No flaky tests`) {
-		t.Fatalf("empty /kpi/flaky missing expected headings/empty state")
-	}
-	assertNoKPIGuardrailViolations(t, "/kpi/flaky (empty)", flakyHTML, nil)
 }
 
 func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
@@ -267,242 +308,88 @@ func TestKPISSRPages_SeededDataFiltersDetailsAndNoSecrets(t *testing.T) {
 	mustRefreshRollups(t, ctx, env.Pool, gPR203)
 
 	secrets := []string{sentinelSecret1, sentinelSecret2}
-
-	// ---- Verify GET /kpi (200 All Repos Scorecard) ----
-	ovHTML := getHTML(t, env.ServerURL+"/kpi", http.StatusOK)
-	for _, want := range []string{
-		`Test Health KPIs`,
-		`Repository Health Scorecard`,
-		`Web &amp; Server`,
-		`Mobile`,
-		`Active`,
-		`Resurfaced`,
-		`/kpi/failures/` + sigActive.String(),
-		`href="/kpi/prs"`,
-		`href="/kpi/flaky?window=30d"`,
-		`show=all`,
-	} {
-		if !strings.Contains(ovHTML, want) {
-			t.Fatalf("GET /kpi missing %q", want)
+	mustContain := func(label, body string, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q", label, want)
+			}
 		}
 	}
-	if strings.Contains(ovHTML, `Not enough runs`) {
-		t.Fatal("GET /kpi default active view must not emit 'Not enough runs'")
-	}
+
+	ovHTML := getHTML(t, env.ServerURL+"/kpi", http.StatusOK)
+	mustContain("GET /kpi", ovHTML,
+		`Test Health KPIs`, `Weekly KPI Trends`, `Repository scorecard`, `Where to act: failure patterns`,
+		`Web &amp; Server`, `Mobile`,
+		`/kpi/failures/`+sigActive.String(), `/kpi/false-red`, `/kpi/flaky`)
 	assertNoKPIGuardrailViolations(t, "GET /kpi", ovHTML, secrets)
 
-	// ---- Verify GET /kpi?show=all surfaces Quiet and Dormant states ----
-	ovAllHTML := getHTML(t, env.ServerURL+"/kpi?show=all", http.StatusOK)
-	for _, want := range []string{`Active`, `Quiet (`, `Dormant`, `Resurfaced`} {
-		if !strings.Contains(ovAllHTML, want) {
-			t.Fatalf("GET /kpi?show=all missing %q", want)
-		}
+	for _, path := range []string{"/kpi?show=all", "/kpi?repo=mattermost/mattermost", "/kpi?app=mattermost&window=14d"} {
+		body := getHTML(t, env.ServerURL+path, http.StatusOK)
+		mustContain("GET "+path, body, `Test Health KPIs`)
+		assertNoKPIGuardrailViolations(t, "GET "+path, body, secrets)
 	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi?show=all", ovAllHTML, secrets)
 
-	// ---- Verify single-repo GET /kpi?repo=mattermost/mattermost (200) ----
-	ovWebHTML := getHTML(t, env.ServerURL+"/kpi?repo=mattermost/mattermost", http.StatusOK)
-	for _, want := range []string{
-		`Main pass rate`,
-		`PR false-red rate`,
-		`50.0%`,
-		`Flaky tests`,
-		`PR run time`,
-		`Lanes in Web &amp; Server`,
-		`Weekly Main Pass Rate`,
-		`View flaky tests`,
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{"/kpi/main-pass", []string{`Main pass rate`, `Weekly trend by repo`, `Main lanes, worst first`, `Failed main runs`, `e2e-pw-main`}},
+		{"/kpi/first-try", []string{`First-try test pass rate`, `Weekly trend by repo`, `Main lanes by first-try rate, worst first`}},
+		{"/kpi/run-time", []string{`PR run time (median)`, `PR lanes, slowest first`, `Slowest orchestrated PR runs`, `playwright-full`}},
 	} {
-		if !strings.Contains(ovWebHTML, want) {
-			t.Fatalf("GET /kpi?repo=mattermost/mattermost missing %q", want)
-		}
+		body := getHTML(t, env.ServerURL+tc.path, http.StatusOK)
+		mustContain("GET "+tc.path, body, tc.want...)
+		assertNoKPIGuardrailViolations(t, "GET "+tc.path, body, secrets)
 	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi?repo=mattermost/mattermost", ovWebHTML, secrets)
 
-	// ---- Verify GET /kpi/prs (200) ----
-	prsHTML := getHTML(t, env.ServerURL+"/kpi/prs", http.StatusOK)
-	for _, want := range []string{
-		`PR E2E Reliability`,
-		`50.0%`,
-		`Flaky rerun`,
-		`Shared / main issue`,
-		`PR-specific`,
-		`Red PR runs`,
-		`E2E red`,
-		`Failing on main`,
-		`#203`,
-		`https://github.com/mattermost/mattermost/pull/203`,
-		`Pending`,
-		`/reports/mattermost/pr-203/`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("GET /kpi/prs missing %q", want)
-		}
+	flakyHTML := getHTML(t, env.ServerURL+"/kpi/flaky", http.StatusOK)
+	mustContain("GET /kpi/flaky", flakyHTML,
+		`Flaky tests`, `Tracked flaky tests`, `Weekly flaky test rate`, `Channel &gt; flaky test`, `/kpi/tests/`)
+	assertNoKPIGuardrailViolations(t, "GET /kpi/flaky", flakyHTML, secrets)
+
+	falseRedHTML := getHTML(t, env.ServerURL+"/kpi/false-red", http.StatusOK)
+	mustContain("GET /kpi/false-red", falseRedHTML,
+		`PR false-red rate`, `By repo`, `Red PR runs this period`, `Tests behind false reds`,
+		`Flaky rerun`, `Shared or main issue`, `#201`, `#202`, `Auth &gt; active failure`)
+	if strings.Contains(falseRedHTML, `>Blocked<`) {
+		t.Fatal("GET /kpi/false-red must not label E2E red runs as 'Blocked'")
 	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/prs", prsHTML, secrets)
+	assertNoKPIGuardrailViolations(t, "GET /kpi/false-red", falseRedHTML, secrets)
 
-	// ---- Verify GET /kpi/flaky (200) ----
-	flakyPageHTML := getHTML(t, env.ServerURL+"/kpi/flaky?app=mattermost", http.StatusOK)
-	for _, want := range []string{
-		`Flaky Tests`,
-		`Channel &gt; flaky test`,
-		`e2e-pw-main`,
-		`100.0%`,
-	} {
-		if !strings.Contains(flakyPageHTML, want) {
-			t.Fatalf("GET /kpi/flaky missing %q", want)
-		}
+	falseRedLimit := getHTML(t, env.ServerURL+"/kpi/false-red?limit=1", http.StatusOK)
+	mustContain("GET /kpi/false-red?limit=1", falseRedLimit, `Showing 1 of 2 red PR runs`)
+	assertNoKPIGuardrailViolations(t, "GET /kpi/false-red?limit=1", falseRedLimit, secrets)
+
+	testHTML := getHTML(t, env.ServerURL+"/kpi/tests/"+tActive.String(), http.StatusOK)
+	mustContain("GET /kpi/tests/{id}", testHTML,
+		`Auth &gt; active failure`, `Where it flakes`, `Recent runs`, `playwright-full`)
+	assertNoKPIGuardrailViolations(t, "GET /kpi/tests/{id}", testHTML, secrets)
+
+	triageHTML := getHTML(t, env.ServerURL+"/kpi/triage", http.StatusOK)
+	mustContain("GET /kpi/triage", triageHTML,
+		`AI triage`, `All verdicts`, `flaky-infra`, `Known infra timeout in login`, `/kpi/triage/`+gPR201.String())
+	assertNoKPIGuardrailViolations(t, "GET /kpi/triage", triageHTML, secrets)
+
+	triageDetailHTML := getHTML(t, env.ServerURL+"/kpi/triage/"+gPR201.String(), http.StatusOK)
+	mustContain("GET /kpi/triage/{id}", triageDetailHTML,
+		`playwright-full`, `AI Triage Summary`, `Recorded Verdicts`, `flaky-infra`, `Known infra timeout in login`)
+	assertNoKPIGuardrailViolations(t, "GET /kpi/triage/{id}", triageDetailHTML, secrets)
+
+	failuresHTML := getHTML(t, env.ServerURL+"/kpi/failures", http.StatusOK)
+	mustContain("GET /kpi/failures", failuresHTML,
+		`id="kpi-failures-table-title">Failure patterns<`, `waiting for #login-submit button`, `/kpi/failures/`+sigActive.String())
+	if strings.Contains(failuresHTML, `Recurring failure patterns`) {
+		t.Fatal("GET /kpi/failures still shows the old Recurring failure patterns title")
 	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/flaky", flakyPageHTML, secrets)
+	assertNoKPIGuardrailViolations(t, "GET /kpi/failures", failuresHTML, secrets)
 
-	// ---- Verify GET /kpi/failures/{id} (200, 400, 404) ----
 	detailHTML := getHTML(t, env.ServerURL+"/kpi/failures/"+sigActive.String(), http.StatusOK)
-	for _, want := range []string{
-		`TimeoutError`,
-		`waiting for #login-submit button`,
-		`e2e/login.spec.ts:42`,
-		`Failure Activity`,
-		`Impact (Last 30d)`,
-		`View latest run &rarr;`,
-		`Affected Tests`,
-		`Auth &gt; active failure`,
-		`Affected Repositories`,
-		`mattermost/mattermost`,
-		`mattermost/mattermost-mobile`,
-		`First seen`,
-		`Latest AI triage verdict`,
-		`Run verdict: flaky-infra`,
-		`Known infra timeout in login`,
-		`91%`,
-		`Active`,
-	} {
-		if !strings.Contains(detailHTML, want) {
-			t.Fatalf("GET /kpi/failures/{id} missing %q", want)
-		}
-	}
+	mustContain("GET /kpi/failures/{id}", detailHTML,
+		`TimeoutError`, `waiting for #login-submit button`, `e2e/login.spec.ts:42`,
+		`Impact`, `Daily failure activity`, `Affected tests`, `Auth &gt; active failure`, `Affected repositories`,
+		`Latest AI verdict`, `flaky-infra`, `Known infra timeout in login`, `Active`)
 	assertNoKPIGuardrailViolations(t, "GET /kpi/failures/{id}", detailHTML, secrets)
-
-	// 400 invalid UUID & 404 unknown UUID.
-	getHTML(t, env.ServerURL+"/kpi/failures/not-a-uuid", http.StatusBadRequest)
-	getHTML(t, env.ServerURL+"/kpi/failures/019a0000-0000-7000-8000-000000000999", http.StatusNotFound)
-
-	// ---- Verify filter query-param round-tripping ----
-	ovFiltered := getHTML(t, env.ServerURL+"/kpi?app=mattermost&window=14d&sort=rate_desc&page=1", http.StatusOK)
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="rate_desc" selected>`,
-		`href="/kpi/prs?app=mattermost&amp;window=14d"`,
-		`/kpi/failures/` + sigActive.String() + `?app=mattermost&amp;sort=rate_desc&amp;window=14d`,
-	} {
-		if !strings.Contains(ovFiltered, want) {
-			t.Fatalf("filtered /kpi missing %q", want)
-		}
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi filtered", ovFiltered, secrets)
-
-	prsFiltered := getHTML(t, env.ServerURL+"/kpi/prs?app=mattermost&window=14d&sort=age_desc&page=1", http.StatusOK)
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="age_desc" selected>`,
-		`href="/kpi?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(prsFiltered, want) {
-			t.Fatalf("filtered /kpi/prs missing %q", want)
-		}
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/prs filtered", prsFiltered, secrets)
-
-	// ---- Verify custom limit preservation in pagination links and nav pills ----
-	prsLimitP1 := getHTML(t, env.ServerURL+"/kpi/prs?limit=1", http.StatusOK)
-	for _, want := range []string{
-		`href="/kpi?limit=1"`,
-		`href="/kpi/prs?limit=1"`,
-		`href="?limit=1&amp;page=2">Next</a>`,
-		`href="/kpi/prs" class="kpi-btn kpi-btn-ghost">Reset</a>`,
-	} {
-		if !strings.Contains(prsLimitP1, want) {
-			t.Fatalf("GET /kpi/prs?limit=1 missing %q", want)
-		}
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/prs?limit=1", prsLimitP1, secrets)
-
-	prsLimitP2 := getHTML(t, env.ServerURL+"/kpi/prs?limit=1&page=2", http.StatusOK)
-	for _, want := range []string{
-		`href="/kpi?limit=1"`,
-		`href="?limit=1">Previous</a>`,
-	} {
-		if !strings.Contains(prsLimitP2, want) {
-			t.Fatalf("GET /kpi/prs?limit=1&page=2 missing %q", want)
-		}
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/prs?limit=1&page=2", prsLimitP2, secrets)
-
-	prsDefaultLimit := getHTML(t, env.ServerURL+"/kpi/prs?limit=50", http.StatusOK)
-	if strings.Contains(prsDefaultLimit, `limit=50`) {
-		t.Fatal("GET /kpi/prs?limit=50 must omit default limit from links")
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/prs?limit=50", prsDefaultLimit, secrets)
-
-	ovLimitP1 := getHTML(t, env.ServerURL+"/kpi?limit=1", http.StatusOK)
-	for _, want := range []string{
-		`href="/kpi?limit=1"`,
-		`href="?limit=1&amp;page=2">Next</a>`,
-		`href="/kpi/prs?limit=1"`,
-	} {
-		if !strings.Contains(ovLimitP1, want) {
-			t.Fatalf("GET /kpi?limit=1 missing %q", want)
-		}
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi?limit=1", ovLimitP1, secrets)
-
-	// ---- Verify 400 on invalid filter/sort/page (including int64 overflow) ----
-	for _, badPath := range []string{
-		"/kpi?window=3d",
-		"/kpi?stage=bogus",
-		"/kpi?sort=unknown_sort",
-		"/kpi?page=0",
-		"/kpi?page=abc",
-		"/kpi?page=999999999999999999",
-		"/kpi/prs?window=3d",
-		"/kpi/prs?sort=rate_desc",
-		"/kpi/prs?page=-1",
-		"/kpi/prs?page=999999999999999999",
-		"/kpi/failures/" + sigActive.String() + "?window=3d",
-	} {
-		getHTML(t, env.ServerURL+badPath, http.StatusBadRequest)
-	}
-
-	// ---- Verify page > total_pages preserves pagination recovery and avoids misleading empty copy ----
-	ovOutOfRange := getHTML(t, env.ServerURL+"/kpi?page=5", http.StatusOK)
-	for _, want := range []string{
-		`Page 5 out of range`,
-		`kpi-pagination`,
-		`Previous</a>`,
-	} {
-		if !strings.Contains(ovOutOfRange, want) {
-			t.Fatalf("GET /kpi?page=5 missing %q", want)
-		}
-	}
-	if strings.Contains(ovOutOfRange, "No active failure patterns") {
-		t.Fatal("GET /kpi?page=5 with seeded failures must NOT say 'No active failure patterns'")
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi?page=5", ovOutOfRange, secrets)
-
-	prsOutOfRange := getHTML(t, env.ServerURL+"/kpi/prs?page=5", http.StatusOK)
-	for _, want := range []string{
-		`Page 5 out of range`,
-		`kpi-pagination`,
-		`Previous</a>`,
-	} {
-		if !strings.Contains(prsOutOfRange, want) {
-			t.Fatalf("GET /kpi/prs?page=5 missing %q", want)
-		}
-	}
-	if strings.Contains(prsOutOfRange, "No E2E red PR runs") {
-		t.Fatal("GET /kpi/prs?page=5 with seeded red PR runs must NOT say 'No E2E red PR runs'")
-	}
-	assertNoKPIGuardrailViolations(t, "GET /kpi/prs?page=5", prsOutOfRange, secrets)
 }
 
 func assertNoKPIGuardrailViolations(t *testing.T, label, htmlBody string, secrets []string) {
@@ -512,23 +399,13 @@ func assertNoKPIGuardrailViolations(t *testing.T, label, htmlBody string, secret
 			t.Fatalf("%s leaked verdicts.error_context sentinel %q", label, s)
 		}
 	}
-	for _, forbid := range []string{
-		`error_context`,
-		`Fixed`,
-		`id="connection-status"`,
-	} {
+	forbidden := []string{`error_context`, `id="connection-status"`}
+	if !strings.Contains(label, "/kpi/flaky") {
+		forbidden = append(forbidden, `Fixed`)
+	}
+	for _, forbid := range forbidden {
 		if strings.Contains(htmlBody, forbid) {
 			t.Fatalf("%s must not contain %q", label, forbid)
-		}
-	}
-	// Red E2E queue rows must never call a raw E2E failure "Blocked" (reserved strictly for AI triage verdicts).
-	if start := strings.Index(htmlBody, `data-kpi-anchor="red-prs"`); start >= 0 {
-		redSection := htmlBody[start:]
-		if end := strings.Index(redSection, "</section>"); end >= 0 {
-			redSection = redSection[:end]
-		}
-		if strings.Contains(redSection, ">Blocked<") {
-			t.Fatalf("%s must not label E2E red runs as 'Blocked'", label)
 		}
 	}
 }

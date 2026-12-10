@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
@@ -96,6 +98,10 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, api.ErrUnauthorized)
 		return
 	}
+	if !sub.Role.AtLeast(policy.RoleUploader) {
+		api.WriteError(w, r, api.ErrForbidden)
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, MaxCreateBodyBytes)
 	var body createBatchBody
@@ -133,7 +139,7 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "verdicts must not be empty")
 		return
 	}
-	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, sub, body.Repository); err != nil {
+	if err := authapi.CheckRepoAccess(r.Context(), authapi.AuthzEnforce, sub, body.Repository); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
@@ -173,7 +179,16 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 
 // BySignature serves GET /api/v1/verdicts/by-signature/{fingerprint}.
 func (h *Handlers) BySignature(w http.ResponseWriter, r *http.Request) {
-	fp := strings.TrimSpace(chi.URLParam(r, "fingerprint"))
+	rawFP := chi.URLParam(r, "fingerprint")
+	if r.URL != nil && r.URL.RawPath != "" {
+		decoded, err := url.PathUnescape(rawFP)
+		if err != nil {
+			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "invalid fingerprint encoding")
+			return
+		}
+		rawFP = decoded
+	}
+	fp := strings.TrimSpace(rawFP)
 	if fp == "" {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "fingerprint is required")
 		return
@@ -182,7 +197,12 @@ func (h *Handlers) BySignature(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	windowDays := verdicts.DefaultWindowDays
 	if q.Has("window_days") {
-		rawWin := strings.TrimSpace(q.Get("window_days"))
+		rawWin := q.Get("window_days")
+		if !isCanonicalPositiveDecimal(rawWin) {
+			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
+				fmt.Sprintf("window_days must be an integer between %d and %d", verdicts.MinWindowDays, verdicts.MaxWindowDays))
+			return
+		}
 		n, err := strconv.Atoi(rawWin)
 		if err != nil || n < verdicts.MinWindowDays || n > verdicts.MaxWindowDays {
 			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
@@ -273,6 +293,18 @@ func parseOptionalUUID(raw *string, field string) (*uuid.UUID, error) {
 		return nil, fmt.Errorf("%s must be a valid UUID", field)
 	}
 	return &id, nil
+}
+
+func isCanonicalPositiveDecimal(s string) bool {
+	if s == "" || s[0] < '1' || s[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

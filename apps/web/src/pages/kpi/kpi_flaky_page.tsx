@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRight, Search } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type { KpiFlakyTestRow as FlakyTestRow } from '@/schemas/kpi';
 import {
   pickPersistentKpiFilters,
   type FlakySearch,
@@ -43,8 +43,6 @@ import {
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
 import { kpiListOrigin, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-type FlakyTestRow = components['schemas']['KPIFlakyTestRow'];
 
 const FLAKY_SORT_OPTIONS: ReadonlyArray<{
   value: NonNullable<FlakySearch['sort']>;

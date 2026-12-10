@@ -1,22 +1,22 @@
-import type { components } from '@/types/kpi.generated';
+import type {
+  KpiFailureDailyPoint as FailureDailyPoint,
+  KpiFalseRedAttributionCard as FalseRedAttributionCard,
+  KpiGradeResult as GradeResult,
+  KpiMetricRepoShareRow as MetricRepoShareRow,
+  KpiOverviewCard as OverviewCard,
+  KpiOverviewMoMCell as MoMCell,
+  KpiOverviewMoMRow as MoMRow,
+  KpiOverviewWeeklyTrendsPanel as WeeklyTrendsPanel,
+  KpiPrFalseRedReasonMix as FalseRedReasonMix,
+  KpiTargetSpec as TargetSpec,
+  KpiTestDetailFailureGroup as TestDetailFailureGroup,
+  KpiTestDetailResponse as TestDetailResponse,
+  KpiTestDetailRunPoint as TestDetailRunPoint,
+  KpiTriageConfidenceDist as TriageConfidenceDist,
+  KpiTriageWeeklyCount as TriageWeeklyCount,
+  KpiWeeklyTrendPoint as WeeklyTrendPoint,
+} from '@/schemas/kpi';
 import { formatRepoDisplayName } from '@/lib/report_urls';
-
-type TargetSpec = components['schemas']['KPITargetSpec'];
-type GradeResult = components['schemas']['KPIGradeResult'];
-type OverviewCard = components['schemas']['KPIOverviewKpiCard'];
-type WeeklyTrendsPanel = components['schemas']['KPIOverviewWeeklyTrendsPanel'];
-type WeeklyTrendPoint = components['schemas']['KPIWeeklyTrendPoint'];
-type MoMRow = components['schemas']['KPIOverviewMoMRow'];
-type MoMCell = components['schemas']['KPIOverviewMoMCell'];
-type MetricRepoShareRow = components['schemas']['KPIMetricRepoShareRow'];
-type FalseRedReasonMix = components['schemas']['KPIPRFalseRedReasonMix'];
-type FalseRedAttributionCard = components['schemas']['KPIFalseRedAttributionCard'];
-type TestDetailFailureGroup = components['schemas']['KPITestDetailFailureGroup'];
-type TestDetailResponse = components['schemas']['KPITestDetailResponse'];
-type TestDetailRunPoint = components['schemas']['KPITestDetailRunPoint'];
-type TriageWeeklyCount = components['schemas']['KPITriageWeeklyCount'];
-type TriageConfidenceDist = components['schemas']['KPITriageConfidenceDist'];
-type FailureDailyPoint = components['schemas']['KPIFailureDailyPoint'];
 
 export interface KpiBarLayout {
   fillPercent: number;

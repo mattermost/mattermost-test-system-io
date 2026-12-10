@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowLeft, ArrowRight, ExternalLink } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type { KpiPrTriageVerdictRow as TriageVerdictRow } from '@/schemas/kpi';
 import { pickPersistentKpiFilters } from '@/schemas/search_params';
 import { ApiError } from '@/services/api';
 import { useKpiTriageDetail } from '@/services/kpi';
@@ -26,8 +26,6 @@ import {
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
 import { useKpiFilterNavigation, useKpiListBackSearch } from '@/pages/kpi/kpi_layout';
-
-type TriageVerdictRow = components['schemas']['KPIPRTriageVerdictRow'];
 
 export default function KpiTriageDetailPage() {
   const { id } = useParams({ strict: false }) as { id?: string };

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
-import type { components } from '@/types/kpi.generated';
+import type { KpiRepoPlatformRow as PlatformRow } from '@/schemas/kpi';
 import { pickPersistentKpiFilters } from '@/schemas/search_params';
 import { useKpiOverview, useKpiRepoDetail } from '@/services/kpi';
 import { DataFreshness } from '@/components/kpi/data_freshness';
@@ -27,8 +27,6 @@ import {
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName } from '@/lib/report_urls';
 import { KpiPageSkeleton, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
-
-type PlatformRow = components['schemas']['KPIRepoPlatformRow'];
 
 function PlatformMetricCell({ grade }: { grade: PlatformRow['main_pass_rate'] }) {
   const display = formatGradeDisplayValue(grade, 'percent');

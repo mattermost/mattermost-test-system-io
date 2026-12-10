@@ -12,7 +12,6 @@
         vet vet-server \
         fmt fmt-server fmt-check-server fmt-web fmt-check-web \
         typecheck typecheck-web \
-        codegen-web-types \
         ci ensure-docker actions-dist-check \
         db-migrate db-status db-reset seed \
         docker-up docker-down docker-logs docker-build \
@@ -224,11 +223,6 @@ typecheck-web: ## Type-check TypeScript (tsc --noEmit)
 
 typecheck-infra: ## Type-check CDK infra TypeScript (tsc --noEmit)
 	cd $(INFRA_DIR) && npm run typecheck
-
-codegen-web-types: ## Generate strict TypeScript types from OpenAPI spec
-	@echo "$(CYAN)Generating TypeScript types from OpenAPI spec...$(RESET)"
-	npx -y openapi-typescript@7.13.0 $(SERVER_DIR)/api/openapi.yaml -o $(WEB_DIR)/src/types/kpi.generated.ts
-	cd $(WEB_DIR) && npx oxfmt src/types/kpi.generated.ts --write
 
 ##@ CI
 

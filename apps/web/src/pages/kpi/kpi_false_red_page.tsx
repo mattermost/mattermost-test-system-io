@@ -2,7 +2,10 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRight, Info, X } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type {
+  KpiFalseRedRepoRow as FalseRedRepoRow,
+  KpiRedPrLaneRow as RedPRLaneRow,
+} from '@/schemas/kpi';
 import { pickPersistentKpiFilters, type FalseRedSearch } from '@/schemas/search_params';
 import { useKpiFalseRed } from '@/services/kpi';
 import { CursorPaginationBar, useCursorPagination } from '@/components/kpi/cursor_pagination_bar';
@@ -30,9 +33,6 @@ import {
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
 import { useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-type FalseRedRepoRow = components['schemas']['KPIFalseRedRepoRow'];
-type RedPRLaneRow = components['schemas']['KPIRedPRLaneRow'];
 
 const FROM_PRS_COOKIE_NAME = 'tsio_kpi_from';
 

@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
-import type { components } from '@/types/kpi.generated';
+import type {
+  KpiGradeResult as GradeResult,
+  KpiOverviewScorecardRow as ScorecardRow,
+} from '@/schemas/kpi';
 import { pickPersistentKpiFilters, type OverviewSearch } from '@/schemas/search_params';
 import { useKpiOverview } from '@/services/kpi';
 import { DataFreshness } from '@/components/kpi/data_freshness';
@@ -36,9 +39,6 @@ import {
 } from '@/lib/kpi_bar';
 import { KpiPageSkeleton, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-type ScorecardRow = components['schemas']['KPIOverviewScorecardRow'];
-type GradeResult = components['schemas']['KPIGradeResult'];
 
 const LazyKpiRepoDetailPage = React.lazy(() => import('@/pages/kpi/kpi_repo_detail_page'));
 

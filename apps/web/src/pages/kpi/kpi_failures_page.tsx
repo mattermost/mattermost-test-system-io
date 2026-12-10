@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Search, X } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type { KpiRecurringFailureRow as RecurringFailureRow } from '@/schemas/kpi';
 import {
   pickPersistentKpiFilters,
   type FailuresSearch,
@@ -41,8 +41,6 @@ import {
 import { formatRepoDisplayName } from '@/lib/report_urls';
 import { kpiListOrigin, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-type RecurringFailureRow = components['schemas']['KPIRecurringFailureRow'];
 
 const FAILURES_SORT_OPTIONS: ReadonlyArray<{
   value: NonNullable<FailuresSearch['sort']>;

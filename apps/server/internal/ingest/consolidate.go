@@ -331,11 +331,11 @@ func EncodeAnnotations(anns []json.RawMessage) []byte {
 		dec.UseNumber()
 		var v any
 		if err := dec.Decode(&v); err != nil {
-			return []byte("[]")
+			continue
 		}
 		var trailing any
 		if err := dec.Decode(&trailing); err != io.EOF {
-			return []byte("[]")
+			continue
 		}
 		if _, ok := canonicalJSONValue(v); !ok {
 			continue // a number outside PostgreSQL numeric range would abort the jsonb insert
@@ -448,8 +448,8 @@ func buildCaseIdentityInputs(suites []ExtractedSuite) ([]CaseIdentityInput, []in
 				FullTitle:    c.FullTitle,
 				Tags:         c.Tags,
 				Status:       sanitizeUTF8(c.Status),
-				ErrorMessage: derefString(c.ErrorMessage),
-				ErrorStack:   derefString(c.ErrorStack),
+				ErrorMessage: sanitizeUTF8(derefString(c.ErrorMessage)),
+				ErrorStack:   sanitizeUTF8(derefString(c.ErrorStack)),
 				StartTime:    c.StartTime,
 			})
 		}

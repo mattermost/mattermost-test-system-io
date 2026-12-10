@@ -266,3 +266,32 @@ func TestEncodeAnnotations_SkipsOutOfRangeNumbersOnly(t *testing.T) {
 		t.Fatalf("EncodeAnnotations = %s, want only the in-range annotation", got)
 	}
 }
+
+func TestEncodeAnnotations_SkipsMalformedEntriesOnly(t *testing.T) {
+	got := string(encodeAnnotations([]json.RawMessage{
+		json.RawMessage(`{"type":"first"}`),
+		json.RawMessage(`{invalid-json`),
+		json.RawMessage(`{"type":"trailing"} {"extra":true}`),
+		json.RawMessage(`{"type":"last"}`),
+	}))
+	if got != `[{"type":"first"},{"type":"last"}]` {
+		t.Fatalf("encodeAnnotations = %s, want valid entries preserved", got)
+	}
+}
+
+func TestBuildCaseIdentityInputs_SanitizesErrorMessageAndStack(t *testing.T) {
+	msg := "Error: bad\x00msg\xff"
+	stack := "at e2e/a\x00.ts:1:1\xfe"
+	inputs, _ := buildCaseIdentityInputs([]ExtractedSuite{{
+		Cases: []ExtractedCase{{
+			Title:        "t",
+			FullTitle:    "s > t",
+			Status:       StatusFailed,
+			ErrorMessage: &msg,
+			ErrorStack:   &stack,
+		}},
+	}})
+	if len(inputs) != 1 || inputs[0].ErrorMessage != "Error: badmsg" || inputs[0].ErrorStack != "at e2e/a.ts:1:1" {
+		t.Fatalf("unexpected sanitized inputs: %+v", inputs)
+	}
+}

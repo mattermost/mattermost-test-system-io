@@ -1,5 +1,6 @@
 import * as cdk from "aws-cdk-lib";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
+import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import { Construct } from "constructs";
@@ -80,9 +81,14 @@ export class RdsPostgres extends Construct {
       vpc: props.vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       securityGroups: [securityGroup],
+      // Postgres log (slow statements, lock waits, deadlocks) to CloudWatch.
+      cloudwatchLogsExports: ["postgresql"],
+      cloudwatchLogsRetention: logs.RetentionDays.ONE_MONTH,
       credentials: rds.Credentials.fromGeneratedSecret(dbUsername),
       databaseName: dbName,
       allocatedStorage,
+      // gp3: fixed baseline IOPS, no gp2 burst-credit exhaustion.
+      storageType: rds.StorageType.GP3,
       publiclyAccessible: false,
       storageEncrypted: true,
       multiAz,

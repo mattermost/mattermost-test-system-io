@@ -1322,4 +1322,27 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 			t.Fatalf("non-sensitive markdown altered: %q", got)
 		}
 	})
+
+	t.Run("empty credential header does not consume next header and multiline JSON keeps redacting", func(t *testing.T) {
+		in := "X-API-Key:\nX-API-Key: supersecret123\n{\n  \"password\":\n    \"json-secret-456\"\n}"
+		got := RedactString(in)
+		want := "X-API-Key:\nX-API-Key: [REDACTED]\n{\n  \"password\":\n    [REDACTED]\n}"
+		if got != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("repeated unmatched brackets finish linearly and still redact balanced inner containers", func(t *testing.T) {
+		longUnclosed := strings.Repeat("password=[ ", 5800)
+		wantLong := strings.Repeat("password=[REDACTED] ", 5800)
+		if gotLong := RedactString(longUnclosed); gotLong != wantLong {
+			t.Fatalf("long unmatched brackets mismatch (len=%d, want=%d)", len(gotLong), len(wantLong))
+		}
+
+		mixed := `password=[ foo password=[1,2] bar=ok`
+		wantMixed := `password=[REDACTED] foo password=[REDACTED] bar=ok`
+		if gotMixed := RedactString(mixed); gotMixed != wantMixed {
+			t.Fatalf("RedactString(%q) = %q, want %q", mixed, gotMixed, wantMixed)
+		}
+	})
 }

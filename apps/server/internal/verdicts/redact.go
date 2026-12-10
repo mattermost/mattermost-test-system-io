@@ -41,7 +41,7 @@ var (
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
 	awsKeyRE        = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["']|[` + "`" + `*_]{1,3})?\s*[=:]\s*)`)
+	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["']|[` + "`" + `*_]{1,3})?[ \t]*[=:][ \t]*)`)
 	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])((?:[A-Za-z0-9_.-]|\\+u[0-9a-fA-F]{4})+)(\\*["']\s*:\s*)`)
 	emailRE         = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
@@ -566,12 +566,13 @@ func redactKeyValues(s string) string {
 		return s
 	}
 	var b strings.Builder
+	cache := &kvScanCache{s: s}
 	last, searchFrom := 0, 0
 	for _, m := range matches {
 		if m.start < searchFrom {
 			continue
 		}
-		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key), isSensitiveContainerKey(m.key))
+		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key), isSensitiveContainerKey(m.key), cache)
 		if !ok {
 			searchFrom = m.prefixEnd
 			continue
@@ -591,7 +592,82 @@ func redactKeyValues(s string) string {
 	return b.String()
 }
 
-func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTruncatedContainer bool) (int, bool) {
+type kvScanCache struct {
+	s                    string
+	quoteCursor          int
+	quoteOpen            bool
+	bsRun                int
+	containerEnd         map[int]int
+	containerEndUnclosed map[int]int
+}
+
+func (c *kvScanCache) hasUnclosedDoubleQuote(pos int) bool {
+	if c == nil {
+		return false
+	}
+	if pos < c.quoteCursor {
+		return hasUnclosedLineQuote(c.s, pos, '"', 0)
+	}
+	for c.quoteCursor < pos {
+		ch := c.s[c.quoteCursor]
+		switch ch {
+		case '\r', '\n':
+			c.quoteOpen = false
+			c.bsRun = 0
+		case '\\':
+			c.bsRun++
+		case '"':
+			if c.bsRun%2 == 0 {
+				c.quoteOpen = !c.quoteOpen
+			}
+			c.bsRun = 0
+		default:
+			c.bsRun = 0
+		}
+		c.quoteCursor++
+	}
+	return c.quoteOpen
+}
+
+func (c *kvScanCache) lookupContainer(pos int, unclosedDouble bool) (end int, known bool) {
+	if c == nil {
+		return 0, false
+	}
+	if unclosedDouble {
+		if c.containerEndUnclosed != nil {
+			if v, ok := c.containerEndUnclosed[pos]; ok {
+				return v, true
+			}
+		}
+		if c.containerEnd != nil {
+			if v, ok := c.containerEnd[pos]; ok && v < 0 {
+				return -1, true
+			}
+		}
+		return 0, false
+	}
+	if c.containerEnd != nil {
+		if v, ok := c.containerEnd[pos]; ok {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func (c *kvScanCache) cacheMap(unclosedDouble bool) map[int]int {
+	if unclosedDouble {
+		if c.containerEndUnclosed == nil {
+			c.containerEndUnclosed = make(map[int]int)
+		}
+		return c.containerEndUnclosed
+	}
+	if c.containerEnd == nil {
+		c.containerEnd = make(map[int]int)
+	}
+	return c.containerEnd
+}
+
+func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTruncatedContainer bool, cache *kvScanCache) (int, bool) {
 	pos, schemeEnd, isDigest := start, 0, false
 	if allowAuthScheme {
 		pos, schemeEnd, isDigest = skipAuthSchemePrefix(s, start)
@@ -603,11 +679,11 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 			}
 			return scanUnclosedQuotedCredEnd(s, pos), true
 		}
-		if end, isContainer, ok := scanJSONContainerValue(s, pos); isContainer {
+		if end, isContainer, ok := cache.scanJSONContainerValue(pos); isContainer {
 			if ok {
 				return end, true
 			}
-			if allowTruncatedContainer && !hasUnclosedLineQuote(s, pos, '"', 0) {
+			if allowTruncatedContainer && !cache.hasUnclosedDoubleQuote(pos) {
 				return scanLineEnd(s, pos), true
 			}
 		}
@@ -635,20 +711,40 @@ func scanLineEnd(s string, pos int) int {
 	return len(s)
 }
 
-func scanJSONContainerValue(s string, pos int) (end int, isContainer, ok bool) {
+func (c *kvScanCache) scanJSONContainerValue(pos int) (end int, isContainer, ok bool) {
+	s := c.s
 	if pos >= len(s) || (s[pos] != '{' && s[pos] != '[') || strings.HasPrefix(s[pos:], redactedPlaceholder) {
 		return 0, false, false
 	}
-	unclosedDouble := hasUnclosedLineQuote(s, pos, '"', 0)
-	stack := []byte{s[pos]}
+	unclosedDouble := c.hasUnclosedDoubleQuote(pos)
+	if cached, hit := c.lookupContainer(pos, unclosedDouble); hit {
+		if cached > 0 {
+			return cached, true, true
+		}
+		return 0, true, false
+	}
+
+	type stackFrame struct {
+		ch  byte
+		idx int
+	}
+	target := c.cacheMap(unclosedDouble)
+	failStack := func(stack []stackFrame) (int, bool, bool) {
+		for _, f := range stack {
+			target[f.idx] = -1
+		}
+		return 0, true, false
+	}
+
+	stack := []stackFrame{{ch: s[pos], idx: pos}}
 	for i := pos + 1; i < len(s); {
 		if s[i] == '"' && unclosedDouble {
-			return 0, true, false
+			return failStack(stack)
 		}
 		if s[i] == '"' || s[i] == '\'' || s[i] == '\\' {
 			if qEnd, isQuoted, ok := scanQuotedCredValue(s, i); isQuoted {
 				if !ok {
-					return 0, true, false
+					return failStack(stack)
 				}
 				i = qEnd
 				continue
@@ -658,19 +754,30 @@ func scanJSONContainerValue(s string, pos int) (end int, isContainer, ok bool) {
 		}
 		switch s[i] {
 		case '{', '[':
-			stack = append(stack, s[i])
-		case '}':
-			if stack[len(stack)-1] != '{' {
-				return 0, true, false
+			if cached, hit := c.lookupContainer(i, unclosedDouble); hit {
+				if cached < 0 {
+					return failStack(stack)
+				}
+				i = cached
+				continue
 			}
+			stack = append(stack, stackFrame{ch: s[i], idx: i})
+		case '}':
+			top := stack[len(stack)-1]
+			if top.ch != '{' {
+				return failStack(stack)
+			}
+			target[top.idx] = i + 1
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
 				return i + 1, true, true
 			}
 		case ']':
-			if stack[len(stack)-1] != '[' {
-				return 0, true, false
+			top := stack[len(stack)-1]
+			if top.ch != '[' {
+				return failStack(stack)
 			}
+			target[top.idx] = i + 1
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
 				return i + 1, true, true
@@ -678,7 +785,7 @@ func scanJSONContainerValue(s string, pos int) (end int, isContainer, ok bool) {
 		}
 		i++
 	}
-	return 0, true, false
+	return failStack(stack)
 }
 
 func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int, isDigest bool) {

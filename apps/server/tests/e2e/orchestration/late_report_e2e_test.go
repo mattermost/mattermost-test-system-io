@@ -189,8 +189,8 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 
 	beginResp := postJSON(t, env, tok, "/api/v1/orchestration/begin",
 		beginRunBody([]string{"tests/reclaimed.spec.ts"}, map[string]any{
-			"lease_timeout_ms": 10_000,
-			"idle_timeout_ms":  60_000,
+			"lease_timeout_ms": 300_000,
+			"idle_timeout_ms":  600_000,
 		}))
 	expectStatus(t, beginResp, http.StatusCreated)
 
@@ -200,7 +200,7 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 	bodyA := expectStatus(t, checkA, http.StatusOK)
 	unitID := unitIDOf(t, bodyA["units"].([]any)[0].(map[string]any))
 
-	// Expire only A's lease and let B reclaim U with a full 10s lease.
+	// Expire only A's lease and let B reclaim U with a fixture-controlled future lease.
 	if _, err := env.Pool.Exec(context.Background(),
 		`UPDATE leases SET deadline = now() - interval '1 second' WHERE gh_job_id = 'job-active-A'`); err != nil {
 		t.Fatalf("expire A lease: %v", err)
@@ -210,6 +210,10 @@ func TestLateReportDoesNotStealActiveReclaimedLease(t *testing.T) {
 	bodyB := expectStatus(t, checkB, http.StatusOK)
 	if len(bodyB["units"].([]any)) != 1 {
 		t.Fatalf("worker B expected 1 reclaimed unit, got %v", bodyB["units"])
+	}
+	if _, err := env.Pool.Exec(context.Background(),
+		`UPDATE leases SET deadline = now() + interval '1 hour' WHERE gh_job_id = 'job-active-B'`); err != nil {
+		t.Fatalf("pin B deadline: %v", err)
 	}
 
 	// /status while B holds active reclaimed lease validates against OpenAPI and exposes kind='reclaim'.
@@ -378,8 +382,8 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 			beginBody := merge(id, map[string]any{
 				"playwright_project":     defaultPlaywrightPrj,
 				"total_reports_expected": 1,
-				"lease_timeout_ms":       10_000,
-				"idle_timeout_ms":        60_000,
+				"lease_timeout_ms":       300_000,
+				"idle_timeout_ms":        600_000,
 				"dispatch_units":         []map[string]any{{"spec_path": "tests/race.spec.ts"}},
 			})
 			expectStatus(t, postJSON(t, env, tok, "/api/v1/orchestration/begin", beginBody), http.StatusCreated)
@@ -400,6 +404,10 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 				merge(id, map[string]any{"gh_job_name": "shard-B", "gh_job_id": jobB, "batch_size": 1})), http.StatusOK)
 			if len(checkB["units"].([]any)) != 1 {
 				t.Fatalf("iter %d: worker B got %v units, want 1", i, checkB["units"])
+			}
+			if _, err := env.Pool.Exec(context.Background(),
+				`UPDATE leases SET deadline = now() + interval '1 hour' WHERE gh_job_id = $1`, jobB); err != nil {
+				t.Fatalf("iter %d: pin B deadline: %v", i, err)
 			}
 
 			// Race Worker A (reporting failed) and Worker B (reporting passed) at a barrier.
@@ -641,10 +649,10 @@ func TestLateReportSupersededWhileReclaimedLeaseActive_Race(t *testing.T) {
 	})
 }
 
-// TestMigration000031BackfillsLeaseAndAttemptKinds rolls back to 000030, inserts
+// TestMigration000032BackfillsLeaseAndAttemptKinds rolls back to 000031, inserts
 // pre-existing rows covering fresh, reclaim, and retest histories (including a
-// mixed-batch lease), runs migration 000031 up, and asserts backfilled kinds.
-func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
+// mixed-batch lease), runs migration 000032 up, and asserts backfilled kinds.
+func TestMigration000032BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	env, _ := startEnv(t, testenv.WithReaperDisabled())
 	ctx := context.Background()
 
@@ -660,7 +668,7 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	t.Cleanup(func() { _, _ = m.Close() })
 
 	if err := m.Steps(-1); err != nil {
-		t.Fatalf("migrate down 1 step (000031 -> 000030): %v", err)
+		t.Fatalf("migrate down 1 step (000032 -> 000031): %v", err)
 	}
 
 	runID := uuid.Must(uuid.NewV7())
@@ -778,7 +786,7 @@ func TestMigration000031BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	}
 
 	if err := m.Up(); err != nil {
-		t.Fatalf("migrate up (apply 000031): %v", err)
+		t.Fatalf("migrate up (apply 000032): %v", err)
 	}
 
 	wantAttempts := map[uuid.UUID]string{

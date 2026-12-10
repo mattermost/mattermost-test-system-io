@@ -76,7 +76,7 @@ export function KpiDataTable<TData>({
   }
 
   return (
-    <div className={cn('space-y-1.5', className)}>
+    <div className={cn('relative space-y-1.5', className)}>
       {hasSortableColumns && (
         <div role="status" aria-live="polite" className="visually-hidden">
           {sortAnnouncement}
@@ -86,7 +86,7 @@ export function KpiDataTable<TData>({
         tabIndex={0}
         role="region"
         aria-labelledby={captionId}
-        className="kpi-scroll-shadow-x overflow-x-auto rounded-lg"
+        className="kpi-scroll-shadow-x relative overflow-x-auto rounded-lg"
       >
         <table className="kpi-tabular w-full border-collapse text-left text-sm">
           <caption id={captionId} className="visually-hidden">

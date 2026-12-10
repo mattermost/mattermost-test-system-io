@@ -67,7 +67,7 @@ export function GradePill(props: GradePillProps) {
     <span
       data-grade-pill={status}
       className={cn(
-        'kpi-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold leading-snug whitespace-nowrap',
+        'kpi-pill relative inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold leading-snug whitespace-nowrap',
         TONE_CLASSES[status],
         props.className,
       )}

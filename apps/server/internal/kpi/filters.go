@@ -25,6 +25,8 @@ const (
 	maxRepoLen     = 256
 	maxLaneLen     = 256
 	maxPlatformLen = 64
+	// MaxTriagePage is the highest triage_page accepted by legacy SSR KPI pagination.
+	MaxTriagePage = 1000
 )
 
 func validatePaginationParams(f FilterParams) error {

@@ -14,6 +14,7 @@ import (
 
 	apimw "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/middleware"
 	verdictsapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/verdicts"
+	verdictsstore "github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
 func TestVerdictsPostBodyLimitWiring(t *testing.T) {
@@ -204,4 +205,42 @@ func TestVerdictsPostBodyLimitWiring(t *testing.T) {
 				rec.Code, calledNext, rec.Body.String())
 		}
 	})
+}
+
+func TestVerdictsBySignature_WindowDaysConsistentAcrossValidatorModes(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, logOnly := range []bool{true, false} {
+		v, err := apimw.NewOpenAPIValidator(specPath)
+		if err != nil {
+			t.Fatalf("NewOpenAPIValidator: %v", err)
+		}
+		v.LogOnly = logOnly
+		v.Logger = logger
+
+		h := &verdictsapi.Handlers{
+			Store:  &verdictsstore.Store{},
+			Logger: logger,
+		}
+		r := chi.NewRouter()
+		r.With(v.Middleware(verdictsapi.MaxCreateBodyBytes)).Get("/api/v1/verdicts/by-signature/{fingerprint}", h.BySignature)
+
+		for _, tc := range []struct {
+			rawWin  string
+			want400 bool
+		}{
+			{rawWin: "08", want400: true},
+			{rawWin: "010", want400: true},
+			{rawWin: "8", want400: false},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/v1/verdicts/by-signature/deadbeef?window_days="+tc.rawWin, nil)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if tc.want400 && rec.Code != http.StatusBadRequest {
+				t.Fatalf("logOnly=%v window_days=%q status = %d, want 400; body=%s", logOnly, tc.rawWin, rec.Code, rec.Body.String())
+			}
+			if !tc.want400 && rec.Code == http.StatusBadRequest {
+				t.Fatalf("logOnly=%v window_days=%q unexpectedly returned 400; body=%s", logOnly, tc.rawWin, rec.Body.String())
+			}
+		}
+	}
 }

@@ -269,6 +269,45 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 		}
 	})
 
+	t.Run("default log-only still enforces RoleUploader and OIDC repo", func(t *testing.T) {
+		logOnlyEnv := testenv.Start(t, testenv.WithReaperDisabled()) // default AuthzLogOnly
+		logOnlyEnv.InsertPolicy(t, "uploader", 1, string(policy.RoleUploader), map[string]string{
+			"repository_owner": defaultOwner,
+			"workflow":         wfUploader,
+		})
+		logOnlyEnv.InsertPolicy(t, "viewer", 2, string(policy.RoleViewer), map[string]string{
+			"repository_owner": defaultOwner,
+			"workflow":         wfViewer,
+		})
+
+		loRgA := seedGroup(t, logOnlyEnv, repoA, "run-logonly-a")
+		loRgB := seedGroup(t, logOnlyEnv, repoB, "run-logonly-b")
+		loSigID := seedSignature(t, logOnlyEnv, strings.Repeat("b", 64), errorsig.AlgoVersion, nil)
+
+		loUploaderA := oidcToken(t, logOnlyEnv, repoA, wfUploader)
+		loViewerA := oidcToken(t, logOnlyEnv, repoA, wfViewer)
+
+		bodyA := map[string]any{
+			"repository":      repoA,
+			"report_group_id": loRgA.String(),
+			"verdicts":        []any{map[string]any{"signature_id": loSigID.String(), "label": "flaky"}},
+		}
+		if code, raw := doJSON(t, http.MethodPost, logOnlyEnv.ServerURL+"/api/v1/verdicts", loViewerA, "", bodyA); code != http.StatusForbidden {
+			t.Fatalf("log-only viewer POST /verdicts = %d, want 403; body=%s", code, raw)
+		}
+		bodyB := map[string]any{
+			"repository":      repoB,
+			"report_group_id": loRgB.String(),
+			"verdicts":        []any{map[string]any{"signature_id": loSigID.String(), "label": "flaky"}},
+		}
+		if code, raw := doJSON(t, http.MethodPost, logOnlyEnv.ServerURL+"/api/v1/verdicts", loUploaderA, "", bodyB); code != http.StatusForbidden {
+			t.Fatalf("log-only wrong-repo OIDC POST /verdicts = %d, want 403; body=%s", code, raw)
+		}
+		if code, raw := doJSON(t, http.MethodPost, logOnlyEnv.ServerURL+"/api/v1/verdicts", loUploaderA, "", bodyA); code != http.StatusOK {
+			t.Fatalf("log-only matching OIDC uploader POST /verdicts = %d, want 200; body=%s", code, raw)
+		}
+	})
+
 	t.Run("normalized OIDC repo and API key succeed", func(t *testing.T) {
 		normBody := map[string]any{
 			"repository":      "Mattermost/Repo-A.git",
@@ -747,6 +786,11 @@ func TestVerdicts_ErrorContextRedactionAndNonLeakage(t *testing.T) {
 	code, getRaw := doJSON(t, http.MethodGet, env.ServerURL+"/api/v1/verdicts/by-signature/"+fp, "", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("get by signature status = %d: %s", code, getRaw)
+	}
+	escapedFP := fmt.Sprintf("%%%02X%s", fp[0], fp[1:])
+	codeEsc, escRaw := doJSON(t, http.MethodGet, env.ServerURL+"/api/v1/verdicts/by-signature/"+escapedFP, "", "", nil)
+	if codeEsc != http.StatusOK {
+		t.Fatalf("get by percent-encoded signature %q status = %d: %s", escapedFP, codeEsc, escRaw)
 	}
 	for _, respBody := range []string{string(postRaw), string(getRaw)} {
 		if strings.Contains(respBody, "error_context") {

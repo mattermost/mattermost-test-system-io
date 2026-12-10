@@ -17,6 +17,7 @@ func renderSafeTriageMarkdown(raw string) template.HTML {
 	lines := strings.Split(src, "\n")
 	var sb strings.Builder
 	detailsDepth := 0
+	remainingTableCells := maxTriageTableCells
 
 	for i := 0; i < len(lines); {
 		trimmed := strings.TrimSpace(lines[i])
@@ -44,7 +45,7 @@ func renderSafeTriageMarkdown(raw string) template.HTML {
 			continue
 		}
 		if isPipeTableHeader(lines, i) {
-			i = renderTriageTable(&sb, lines, i)
+			i = renderTriageTable(&sb, lines, i, &remainingTableCells)
 			continue
 		}
 		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
@@ -61,8 +62,7 @@ func renderSafeTriageMarkdown(raw string) template.HTML {
 }
 
 func renderTriageDetailsTag(sb *strings.Builder, trimmed string, depth *int) (bool, int) {
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "<details>") {
+	if hasPrefixFoldASCII(trimmed, "<details>") {
 		sb.WriteString("<details class=\"kpi-triage-details\">\n")
 		*depth++
 		rest := strings.TrimSpace(trimmed[len("<details>"):])
@@ -75,8 +75,8 @@ func renderTriageDetailsTag(sb *strings.Builder, trimmed string, depth *int) (bo
 		}
 		return true, 1
 	}
-	if strings.HasPrefix(lower, "<summary>") {
-		if closeIdx := strings.Index(lower, "</summary>"); closeIdx >= 0 {
+	if hasPrefixFoldASCII(trimmed, "<summary>") {
+		if closeIdx := indexFoldASCII(trimmed, "</summary>"); closeIdx >= 0 {
 			inner := strings.TrimSpace(trimmed[len("<summary>"):closeIdx])
 			sb.WriteString("<summary>")
 			sb.WriteString(renderSafeInlineMarkdown(inner))
@@ -92,7 +92,7 @@ func renderTriageDetailsTag(sb *strings.Builder, trimmed string, depth *int) (bo
 			return true, 1
 		}
 	}
-	if strings.HasPrefix(lower, "</details>") {
+	if hasPrefixFoldASCII(trimmed, "</details>") {
 		if *depth > 0 {
 			sb.WriteString("</details>\n")
 			*depth--
@@ -108,7 +108,7 @@ func renderTriageDetailsTag(sb *strings.Builder, trimmed string, depth *int) (bo
 		return true, 1
 	}
 	if *depth > 0 {
-		if closeIdx := strings.Index(lower, "</details>"); closeIdx >= 0 {
+		if closeIdx := indexFoldASCII(trimmed, "</details>"); closeIdx >= 0 {
 			before := strings.TrimSpace(trimmed[:closeIdx])
 			if before != "" {
 				sb.WriteString("<p>")
@@ -196,8 +196,7 @@ func renderTriageParagraph(sb *strings.Builder, lines []string, start int) int {
 }
 
 func isDetailsLine(trimmed string) bool {
-	l := strings.ToLower(trimmed)
-	return strings.HasPrefix(l, "<details>") || strings.HasPrefix(l, "<summary>") || strings.HasPrefix(l, "</details>")
+	return hasPrefixFoldASCII(trimmed, "<details>") || hasPrefixFoldASCII(trimmed, "<summary>") || hasPrefixFoldASCII(trimmed, "</details>")
 }
 
 func isPipeTableHeader(lines []string, idx int) bool {
@@ -232,12 +231,21 @@ const (
 	maxTriageTableCells = 4000
 )
 
-func renderTriageTable(sb *strings.Builder, lines []string, start int) int {
+func renderTriageTable(sb *strings.Builder, lines []string, start int, remainingCells *int) int {
 	headers := splitPipeCells(lines[start])
 	truncated := false
 	if len(headers) > maxTriageTableCols {
 		headers = headers[:maxTriageTableCols]
 		truncated = true
+	}
+	i := start + 2
+	if *remainingCells < len(headers) {
+		*remainingCells = 0
+		for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|") {
+			i++
+		}
+		sb.WriteString("<p class=\"kpi-muted-text\">Table truncated to display limit.</p>\n")
+		return i
 	}
 	sb.WriteString("<div class=\"kpi-table-scroll\"><table class=\"kpi-table kpi-triage-md-table\">\n<thead><tr>")
 	for _, h := range headers {
@@ -246,15 +254,15 @@ func renderTriageTable(sb *strings.Builder, lines []string, start int) int {
 		sb.WriteString("</th>")
 	}
 	sb.WriteString("</tr></thead>\n<tbody>\n")
-	emittedCells := len(headers)
-	i := start + 2
+	*remainingCells -= len(headers)
 	for i < len(lines) {
 		t := strings.TrimSpace(lines[i])
 		if !strings.HasPrefix(t, "|") {
 			break
 		}
-		if emittedCells+len(headers) > maxTriageTableCells {
+		if *remainingCells < len(headers) {
 			truncated = true
+			*remainingCells = 0
 			for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|") {
 				i++
 			}
@@ -272,7 +280,7 @@ func renderTriageTable(sb *strings.Builder, lines []string, start int) int {
 			sb.WriteString("</td>")
 		}
 		sb.WriteString("</tr>\n")
-		emittedCells += len(headers)
+		*remainingCells -= len(headers)
 		i++
 	}
 	sb.WriteString("</tbody></table></div>\n")

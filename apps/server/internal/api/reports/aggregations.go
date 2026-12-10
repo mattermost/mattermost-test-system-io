@@ -968,6 +968,43 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 			latestAttempt = n
 		}
 	}
+	// When the caller pins run_attempt (e.g. ?gh_run_id=X&gh_run_attempt=2), the
+	// main query only loaded that attempt's rows. Fetch the full set of attempts
+	// for the run so available_run_attempts keeps all attempts selectable.
+	if pinnedAttempt != nil && pinnedGroup == nil {
+		attRows, attErr := h.Pool.Query(r.Context(), `
+			SELECT DISTINCT COALESCE(NULLIF(g.gh_run_attempt, ''), '1')
+			  FROM report_groups g
+			 WHERE (g.repository = $1 OR split_part(g.repository, '/', 2) = $1)
+			   AND (g.branch = $2 OR ($5::int IS NOT NULL AND g.gh_pr_number = $5::int))
+			   AND g.commit_sha = $3
+			   AND (g.run_group = $4 OR g.name = $4)
+			   AND ($6::text IS NULL OR g.gh_run_id = $6::text)
+		`, repository, branch, latestCommit, name, prBranchNumber, pinnedGHRunID)
+		if attErr != nil {
+			api.WriteError(w, r, attErr)
+			return
+		}
+		for attRows.Next() {
+			var rawAtt string
+			if scanErr := attRows.Scan(&rawAtt); scanErr != nil {
+				attRows.Close()
+				api.WriteError(w, r, scanErr)
+				return
+			}
+			n := atoiDefault(rawAtt, 1)
+			attemptSet[n] = true
+			if n > latestAttempt {
+				latestAttempt = n
+			}
+		}
+		if rowsErr := attRows.Err(); rowsErr != nil {
+			attRows.Close()
+			api.WriteError(w, r, rowsErr)
+			return
+		}
+		attRows.Close()
+	}
 	if latestAttempt == 0 {
 		latestAttempt = 1
 	}

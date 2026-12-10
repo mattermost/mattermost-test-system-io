@@ -5,6 +5,7 @@ package orchestratione2e
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,5 +101,53 @@ func TestConsolidatedMatchesByRepositorySuffix(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("consolidated by short repo %q did not find the spec; got %v", shortRepo, specs)
+	}
+
+	// Adding a second run attempt and filtering by run_attempt=2 must still
+	// return available_run_attempts: [1, 2] so the UI attempt selector stays visible.
+	var group2ID string
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO report_groups (framework, name, repository, branch, commit_sha,
+		                           gh_run_id, gh_run_attempt)
+		VALUES ('playwright', $1, $2, $3, $4, $5, '2')
+		RETURNING id
+	`, defaultName, defaultRepository, defaultBranch, defaultCommit, defaultGHRunID).Scan(&group2ID); err != nil {
+		t.Fatalf("insert attempt 2 report_group: %v", err)
+	}
+	var report2ID string
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO reports (report_group_id, name, status,
+		                     gh_job_id, gh_job_name,
+		                     total_suites, total_cases,
+		                     passed_cases, failed_cases, skipped_cases, flaky_cases)
+		VALUES ($1, $2, 'complete', 'suffix-job-B', 'suffix-shard-B',
+		        1, 1, 1, 0, 0, 0)
+		RETURNING id
+	`, group2ID, defaultName).Scan(&report2ID); err != nil {
+		t.Fatalf("insert attempt 2 report: %v", err)
+	}
+	var suite2ID string
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO suites (report_id, title, file, ordinal,
+		                    total_count, passed_count, failed_count, skipped_count, flaky_count)
+		VALUES ($1, $2, $3, 0, 1, 1, 0, 0, 0)
+		RETURNING id
+	`, report2ID, "Suffix Match Suite", specPath).Scan(&suite2ID); err != nil {
+		t.Fatalf("insert attempt 2 suite: %v", err)
+	}
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO test_cases (suite_id, title, full_title, status, ordinal)
+		VALUES ($1, $2, $3, 'passed', 0)
+	`, suite2ID, "passes", "Suffix Match Suite › passes"); err != nil {
+		t.Fatalf("insert attempt 2 test_case: %v", err)
+	}
+
+	q.Set("gh_run_id", defaultGHRunID)
+	q.Set("run_attempt", "2")
+	resp2 := getJSON(t, env, tok, "/api/v1/reports/consolidated?"+q.Encode())
+	body2 := expectStatus(t, resp2, http.StatusOK)
+	avail, _ := body2["available_run_attempts"].([]any)
+	if len(avail) != 2 || avail[0] != json.Number("1") || avail[1] != json.Number("2") {
+		t.Fatalf("available_run_attempts with run_attempt=2 = %v, want [1 2]", body2["available_run_attempts"])
 	}
 }

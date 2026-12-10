@@ -260,6 +260,14 @@ func (c *kpiCache) waitEntry(
 	}
 }
 
+func (c *kpiCache) deleteKey(key string) {
+	c.mu.Lock()
+	if e, ok := c.entries[key]; ok {
+		c.deleteEntryLocked(key, e)
+	}
+	c.mu.Unlock()
+}
+
 func (c *kpiCache) deleteEntryLocked(key string, e *kpiCacheEntry) {
 	if e != nil && e.timer != nil {
 		e.timer.Stop()

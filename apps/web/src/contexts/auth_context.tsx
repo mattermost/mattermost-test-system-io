@@ -90,20 +90,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.href = `${API_URL}/auth/github`;
   }, []);
 
+  const reconcileAfterFailedLogout = useCallback(async () => {
+    try {
+      // Reconcile local UI state directly without calling /auth/refresh.
+      const meResp = await fetch(`${API_URL}/auth/me`, {
+        credentials: 'include',
+      });
+      if (!meResp.ok) return;
+      const meData = await meResp.json();
+      setUser(meData.user || null);
+    } catch {
+      // Keep current user state if reconciliation fails.
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       const response = await fetch(`${API_URL}/auth/logout`, {
         method: 'POST',
         credentials: 'include',
       });
-      if (!response.ok) return false;
+      if (!response.ok) {
+        await reconcileAfterFailedLogout();
+        return false;
+      }
     } catch {
+      await reconcileAfterFailedLogout();
       return false;
     }
     setUser(null);
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
     return true;
-  }, []);
+  }, [reconcileAfterFailedLogout]);
 
   return (
     <AuthContext.Provider value={{ user, loading, login, logout }}>{children}</AuthContext.Provider>

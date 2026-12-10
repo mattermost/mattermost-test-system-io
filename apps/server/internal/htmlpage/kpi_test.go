@@ -222,7 +222,7 @@ func TestRenderKPIOverview_PopulatedAndGuardrails(t *testing.T) {
 		`No CI retests`,
 		`18.5%`,
 		`Down 2.5 pts`,
-		`Excludes runs &lt;24h old and failures resolved on a new commit.`,
+		`Confirmed same-commit reruns turning green across settled (&gt;24h old) red PR runs (including failures resolved on a newer commit); lower bound.`,
 		`Last 14d`,
 		`Active (2)`,
 		`All (4)`,
@@ -387,7 +387,7 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 	for _, want := range []string{
 		`PR E2E Reliability`,
 		`22.5%`,
-		`Excludes runs &lt;24h old and failures resolved on a new commit.`,
+		`Confirmed same-commit reruns turning green across settled (&gt;24h old) red PR runs (including failures resolved on a newer commit); lower bound.`,
 		`Flaky rerun`,
 		`Shared / main issue`,
 		`PR-specific`,
@@ -421,7 +421,7 @@ func TestRenderKPIPRs_PopulatedAndEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := string(emptyHTML)
-	if !strings.Contains(es, `N/A`) || !strings.Contains(es, `No red PR runs to classify`) || !strings.Contains(es, `No E2E red PR runs`) {
+	if !strings.Contains(es, `N/A`) || !strings.Contains(es, `No settled red PR runs to classify`) || !strings.Contains(es, `No E2E red PR runs`) {
 		t.Fatalf("empty PRs page missing expected empty states")
 	}
 }
@@ -452,9 +452,9 @@ func TestBuildKPIOverviewAndPRs_PRFalseRedZeroSettledAndUnsettledStates(t *testi
 	ovStr := string(ovHTML)
 	for _, want := range []string{
 		`N/A`,
-		`No red PR runs`,
+		`No settled red PR runs`,
 		`3 pending`,
-		`3 pending red runs (&lt;24h old); excludes failures resolved on a new commit.`,
+		`3 pending red PR runs (&lt;24h old); settled runs include failures resolved on a newer commit.`,
 	} {
 		if !strings.Contains(ovStr, want) {
 			t.Fatalf("unsettled overview missing %q", want)
@@ -475,7 +475,7 @@ func TestBuildKPIOverviewAndPRs_PRFalseRedZeroSettledAndUnsettledStates(t *testi
 	if err != nil {
 		t.Fatalf("RenderKPIOverview zero PR: %v", err)
 	}
-	if !strings.Contains(string(ovEmptyHTML), `No red PR runs &gt;24h old in window.`) {
+	if !strings.Contains(string(ovEmptyHTML), `No settled red PR runs (&gt;24h old) in window.`) {
 		t.Fatalf("zero-PR overview missing settled note")
 	}
 
@@ -540,7 +540,7 @@ func TestBuildKPIOverviewAndPRs_PRFalseRedZeroSettledAndUnsettledStates(t *testi
 	prStr := string(prHTML)
 	for _, want := range []string{
 		`N/A`,
-		`No red PR runs in this window`,
+		`No settled red PR runs · 2 pending`,
 		`E2E red`,
 		`Failing on 3 other PRs`,
 		`Pending · seen on 2 other PRs`,
@@ -1282,10 +1282,13 @@ func TestRenderKPI_EngProdUXClarityAndSmallSamples(t *testing.T) {
 		t.Fatalf("RenderKPIPRs desktop noise suppression: %v", err)
 	}
 	prs := string(prHTMLBytes)
-	if !strings.Contains(prs, `Healthy`) {
-		t.Fatal("expected green 'Healthy' badge when FalseRedRate is 0.0%")
+	if !strings.Contains(prs, `at least 0.0%`) {
+		t.Fatalf("expected lower-bound headline 'at least 0.0%%', got %q", prs)
 	}
-	for _, forbid := range []string{`-100.0 pp`, `No reruns green`, `Configured E2E lanes:`, `test_stats_json`, `total_duration_ms`} {
+	if !strings.Contains(prs, `Unclassified`) {
+		t.Fatal("expected neutral 'Unclassified' badge when 100% of settled failures are Other")
+	}
+	for _, forbid := range []string{`Healthy`, `-100.0 pp`, `No reruns green`, `Configured E2E lanes:`, `test_stats_json`, `total_duration_ms`} {
 		if strings.Contains(prs, forbid) {
 			t.Fatalf("PRs page must not contain %q", forbid)
 		}
@@ -1333,8 +1336,8 @@ func TestPR151CodeRabbitFixes(t *testing.T) {
 	posState.Page = 2
 	posState.Sort = kpi.SortRateDesc
 	rows := buildFailureTableRows([]kpi.RecurringFailureRow{{SignatureID: "sig-pos", LastSeenAt: now}}, posState, now, false)
-	if strings.Contains(rows[0].Href, "page=2") || strings.Contains(rows[0].Href, "sort=") {
-		t.Fatalf("overview failure detail link should reset list page/sort: %q", rows[0].Href)
+	if !strings.Contains(rows[0].Href, "page=2") || !strings.Contains(rows[0].Href, "sort="+kpi.SortRateDesc) {
+		t.Fatalf("overview failure detail link should preserve list page/sort: %q", rows[0].Href)
 	}
 	detailParams, _ := kpi.ParseFailureDetailParams(url.Values{"repo": {"mattermost/mattermost-mobile"}, "page": {"2"}, "sort": {kpi.SortRateDesc}}, now)
 	detailPage := BuildKPIFailureDetailPageWithShow(SiteInfo{}, kpi.FailureDetailResponse{
@@ -1773,7 +1776,7 @@ func TestKPIHardeningPass_P0AndP1(t *testing.T) {
 			CreatedAt: now.Add(-time.Hour),
 		},
 	}, now, true)
-	if detailPage.Breadcrumbs[0].Href != "/kpi?show=all" || detailPage.Breadcrumbs[1].Href != "/kpi?repo=mattermost%2Fmattermost&show=all" {
+	if detailPage.Breadcrumbs[0].Href != detailPage.OverviewHref || detailPage.Breadcrumbs[1].Href != "/kpi?repo=mattermost%2Fmattermost&show=all" {
 		t.Fatalf("unexpected breadcrumbs: %+v", detailPage.Breadcrumbs)
 	}
 	if detailPage.PRLinks[0].Href != "" || !strings.Contains(detailPage.FirstSeen.PRURL, "/mattermost/mattermost/pull/888") {
@@ -2538,5 +2541,87 @@ func TestKPIPRsTriagePagination(t *testing.T) {
 	}, kpiTriageUnblocked, now)
 	if barePage.PrevHref != "?triage=unblocked&triage_page=2" {
 		t.Fatalf("expected bare PrevHref \"?triage=unblocked&triage_page=2\", got %q", barePage.PrevHref)
+	}
+}
+
+func TestPR155CodeRabbitSSRFixes(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	// 1. Turkish dotted 'İ' changes UTF-8 byte length under strings.ToLower; ASCII folding keeps byte slices valid.
+	in := "İstep Failed: upstream connect error or disconnect"
+	if got := extractErrorPrefix(in, "upstream connect error"); got != "İstep Failed" {
+		t.Fatalf("extractErrorPrefix with 'İ' = %q, want %q", got, "İstep Failed")
+	}
+	md := "<DETAILS>\n<SUMMARY>İnfo</SUMMARY>\nbody\n</DETAILS>"
+	renderedMD := string(renderSafeTriageMarkdown(md))
+	for _, want := range []string{`<details class="kpi-triage-details">`, `<summary>İnfo</summary>`, `<p>body</p>`, `</details>`} {
+		if !strings.Contains(renderedMD, want) {
+			t.Fatalf("renderSafeTriageMarkdown missing %q in %q", want, renderedMD)
+		}
+	}
+
+	// 2. Shared 4000-cell budget caps total cells across multiple Markdown tables.
+	row := "| a | b | c | d |\n"
+	table := "| c1 | c2 | c3 | c4 |\n|---|---|---|---|\n" + strings.Repeat(row, 600) // 2404 cells each (600 body + 1 header * 4 cols)
+	multiMD := string(renderSafeTriageMarkdown(table + "\n" + table))
+	if gotCells := strings.Count(multiMD, "<th>") + strings.Count(multiMD, "<td>"); gotCells > maxTriageTableCells {
+		t.Fatalf("rendered %d table cells across multiple tables, exceeds limit %d", gotCells, maxTriageTableCells)
+	}
+	if !strings.Contains(multiMD, "Table truncated to display limit.") {
+		t.Fatalf("expected truncation notice when multiple tables exceed %d cells", maxTriageTableCells)
+	}
+
+	// 3. Scorecard links preserve platform and stage filters.
+	rowData := formatRepoScorecardRow(
+		&repoAccum{repo: "mattermost/mattermost-mobile", app: "mobile"},
+		1,
+		kpi.SummaryResponse{},
+		map[string]kpi.AppFlakyCount{},
+		KPIFilterState{Platform: "ios", Stage: "pr", Window: "30d", Limit: 25},
+	)
+	if !strings.Contains(rowData.Href, "platform=ios") || !strings.Contains(rowData.PRsHref, "platform=ios") {
+		t.Fatalf("expected scorecard links to preserve platform=ios, got Href=%q PRsHref=%q", rowData.Href, rowData.PRsHref)
+	}
+
+	// 4. Failure detail KPIs breadcrumb preserves page & sort via overviewHref, and overview row link carries page/sort.
+	ovParams, _ := kpi.ParseSummaryParams(url.Values{"repo": {"mattermost/mattermost"}}, now)
+	failListParams, _ := kpi.ParseFailuresParams(url.Values{"repo": {"mattermost/mattermost"}, "page": {"3"}, "sort": {kpi.SortRateDesc}}, now)
+	ovPage := BuildKPIOverviewPage(SiteInfo{}, kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}}, kpi.SummaryResponse{
+		Filters: ovParams,
+	}, kpi.FailuresResponse{
+		Filters: failListParams,
+		Failures: []kpi.RecurringFailureRow{{
+			SignatureID:       "sig-1",
+			NormalizedMessage: "boom",
+			OccurrenceCount:   5,
+		}},
+	}, now)
+	if len(ovPage.Failures) != 1 || !strings.Contains(ovPage.Failures[0].Href, "page=3") || !strings.Contains(ovPage.Failures[0].Href, "sort="+kpi.SortRateDesc) {
+		t.Fatalf("expected failure row href to carry page=3 and sort=%s, got %+v", kpi.SortRateDesc, ovPage.Failures)
+	}
+	failParams, _ := kpi.ParseFailureDetailParams(url.Values{"repo": {"mattermost/mattermost"}, "page": {"3"}, "sort": {kpi.SortRateDesc}}, now)
+	failPage := BuildKPIFailureDetailPage(SiteInfo{}, kpi.FailureDetailResponse{
+		Filters:              failParams,
+		CanonicalSignatureID: "sig-1",
+	}, now)
+	if len(failPage.Breadcrumbs) == 0 || failPage.Breadcrumbs[0].Href != failPage.OverviewHref {
+		t.Fatalf("expected KPIs breadcrumb href %q == overviewHref %q", failPage.Breadcrumbs[0].Href, failPage.OverviewHref)
+	}
+
+	// 5. Triage pagination totalPages is capped at kpi.MaxTriagePage so PrevHref/NextHref never emit an out-of-range triage_page.
+	capped := BuildKPIPRsPageWithTriage(SiteInfo{}, kpi.FilterOptions{}, kpi.PRRedResponse{
+		Filters: kpi.FilterParams{WindowDays: 30, Page: 1, Limit: 25},
+	}, kpi.PRTriageVerdictsResponse{
+		TotalVerdicts: 50000,
+		Pagination:    kpi.Pagination{Page: kpi.MaxTriagePage + 2, Limit: 20, Total: 50000, TotalPages: 2500},
+	}, "", now)
+	if capped.Triage.TotalPages != kpi.MaxTriagePage {
+		t.Fatalf("expected Triage.TotalPages capped at %d, got %d", kpi.MaxTriagePage, capped.Triage.TotalPages)
+	}
+	if !strings.Contains(capped.Triage.PrevHref, fmt.Sprintf("triage_page=%d", kpi.MaxTriagePage)) {
+		t.Fatalf("expected capped PrevHref with triage_page=%d, got %q", kpi.MaxTriagePage, capped.Triage.PrevHref)
+	}
+	if capped.Triage.HasNext || capped.Triage.NextHref != "" {
+		t.Fatalf("expected no Next link past MaxTriagePage, got HasNext=%v NextHref=%q", capped.Triage.HasNext, capped.Triage.NextHref)
 	}
 }

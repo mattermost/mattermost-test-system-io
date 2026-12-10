@@ -2,8 +2,15 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRight } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
-import type { KpiPanelError } from '@/schemas/kpi';
+import type {
+  KpiMetricLaneRow as LaneRow,
+  KpiMetricLanesPanel as LanesPanel,
+  KpiOverviewTopFailureItem as TopFailureItem,
+  KpiOverviewTopFailuresPanel as TopFailuresPanel,
+  KpiOverviewTopFlakyPanel as TopFlakyPanel,
+  KpiOverviewTriagePanel as TriagePanel,
+  KpiPanelError,
+} from '@/schemas/kpi';
 import type { KpiBaseSearch } from '@/schemas/search_params';
 import {
   buildReportsLinkSearchForLane,
@@ -20,13 +27,6 @@ import { KpiDataTable } from '@/components/kpi/kpi_data_table';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-
-type TopFailuresPanel = components['schemas']['KPIOverviewTopFailuresPanel'];
-type TopFailureItem = components['schemas']['KPIOverviewTopFailureItem'];
-type TopFlakyPanel = components['schemas']['KPIOverviewTopFlakyPanel'];
-type TriagePanel = components['schemas']['KPIOverviewTriagePanel'];
-type LanesPanel = components['schemas']['KPIMetricLanesPanel'];
-type LaneRow = components['schemas']['KPIMetricLaneRow'];
 
 export interface TopFailuresCardProps {
   panel: { data: TopFailuresPanel | null; error: KpiPanelError | null } | undefined;

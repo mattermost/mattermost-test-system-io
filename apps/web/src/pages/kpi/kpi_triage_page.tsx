@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRight, ExternalLink } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type { KpiPrTriageVerdictRow as TriageVerdictRow } from '@/schemas/kpi';
 import {
   pickPersistentKpiFilters,
   type KpiTriageVerdict,
@@ -36,8 +36,6 @@ import {
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
 import { kpiListOrigin, useKpiFilterNavigation } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-type TriageVerdictRow = components['schemas']['KPIPRTriageVerdictRow'];
 
 const UNTRACKED_TRIAGE_REPOS = ['mattermost/desktop', 'mattermost/mattermost-mobile'] as const;
 

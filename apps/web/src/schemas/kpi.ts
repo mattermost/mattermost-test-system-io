@@ -1,12 +1,11 @@
 import { z } from 'zod';
-import type { components } from '@/types/kpi.generated';
 export { SchemaValidationError, parseApiResponse } from '@/schemas/parse';
 
 const kpiPanelErrorSchema = z.object({
   code: z.string(),
   message: z.string(),
   timed_out: z.boolean(),
-}) satisfies z.ZodType<components['schemas']['KPIPanelError']>;
+});
 
 function panelResultSchema<T extends z.ZodTypeAny>(dataSchema: T) {
   return z.object({
@@ -28,7 +27,7 @@ const kpiFiltersSchema = z.object({
   window_days: z.number(),
   from: z.string(),
   to: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFilters']>;
+});
 
 const kpiFilterOptionsSchema = z.object({
   apps: z.array(z.string()),
@@ -36,7 +35,7 @@ const kpiFilterOptionsSchema = z.object({
   stages: z.array(z.string()),
   lanes: z.array(z.string()),
   platforms: z.array(z.string()),
-}) satisfies z.ZodType<components['schemas']['KPIFilterOptions']>;
+});
 
 const kpiLaneCoverageSchema = z.object({
   total_lanes: z.number(),
@@ -49,7 +48,7 @@ const kpiLaneCoverageSchema = z.object({
   covered_lanes: z.array(z.string()),
   upload_only_lane_names: z.array(z.string()),
   notes: z.array(z.string()),
-}) satisfies z.ZodType<components['schemas']['KPILaneCoverage']>;
+});
 
 const kpiTargetSpecSchema = z.object({
   metric: z.string(),
@@ -60,7 +59,7 @@ const kpiTargetSpecSchema = z.object({
   min_sample_size: z.number(),
   label: z.string(),
   effective_from: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPITargetSpec']>;
+});
 
 const kpiGradeResultSchema = z.object({
   status: z.enum(['on_track', 'at_risk', 'off_track', 'not_applicable']),
@@ -69,7 +68,7 @@ const kpiGradeResultSchema = z.object({
   value: z.number().nullable(),
   target: z.number(),
   direction: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIGradeResult']>;
+});
 
 const kpiWeeklyTrendPointSchema = z.object({
   week_start: z.string(),
@@ -95,18 +94,18 @@ const kpiWeeklyTrendPointSchema = z.object({
   e2e_sample_count: z.number().nullable(),
   recurring_failures_count: z.number().nullable(),
   triage_coverage_rate: z.number().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPIWeeklyTrendPoint']>;
+});
 
 const kpiRepoWeeklyTrendSeriesSchema = z.object({
   repository: z.string(),
   display_name: z.string(),
   series: z.array(kpiWeeklyTrendPointSchema),
-}) satisfies z.ZodType<components['schemas']['KPIRepoWeeklyTrendSeries']>;
+});
 
 const kpiOverviewWeeklyTrendsPanelSchema = z.object({
   overall: z.array(kpiWeeklyTrendPointSchema),
   by_repo: z.array(kpiRepoWeeklyTrendSeriesSchema),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewWeeklyTrendsPanel']>;
+});
 
 const kpiOverviewKpiCardSchema = z.object({
   metric: z.string(),
@@ -125,7 +124,7 @@ const kpiOverviewKpiCardSchema = z.object({
   sparkline: z.array(z.number().nullable()),
   href: z.string(),
   subtext: z.string().optional(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewKpiCard']>;
+});
 
 const kpiOverviewHealthRollupSchema = z.object({
   on_track: z.number(),
@@ -134,12 +133,12 @@ const kpiOverviewHealthRollupSchema = z.object({
   not_applicable: z.number(),
   period_label: z.string(),
   summary_text: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewHealthRollup']>;
+});
 
 const kpiOverviewCardsPanelSchema = z.object({
   cards: z.array(kpiOverviewKpiCardSchema),
   health_rollup: kpiOverviewHealthRollupSchema,
-}) satisfies z.ZodType<components['schemas']['KPIOverviewCardsPanel']>;
+});
 
 const kpiOverviewMoMCellSchema = z.object({
   metric: z.string(),
@@ -147,7 +146,7 @@ const kpiOverviewMoMCellSchema = z.object({
   display_value: z.string(),
   sample_size: z.number(),
   grade: kpiGradeResultSchema,
-}) satisfies z.ZodType<components['schemas']['KPIOverviewMoMCell']>;
+});
 
 const kpiOverviewMoMRowSchema = z.object({
   month_key: z.string(),
@@ -155,11 +154,11 @@ const kpiOverviewMoMRowSchema = z.object({
   is_current: z.boolean(),
   is_partial: z.boolean(),
   metrics: z.array(kpiOverviewMoMCellSchema),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewMoMRow']>;
+});
 
 const kpiOverviewMoMPanelSchema = z.object({
   months: z.array(kpiOverviewMoMRowSchema),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewMoMPanel']>;
+});
 
 const kpiOverviewScorecardRowSchema = z.object({
   repository: z.string(),
@@ -172,11 +171,11 @@ const kpiOverviewScorecardRowSchema = z.object({
   flaky_test_rate: kpiGradeResultSchema,
   pr_run_time_p50_ms: kpiGradeResultSchema,
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewScorecardRow']>;
+});
 
 const kpiOverviewScorecardPanelSchema = z.object({
   repos: z.array(kpiOverviewScorecardRowSchema),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewScorecardPanel']>;
+});
 
 const kpiOverviewTopFailureItemSchema = z.object({
   signature_id: z.string(),
@@ -189,13 +188,13 @@ const kpiOverviewTopFailureItemSchema = z.object({
   affected_run_pct: z.number().nullable().optional(),
   trend_direction: z.string(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewTopFailureItem']>;
+});
 
 const kpiOverviewTopFailuresPanelSchema = z.object({
   items: z.array(kpiOverviewTopFailureItemSchema),
   total_count: z.number(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewTopFailuresPanel']>;
+});
 
 const kpiOverviewTopFlakyItemSchema = z.object({
   test_id: z.string(),
@@ -208,18 +207,18 @@ const kpiOverviewTopFlakyItemSchema = z.object({
   impact_score: z.number(),
   last_run_url: z.string().optional(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewTopFlakyItem']>;
+});
 
 const kpiOverviewTopFlakyPanelSchema = z.object({
   items: z.array(kpiOverviewTopFlakyItemSchema),
   total_count: z.number(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewTopFlakyPanel']>;
+});
 
 const kpiTriageReasonCountSchema = z.object({
   reason: z.string(),
   count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPITriageReasonCount']>;
+});
 
 const kpiOverviewTriagePanelSchema = z.object({
   total_verdicts: z.number(),
@@ -233,7 +232,7 @@ const kpiOverviewTriagePanelSchema = z.object({
   unblock_reasons: z.array(kpiTriageReasonCountSchema),
   block_reasons: z.array(kpiTriageReasonCountSchema),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewTriagePanel']>;
+});
 
 export const kpiOverviewResponseSchema = z.object({
   computed_at: z.string(),
@@ -250,7 +249,7 @@ export const kpiOverviewResponseSchema = z.object({
   top_failures: panelResultSchema(kpiOverviewTopFailuresPanelSchema),
   top_flaky: panelResultSchema(kpiOverviewTopFlakyPanelSchema),
   triage_summary: panelResultSchema(kpiOverviewTriagePanelSchema),
-}) satisfies z.ZodType<components['schemas']['KPIOverviewResponse']>;
+});
 
 const kpiMetricDetailHeroSchema = z.object({
   metric: z.string(),
@@ -267,7 +266,7 @@ const kpiMetricDetailHeroSchema = z.object({
   grade: kpiGradeResultSchema,
   sample_size: z.number(),
   sample_label: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricDetailHero']>;
+});
 
 const kpiMetricRepoShareRowSchema = z.object({
   repository: z.string(),
@@ -275,7 +274,7 @@ const kpiMetricRepoShareRowSchema = z.object({
   count: z.number(),
   total: z.number(),
   share_percent: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricRepoShareRow']>;
+});
 
 const kpiMetricLaneRowSchema = z.object({
   repository: z.string(),
@@ -302,14 +301,14 @@ const kpiMetricLaneRowSchema = z.object({
   is_perfect: z.boolean(),
   is_low_sample: z.boolean(),
   is_orchestrated: z.boolean(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricLaneRow']>;
+});
 
 const kpiMetricLanesPanelSchema = z.object({
   items: z.array(kpiMetricLaneRowSchema),
   perfect_lanes_count: z.number(),
   total_lanes_count: z.number(),
   unorchestrated_repos: z.array(z.string()).optional(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricLanesPanel']>;
+});
 
 const kpiMetricRetriedTestRowSchema = z.object({
   test_id: z.string(),
@@ -320,7 +319,7 @@ const kpiMetricRetriedTestRowSchema = z.object({
   runs_count: z.number(),
   lanes: z.array(z.string()),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricRetriedTestRow']>;
+});
 
 const kpiMetricReasonRowSchema = z.object({
   signature_id: z.string(),
@@ -330,7 +329,7 @@ const kpiMetricReasonRowSchema = z.object({
   occurrence_count: z.number(),
   group_count: z.number(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricReasonRow']>;
+});
 
 const kpiMetricFailedRunRowSchema = z.object({
   report_group_id: z.string(),
@@ -347,7 +346,7 @@ const kpiMetricFailedRunRowSchema = z.object({
   tests_failed: z.number(),
   tests_total: z.number(),
   duration_ms: z.number().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPIMetricFailedRunRow']>;
+});
 
 export const kpiMetricDetailResponseSchema = z.object({
   computed_at: z.string(),
@@ -365,11 +364,7 @@ export const kpiMetricDetailResponseSchema = z.object({
   top_reasons: panelResultSchema(z.array(kpiMetricReasonRowSchema)),
   failed_runs: panelResultSchema(z.array(kpiMetricFailedRunRowSchema)),
   retried_tests: panelResultSchema(z.array(kpiMetricRetriedTestRowSchema)).optional(),
-}) satisfies z.ZodType<
-  components['schemas']['KPIMetricDetailResponse'] & {
-    filter_options?: components['schemas']['KPIFilterOptions'];
-  }
->;
+});
 
 const kpiRepoDetailHeaderSchema = z.object({
   repository: z.string(),
@@ -380,7 +375,7 @@ const kpiRepoDetailHeaderSchema = z.object({
   main_runs_count: z.number(),
   pr_runs_count: z.number(),
   total_runs_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIRepoDetailHeader']>;
+});
 
 const kpiRepoPlatformRowSchema = z.object({
   platform: z.string(),
@@ -389,7 +384,7 @@ const kpiRepoPlatformRowSchema = z.object({
   first_try_test_rate: kpiGradeResultSchema,
   pr_false_red_rate: kpiGradeResultSchema,
   flaky_test_rate: kpiGradeResultSchema,
-}) satisfies z.ZodType<components['schemas']['KPIRepoPlatformRow']>;
+});
 
 export const kpiRepoDetailResponseSchema = z.object({
   computed_at: z.string(),
@@ -405,14 +400,14 @@ export const kpiRepoDetailResponseSchema = z.object({
   lanes: panelResultSchema(kpiMetricLanesPanelSchema),
   top_failures: panelResultSchema(kpiOverviewTopFailuresPanelSchema),
   top_flaky: panelResultSchema(kpiOverviewTopFlakyPanelSchema),
-}) satisfies z.ZodType<components['schemas']['KPIRepoDetailResponse']>;
+});
 
 const kpiAppFlakyCountSchema = z.object({
   app: z.string(),
   count: z.number(),
   prior_count: z.number().nullable(),
   delta: z.number().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPIAppFlakyCount']>;
+});
 
 const kpiFlakyTestRowSchema = z.object({
   test_id: z.string(),
@@ -436,7 +431,7 @@ const kpiFlakyTestRowSchema = z.object({
   last_commit_sha: z.string(),
   last_run_url: z.string().optional(),
   lanes: z.array(z.string()),
-}) satisfies z.ZodType<components['schemas']['KPIFlakyTestRow']>;
+});
 
 const kpiFlakyIndexSummarySchema = z.object({
   flaky_rate: kpiGradeResultSchema,
@@ -451,9 +446,7 @@ const kpiFlakyIndexSummarySchema = z.object({
   fixed_count: z.number(),
   all_count: z.number(),
   state_window_days: z.number().optional(),
-}) satisfies z.ZodType<
-  components['schemas']['KPIFlakyIndexSummary'] & { state_window_days?: number }
->;
+});
 
 const kpiFlakyCursorPageSchema = z.object({
   items: z.array(kpiFlakyTestRowSchema),
@@ -461,7 +454,7 @@ const kpiFlakyCursorPageSchema = z.object({
   prev_cursor: z.string().nullable(),
   has_next: z.boolean(),
   total_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIFlakyCursorPage']>;
+});
 
 export const kpiFlakyIndexResponseSchema = z.object({
   computed_at: z.string(),
@@ -478,11 +471,7 @@ export const kpiFlakyIndexResponseSchema = z.object({
   lane_coverage: kpiLaneCoverageSchema,
   weekly_series: z.array(kpiWeeklyTrendPointSchema),
   page: kpiFlakyCursorPageSchema,
-}) satisfies z.ZodType<
-  components['schemas']['KPIFlakyIndexResponse'] & {
-    filter_options?: components['schemas']['KPIFilterOptions'];
-  }
->;
+});
 
 const kpiTestDetailSummarySchema = z.object({
   flake_rate: z.number().nullable(),
@@ -495,7 +484,7 @@ const kpiTestDetailSummarySchema = z.object({
   flaky_count: z.number(),
   first_flaky_at: z.string().nullable(),
   last_flaky_at: z.string().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPITestDetailSummary']>;
+});
 
 const kpiTestDetailRunPointSchema = z.object({
   report_group_id: z.string(),
@@ -512,7 +501,7 @@ const kpiTestDetailRunPointSchema = z.object({
   github_pr_url: z.string().optional(),
   attempts_summary: z.string(),
   signature_ids: z.array(z.string()),
-}) satisfies z.ZodType<components['schemas']['KPITestDetailRunPoint']>;
+});
 
 const kpiTestDetailFailureGroupSchema = z.object({
   signature_id: z.string(),
@@ -524,7 +513,7 @@ const kpiTestDetailFailureGroupSchema = z.object({
   top_frame: z.string().nullable(),
   occurrence_count: z.number(),
   latest_verdict_label: z.string().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPITestDetailFailureGroup']>;
+});
 
 const kpiTestDetailLaneRowSchema = z.object({
   lane: z.string(),
@@ -534,7 +523,7 @@ const kpiTestDetailLaneRowSchema = z.object({
   flaky_count: z.number(),
   fail_count: z.number(),
   flake_rate: z.number().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPITestDetailLaneRow']>;
+});
 
 export const kpiTestDetailResponseSchema = z.object({
   computed_at: z.string(),
@@ -560,7 +549,7 @@ export const kpiTestDetailResponseSchema = z.object({
   how_it_fails: z.array(kpiTestDetailFailureGroupSchema),
   where_it_flakes: z.array(kpiTestDetailLaneRowSchema),
   recent_runs: z.array(kpiTestDetailRunPointSchema),
-}) satisfies z.ZodType<components['schemas']['KPITestDetailResponse']>;
+});
 
 const kpiPrTriageVerdictRowSchema = z.object({
   id: z.string(),
@@ -588,13 +577,13 @@ const kpiPrTriageVerdictRowSchema = z.object({
   is_conflict: z.boolean(),
   needs_review: z.boolean(),
   created_at: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIPRTriageVerdictRow']>;
+});
 
 const kpiOverturnRatePlaceholderSchema = z.object({
   tracked: z.boolean(),
   label: z.string(),
   description: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIOverturnRatePlaceholder']>;
+});
 
 const kpiTriageIndexSummarySchema = z.object({
   total_verdicts: z.number(),
@@ -610,12 +599,7 @@ const kpiTriageIndexSummarySchema = z.object({
   total_ai_cost_usd: z.number().nullable().optional(),
   ai_calls_count: z.number().optional(),
   overturn_rate: kpiOverturnRatePlaceholderSchema,
-}) satisfies z.ZodType<
-  components['schemas']['KPITriageIndexSummary'] & {
-    conflict_verdict_count?: number;
-    low_confidence_count?: number;
-  }
->;
+});
 
 const kpiTriageConflictSchema = z.object({
   repository: z.string(),
@@ -624,7 +608,7 @@ const kpiTriageConflictSchema = z.object({
   signature_summary: z.string(),
   unblocked: z.array(kpiPrTriageVerdictRowSchema),
   blocked: z.array(kpiPrTriageVerdictRowSchema),
-}) satisfies z.ZodType<components['schemas']['KPITriageConflict']>;
+});
 
 const kpiTriageWeeklyCountSchema = z.object({
   week_start: z.string(),
@@ -634,14 +618,14 @@ const kpiTriageWeeklyCountSchema = z.object({
   blocked: z.number(),
   other: z.number(),
   total: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPITriageWeeklyCount']>;
+});
 
 const kpiTriageConfidenceDistSchema = z.object({
   below_70: z.number(),
   mid_70_85: z.number(),
   above_85: z.number(),
   unscored: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPITriageConfidenceDist']>;
+});
 
 const kpiTriageCursorPageSchema = z.object({
   items: z.array(kpiPrTriageVerdictRowSchema),
@@ -649,7 +633,7 @@ const kpiTriageCursorPageSchema = z.object({
   prev_cursor: z.string().nullable(),
   has_next: z.boolean(),
   total_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPITriageCursorPage']>;
+});
 
 export const kpiTriageIndexResponseSchema = z.object({
   computed_at: z.string(),
@@ -665,11 +649,7 @@ export const kpiTriageIndexResponseSchema = z.object({
   unblock_reasons: z.array(kpiTriageReasonCountSchema),
   block_reasons: z.array(kpiTriageReasonCountSchema),
   page: kpiTriageCursorPageSchema,
-}) satisfies z.ZodType<
-  components['schemas']['KPITriageIndexResponse'] & {
-    filter_options?: components['schemas']['KPIFilterOptions'];
-  }
->;
+});
 
 export const kpiTriageGroupDetailSchema = z.object({
   report_group_id: z.string(),
@@ -692,13 +672,13 @@ export const kpiTriageGroupDetailSchema = z.object({
   run_created_at: z.string().optional(),
   verdicts: z.array(kpiPrTriageVerdictRowSchema),
   computed_at: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPITriageGroupDetail'] & { run_created_at?: string }>;
+});
 
 const kpiFalseRedTestRefSchema = z.object({
   test_id: z.string(),
   full_title: z.string(),
   file: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFalseRedTestRef']>;
+});
 
 const kpiRedPrLaneRowSchema = z.object({
   report_group_id: z.string(),
@@ -728,7 +708,7 @@ const kpiRedPrLaneRowSchema = z.object({
   cause: z.string().optional(),
   run_url: z.string(),
   flaky_tests: z.array(kpiFalseRedTestRefSchema).optional(),
-}) satisfies z.ZodType<components['schemas']['KPIRedPRLaneRow']>;
+});
 
 const kpiFalseRedHeroSchema = z.object({
   grade: kpiGradeResultSchema,
@@ -742,7 +722,7 @@ const kpiFalseRedHeroSchema = z.object({
   unsettled_red_lanes: z.number(),
   still_red_lanes: z.number(),
   definition: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFalseRedHero']>;
+});
 
 const kpiFalseRedRepoRowSchema = z.object({
   repository: z.string(),
@@ -756,7 +736,7 @@ const kpiFalseRedRepoRowSchema = z.object({
   failing_elsewhere: z.number(),
   other: z.number(),
   reports_href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFalseRedRepoRow']>;
+});
 
 const kpiFalseRedAttributionCardSchema = z.object({
   cause: z.string(),
@@ -766,14 +746,14 @@ const kpiFalseRedAttributionCardSchema = z.object({
   count: z.number(),
   share: z.number(),
   reports_href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFalseRedAttributionCard']>;
+});
 
 const kpiPrFalseRedReasonMixSchema = z.object({
   went_green_on_rerun: z.number(),
   failing_elsewhere: z.number(),
   other: z.number(),
   total: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIPRFalseRedReasonMix']>;
+});
 
 const kpiFalseRedTestSummarySchema = z.object({
   test_id: z.string(),
@@ -782,7 +762,7 @@ const kpiFalseRedTestSummarySchema = z.object({
   repository: z.string(),
   false_reds: z.number(),
   runs_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIFalseRedTestSummary']>;
+});
 
 const kpiFalseRedCursorPageSchema = z.object({
   items: z.array(kpiRedPrLaneRowSchema),
@@ -790,7 +770,7 @@ const kpiFalseRedCursorPageSchema = z.object({
   prev_cursor: z.string().nullable(),
   has_next: z.boolean(),
   total_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIFalseRedCursorPage']>;
+});
 
 export const kpiFalseRedResponseSchema = z.object({
   computed_at: z.string(),
@@ -811,11 +791,7 @@ export const kpiFalseRedResponseSchema = z.object({
   tests_behind_false_reds: z.array(kpiFalseRedTestSummarySchema),
   unsettled_red_lanes: z.number(),
   lane_coverage: kpiLaneCoverageSchema,
-}) satisfies z.ZodType<
-  components['schemas']['KPIFalseRedResponse'] & {
-    filter_options?: components['schemas']['KPIFilterOptions'];
-  }
->;
+});
 
 const kpiFailuresIndexSummarySchema = z.object({
   total_signatures: z.number(),
@@ -829,7 +805,7 @@ const kpiFailuresIndexSummarySchema = z.object({
   history_too_short: z.boolean(),
   total_occurrences: z.number(),
   triaged_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIFailuresIndexSummary']>;
+});
 
 const kpiSharedRootCauseGroupSchema = z.object({
   token: z.string(),
@@ -840,13 +816,13 @@ const kpiSharedRootCauseGroupSchema = z.object({
   signature_ids: z.array(z.string()),
   sample_summary: z.string(),
   member_signatures: z.array(z.string()).optional(),
-}) satisfies z.ZodType<components['schemas']['KPISharedRootCauseGroup']>;
+});
 
 const kpiErrorTypeChipSchema = z.object({
   category: z.string(),
   category_class: z.string(),
   count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIErrorTypeChip']>;
+});
 
 const kpiRecurringFailureRowSchema = z.object({
   signature_id: z.string(),
@@ -886,7 +862,7 @@ const kpiRecurringFailureRowSchema = z.object({
   lanes: z.array(z.string()),
   pr_numbers: z.array(z.number()),
   latest_verdict_label: z.string().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPIRecurringFailureRow']>;
+});
 
 const kpiFailuresCursorPageSchema = z.object({
   items: z.array(kpiRecurringFailureRowSchema),
@@ -894,7 +870,7 @@ const kpiFailuresCursorPageSchema = z.object({
   prev_cursor: z.string().nullable(),
   has_next: z.boolean(),
   total_count: z.number(),
-}) satisfies z.ZodType<components['schemas']['KPIFailuresCursorPage']>;
+});
 
 export const kpiFailuresIndexResponseSchema = z.object({
   computed_at: z.string(),
@@ -912,11 +888,7 @@ export const kpiFailuresIndexResponseSchema = z.object({
   error_type_chips: z.array(kpiErrorTypeChipSchema),
   lane_coverage: kpiLaneCoverageSchema,
   page: kpiFailuresCursorPageSchema,
-}) satisfies z.ZodType<
-  components['schemas']['KPIFailuresIndexResponse'] & {
-    filter_options?: components['schemas']['KPIFilterOptions'];
-  }
->;
+});
 
 const kpiFailureFirstSeenSchema = z.object({
   first_seen_at: z.string(),
@@ -927,7 +899,7 @@ const kpiFailureFirstSeenSchema = z.object({
   commit_sha: z.string().nullable(),
   gh_pr_number: z.number().nullable(),
   run_url: z.string().optional(),
-}) satisfies z.ZodType<components['schemas']['KPIFailureFirstSeen']>;
+});
 
 const kpiFailureVerdictSchema = z.object({
   id: z.string(),
@@ -939,7 +911,7 @@ const kpiFailureVerdictSchema = z.object({
   model: z.string().nullable(),
   triage_url: z.string().nullable(),
   created_at: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFailureVerdict']>;
+});
 
 const kpiFailureDailyPointSchema = z.object({
   date: z.string(),
@@ -948,7 +920,7 @@ const kpiFailureDailyPointSchema = z.object({
   group_count: z.number(),
   affected_test_runs: z.number(),
   rate_per_1k: z.number().nullable(),
-}) satisfies z.ZodType<components['schemas']['KPIFailureDailyPoint']>;
+});
 
 const kpiFailureAffectedTestSchema = z.object({
   test_id: z.string(),
@@ -962,7 +934,7 @@ const kpiFailureAffectedTestSchema = z.object({
   run_count: z.number(),
   fail_count: z.number(),
   last_seen_at: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPIFailureAffectedTest']>;
+});
 
 const kpiFailureAffectedRepoSchema = z.object({
   repository: z.string(),
@@ -973,16 +945,7 @@ const kpiFailureAffectedRepoSchema = z.object({
   rate_per_1k: z.number().nullable(),
   affected_run_pct: z.number().nullable().optional(),
   lanes: z.array(z.string()),
-}) satisfies z.ZodType<components['schemas']['KPIFailureAffectedRepo']>;
-
-// openapi.yaml uses $ref + sibling nullable: true for latest_verdict, which openapi-typescript
-// flattens to non-nullable, whereas Go FailureDetailResponse.LatestVerdict serializes null when untriaged.
-type KpiFailureDetailWireShape = Omit<
-  components['schemas']['KPIFailureDetailResponse'],
-  'latest_verdict'
-> & {
-  latest_verdict: components['schemas']['KPIFailureVerdict'] | null;
-};
+});
 
 export const kpiFailureDetailResponseSchema = z.object({
   computed_at: z.string().optional(),
@@ -1030,26 +993,26 @@ export const kpiFailureDetailResponseSchema = z.object({
   affected_tests_limit: z.number(),
   affected_repos: z.array(kpiFailureAffectedRepoSchema),
   pr_numbers: z.array(z.number()),
-}) satisfies z.ZodType<KpiFailureDetailWireShape>;
+});
 
 const kpiSearchPageMatchSchema = z.object({
   title: z.string(),
   description: z.string(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPISearchPageMatch']>;
+});
 
 const kpiSearchRepoMatchSchema = z.object({
   repository: z.string(),
   display_name: z.string(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPISearchRepoMatch']>;
+});
 
 const kpiSearchLaneMatchSchema = z.object({
   repository: z.string(),
   display_name: z.string(),
   lane: z.string(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPISearchLaneMatch']>;
+});
 
 const kpiSearchTestMatchSchema = z.object({
   test_id: z.string(),
@@ -1058,14 +1021,14 @@ const kpiSearchTestMatchSchema = z.object({
   repository: z.string(),
   zephyr_key: z.string().nullable(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPISearchTestMatch']>;
+});
 
 const kpiSearchSignatureMatchSchema = z.object({
   signature_id: z.string(),
   category: z.string(),
   short_summary: z.string(),
   href: z.string(),
-}) satisfies z.ZodType<components['schemas']['KPISearchSignatureMatch']>;
+});
 
 export const kpiSearchResponseSchema = z.object({
   computed_at: z.string(),
@@ -1077,7 +1040,7 @@ export const kpiSearchResponseSchema = z.object({
   lanes: z.array(kpiSearchLaneMatchSchema),
   tests: z.array(kpiSearchTestMatchSchema),
   failure_signatures: z.array(kpiSearchSignatureMatchSchema),
-}) satisfies z.ZodType<components['schemas']['KPISearchResponse']>;
+});
 
 export type KpiOverviewResponse = z.infer<typeof kpiOverviewResponseSchema>;
 export type KpiMetricDetailResponse = z.infer<typeof kpiMetricDetailResponseSchema>;
@@ -1094,3 +1057,31 @@ export type KpiGradeResult = z.infer<typeof kpiGradeResultSchema>;
 export type KpiOverviewCard = z.infer<typeof kpiOverviewKpiCardSchema>;
 export type KpiPanelError = z.infer<typeof kpiPanelErrorSchema>;
 export type KpiWeeklyTrendPoint = z.infer<typeof kpiWeeklyTrendPointSchema>;
+export type KpiTargetSpec = z.infer<typeof kpiTargetSpecSchema>;
+export type KpiOverviewWeeklyTrendsPanel = z.infer<typeof kpiOverviewWeeklyTrendsPanelSchema>;
+export type KpiOverviewMoMRow = z.infer<typeof kpiOverviewMoMRowSchema>;
+export type KpiOverviewMoMCell = z.infer<typeof kpiOverviewMoMCellSchema>;
+export type KpiOverviewScorecardRow = z.infer<typeof kpiOverviewScorecardRowSchema>;
+export type KpiOverviewTopFailuresPanel = z.infer<typeof kpiOverviewTopFailuresPanelSchema>;
+export type KpiOverviewTopFailureItem = z.infer<typeof kpiOverviewTopFailureItemSchema>;
+export type KpiOverviewTopFlakyPanel = z.infer<typeof kpiOverviewTopFlakyPanelSchema>;
+export type KpiOverviewTriagePanel = z.infer<typeof kpiOverviewTriagePanelSchema>;
+export type KpiMetricLanesPanel = z.infer<typeof kpiMetricLanesPanelSchema>;
+export type KpiMetricLaneRow = z.infer<typeof kpiMetricLaneRowSchema>;
+export type KpiMetricRepoShareRow = z.infer<typeof kpiMetricRepoShareRowSchema>;
+export type KpiRepoPlatformRow = z.infer<typeof kpiRepoPlatformRowSchema>;
+export type KpiFlakyTestRow = z.infer<typeof kpiFlakyTestRowSchema>;
+export type KpiTestDetailFailureGroup = z.infer<typeof kpiTestDetailFailureGroupSchema>;
+export type KpiTestDetailLaneRow = z.infer<typeof kpiTestDetailLaneRowSchema>;
+export type KpiTestDetailRunPoint = z.infer<typeof kpiTestDetailRunPointSchema>;
+export type KpiPrTriageVerdictRow = z.infer<typeof kpiPrTriageVerdictRowSchema>;
+export type KpiTriageWeeklyCount = z.infer<typeof kpiTriageWeeklyCountSchema>;
+export type KpiTriageConfidenceDist = z.infer<typeof kpiTriageConfidenceDistSchema>;
+export type KpiPrFalseRedReasonMix = z.infer<typeof kpiPrFalseRedReasonMixSchema>;
+export type KpiFalseRedAttributionCard = z.infer<typeof kpiFalseRedAttributionCardSchema>;
+export type KpiFalseRedRepoRow = z.infer<typeof kpiFalseRedRepoRowSchema>;
+export type KpiRedPrLaneRow = z.infer<typeof kpiRedPrLaneRowSchema>;
+export type KpiRecurringFailureRow = z.infer<typeof kpiRecurringFailureRowSchema>;
+export type KpiFailureDailyPoint = z.infer<typeof kpiFailureDailyPointSchema>;
+export type KpiFailureAffectedTest = z.infer<typeof kpiFailureAffectedTestSchema>;
+export type KpiFailureAffectedRepo = z.infer<typeof kpiFailureAffectedRepoSchema>;

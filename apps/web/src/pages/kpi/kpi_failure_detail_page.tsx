@@ -2,7 +2,10 @@ import * as React from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowLeft, ArrowRight, ExternalLink } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type {
+  KpiFailureAffectedRepo as AffectedRepoRow,
+  KpiFailureAffectedTest as AffectedTestRow,
+} from '@/schemas/kpi';
 import { pickPersistentKpiFilters } from '@/schemas/search_params';
 import { ApiError } from '@/services/api';
 import { useKpiFailureDetail } from '@/services/kpi';
@@ -30,9 +33,6 @@ import {
 } from '@/lib/kpi_bar';
 import { formatRepoDisplayName, shortSHA, splitPathAndSearch } from '@/lib/report_urls';
 import { useKpiFilterNavigation, useKpiListBackSearch } from '@/pages/kpi/kpi_layout';
-
-type AffectedTestRow = components['schemas']['KPIFailureAffectedTest'];
-type AffectedRepoRow = components['schemas']['KPIFailureAffectedRepo'];
 
 const FAILURE_HERO_SKELETON = (
   <Card>

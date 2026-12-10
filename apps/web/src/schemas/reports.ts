@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { components } from '@/types/kpi.generated';
 
 const runContextSchema = z.object({
   stage: z.enum(['', 'pr', 'main', 'release', 'nightly', 'manual', 'other']).nullable().optional(),
@@ -91,6 +90,6 @@ export const groupedReportsResponseSchema = z.object({
   offset: z.number(),
   notices: z.array(z.string()).default([]),
   groups: z.array(repositoryGroupSchema),
-}) satisfies z.ZodType<components['schemas']['GroupedReportsResponse']>;
+});
 
 export type GroupedReportsApiPayload = z.infer<typeof groupedReportsResponseSchema>;

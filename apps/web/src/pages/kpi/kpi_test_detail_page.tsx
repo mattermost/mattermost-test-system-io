@@ -2,7 +2,10 @@ import * as React from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Ticket } from 'lucide-react';
-import type { components } from '@/types/kpi.generated';
+import type {
+  KpiTestDetailLaneRow as TestDetailLaneRow,
+  KpiTestDetailRunPoint as TestDetailRunPoint,
+} from '@/schemas/kpi';
 import { pickPersistentKpiFilters } from '@/schemas/search_params';
 import { ApiError } from '@/services/api';
 import { useKpiTestDetail } from '@/services/kpi';
@@ -44,9 +47,6 @@ import {
 import { formatRepoDisplayName, splitPathAndSearch } from '@/lib/report_urls';
 import { useKpiFilterNavigation, useKpiListBackSearch } from '@/pages/kpi/kpi_layout';
 import { cn } from '@/lib/utils';
-
-type TestDetailLaneRow = components['schemas']['KPITestDetailLaneRow'];
-type TestDetailRunPoint = components['schemas']['KPITestDetailRunPoint'];
 
 const TEST_HERO_SKELETON = (
   <Card>

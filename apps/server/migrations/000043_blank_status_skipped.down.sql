@@ -1,4 +1,4 @@
--- Restores the 000037 kpi_test_results view (000032 already fixed tsio_test_verdict for blank/flaky).
+-- Restores the 000038 kpi_test_results view (000033 already fixed tsio_test_verdict for blank/flaky).
 CREATE OR REPLACE VIEW kpi_test_results AS
 SELECT
     g.id AS report_group_id,

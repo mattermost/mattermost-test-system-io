@@ -1345,4 +1345,31 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 			t.Fatalf("RedactString(%q) = %q, want %q", mixed, gotMixed, wantMixed)
 		}
 	})
+
+	t.Run("redacts multi-backtick markdown values and interior backticks in unquoted or cookie credentials", func(t *testing.T) {
+		inDouble := "token=``ghp_DoubleTickSecret123`` token=``sec`ret456`` token=``unclosed_tick_secret"
+		gotDouble := RedactString(inDouble)
+		for _, leak := range []string{"ghp_DoubleTickSecret123", "sec`ret456", "ret456", "unclosed_tick_secret"} {
+			if strings.Contains(gotDouble, leak) {
+				t.Fatalf("multi-backtick secret leaked %q in %q", leak, gotDouble)
+			}
+		}
+
+		inPlain := "password=abc`def123\nCookie: sid=ck`secret99; Path=/"
+		gotPlain := RedactString(inPlain)
+		for _, leak := range []string{"abc`def123", "def123", "ck`secret99", "secret99"} {
+			if strings.Contains(gotPlain, leak) {
+				t.Fatalf("unquoted/cookie interior-backtick secret leaked %q in %q", leak, gotPlain)
+			}
+		}
+
+		inSpan := "``token = inner`secret77`` and keep ``count=5``"
+		gotSpan := RedactString(inSpan)
+		if strings.Contains(gotSpan, "inner") || strings.Contains(gotSpan, "secret77") {
+			t.Fatalf("multi-backtick markdown span secret leaked in %q", gotSpan)
+		}
+		if !strings.Contains(gotSpan, "``count=5``") || !strings.HasPrefix(gotSpan, "``token = [REDACTED]``") {
+			t.Fatalf("multi-backtick markdown span formatting unexpected: %q", gotSpan)
+		}
+	})
 }

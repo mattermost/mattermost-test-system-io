@@ -1,9 +1,9 @@
 SET lock_timeout = '5s';
 
 -- Rollout note: DEFAULT 'fresh' assumes previous-release checkout writers are
--- quiesced before applying this migration; if rolling out with live old writers,
--- re-run the backfill CTE after old checkout writers drain so late reclaim rows
--- written without an explicit `kind` are classified accurately.
+-- quiesced before applying this migration. Do not re-run this backfill CTE
+-- after new writers start inserting rows: a backward clock step can reorder
+-- UUIDv7 ids and relabel explicit fresh/reclaim rows written by the new code.
 ALTER TABLE leases
     ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'fresh'
         CHECK (kind IN ('fresh', 'reclaim', 'retest'));
@@ -19,7 +19,7 @@ ALTER TABLE attempts
 --   2. Prior attempt expired or prior lease expired / timed out -> 'reclaim'
 --   3. Otherwise (prior attempt completed without expiry) -> 'retest'
 --
--- Historical backfill limitation: pre-000031 attempts rows have no separate
+-- Historical backfill limitation: pre-000032 attempts rows have no separate
 -- monotonic sequence column, and PostgreSQL 18.3 uuidv7() guarantees
 -- monotonicity only within a single backend. Cross-backend backward system
 -- clock steps between checkouts on different connections can still reverse

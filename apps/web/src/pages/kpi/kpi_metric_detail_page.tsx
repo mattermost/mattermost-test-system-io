@@ -128,7 +128,6 @@ export function KpiMetricDetailPage({ metricSlug }: { metricSlug: KpiMetricSlug 
     }
     return raw;
   }, [data?.failed_runs.data, metricSlug]);
-  const retriedTests = data?.retried_tests?.data ?? [];
   const stageLabel = metricSlug === 'run-time' ? 'PR' : 'main';
   const reportsEvent = metricSlug === 'run-time' ? 'pr' : 'main';
 
@@ -406,60 +405,6 @@ export function KpiMetricDetailPage({ metricSlug }: { metricSlug: KpiMetricSlug 
         persistentSearch={persistentFilters}
         collapsiblePerfectLanes={metricSlug !== 'run-time'}
       />
-
-      {metricSlug === 'first-try' && (retriedTests.length > 0 || data?.retried_tests?.error) && (
-        <PanelBoundary
-          title="Tests that needed a retry most"
-          isLoading={isLoading}
-          error={data?.retried_tests?.error ?? null}
-          onRetry={() => void refetch()}
-        >
-          <Card>
-            <CardHeader>
-              <CardTitle>Tests that needed a retry most</CardTitle>
-              <CardDescription>
-                Main-branch tests that failed on the first attempt and passed on retry
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {retriedTests.length === 0 ? (
-                <p className="text-sm text-[var(--kpi-text-muted)]">
-                  No retried main-branch tests recorded in this window.
-                </p>
-              ) : (
-                <ul className="divide-y divide-[var(--kpi-divider)]">
-                  {retriedTests.map((t) => (
-                    <li
-                      key={t.test_id}
-                      className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <Link
-                          to="/kpi/tests/$id"
-                          params={{ id: t.test_id }}
-                          search={persistentFilters}
-                          className="block truncate text-sm font-medium text-[var(--kpi-link)] hover:text-[var(--kpi-link-hover)] hover:underline"
-                        >
-                          {t.full_title}
-                        </Link>
-                        <p className="text-xs text-[var(--kpi-text-muted)]">
-                          {t.display_name}
-                          {t.lanes.length > 0 ? ` · ${t.lanes.slice(0, 2).join(', ')}` : ''}
-                        </p>
-                      </div>
-                      <span className="kpi-tabular shrink-0 text-xs font-medium text-[var(--kpi-text-secondary)]">
-                        {t.retry_count.toLocaleString('en-US')}{' '}
-                        {t.retry_count === 1 ? 'retry' : 'retries'} across{' '}
-                        {t.runs_count.toLocaleString('en-US')} {t.runs_count === 1 ? 'run' : 'runs'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
-        </PanelBoundary>
-      )}
 
       {/* Bottom evidence cards */}
       <div className={cn('grid grid-cols-1 gap-4', metricSlug !== 'run-time' && 'lg:grid-cols-2')}>

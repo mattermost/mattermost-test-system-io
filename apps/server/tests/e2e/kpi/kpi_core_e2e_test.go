@@ -1586,7 +1586,6 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	for label, body := range map[string]string{
 		"list":   rawFailures,
 		"detail": rawDetail,
-		"search": getRaw(t, env.ServerURL+"/api/v1/kpi/search?q=canonical"),
 	} {
 		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
 			if strings.Contains(body, secret) {

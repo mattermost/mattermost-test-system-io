@@ -1,1087 +1,953 @@
-import { z } from 'zod';
-export { SchemaValidationError, parseApiResponse } from '@/schemas/parse';
-
-const kpiPanelErrorSchema = z.object({
-  code: z.string(),
-  message: z.string(),
-  timed_out: z.boolean(),
-});
-
-function panelResultSchema<T extends z.ZodTypeAny>(dataSchema: T) {
-  return z.object({
-    data: dataSchema.nullable(),
-    error: kpiPanelErrorSchema.nullable(),
-  });
+export interface KpiPanelError {
+  code: string;
+  message: string;
+  timed_out: boolean;
 }
 
-const kpiFiltersSchema = z.object({
-  app: z.string(),
-  repo: z.string(),
-  stage: z.string(),
-  lane: z.string(),
-  platform: z.string(),
-  window: z.string(),
-  sort: z.string(),
-  page: z.number().optional(),
-  limit: z.number().optional(),
-  window_days: z.number(),
-  from: z.string(),
-  to: z.string(),
-});
-
-const kpiFilterOptionsSchema = z.object({
-  apps: z.array(z.string()),
-  repos: z.array(z.string()),
-  stages: z.array(z.string()),
-  lanes: z.array(z.string()),
-  platforms: z.array(z.string()),
-});
-
-const kpiLaneCoverageSchema = z.object({
-  total_lanes: z.number(),
-  orchestrated_lanes: z.number(),
-  upload_only_lanes: z.number(),
-  strict_supported_lanes: z.number(),
-  total_runs: z.number(),
-  orchestrated_runs: z.number(),
-  upload_only_runs: z.number(),
-  covered_lanes: z.array(z.string()),
-  upload_only_lane_names: z.array(z.string()),
-  notes: z.array(z.string()),
-});
-
-const kpiTargetSpecSchema = z.object({
-  metric: z.string(),
-  repository: z.string(),
-  direction: z.enum(['gte', 'lte']),
-  threshold: z.number(),
-  unit: z.enum(['percent', 'ms']),
-  min_sample_size: z.number(),
-  label: z.string(),
-  effective_from: z.string(),
-});
-
-const kpiGradeResultSchema = z.object({
-  status: z.enum(['on_track', 'at_risk', 'off_track', 'not_applicable']),
-  label: z.string(),
-  gap_text: z.string(),
-  value: z.number().nullable(),
-  target: z.number(),
-  direction: z.string(),
-});
-
-const kpiWeeklyTrendPointSchema = z.object({
-  week_start: z.string(),
-  is_partial: z.boolean(),
-  bucket_label: z.string().optional(),
-  has_activity: z.boolean(),
-  main_pass_rate: z.number().nullable(),
-  main_lane_pass_rate: z.number().nullable(),
-  main_strict_lane_pass_rate: z.number().nullable(),
-  main_tests_total: z.number().nullable(),
-  main_lanes_total: z.number().nullable(),
-  first_try_test_rate: z.number().nullable(),
-  first_try_passed: z.number().nullable(),
-  first_try_total: z.number().nullable(),
-  pr_false_red_rate: z.number().nullable(),
-  pr_false_red_count: z.number().nullable(),
-  pr_settled_red_count: z.number().nullable(),
-  flaky_test_rate: z.number().nullable(),
-  flaky_test_count: z.number().nullable(),
-  flaky_tests_total: z.number().nullable(),
-  e2e_p50_ms: z.number().nullable(),
-  e2e_p90_ms: z.number().nullable(),
-  e2e_sample_count: z.number().nullable(),
-  recurring_failures_count: z.number().nullable(),
-  triage_coverage_rate: z.number().nullable(),
-});
-
-const kpiRepoWeeklyTrendSeriesSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  series: z.array(kpiWeeklyTrendPointSchema),
-});
-
-const kpiOverviewWeeklyTrendsPanelSchema = z.object({
-  overall: z.array(kpiWeeklyTrendPointSchema),
-  by_repo: z.array(kpiRepoWeeklyTrendSeriesSchema),
-});
-
-const kpiOverviewKpiCardSchema = z.object({
-  metric: z.string(),
-  slug: z.string(),
-  title: z.string(),
-  value: z.number().nullable(),
-  prior_value: z.number().nullable(),
-  display_value: z.string(),
-  comparison_text: z.string(),
-  direction_label: z.string(),
-  target: kpiTargetSpecSchema,
-  target_label: z.string(),
-  grade: kpiGradeResultSchema,
-  sample_size: z.number(),
-  sample_label: z.string(),
-  sparkline: z.array(z.number().nullable()),
-  href: z.string(),
-  subtext: z.string().optional(),
-});
-
-const kpiOverviewHealthRollupSchema = z.object({
-  on_track: z.number(),
-  at_risk: z.number(),
-  off_track: z.number(),
-  not_applicable: z.number(),
-  period_label: z.string(),
-  summary_text: z.string(),
-});
-
-const kpiOverviewCardsPanelSchema = z.object({
-  cards: z.array(kpiOverviewKpiCardSchema),
-  health_rollup: kpiOverviewHealthRollupSchema,
-});
-
-const kpiOverviewMoMCellSchema = z.object({
-  metric: z.string(),
-  value: z.number().nullable(),
-  display_value: z.string(),
-  sample_size: z.number(),
-  grade: kpiGradeResultSchema,
-});
-
-const kpiOverviewMoMRowSchema = z.object({
-  month_key: z.string(),
-  month_label: z.string(),
-  is_current: z.boolean(),
-  is_partial: z.boolean(),
-  metrics: z.array(kpiOverviewMoMCellSchema),
-});
-
-const kpiOverviewMoMPanelSchema = z.object({
-  months: z.array(kpiOverviewMoMRowSchema),
-});
-
-const kpiOverviewScorecardRowSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  is_orchestrated: z.boolean(),
-  runs_count: z.number(),
-  main_pass_rate: kpiGradeResultSchema,
-  first_try_test_rate: kpiGradeResultSchema,
-  pr_false_red_rate: kpiGradeResultSchema,
-  flaky_test_rate: kpiGradeResultSchema,
-  pr_run_time_p50_ms: kpiGradeResultSchema,
-  href: z.string(),
-});
-
-const kpiOverviewScorecardPanelSchema = z.object({
-  repos: z.array(kpiOverviewScorecardRowSchema),
-});
-
-const kpiOverviewTopFailureItemSchema = z.object({
-  signature_id: z.string(),
-  category: z.string(),
-  category_class: z.string(),
-  short_summary: z.string(),
-  state: z.string(),
-  occurrence_count: z.number(),
-  rate_per_1k: z.number().nullable(),
-  affected_run_pct: z.number().nullable().optional(),
-  trend_direction: z.string(),
-  href: z.string(),
-});
-
-const kpiOverviewTopFailuresPanelSchema = z.object({
-  items: z.array(kpiOverviewTopFailureItemSchema),
-  total_count: z.number(),
-  href: z.string(),
-});
-
-const kpiOverviewTopFlakyItemSchema = z.object({
-  test_id: z.string(),
-  full_title: z.string(),
-  repository: z.string(),
-  flaky_commit_count: z.number(),
-  total_commit_count: z.number(),
-  total_runs: z.number(),
-  flake_rate: z.number(),
-  impact_score: z.number(),
-  last_run_url: z.string().optional(),
-  href: z.string(),
-});
-
-const kpiOverviewTopFlakyPanelSchema = z.object({
-  items: z.array(kpiOverviewTopFlakyItemSchema),
-  total_count: z.number(),
-  href: z.string(),
-});
-
-const kpiTriageReasonCountSchema = z.object({
-  reason: z.string(),
-  count: z.number(),
-});
-
-const kpiOverviewTriagePanelSchema = z.object({
-  total_verdicts: z.number(),
-  triaged_prs: z.number(),
-  unblocked_count: z.number(),
-  blocked_count: z.number(),
-  needs_review_count: z.number(),
-  conflict_count: z.number(),
-  reuse_rate: z.number().nullable(),
-  reasons: z.array(kpiTriageReasonCountSchema).optional(),
-  unblock_reasons: z.array(kpiTriageReasonCountSchema),
-  block_reasons: z.array(kpiTriageReasonCountSchema),
-  href: z.string(),
-});
-
-export const kpiOverviewResponseSchema = z.object({
-  computed_at: z.string(),
-  filters: kpiFiltersSchema,
-  highlighted_metric: z.string(),
-  sample_size: z.number(),
-  filter_options: kpiFilterOptionsSchema,
-  notices: z.array(z.string()),
-  degraded: z.boolean(),
-  cards: panelResultSchema(kpiOverviewCardsPanelSchema),
-  weekly_trends: panelResultSchema(kpiOverviewWeeklyTrendsPanelSchema),
-  mom_table: panelResultSchema(kpiOverviewMoMPanelSchema),
-  scorecard: panelResultSchema(kpiOverviewScorecardPanelSchema),
-  top_failures: panelResultSchema(kpiOverviewTopFailuresPanelSchema),
-  top_flaky: panelResultSchema(kpiOverviewTopFlakyPanelSchema),
-  triage_summary: panelResultSchema(kpiOverviewTriagePanelSchema),
-});
-
-const kpiMetricDetailHeroSchema = z.object({
-  metric: z.string(),
-  slug: z.string(),
-  title: z.string(),
-  definition: z.string(),
-  value: z.number().nullable(),
-  prior_value: z.number().nullable(),
-  display_value: z.string(),
-  comparison_text: z.string(),
-  direction_label: z.string(),
-  target: kpiTargetSpecSchema,
-  target_label: z.string(),
-  grade: kpiGradeResultSchema,
-  sample_size: z.number(),
-  sample_label: z.string(),
-});
-
-const kpiMetricRepoShareRowSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  count: z.number(),
-  total: z.number(),
-  share_percent: z.number(),
-});
-
-const kpiMetricLaneRowSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  lane: z.string(),
-  stage: z.string(),
-  runs_count: z.number(),
-  passed_count: z.number(),
-  failed_count: z.number(),
-  total_count: z.number().optional(),
-  value: z.number().nullable(),
-  display_value: z.string(),
-  grade: kpiGradeResultSchema,
-  first_try_value: z.number().nullable().optional(),
-  first_try_display_value: z.string().optional(),
-  first_try_passed: z.number().optional(),
-  first_try_total: z.number().optional(),
-  first_try_grade: kpiGradeResultSchema.nullable().optional(),
-  false_red_value: z.number().nullable().optional(),
-  false_red_display_value: z.string().optional(),
-  false_red_count: z.number().optional(),
-  false_red_settled_count: z.number().optional(),
-  false_red_grade: kpiGradeResultSchema.nullable().optional(),
-  is_perfect: z.boolean(),
-  is_low_sample: z.boolean(),
-  is_orchestrated: z.boolean(),
-});
-
-const kpiMetricLanesPanelSchema = z.object({
-  items: z.array(kpiMetricLaneRowSchema),
-  perfect_lanes_count: z.number(),
-  total_lanes_count: z.number(),
-  unorchestrated_repos: z.array(z.string()).optional(),
-});
-
-const kpiMetricRetriedTestRowSchema = z.object({
-  test_id: z.string(),
-  full_title: z.string(),
-  repository: z.string(),
-  display_name: z.string(),
-  retry_count: z.number(),
-  runs_count: z.number(),
-  lanes: z.array(z.string()),
-  href: z.string(),
-});
-
-const kpiMetricReasonRowSchema = z.object({
-  signature_id: z.string(),
-  category: z.string(),
-  category_class: z.string(),
-  short_summary: z.string(),
-  occurrence_count: z.number(),
-  group_count: z.number(),
-  href: z.string(),
-});
-
-const kpiMetricFailedRunRowSchema = z.object({
-  report_group_id: z.string(),
-  repository: z.string(),
-  display_name: z.string(),
-  lane: z.string(),
-  stage: z.string(),
-  branch: z.string(),
-  commit_sha: z.string(),
-  short_sha: z.string(),
-  gh_pr_number: z.number().nullable(),
-  created_at: z.string(),
-  run_url: z.string(),
-  tests_failed: z.number(),
-  tests_total: z.number(),
-  duration_ms: z.number().nullable(),
-});
-
-export const kpiMetricDetailResponseSchema = z.object({
-  computed_at: z.string(),
-  metric: z.string(),
-  slug: z.string(),
-  filters: kpiFiltersSchema,
-  filter_options: kpiFilterOptionsSchema.optional(),
-  sample_size: z.number(),
-  notices: z.array(z.string()),
-  degraded: z.boolean(),
-  hero: panelResultSchema(kpiMetricDetailHeroSchema),
-  weekly_trend: panelResultSchema(kpiOverviewWeeklyTrendsPanelSchema),
-  failure_share_by_repo: panelResultSchema(z.array(kpiMetricRepoShareRowSchema)),
-  lanes: panelResultSchema(kpiMetricLanesPanelSchema),
-  top_reasons: panelResultSchema(z.array(kpiMetricReasonRowSchema)),
-  failed_runs: panelResultSchema(z.array(kpiMetricFailedRunRowSchema)),
-  retried_tests: panelResultSchema(z.array(kpiMetricRetriedTestRowSchema)).optional(),
-});
-
-const kpiRepoDetailHeaderSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  tracking_mode: z.string(),
-  is_orchestrated: z.boolean(),
-  available_platforms: z.array(z.string()),
-  main_runs_count: z.number(),
-  pr_runs_count: z.number(),
-  total_runs_count: z.number(),
-});
-
-const kpiRepoPlatformRowSchema = z.object({
-  platform: z.string(),
-  runs_count: z.number(),
-  main_pass_rate: kpiGradeResultSchema,
-  first_try_test_rate: kpiGradeResultSchema,
-  pr_false_red_rate: kpiGradeResultSchema,
-  flaky_test_rate: kpiGradeResultSchema,
-});
-
-export const kpiRepoDetailResponseSchema = z.object({
-  computed_at: z.string(),
-  repository: z.string(),
-  filters: kpiFiltersSchema,
-  sample_size: z.number(),
-  notices: z.array(z.string()),
-  degraded: z.boolean(),
-  header: panelResultSchema(kpiRepoDetailHeaderSchema),
-  tiles: panelResultSchema(z.array(kpiOverviewKpiCardSchema)),
-  weekly_trends: panelResultSchema(kpiOverviewWeeklyTrendsPanelSchema),
-  platform_comparison: panelResultSchema(z.array(kpiRepoPlatformRowSchema)),
-  lanes: panelResultSchema(kpiMetricLanesPanelSchema),
-  top_failures: panelResultSchema(kpiOverviewTopFailuresPanelSchema),
-  top_flaky: panelResultSchema(kpiOverviewTopFlakyPanelSchema),
-});
-
-const kpiAppFlakyCountSchema = z.object({
-  app: z.string(),
-  count: z.number(),
-  prior_count: z.number().nullable(),
-  delta: z.number().nullable(),
-});
-
-const kpiFlakyTestRowSchema = z.object({
-  test_id: z.string(),
-  test_key: z.string(),
-  zephyr_key: z.string().nullable(),
-  file: z.string(),
-  full_title: z.string(),
-  repository: z.string(),
-  app: z.string().nullable(),
-  framework: z.string(),
-  project: z.string().nullable(),
-  platform: z.string().nullable(),
-  flaky_commit_count: z.number(),
-  total_commit_count: z.number(),
-  total_runs: z.number(),
-  flake_rate: z.number(),
-  impact_score: z.number().optional(),
-  state: z.string().optional(),
-  runs_after_last_flaky: z.number().optional(),
-  last_flaky_at: z.string(),
-  last_commit_sha: z.string(),
-  last_run_url: z.string().optional(),
-  lanes: z.array(z.string()),
-});
-
-const kpiFlakyIndexSummarySchema = z.object({
-  flaky_rate: kpiGradeResultSchema,
-  flaky_count: z.number(),
-  total_tested: z.number(),
-  prior_flaky_rate: z.number().nullable(),
-  comparison_text: z.string(),
-  direction_label: z.string(),
-  target_label: z.string(),
-  new_count: z.number(),
-  ongoing_count: z.number(),
-  fixed_count: z.number(),
-  all_count: z.number(),
-  state_window_days: z.number().optional(),
-});
-
-const kpiFlakyCursorPageSchema = z.object({
-  items: z.array(kpiFlakyTestRowSchema),
-  next_cursor: z.string().nullable(),
-  prev_cursor: z.string().nullable(),
-  has_next: z.boolean(),
-  total_count: z.number(),
-});
-
-export const kpiFlakyIndexResponseSchema = z.object({
-  computed_at: z.string(),
-  filters: kpiFiltersSchema,
-  filter_options: kpiFilterOptionsSchema.optional(),
-  state_filter: z.string(),
-  search_query: z.string().optional(),
-  window_days: z.number(),
-  min_flaky_commits: z.number(),
-  sample_size: z.number(),
-  notices: z.array(z.string()),
-  summary: kpiFlakyIndexSummarySchema,
-  by_app: z.array(kpiAppFlakyCountSchema),
-  lane_coverage: kpiLaneCoverageSchema,
-  weekly_series: z.array(kpiWeeklyTrendPointSchema),
-  page: kpiFlakyCursorPageSchema,
-});
-
-const kpiTestDetailSummarySchema = z.object({
-  flake_rate: z.number().nullable(),
-  flaky_commits: z.number(),
-  total_commits: z.number(),
-  runs_affected: z.number(),
-  total_runs: z.number(),
-  pass_count: z.number(),
-  fail_count: z.number(),
-  flaky_count: z.number(),
-  first_flaky_at: z.string().nullable(),
-  last_flaky_at: z.string().nullable(),
-});
-
-const kpiTestDetailRunPointSchema = z.object({
-  report_group_id: z.string(),
-  outcome: z.string(),
-  stage: z.string(),
-  lane: z.string(),
-  platform: z.string().optional(),
-  commit_sha: z.string(),
-  short_sha: z.string(),
-  branch: z.string(),
-  gh_pr_number: z.number().nullable(),
-  created_at: z.string(),
-  report_url: z.string(),
-  github_pr_url: z.string().optional(),
-  attempts_summary: z.string(),
-  signature_ids: z.array(z.string()),
-});
-
-const kpiTestDetailFailureGroupSchema = z.object({
-  signature_id: z.string(),
-  category: z.string(),
-  category_class: z.string(),
-  short_summary: z.string(),
-  error_class: z.string().nullable(),
-  normalized_message: z.string(),
-  top_frame: z.string().nullable(),
-  occurrence_count: z.number(),
-  latest_verdict_label: z.string().nullable(),
-});
-
-const kpiTestDetailLaneRowSchema = z.object({
-  lane: z.string(),
-  stage: z.string(),
-  platform: z.string().optional(),
-  runs_count: z.number(),
-  flaky_count: z.number(),
-  fail_count: z.number(),
-  flake_rate: z.number().nullable(),
-});
-
-export const kpiTestDetailResponseSchema = z.object({
-  computed_at: z.string(),
-  filters: kpiFiltersSchema,
-  notices: z.array(z.string()),
-  sample_size: z.number(),
-  test_id: z.string(),
-  test_key: z.string(),
-  zephyr_key: z.string().nullable(),
-  file: z.string(),
-  full_title: z.string(),
-  repository: z.string(),
-  app: z.string(),
-  framework: z.string(),
-  github_file_url: z.string().optional(),
-  state: z.string(),
-  is_flaky: z.boolean(),
-  first_seen_at: z.string(),
-  last_seen_at: z.string(),
-  latest_verdict_label: z.string().nullable(),
-  summary: kpiTestDetailSummarySchema,
-  run_history: z.array(kpiTestDetailRunPointSchema),
-  how_it_fails: z.array(kpiTestDetailFailureGroupSchema),
-  where_it_flakes: z.array(kpiTestDetailLaneRowSchema),
-  recent_runs: z.array(kpiTestDetailRunPointSchema),
-});
-
-const kpiPrTriageVerdictRowSchema = z.object({
-  id: z.string(),
-  report_group_id: z.string(),
-  has_workflow_summary: z.boolean(),
-  ai_cost_usd: z.number().nullable().optional(),
-  repository: z.string(),
-  pr_number: z.number(),
-  lane: z.string(),
-  commit_sha: z.string(),
-  run_url: z.string(),
-  test_title: z.string(),
-  signature_id: z.string(),
-  error_class: z.string(),
-  error_message: z.string(),
-  label: z.string(),
-  outcome: z.string(),
-  decided_by: z.string(),
-  rule: z.string(),
-  confidence: z.number().nullable(),
-  model: z.string(),
-  summary: z.string(),
-  triage_url: z.string(),
-  reused: z.boolean(),
-  is_conflict: z.boolean(),
-  needs_review: z.boolean(),
-  created_at: z.string(),
-});
-
-const kpiOverturnRatePlaceholderSchema = z.object({
-  tracked: z.boolean(),
-  label: z.string(),
-  description: z.string(),
-});
-
-const kpiTriageIndexSummarySchema = z.object({
-  total_verdicts: z.number(),
-  triaged_prs: z.number(),
-  unblocked_count: z.number(),
-  blocked_count: z.number(),
-  needs_review_count: z.number(),
-  conflict_count: z.number(),
-  conflict_verdict_count: z.number().optional(),
-  low_confidence_count: z.number().optional(),
-  reused_count: z.number(),
-  reuse_rate: z.number().nullable(),
-  total_ai_cost_usd: z.number().nullable().optional(),
-  ai_calls_count: z.number().optional(),
-  overturn_rate: kpiOverturnRatePlaceholderSchema,
-});
-
-const kpiTriageConflictSchema = z.object({
-  repository: z.string(),
-  gh_pr_number: z.number(),
-  signature_id: z.string(),
-  signature_summary: z.string(),
-  unblocked: z.array(kpiPrTriageVerdictRowSchema),
-  blocked: z.array(kpiPrTriageVerdictRowSchema),
-});
-
-const kpiTriageWeeklyCountSchema = z.object({
-  week_start: z.string(),
-  is_partial: z.boolean(),
-  bucket_label: z.string().optional(),
-  unblocked: z.number(),
-  blocked: z.number(),
-  other: z.number(),
-  total: z.number(),
-});
-
-const kpiTriageConfidenceDistSchema = z.object({
-  below_70: z.number(),
-  mid_70_85: z.number(),
-  above_85: z.number(),
-  unscored: z.number(),
-});
-
-const kpiTriageCursorPageSchema = z.object({
-  items: z.array(kpiPrTriageVerdictRowSchema),
-  next_cursor: z.string().nullable(),
-  prev_cursor: z.string().nullable(),
-  has_next: z.boolean(),
-  total_count: z.number(),
-});
-
-export const kpiTriageIndexResponseSchema = z.object({
-  computed_at: z.string(),
-  filters: kpiFiltersSchema,
-  filter_options: kpiFilterOptionsSchema.optional(),
-  verdict_filter: z.string(),
-  sample_size: z.number(),
-  notices: z.array(z.string()),
-  summary: kpiTriageIndexSummarySchema,
-  conflicts: z.array(kpiTriageConflictSchema),
-  weekly_counts: z.array(kpiTriageWeeklyCountSchema),
-  confidence_distribution: kpiTriageConfidenceDistSchema,
-  unblock_reasons: z.array(kpiTriageReasonCountSchema),
-  block_reasons: z.array(kpiTriageReasonCountSchema),
-  page: kpiTriageCursorPageSchema,
-});
-
-export const kpiTriageGroupDetailSchema = z.object({
-  report_group_id: z.string(),
-  repository: z.string(),
-  branch: z.string(),
-  commit_sha: z.string(),
-  lane: z.string(),
-  framework: z.string(),
-  stage: z.string(),
-  status: z.string(),
-  gh_run_id: z.string(),
-  gh_run_attempt: z.string(),
-  pr_number: z.number().nullable(),
-  run_url: z.string(),
-  triage_url: z.string(),
-  triage_summary: z.string(),
-  ai_cost_usd: z.number().nullable().optional(),
-  ai_calls_count: z.number().optional(),
-  created_at: z.string(),
-  run_created_at: z.string().optional(),
-  verdicts: z.array(kpiPrTriageVerdictRowSchema),
-  computed_at: z.string(),
-});
-
-const kpiFalseRedTestRefSchema = z.object({
-  test_id: z.string(),
-  full_title: z.string(),
-  file: z.string(),
-});
-
-const kpiRedPrLaneRowSchema = z.object({
-  report_group_id: z.string(),
-  repository: z.string(),
-  app: z.string(),
-  lane: z.string(),
-  branch: z.string(),
-  gh_pr_number: z.number(),
-  commit_sha: z.string(),
-  gh_run_id: z.string(),
-  gh_run_attempt: z.string(),
-  platform: z.string().nullable(),
-  framework: z.string(),
-  has_orchestration: z.boolean(),
-  orch_status: z.string().nullable(),
-  created_at: z.string(),
-  age_seconds: z.number(),
-  settled: z.boolean(),
-  still_red: z.boolean(),
-  went_green_on_rerun: z.boolean(),
-  failing_on_main: z.boolean(),
-  other_prs_count: z.number(),
-  all_signatures_failing_elsewhere: z.boolean(),
-  failed_signature_count: z.number(),
-  tests_failed: z.number(),
-  reason: z.enum(['went_green_on_rerun', 'failing_elsewhere', 'other']),
-  cause: z.string().optional(),
-  run_url: z.string(),
-  flaky_tests: z.array(kpiFalseRedTestRefSchema).optional(),
-});
-
-const kpiFalseRedHeroSchema = z.object({
-  grade: kpiGradeResultSchema,
-  false_red_rate: z.number().nullable(),
-  prior_false_red_rate: z.number().nullable(),
-  comparison_text: z.string(),
-  direction_label: z.string(),
-  target_label: z.string(),
-  settled_red_lanes: z.number(),
-  settled_false_red_lanes: z.number(),
-  unsettled_red_lanes: z.number(),
-  still_red_lanes: z.number(),
-  definition: z.string(),
-});
-
-const kpiFalseRedRepoRowSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  false_red_rate: z.number().nullable(),
-  grade: kpiGradeResultSchema,
-  settled_red_lanes: z.number(),
-  settled_false_red_lanes: z.number(),
-  unsettled_red_lanes: z.number(),
-  went_green_on_rerun: z.number(),
-  failing_elsewhere: z.number(),
-  other: z.number(),
-  reports_href: z.string(),
-});
-
-const kpiFalseRedAttributionCardSchema = z.object({
-  cause: z.string(),
-  reason: z.string(),
-  label: z.string(),
-  description: z.string(),
-  count: z.number(),
-  share: z.number(),
-  reports_href: z.string(),
-});
-
-const kpiPrFalseRedReasonMixSchema = z.object({
-  went_green_on_rerun: z.number(),
-  failing_elsewhere: z.number(),
-  other: z.number(),
-  total: z.number(),
-});
-
-const kpiFalseRedTestSummarySchema = z.object({
-  test_id: z.string(),
-  full_title: z.string(),
-  file: z.string(),
-  repository: z.string(),
-  false_reds: z.number(),
-  runs_count: z.number(),
-});
-
-const kpiFalseRedCursorPageSchema = z.object({
-  items: z.array(kpiRedPrLaneRowSchema),
-  next_cursor: z.string().nullable(),
-  prev_cursor: z.string().nullable(),
-  has_next: z.boolean(),
-  total_count: z.number(),
-});
-
-export const kpiFalseRedResponseSchema = z.object({
-  computed_at: z.string(),
-  filters: kpiFiltersSchema,
-  filter_options: kpiFilterOptionsSchema.optional(),
-  cause_filter: z.string(),
-  window_days: z.number(),
-  settled_after_hours: z.number(),
-  is_lower_bound: z.boolean(),
-  rate_qualifier: z.string(),
-  sample_size: z.number(),
-  notices: z.array(z.string()),
-  hero: kpiFalseRedHeroSchema,
-  by_repo: z.array(kpiFalseRedRepoRowSchema),
-  attribution: z.array(kpiFalseRedAttributionCardSchema),
-  reason_mix: kpiPrFalseRedReasonMixSchema,
-  false_reds: kpiFalseRedCursorPageSchema,
-  tests_behind_false_reds: z.array(kpiFalseRedTestSummarySchema),
-  unsettled_red_lanes: z.number(),
-  lane_coverage: kpiLaneCoverageSchema,
-});
-
-const kpiFailuresIndexSummarySchema = z.object({
-  total_signatures: z.number(),
-  active_count: z.number(),
-  resurfaced_count: z.number(),
-  quiet_count: z.number(),
-  not_enough_runs_count: z.number(),
-  dormant_count: z.number(),
-  new_count: z.number(),
-  rising_count: z.number(),
-  history_too_short: z.boolean(),
-  total_occurrences: z.number(),
-  triaged_count: z.number(),
-});
-
-const kpiSharedRootCauseGroupSchema = z.object({
-  token: z.string(),
-  label: z.string(),
-  signature_count: z.number(),
-  distinct_test_count: z.number().optional(),
-  total_occurrences: z.number(),
-  signature_ids: z.array(z.string()),
-  sample_summary: z.string(),
-  member_signatures: z.array(z.string()).optional(),
-});
-
-const kpiErrorTypeChipSchema = z.object({
-  category: z.string(),
-  category_class: z.string(),
-  count: z.number(),
-});
-
-const kpiRecurringFailureRowSchema = z.object({
-  signature_id: z.string(),
-  fingerprint: z.string(),
-  algo_version: z.number(),
-  error_class: z.string().nullable(),
-  normalized_message: z.string(),
-  top_frame: z.string().nullable(),
-  category: z.string().optional(),
-  category_class: z.string().optional(),
-  short_summary: z.string().optional(),
-  merged_signature_ids: z.array(z.string()),
-  state: z.enum(['Active', 'Quiet', 'Not enough runs', 'Resurfaced']),
-  quiet_days: z.number().nullable(),
-  occurrence_count: z.number(),
-  raw_attempt_count: z.number(),
-  group_count: z.number(),
-  affected_test_count: z.number(),
-  affected_test_runs: z.number(),
-  rate_per_1k: z.number().nullable(),
-  affected_run_pct: z.number().nullable().optional(),
-  occurrences_14d: z.number(),
-  affected_runs_14d: z.number(),
-  rate_per_1k_14d: z.number().nullable(),
-  prior_occurrences_14d: z.number(),
-  prior_affected_runs_14d: z.number(),
-  prior_rate_per_1k_14d: z.number().nullable(),
-  delta_rate_per_1k: z.number().nullable(),
-  occurrences_7d: z.number(),
-  affected_runs_7d: z.number(),
-  trend_14d: z.array(z.number()).optional(),
-  trend_direction: z.string().optional(),
-  first_seen_at: z.string(),
-  last_seen_at: z.string(),
-  repositories: z.array(z.string()),
-  apps: z.array(z.string()),
-  lanes: z.array(z.string()),
-  pr_numbers: z.array(z.number()),
-  latest_verdict_label: z.string().nullable(),
-});
-
-const kpiFailuresCursorPageSchema = z.object({
-  items: z.array(kpiRecurringFailureRowSchema),
-  next_cursor: z.string().nullable(),
-  prev_cursor: z.string().nullable(),
-  has_next: z.boolean(),
-  total_count: z.number(),
-});
-
-export const kpiFailuresIndexResponseSchema = z.object({
-  computed_at: z.string(),
-  filters: kpiFiltersSchema,
-  filter_options: kpiFilterOptionsSchema.optional(),
-  state_filter: z.string(),
-  error_type_filter: z.string().optional(),
-  token_filter: z.string().optional(),
-  search_query: z.string().optional(),
-  window_days: z.number(),
-  sample_size: z.number(),
-  notices: z.array(z.string()),
-  summary: kpiFailuresIndexSummarySchema,
-  shared_root_causes: z.array(kpiSharedRootCauseGroupSchema),
-  error_type_chips: z.array(kpiErrorTypeChipSchema),
-  lane_coverage: kpiLaneCoverageSchema,
-  page: kpiFailuresCursorPageSchema,
-});
-
-const kpiFailureFirstSeenSchema = z.object({
-  first_seen_at: z.string(),
-  report_group_id: z.string().nullable(),
-  repository: z.string().nullable(),
-  lane: z.string().nullable(),
-  branch: z.string().nullable(),
-  commit_sha: z.string().nullable(),
-  gh_pr_number: z.number().nullable(),
-  run_url: z.string().optional(),
-});
-
-const kpiFailureVerdictSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  decided_by: z.string().nullable(),
-  rule: z.string().nullable(),
-  confidence: z.number().nullable(),
-  summary: z.string().nullable(),
-  model: z.string().nullable(),
-  triage_url: z.string().nullable(),
-  created_at: z.string(),
-});
-
-const kpiFailureDailyPointSchema = z.object({
-  date: z.string(),
-  occurrence_count: z.number(),
-  raw_attempt_count: z.number(),
-  group_count: z.number(),
-  affected_test_runs: z.number(),
-  rate_per_1k: z.number().nullable(),
-});
-
-const kpiFailureAffectedTestSchema = z.object({
-  test_id: z.string(),
-  test_key: z.string(),
-  zephyr_key: z.string().nullable(),
-  file: z.string(),
-  full_title: z.string(),
-  repository: z.string(),
-  framework: z.string(),
-  group_count: z.number(),
-  run_count: z.number(),
-  fail_count: z.number(),
-  last_seen_at: z.string(),
-});
-
-const kpiFailureAffectedRepoSchema = z.object({
-  repository: z.string(),
-  app: z.string(),
-  occurrence_count: z.number(),
-  group_count: z.number(),
-  affected_runs: z.number(),
-  rate_per_1k: z.number().nullable(),
-  affected_run_pct: z.number().nullable().optional(),
-  lanes: z.array(z.string()),
-});
-
-export const kpiFailureDetailResponseSchema = z.object({
-  computed_at: z.string().optional(),
-  notices: z.array(z.string()).optional(),
-  filters: kpiFiltersSchema,
-  requested_signature_id: z.string(),
-  canonical_signature_id: z.string(),
-  merged_into_id: z.string().nullable(),
-  merged_signature_ids: z.array(z.string()),
-  fingerprint: z.string(),
-  algo_version: z.number(),
-  error_class: z.string().nullable(),
-  normalized_message: z.string(),
-  top_frame: z.string().nullable(),
-  category: z.string().optional(),
-  category_class: z.string().optional(),
-  short_summary: z.string().optional(),
-  sample_message: z.string().nullable(),
-  state: z.enum(['Active', 'Quiet', 'Not enough runs', 'Resurfaced']),
-  quiet_days: z.number().nullable(),
-  occurrence_count: z.number(),
-  raw_attempt_count: z.number(),
-  group_count: z.number(),
-  group_count_7d: z.number(),
-  affected_test_count: z.number(),
-  affected_test_runs: z.number(),
-  rate_per_1k: z.number().nullable(),
-  affected_run_pct: z.number().nullable().optional(),
-  occurrences_14d: z.number(),
-  affected_runs_14d: z.number(),
-  rate_per_1k_14d: z.number().nullable(),
-  prior_occurrences_14d: z.number(),
-  prior_affected_runs_14d: z.number(),
-  prior_rate_per_1k_14d: z.number().nullable(),
-  delta_rate_per_1k: z.number().nullable(),
-  occurrences_7d: z.number(),
-  affected_runs_7d: z.number(),
-  last_seen_at: z.string().nullable(),
-  first_seen: kpiFailureFirstSeenSchema,
-  latest_run_url: z.string().optional(),
-  latest_verdict: kpiFailureVerdictSchema.nullable(),
-  daily_series: z.array(kpiFailureDailyPointSchema),
-  affected_tests: z.array(kpiFailureAffectedTestSchema),
-  affected_tests_truncated: z.boolean(),
-  affected_tests_limit: z.number(),
-  affected_repos: z.array(kpiFailureAffectedRepoSchema),
-  pr_numbers: z.array(z.number()),
-});
-
-const kpiSearchPageMatchSchema = z.object({
-  title: z.string(),
-  description: z.string(),
-  href: z.string(),
-});
-
-const kpiSearchRepoMatchSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  href: z.string(),
-});
-
-const kpiSearchLaneMatchSchema = z.object({
-  repository: z.string(),
-  display_name: z.string(),
-  lane: z.string(),
-  href: z.string(),
-});
-
-const kpiSearchTestMatchSchema = z.object({
-  test_id: z.string(),
-  full_title: z.string(),
-  file: z.string(),
-  repository: z.string(),
-  zephyr_key: z.string().nullable(),
-  href: z.string(),
-});
-
-const kpiSearchSignatureMatchSchema = z.object({
-  signature_id: z.string(),
-  category: z.string(),
-  short_summary: z.string(),
-  href: z.string(),
-});
-
-export const kpiSearchResponseSchema = z.object({
-  computed_at: z.string(),
-  query: z.string(),
-  limit: z.number(),
-  notices: z.array(z.string()),
-  pages: z.array(kpiSearchPageMatchSchema),
-  repos: z.array(kpiSearchRepoMatchSchema),
-  lanes: z.array(kpiSearchLaneMatchSchema),
-  tests: z.array(kpiSearchTestMatchSchema),
-  failure_signatures: z.array(kpiSearchSignatureMatchSchema),
-});
-
-export type KpiOverviewResponse = z.infer<typeof kpiOverviewResponseSchema>;
-export type KpiMetricDetailResponse = z.infer<typeof kpiMetricDetailResponseSchema>;
-export type KpiRepoDetailResponse = z.infer<typeof kpiRepoDetailResponseSchema>;
-export type KpiFlakyIndexResponse = z.infer<typeof kpiFlakyIndexResponseSchema>;
-export type KpiTestDetailResponse = z.infer<typeof kpiTestDetailResponseSchema>;
-export type KpiTriageIndexResponse = z.infer<typeof kpiTriageIndexResponseSchema>;
-export type KpiTriageGroupDetail = z.infer<typeof kpiTriageGroupDetailSchema>;
-export type KpiFalseRedResponse = z.infer<typeof kpiFalseRedResponseSchema>;
-export type KpiFailuresIndexResponse = z.infer<typeof kpiFailuresIndexResponseSchema>;
-export type KpiFailureDetailResponse = z.infer<typeof kpiFailureDetailResponseSchema>;
-export type KpiSearchResponse = z.infer<typeof kpiSearchResponseSchema>;
-export type KpiGradeResult = z.infer<typeof kpiGradeResultSchema>;
-export type KpiOverviewCard = z.infer<typeof kpiOverviewKpiCardSchema>;
-export type KpiPanelError = z.infer<typeof kpiPanelErrorSchema>;
-export type KpiWeeklyTrendPoint = z.infer<typeof kpiWeeklyTrendPointSchema>;
-export type KpiTargetSpec = z.infer<typeof kpiTargetSpecSchema>;
-export type KpiOverviewWeeklyTrendsPanel = z.infer<typeof kpiOverviewWeeklyTrendsPanelSchema>;
-export type KpiOverviewMoMRow = z.infer<typeof kpiOverviewMoMRowSchema>;
-export type KpiOverviewMoMCell = z.infer<typeof kpiOverviewMoMCellSchema>;
-export type KpiOverviewScorecardRow = z.infer<typeof kpiOverviewScorecardRowSchema>;
-export type KpiOverviewTopFailuresPanel = z.infer<typeof kpiOverviewTopFailuresPanelSchema>;
-export type KpiOverviewTopFailureItem = z.infer<typeof kpiOverviewTopFailureItemSchema>;
-export type KpiOverviewTopFlakyPanel = z.infer<typeof kpiOverviewTopFlakyPanelSchema>;
-export type KpiOverviewTriagePanel = z.infer<typeof kpiOverviewTriagePanelSchema>;
-export type KpiMetricLanesPanel = z.infer<typeof kpiMetricLanesPanelSchema>;
-export type KpiMetricLaneRow = z.infer<typeof kpiMetricLaneRowSchema>;
-export type KpiMetricRepoShareRow = z.infer<typeof kpiMetricRepoShareRowSchema>;
-export type KpiRepoPlatformRow = z.infer<typeof kpiRepoPlatformRowSchema>;
-export type KpiFlakyTestRow = z.infer<typeof kpiFlakyTestRowSchema>;
-export type KpiTestDetailFailureGroup = z.infer<typeof kpiTestDetailFailureGroupSchema>;
-export type KpiTestDetailLaneRow = z.infer<typeof kpiTestDetailLaneRowSchema>;
-export type KpiTestDetailRunPoint = z.infer<typeof kpiTestDetailRunPointSchema>;
-export type KpiPrTriageVerdictRow = z.infer<typeof kpiPrTriageVerdictRowSchema>;
-export type KpiTriageWeeklyCount = z.infer<typeof kpiTriageWeeklyCountSchema>;
-export type KpiTriageConfidenceDist = z.infer<typeof kpiTriageConfidenceDistSchema>;
-export type KpiPrFalseRedReasonMix = z.infer<typeof kpiPrFalseRedReasonMixSchema>;
-export type KpiFalseRedAttributionCard = z.infer<typeof kpiFalseRedAttributionCardSchema>;
-export type KpiFalseRedRepoRow = z.infer<typeof kpiFalseRedRepoRowSchema>;
-export type KpiRedPrLaneRow = z.infer<typeof kpiRedPrLaneRowSchema>;
-export type KpiRecurringFailureRow = z.infer<typeof kpiRecurringFailureRowSchema>;
-export type KpiFailureDailyPoint = z.infer<typeof kpiFailureDailyPointSchema>;
-export type KpiFailureAffectedTest = z.infer<typeof kpiFailureAffectedTestSchema>;
-export type KpiFailureAffectedRepo = z.infer<typeof kpiFailureAffectedRepoSchema>;
+export interface KpiPanelResult<T> {
+  data: T | null;
+  error: KpiPanelError | null;
+}
+
+export interface KpiFilters {
+  app: string;
+  repo: string;
+  stage: string;
+  lane: string;
+  platform: string;
+  window: string;
+  sort: string;
+  page?: number;
+  limit?: number;
+  window_days: number;
+  from: string;
+  to: string;
+}
+
+export interface KpiFilterOptions {
+  apps: string[];
+  repos: string[];
+  stages: string[];
+  lanes: string[];
+  platforms: string[];
+}
+
+export interface KpiLaneCoverage {
+  total_lanes: number;
+  orchestrated_lanes: number;
+  upload_only_lanes: number;
+  strict_supported_lanes: number;
+  total_runs: number;
+  orchestrated_runs: number;
+  upload_only_runs: number;
+  covered_lanes: string[];
+  upload_only_lane_names: string[];
+  notes: string[];
+}
+
+export interface KpiTargetSpec {
+  metric: string;
+  repository: string;
+  direction: 'gte' | 'lte';
+  threshold: number;
+  unit: 'percent' | 'ms';
+  min_sample_size: number;
+  label: string;
+  effective_from: string;
+}
+
+export interface KpiGradeResult {
+  status: 'on_track' | 'at_risk' | 'off_track' | 'not_applicable';
+  label: string;
+  gap_text: string;
+  value: number | null;
+  target: number;
+  direction: string;
+}
+
+export interface KpiWeeklyTrendPoint {
+  week_start: string;
+  is_partial: boolean;
+  bucket_label?: string;
+  has_activity: boolean;
+  main_pass_rate: number | null;
+  main_lane_pass_rate: number | null;
+  main_strict_lane_pass_rate: number | null;
+  main_tests_total: number | null;
+  main_lanes_total: number | null;
+  first_try_test_rate: number | null;
+  first_try_passed: number | null;
+  first_try_total: number | null;
+  pr_false_red_rate: number | null;
+  pr_false_red_count: number | null;
+  pr_settled_red_count: number | null;
+  flaky_test_rate: number | null;
+  flaky_test_count: number | null;
+  flaky_tests_total: number | null;
+  e2e_p50_ms: number | null;
+  e2e_p90_ms: number | null;
+  e2e_sample_count: number | null;
+  recurring_failures_count: number | null;
+  triage_coverage_rate: number | null;
+}
+
+export interface KpiRepoWeeklyTrendSeries {
+  repository: string;
+  display_name: string;
+  series: KpiWeeklyTrendPoint[];
+}
+
+export interface KpiOverviewWeeklyTrendsPanel {
+  overall: KpiWeeklyTrendPoint[];
+  by_repo: KpiRepoWeeklyTrendSeries[];
+}
+
+export interface KpiOverviewCard {
+  metric: string;
+  slug: string;
+  title: string;
+  value: number | null;
+  prior_value: number | null;
+  display_value: string;
+  comparison_text: string;
+  direction_label: string;
+  target: KpiTargetSpec;
+  target_label: string;
+  grade: KpiGradeResult;
+  sample_size: number;
+  sample_label: string;
+  sparkline: Array<number | null>;
+  href: string;
+  subtext?: string;
+}
+
+export interface KpiOverviewHealthRollup {
+  on_track: number;
+  at_risk: number;
+  off_track: number;
+  not_applicable: number;
+  period_label: string;
+  summary_text: string;
+}
+
+export interface KpiOverviewCardsPanel {
+  cards: KpiOverviewCard[];
+  health_rollup: KpiOverviewHealthRollup;
+}
+
+export interface KpiOverviewMoMCell {
+  metric: string;
+  value: number | null;
+  display_value: string;
+  sample_size: number;
+  grade: KpiGradeResult;
+}
+
+export interface KpiOverviewMoMRow {
+  month_key: string;
+  month_label: string;
+  is_current: boolean;
+  is_partial: boolean;
+  metrics: KpiOverviewMoMCell[];
+}
+
+export interface KpiOverviewMoMPanel {
+  months: KpiOverviewMoMRow[];
+}
+
+export interface KpiOverviewScorecardRow {
+  repository: string;
+  display_name: string;
+  is_orchestrated: boolean;
+  runs_count: number;
+  main_pass_rate: KpiGradeResult;
+  first_try_test_rate: KpiGradeResult;
+  pr_false_red_rate: KpiGradeResult;
+  flaky_test_rate: KpiGradeResult;
+  pr_run_time_p50_ms: KpiGradeResult;
+  href: string;
+}
+
+export interface KpiOverviewScorecardPanel {
+  repos: KpiOverviewScorecardRow[];
+}
+
+export interface KpiOverviewTopFailureItem {
+  signature_id: string;
+  category: string;
+  category_class: string;
+  short_summary: string;
+  state: string;
+  occurrence_count: number;
+  rate_per_1k: number | null;
+  affected_run_pct?: number | null;
+  trend_direction: string;
+  href: string;
+}
+
+export interface KpiOverviewTopFailuresPanel {
+  items: KpiOverviewTopFailureItem[];
+  total_count: number;
+  href: string;
+}
+
+export interface KpiOverviewTopFlakyItem {
+  test_id: string;
+  full_title: string;
+  repository: string;
+  flaky_commit_count: number;
+  total_commit_count: number;
+  total_runs: number;
+  flake_rate: number;
+  impact_score: number;
+  last_run_url?: string;
+  href: string;
+}
+
+export interface KpiOverviewTopFlakyPanel {
+  items: KpiOverviewTopFlakyItem[];
+  total_count: number;
+  href: string;
+}
+
+export interface KpiTriageReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface KpiOverviewTriagePanel {
+  total_verdicts: number;
+  triaged_prs: number;
+  unblocked_count: number;
+  blocked_count: number;
+  needs_review_count: number;
+  conflict_count: number;
+  reuse_rate: number | null;
+  reasons?: KpiTriageReasonCount[];
+  unblock_reasons: KpiTriageReasonCount[];
+  block_reasons: KpiTriageReasonCount[];
+  href: string;
+}
+
+export interface KpiRepoPlatformRow {
+  platform: string;
+  runs_count: number;
+  main_pass_rate: KpiGradeResult;
+  first_try_test_rate: KpiGradeResult;
+  pr_false_red_rate: KpiGradeResult;
+  flaky_test_rate: KpiGradeResult;
+}
+
+export interface KpiOverviewResponse {
+  computed_at: string;
+  filters: KpiFilters;
+  highlighted_metric: string;
+  sample_size: number;
+  filter_options: KpiFilterOptions;
+  notices: string[];
+  degraded: boolean;
+  cards: KpiPanelResult<KpiOverviewCardsPanel>;
+  weekly_trends: KpiPanelResult<KpiOverviewWeeklyTrendsPanel>;
+  mom_table: KpiPanelResult<KpiOverviewMoMPanel>;
+  scorecard: KpiPanelResult<KpiOverviewScorecardPanel>;
+  top_failures: KpiPanelResult<KpiOverviewTopFailuresPanel>;
+  top_flaky: KpiPanelResult<KpiOverviewTopFlakyPanel>;
+  triage_summary: KpiPanelResult<KpiOverviewTriagePanel>;
+  platform_comparison?: KpiPanelResult<KpiRepoPlatformRow[]>;
+}
+
+export interface KpiMetricDetailHero {
+  metric: string;
+  slug: string;
+  title: string;
+  definition: string;
+  value: number | null;
+  prior_value: number | null;
+  display_value: string;
+  comparison_text: string;
+  direction_label: string;
+  target: KpiTargetSpec;
+  target_label: string;
+  grade: KpiGradeResult;
+  sample_size: number;
+  sample_label: string;
+}
+
+export interface KpiMetricRepoShareRow {
+  repository: string;
+  display_name: string;
+  count: number;
+  total: number;
+  share_percent: number;
+}
+
+export interface KpiMetricLaneRow {
+  repository: string;
+  display_name: string;
+  lane: string;
+  stage: string;
+  runs_count: number;
+  passed_count: number;
+  failed_count: number;
+  total_count?: number;
+  value: number | null;
+  display_value: string;
+  grade: KpiGradeResult;
+  first_try_value?: number | null;
+  first_try_display_value?: string;
+  first_try_passed?: number;
+  first_try_total?: number;
+  first_try_grade?: KpiGradeResult | null;
+  false_red_value?: number | null;
+  false_red_display_value?: string;
+  false_red_count?: number;
+  false_red_settled_count?: number;
+  false_red_grade?: KpiGradeResult | null;
+  is_perfect: boolean;
+  is_low_sample: boolean;
+  is_orchestrated: boolean;
+}
+
+export interface KpiMetricLanesPanel {
+  items: KpiMetricLaneRow[];
+  perfect_lanes_count: number;
+  total_lanes_count: number;
+  unorchestrated_repos?: string[];
+}
+
+export interface KpiMetricReasonRow {
+  signature_id: string;
+  category: string;
+  category_class: string;
+  short_summary: string;
+  occurrence_count: number;
+  group_count: number;
+  href: string;
+}
+
+export interface KpiMetricFailedRunRow {
+  report_group_id: string;
+  repository: string;
+  display_name: string;
+  lane: string;
+  stage: string;
+  branch: string;
+  commit_sha: string;
+  short_sha: string;
+  gh_pr_number: number | null;
+  created_at: string;
+  run_url: string;
+  tests_failed: number;
+  tests_total: number;
+  duration_ms: number | null;
+}
+
+export interface KpiMetricDetailResponse {
+  computed_at: string;
+  metric: string;
+  slug: string;
+  filters: KpiFilters;
+  filter_options?: KpiFilterOptions;
+  sample_size: number;
+  notices: string[];
+  degraded: boolean;
+  hero: KpiPanelResult<KpiMetricDetailHero>;
+  weekly_trend: KpiPanelResult<KpiOverviewWeeklyTrendsPanel>;
+  failure_share_by_repo: KpiPanelResult<KpiMetricRepoShareRow[]>;
+  lanes: KpiPanelResult<KpiMetricLanesPanel>;
+  top_reasons: KpiPanelResult<KpiMetricReasonRow[]>;
+  failed_runs: KpiPanelResult<KpiMetricFailedRunRow[]>;
+}
+
+export interface KpiAppFlakyCount {
+  app: string;
+  count: number;
+  prior_count: number | null;
+  delta: number | null;
+}
+
+export interface KpiFlakyTestRow {
+  test_id: string;
+  test_key: string;
+  zephyr_key: string | null;
+  file: string;
+  full_title: string;
+  repository: string;
+  app: string | null;
+  framework: string;
+  project: string | null;
+  platform: string | null;
+  flaky_commit_count: number;
+  total_commit_count: number;
+  total_runs: number;
+  flake_rate: number;
+  impact_score?: number;
+  state?: string;
+  runs_after_last_flaky?: number;
+  last_flaky_at: string;
+  last_commit_sha: string;
+  last_run_url?: string;
+  lanes: string[];
+}
+
+export interface KpiFlakyIndexSummary {
+  flaky_rate: KpiGradeResult;
+  flaky_count: number;
+  total_tested: number;
+  prior_flaky_rate: number | null;
+  comparison_text: string;
+  direction_label: string;
+  target_label: string;
+  new_count: number;
+  ongoing_count: number;
+  fixed_count: number;
+  all_count: number;
+  state_window_days?: number;
+}
+
+export interface KpiFlakyCursorPage {
+  items: KpiFlakyTestRow[];
+  next_cursor: string | null;
+  prev_cursor: string | null;
+  has_next: boolean;
+  total_count: number;
+}
+
+export interface KpiFlakyIndexResponse {
+  computed_at: string;
+  filters: KpiFilters;
+  filter_options?: KpiFilterOptions;
+  state_filter: string;
+  search_query?: string;
+  window_days: number;
+  min_flaky_commits: number;
+  sample_size: number;
+  notices: string[];
+  summary: KpiFlakyIndexSummary;
+  by_app: KpiAppFlakyCount[];
+  lane_coverage: KpiLaneCoverage;
+  weekly_series: KpiWeeklyTrendPoint[];
+  page: KpiFlakyCursorPage;
+}
+
+export interface KpiTestDetailSummary {
+  flake_rate: number | null;
+  flaky_commits: number;
+  total_commits: number;
+  runs_affected: number;
+  total_runs: number;
+  pass_count: number;
+  fail_count: number;
+  flaky_count: number;
+  first_flaky_at: string | null;
+  last_flaky_at: string | null;
+}
+
+export interface KpiTestDetailRunPoint {
+  report_group_id: string;
+  outcome: string;
+  stage: string;
+  lane: string;
+  platform?: string;
+  commit_sha: string;
+  short_sha: string;
+  branch: string;
+  gh_pr_number: number | null;
+  created_at: string;
+  report_url: string;
+  github_pr_url?: string;
+  attempts_summary: string;
+  signature_ids: string[];
+}
+
+export interface KpiTestDetailFailureGroup {
+  signature_id: string;
+  category: string;
+  category_class: string;
+  short_summary: string;
+  error_class: string | null;
+  normalized_message: string;
+  top_frame: string | null;
+  occurrence_count: number;
+  latest_verdict_label: string | null;
+}
+
+export interface KpiTestDetailLaneRow {
+  lane: string;
+  stage: string;
+  platform?: string;
+  runs_count: number;
+  flaky_count: number;
+  fail_count: number;
+  flake_rate: number | null;
+}
+
+export interface KpiTestDetailResponse {
+  computed_at: string;
+  filters: KpiFilters;
+  notices: string[];
+  sample_size: number;
+  test_id: string;
+  test_key: string;
+  zephyr_key: string | null;
+  file: string;
+  full_title: string;
+  repository: string;
+  app: string;
+  framework: string;
+  github_file_url?: string;
+  state: string;
+  is_flaky: boolean;
+  first_seen_at: string;
+  last_seen_at: string;
+  latest_verdict_label: string | null;
+  summary: KpiTestDetailSummary;
+  run_history: KpiTestDetailRunPoint[];
+  how_it_fails: KpiTestDetailFailureGroup[];
+  where_it_flakes: KpiTestDetailLaneRow[];
+  recent_runs: KpiTestDetailRunPoint[];
+}
+
+export interface KpiPrTriageVerdictRow {
+  id: string;
+  report_group_id: string;
+  has_workflow_summary: boolean;
+  ai_cost_usd?: number | null;
+  repository: string;
+  pr_number: number;
+  lane: string;
+  commit_sha: string;
+  run_url: string;
+  test_title: string;
+  signature_id: string;
+  error_class: string;
+  error_message: string;
+  label: string;
+  outcome: string;
+  decided_by: string;
+  rule: string;
+  confidence: number | null;
+  model: string;
+  summary: string;
+  triage_url: string;
+  reused: boolean;
+  is_conflict: boolean;
+  needs_review: boolean;
+  created_at: string;
+}
+
+export interface KpiOverturnRatePlaceholder {
+  tracked: boolean;
+  label: string;
+  description: string;
+}
+
+export interface KpiTriageIndexSummary {
+  total_verdicts: number;
+  triaged_prs: number;
+  unblocked_count: number;
+  blocked_count: number;
+  needs_review_count: number;
+  conflict_count: number;
+  conflict_verdict_count?: number;
+  low_confidence_count?: number;
+  reused_count: number;
+  reuse_rate: number | null;
+  total_ai_cost_usd?: number | null;
+  ai_calls_count?: number;
+  overturn_rate: KpiOverturnRatePlaceholder;
+}
+
+export interface KpiTriageConflict {
+  repository: string;
+  gh_pr_number: number;
+  signature_id: string;
+  signature_summary: string;
+  unblocked: KpiPrTriageVerdictRow[];
+  blocked: KpiPrTriageVerdictRow[];
+}
+
+export interface KpiTriageWeeklyCount {
+  week_start: string;
+  is_partial: boolean;
+  bucket_label?: string;
+  unblocked: number;
+  blocked: number;
+  other: number;
+  total: number;
+}
+
+export interface KpiTriageConfidenceDist {
+  below_70: number;
+  mid_70_85: number;
+  above_85: number;
+  unscored: number;
+}
+
+export interface KpiTriageCursorPage {
+  items: KpiPrTriageVerdictRow[];
+  next_cursor: string | null;
+  prev_cursor: string | null;
+  has_next: boolean;
+  total_count: number;
+}
+
+export interface KpiTriageIndexResponse {
+  computed_at: string;
+  filters: KpiFilters;
+  filter_options?: KpiFilterOptions;
+  verdict_filter: string;
+  sample_size: number;
+  notices: string[];
+  summary: KpiTriageIndexSummary;
+  conflicts: KpiTriageConflict[];
+  weekly_counts: KpiTriageWeeklyCount[];
+  confidence_distribution: KpiTriageConfidenceDist;
+  unblock_reasons: KpiTriageReasonCount[];
+  block_reasons: KpiTriageReasonCount[];
+  page: KpiTriageCursorPage;
+}
+
+export interface KpiTriageGroupDetail {
+  report_group_id: string;
+  repository: string;
+  branch: string;
+  commit_sha: string;
+  lane: string;
+  framework: string;
+  stage: string;
+  status: string;
+  gh_run_id: string;
+  gh_run_attempt: string;
+  pr_number: number | null;
+  run_url: string;
+  triage_url: string;
+  triage_summary: string;
+  ai_cost_usd?: number | null;
+  ai_calls_count?: number;
+  created_at: string;
+  run_created_at?: string;
+  verdicts: KpiPrTriageVerdictRow[];
+  computed_at: string;
+}
+
+export interface KpiFalseRedTestRef {
+  test_id: string;
+  full_title: string;
+  file: string;
+}
+
+export interface KpiRedPrLaneRow {
+  report_group_id: string;
+  repository: string;
+  app: string;
+  lane: string;
+  branch: string;
+  gh_pr_number: number;
+  commit_sha: string;
+  gh_run_id: string;
+  gh_run_attempt: string;
+  platform: string | null;
+  framework: string;
+  has_orchestration: boolean;
+  orch_status: string | null;
+  created_at: string;
+  age_seconds: number;
+  settled: boolean;
+  still_red: boolean;
+  went_green_on_rerun: boolean;
+  failing_on_main: boolean;
+  other_prs_count: number;
+  all_signatures_failing_elsewhere: boolean;
+  failed_signature_count: number;
+  tests_failed: number;
+  reason: 'went_green_on_rerun' | 'failing_elsewhere' | 'other';
+  cause?: string;
+  run_url: string;
+  flaky_tests?: KpiFalseRedTestRef[];
+}
+
+export interface KpiFalseRedHero {
+  grade: KpiGradeResult;
+  false_red_rate: number | null;
+  prior_false_red_rate: number | null;
+  comparison_text: string;
+  direction_label: string;
+  target_label: string;
+  settled_red_lanes: number;
+  settled_false_red_lanes: number;
+  unsettled_red_lanes: number;
+  still_red_lanes: number;
+  definition: string;
+}
+
+export interface KpiFalseRedRepoRow {
+  repository: string;
+  display_name: string;
+  false_red_rate: number | null;
+  grade: KpiGradeResult;
+  settled_red_lanes: number;
+  settled_false_red_lanes: number;
+  unsettled_red_lanes: number;
+  went_green_on_rerun: number;
+  failing_elsewhere: number;
+  other: number;
+  reports_href: string;
+}
+
+export interface KpiFalseRedAttributionCard {
+  cause: string;
+  reason: string;
+  label: string;
+  description: string;
+  count: number;
+  share: number;
+  reports_href: string;
+}
+
+export interface KpiPrFalseRedReasonMix {
+  went_green_on_rerun: number;
+  failing_elsewhere: number;
+  other: number;
+  total: number;
+}
+
+export interface KpiFalseRedTestSummary {
+  test_id: string;
+  full_title: string;
+  file: string;
+  repository: string;
+  false_reds: number;
+  runs_count: number;
+}
+
+export interface KpiFalseRedCursorPage {
+  items: KpiRedPrLaneRow[];
+  next_cursor: string | null;
+  prev_cursor: string | null;
+  has_next: boolean;
+  total_count: number;
+}
+
+export interface KpiFalseRedResponse {
+  computed_at: string;
+  filters: KpiFilters;
+  filter_options?: KpiFilterOptions;
+  cause_filter: string;
+  window_days: number;
+  settled_after_hours: number;
+  is_lower_bound: boolean;
+  rate_qualifier: string;
+  sample_size: number;
+  notices: string[];
+  hero: KpiFalseRedHero;
+  by_repo: KpiFalseRedRepoRow[];
+  attribution: KpiFalseRedAttributionCard[];
+  reason_mix: KpiPrFalseRedReasonMix;
+  false_reds: KpiFalseRedCursorPage;
+  tests_behind_false_reds: KpiFalseRedTestSummary[];
+  unsettled_red_lanes: number;
+  lane_coverage: KpiLaneCoverage;
+}
+
+export interface KpiFailuresIndexSummary {
+  total_signatures: number;
+  active_count: number;
+  resurfaced_count: number;
+  quiet_count: number;
+  not_enough_runs_count: number;
+  dormant_count: number;
+  new_count: number;
+  rising_count: number;
+  history_too_short: boolean;
+  total_occurrences: number;
+  triaged_count: number;
+}
+
+export interface KpiSharedRootCauseGroup {
+  token: string;
+  label: string;
+  signature_count: number;
+  distinct_test_count?: number;
+  total_occurrences: number;
+  signature_ids: string[];
+  sample_summary: string;
+  member_signatures?: string[];
+}
+
+export interface KpiErrorTypeChip {
+  category: string;
+  category_class: string;
+  count: number;
+}
+
+export interface KpiRecurringFailureRow {
+  signature_id: string;
+  fingerprint: string;
+  algo_version: number;
+  error_class: string | null;
+  normalized_message: string;
+  top_frame: string | null;
+  category?: string;
+  category_class?: string;
+  short_summary?: string;
+  merged_signature_ids: string[];
+  state: 'Active' | 'Quiet' | 'Not enough runs' | 'Resurfaced';
+  quiet_days: number | null;
+  occurrence_count: number;
+  raw_attempt_count: number;
+  group_count: number;
+  affected_test_count: number;
+  affected_test_runs: number;
+  rate_per_1k: number | null;
+  affected_run_pct?: number | null;
+  occurrences_14d: number;
+  affected_runs_14d: number;
+  rate_per_1k_14d: number | null;
+  prior_occurrences_14d: number;
+  prior_affected_runs_14d: number;
+  prior_rate_per_1k_14d: number | null;
+  delta_rate_per_1k: number | null;
+  occurrences_7d: number;
+  affected_runs_7d: number;
+  trend_14d?: number[];
+  trend_direction?: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  repositories: string[];
+  apps: string[];
+  lanes: string[];
+  pr_numbers: number[];
+  latest_verdict_label: string | null;
+}
+
+export interface KpiFailuresCursorPage {
+  items: KpiRecurringFailureRow[];
+  next_cursor: string | null;
+  prev_cursor: string | null;
+  has_next: boolean;
+  total_count: number;
+}
+
+export interface KpiFailuresIndexResponse {
+  computed_at: string;
+  filters: KpiFilters;
+  filter_options?: KpiFilterOptions;
+  state_filter: string;
+  error_type_filter?: string;
+  token_filter?: string;
+  search_query?: string;
+  window_days: number;
+  sample_size: number;
+  notices: string[];
+  summary: KpiFailuresIndexSummary;
+  shared_root_causes: KpiSharedRootCauseGroup[];
+  error_type_chips: KpiErrorTypeChip[];
+  lane_coverage: KpiLaneCoverage;
+  page: KpiFailuresCursorPage;
+}
+
+export interface KpiFailureFirstSeen {
+  first_seen_at: string;
+  report_group_id: string | null;
+  repository: string | null;
+  lane: string | null;
+  branch: string | null;
+  commit_sha: string | null;
+  gh_pr_number: number | null;
+  run_url?: string;
+}
+
+export interface KpiFailureVerdict {
+  id: string;
+  label: string;
+  decided_by: string | null;
+  rule: string | null;
+  confidence: number | null;
+  summary: string | null;
+  model: string | null;
+  triage_url: string | null;
+  created_at: string;
+}
+
+export interface KpiFailureDailyPoint {
+  date: string;
+  occurrence_count: number;
+  raw_attempt_count: number;
+  group_count: number;
+  affected_test_runs: number;
+  rate_per_1k: number | null;
+}
+
+export interface KpiFailureAffectedTest {
+  test_id: string;
+  test_key: string;
+  zephyr_key: string | null;
+  file: string;
+  full_title: string;
+  repository: string;
+  framework: string;
+  group_count: number;
+  run_count: number;
+  fail_count: number;
+  last_seen_at: string;
+}
+
+export interface KpiFailureAffectedRepo {
+  repository: string;
+  app: string;
+  occurrence_count: number;
+  group_count: number;
+  affected_runs: number;
+  rate_per_1k: number | null;
+  affected_run_pct?: number | null;
+  lanes: string[];
+}
+
+export interface KpiFailureDetailResponse {
+  computed_at?: string;
+  notices?: string[];
+  filters: KpiFilters;
+  requested_signature_id: string;
+  canonical_signature_id: string;
+  merged_into_id: string | null;
+  merged_signature_ids: string[];
+  fingerprint: string;
+  algo_version: number;
+  error_class: string | null;
+  normalized_message: string;
+  top_frame: string | null;
+  category?: string;
+  category_class?: string;
+  short_summary?: string;
+  sample_message: string | null;
+  state: 'Active' | 'Quiet' | 'Not enough runs' | 'Resurfaced';
+  quiet_days: number | null;
+  occurrence_count: number;
+  raw_attempt_count: number;
+  group_count: number;
+  group_count_7d: number;
+  affected_test_count: number;
+  affected_test_runs: number;
+  rate_per_1k: number | null;
+  affected_run_pct?: number | null;
+  occurrences_14d: number;
+  affected_runs_14d: number;
+  rate_per_1k_14d: number | null;
+  prior_occurrences_14d: number;
+  prior_affected_runs_14d: number;
+  prior_rate_per_1k_14d: number | null;
+  delta_rate_per_1k: number | null;
+  occurrences_7d: number;
+  affected_runs_7d: number;
+  last_seen_at: string | null;
+  first_seen: KpiFailureFirstSeen;
+  latest_run_url?: string;
+  latest_verdict: KpiFailureVerdict | null;
+  daily_series: KpiFailureDailyPoint[];
+  affected_tests: KpiFailureAffectedTest[];
+  affected_tests_truncated: boolean;
+  affected_tests_limit: number;
+  affected_repos: KpiFailureAffectedRepo[];
+  pr_numbers: number[];
+}

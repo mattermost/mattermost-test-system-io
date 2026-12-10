@@ -301,7 +301,6 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 		"/api/v1/kpi/triage/" + rgID.String(),
 		"/api/v1/kpi/flaky?window=30d",
 		"/api/v1/kpi/tests/" + testID.String(),
-		"/api/v1/kpi/search?q=infra",
 	} {
 		apiBody := getRaw(t, env.ServerURL+apiPath)
 		assertNoSecretOrContextLeak(t, "API "+apiPath, apiBody, sentinels)
@@ -1756,9 +1755,9 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatalf("unified failures?state=all summary = %+v", failAll.Summary)
 	}
 
-	repoDetail := getJSON[kpi.RepoDetailResponse](t, env.ServerURL+"/api/v1/kpi/repos/mattermost/mattermost?window=30d")
-	if repoDetail.Tiles.Data == nil || len(*repoDetail.Tiles.Data) != 5 || repoDetail.Lanes.Data == nil || len(repoDetail.Lanes.Data.Items) == 0 {
-		t.Fatalf("unified repo detail unexpected: %+v", repoDetail)
+	repoOv := getJSON[kpi.OverviewResponse](t, env.ServerURL+"/api/v1/kpi/overview?repo=mattermost/mattermost&window=30d")
+	if repoOv.Cards.Data == nil || len(repoOv.Cards.Data.Cards) != 5 || repoOv.Scorecard.Data == nil || len(repoOv.Scorecard.Data.Repos) == 0 {
+		t.Fatalf("unified repo overview unexpected: %+v", repoOv)
 	}
 
 	frRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/false-red")

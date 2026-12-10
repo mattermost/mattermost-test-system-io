@@ -1,11 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  KpiMetricDetailResponse,
-  KpiOverviewResponse,
-  KpiRepoDetailResponse,
-} from '@/schemas/kpi';
+import type { KpiMetricDetailResponse, KpiOverviewResponse } from '@/schemas/kpi';
 import { renderFullAppAt } from '@/test_utils/router';
 
 vi.mock('@/contexts/auth_context', () => ({
@@ -40,7 +36,6 @@ vi.mock('@/services/api', async (importOriginal) => {
 });
 
 const useKpiOverviewMock = vi.fn();
-const useKpiRepoDetailMock = vi.fn();
 const useKpiMetricDetailMock = vi.fn();
 
 vi.mock('@/services/kpi', async (importOriginal) => {
@@ -48,7 +43,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
   return {
     ...actual,
     useKpiOverview: (...args: unknown[]) => useKpiOverviewMock(...args),
-    useKpiRepoDetail: (...args: unknown[]) => useKpiRepoDetailMock(...args),
     useKpiMetricDetail: (...args: unknown[]) => useKpiMetricDetailMock(...args),
     useKpiFalseRed: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
     useKpiFlaky: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
@@ -67,7 +61,6 @@ vi.mock('@/services/kpi', async (importOriginal) => {
       error: null,
       refetch: vi.fn(),
     }),
-    useKpiSearch: () => ({ data: undefined, isFetching: false, isError: false }),
   };
 });
 
@@ -480,202 +473,7 @@ function makeFullOverviewFixture(): KpiOverviewResponse {
       },
       error: null,
     },
-  };
-}
-
-function makeRepoDetailMobileFixture(includeTwoPlatforms = true): KpiRepoDetailResponse {
-  return {
-    computed_at: '2026-12-01T09:42:00Z',
-    repository: 'mattermost/mattermost-mobile',
-    filters: {
-      app: '',
-      repo: 'mattermost/mattermost-mobile',
-      stage: '',
-      lane: '',
-      platform: '',
-      window: '30d',
-      sort: 'lane_asc',
-      window_days: 30,
-      from: '2026-11-01T00:00:00Z',
-      to: '2026-12-01T09:42:00Z',
-    },
-    sample_size: 34,
-    notices: [],
-    degraded: false,
-    header: {
-      data: {
-        repository: 'mattermost/mattermost-mobile',
-        display_name: 'Mobile',
-        tracking_mode: 'upload_only',
-        is_orchestrated: false,
-        available_platforms: includeTwoPlatforms ? ['Android', 'iOS'] : ['Linux'],
-        main_runs_count: 7,
-        pr_runs_count: 27,
-        total_runs_count: 34,
-      },
-      error: null,
-    },
-    tiles: {
-      data: [
-        {
-          metric: 'main_pass_rate',
-          slug: 'main-pass',
-          title: 'Main pass rate',
-          value: 28.6,
-          prior_value: null,
-          display_value: '28.6%',
-          comparison_text: 'No prior period',
-          direction_label: 'No prior period',
-          target: {
-            metric: 'main_pass_rate',
-            repository: 'mattermost/mattermost-mobile',
-            direction: 'gte',
-            threshold: 95,
-            unit: 'percent',
-            min_sample_size: 10,
-            label: 'Proposed target',
-            effective_from: '2026-01-01T00:00:00Z',
-          },
-          target_label: 'Proposed target',
-          grade: makeGrade('off_track', 28.6, 95, 'Off track', '2 of 7 runs'),
-          sample_size: 7,
-          sample_label: '2 of 7 runs',
-          sparkline: [28.6],
-          href: '/kpi/main-pass',
-        },
-        {
-          metric: 'pr_run_time_p50_ms',
-          slug: 'run-time',
-          title: 'PR run time',
-          value: null,
-          prior_value: null,
-          display_value: 'N/A',
-          comparison_text: '',
-          direction_label: '',
-          target: {
-            metric: 'pr_run_time_p50_ms',
-            repository: 'mattermost/mattermost-mobile',
-            direction: 'lte',
-            threshold: 900_000,
-            unit: 'ms',
-            min_sample_size: 10,
-            label: 'Proposed target',
-            effective_from: '2026-01-01T00:00:00Z',
-          },
-          target_label: 'Proposed target',
-          grade: makeGrade(
-            'not_applicable',
-            null,
-            900_000,
-            'Not tracked',
-            "Mobile isn't orchestrated by TSIO yet, so run time isn't measured",
-            'lte',
-          ),
-          sample_size: 0,
-          sample_label: '',
-          sparkline: [],
-          href: '/kpi/run-time',
-        },
-      ],
-      error: null,
-    },
-    weekly_trends: { data: null, error: null },
-    platform_comparison: {
-      data: includeTwoPlatforms
-        ? [
-            {
-              platform: 'iOS',
-              runs_count: 5,
-              main_pass_rate: makeGrade('off_track', 40, 95, 'Off track', '2 of 5 runs'),
-              first_try_test_rate: makeGrade('off_track', 90.9, 99, 'Off track'),
-              pr_false_red_rate: makeGrade('on_track', 0, 5, 'On track', '', 'lte'),
-              flaky_test_rate: makeGrade('off_track', 4.9, 1.5, 'Off track', '', 'lte'),
-            },
-            {
-              platform: 'Android',
-              runs_count: 2,
-              main_pass_rate: makeGrade('not_applicable', 0, 95, 'Too few runs', '0 of 2 runs'),
-              first_try_test_rate: makeGrade('at_risk', 96.2, 99, 'At risk'),
-              pr_false_red_rate: makeGrade('on_track', 0, 5, 'On track', '', 'lte'),
-              flaky_test_rate: makeGrade('on_track', 1.0, 1.5, 'On track', '', 'lte'),
-            },
-          ]
-        : [
-            {
-              platform: 'Linux',
-              runs_count: 10,
-              main_pass_rate: makeGrade('on_track', 100, 95, 'On track'),
-              first_try_test_rate: makeGrade('on_track', 99.5, 99, 'On track'),
-              pr_false_red_rate: makeGrade('on_track', 0, 5, 'On track', '', 'lte'),
-              flaky_test_rate: makeGrade('on_track', 0.5, 1.5, 'On track', '', 'lte'),
-            },
-          ],
-      error: null,
-    },
-    lanes: {
-      data: {
-        items: [
-          {
-            repository: 'mattermost/mattermost-mobile',
-            display_name: 'Mobile',
-            lane: 'mobile-main-detox-ios',
-            stage: 'main',
-            runs_count: 2,
-            passed_count: 0,
-            failed_count: 2,
-            value: 0,
-            display_value: '0%',
-            grade: makeGrade('not_applicable', 0, 95, 'Too few runs'),
-            is_perfect: false,
-            is_low_sample: true,
-            is_orchestrated: false,
-          },
-        ],
-        perfect_lanes_count: 0,
-        total_lanes_count: 1,
-      },
-      error: null,
-    },
-    top_failures: {
-      data: {
-        items: [
-          {
-            signature_id: 'sig-mob-1',
-            category: 'UI Timeout',
-            category_class: 'timeout',
-            short_summary: 'Timed out waiting for interactive_dialog.screen',
-            state: 'Active',
-            occurrence_count: 31,
-            rate_per_1k: 21,
-            trend_direction: 'Steady',
-            href: '/kpi/failures/sig-mob-1',
-          },
-        ],
-        total_count: 126,
-        href: '/kpi/failures',
-      },
-      error: null,
-    },
-    top_flaky: {
-      data: {
-        items: [
-          {
-            test_id: 'test-mob-1',
-            full_title: 'MM-T3205 Remove user from private channel',
-            repository: 'mattermost/mattermost-mobile',
-            flaky_commit_count: 3,
-            total_commit_count: 3,
-            total_runs: 3,
-            flake_rate: 100,
-            impact_score: 95,
-            href: '/kpi/tests/test-mob-1',
-          },
-        ],
-        total_count: 17,
-        href: '/kpi/flaky',
-      },
-      error: null,
-    },
+    platform_comparison: { data: [], error: null },
   };
 }
 
@@ -900,12 +698,6 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
       error: null,
       refetch: vi.fn(),
     });
-    useKpiRepoDetailMock.mockReturnValue({
-      data: makeRepoDetailMobileFixture(true),
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
     useKpiMetricDetailMock.mockReturnValue({
       data: makeMetricDetailFixture('main-pass'),
       isLoading: false,
@@ -1043,46 +835,72 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     unmount();
   });
 
-  it('renders Repo Drill-Down with dashed Not tracked tile, Platform comparison when >= 2 platforms, and hides when < 2', async () => {
+  it('renders single-repo Overview with Platform comparison when >= 2 platforms, and hides when < 2', async () => {
+    const mobileOverview = makeFullOverviewFixture();
+    mobileOverview.filters.repo = 'mattermost/mattermost-mobile';
+    mobileOverview.platform_comparison = {
+      data: [
+        {
+          platform: 'iOS',
+          runs_count: 5,
+          main_pass_rate: makeGrade('off_track', 40, 95, 'Off track', '2 of 5 runs'),
+          first_try_test_rate: makeGrade('off_track', 90.9, 99, 'Off track'),
+          pr_false_red_rate: makeGrade('on_track', 0, 5, 'On track', '', 'lte'),
+          flaky_test_rate: makeGrade('off_track', 4.9, 1.5, 'Off track', '', 'lte'),
+        },
+        {
+          platform: 'Android',
+          runs_count: 2,
+          main_pass_rate: makeGrade('not_applicable', 0, 95, 'Too few runs', '0 of 2 runs'),
+          first_try_test_rate: makeGrade('at_risk', 96.2, 99, 'At risk'),
+          pr_false_red_rate: makeGrade('on_track', 0, 5, 'On track', '', 'lte'),
+          flaky_test_rate: makeGrade('on_track', 1.0, 1.5, 'On track', '', 'lte'),
+        },
+      ],
+      error: null,
+    };
+    useKpiOverviewMock.mockReturnValue({
+      data: mobileOverview,
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+
     const first = await renderFullAppAt('/kpi?repo=mattermost/mattermost-mobile');
-    expect(await screen.findByRole('heading', { name: 'Mobile' })).toBeInTheDocument();
-    expect(screen.getByText(/Results upload \(not orchestrated yet\)/)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'iOS vs Android' })).toBeInTheDocument();
-
-    // Dashed non-clickable Not tracked tile omits View details link
-    const notTrackedHeading = screen.getByRole('heading', { name: 'PR run time' });
-    const notTrackedArticle = notTrackedHeading.closest('article');
-    expect(notTrackedArticle?.className).toContain('border-dashed');
-    if (notTrackedArticle) {
-      expect(within(notTrackedArticle).getByText('Not tracked')).toBeInTheDocument();
-      expect(within(notTrackedArticle).queryByRole('link', { name: /View details/i })).toBeNull();
-    }
-
-    // Lane with < 5 runs shows Too few runs and links to /reports with ?lane=
-    expect(screen.getAllByText('Too few runs').length).toBeGreaterThanOrEqual(1);
-    const laneLink = screen.getByRole('link', { name: 'mobile-main-detox-ios' });
-    const laneHref = laneLink.getAttribute('href') ?? '';
-    expect(laneHref).toContain('/reports');
-    expect(laneHref).toContain('event=main');
-    expect(laneHref).toContain('lane=mobile-main-detox-ios');
+    expect(await screen.findByText('Platform comparison · last 30 days')).toBeInTheDocument();
+    const iosBtn = screen.getByRole('button', { name: 'iOS' });
+    expect(iosBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(iosBtn);
+    await waitFor(() => {
+      expect(first.router.state.location.search).toMatchObject({ platform: 'iOS' });
+    });
     first.unmount();
 
     // Single platform hides platform comparison table
-    const singlePlatformRepo = makeRepoDetailMobileFixture(false);
-    if (singlePlatformRepo.header.data) {
-      singlePlatformRepo.header.data.repository = 'mattermost/desktop';
-      singlePlatformRepo.header.data.display_name = 'Desktop';
-    }
-    useKpiRepoDetailMock.mockReturnValue({
-      data: singlePlatformRepo,
+    const singlePlatformOverview = makeFullOverviewFixture();
+    singlePlatformOverview.filters.repo = 'mattermost/desktop';
+    singlePlatformOverview.platform_comparison = {
+      data: [
+        {
+          platform: 'Linux',
+          runs_count: 10,
+          main_pass_rate: makeGrade('on_track', 100, 95, 'On track'),
+          first_try_test_rate: makeGrade('on_track', 99.5, 99, 'On track'),
+          pr_false_red_rate: makeGrade('on_track', 0, 5, 'On track', '', 'lte'),
+          flaky_test_rate: makeGrade('on_track', 0.5, 1.5, 'On track', '', 'lte'),
+        },
+      ],
+      error: null,
+    };
+    useKpiOverviewMock.mockReturnValue({
+      data: singlePlatformOverview,
       isLoading: false,
       error: null,
       refetch: vi.fn(),
     });
     const second = await renderFullAppAt('/kpi?repo=mattermost/desktop');
-    expect(await screen.findByRole('heading', { name: 'Desktop' })).toBeInTheDocument();
-    expect(screen.queryByText(/vs/)).toBeNull();
-    expect(screen.queryByText('Platform comparison')).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Test Health KPIs' })).toBeInTheDocument();
+    expect(screen.queryByText(/Platform comparison/)).toBeNull();
     second.unmount();
   });
 
@@ -1238,7 +1056,7 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     metric.unmount();
   });
 
-  it('keeps sibling default repo pills on Repo Drill-Down when overviewData is unavailable', async () => {
+  it('keeps sibling default repo pills on Overview when overviewData is unavailable', async () => {
     useKpiOverviewMock.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -1247,7 +1065,7 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     });
 
     const { unmount } = await renderFullAppAt('/kpi?repo=mattermost/mattermost-mobile');
-    expect(await screen.findByRole('heading', { name: 'Mobile' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Test Health KPIs' })).toBeInTheDocument();
 
     const repoGroup = screen.getByRole('group', { name: 'Repository filter' });
     expect(within(repoGroup).getByRole('button', { name: 'All Repos' })).toBeInTheDocument();
@@ -1303,23 +1121,17 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     unmount();
   });
 
-  it('resets unknown ?repo=unknown/org back to Overview with fallback notice and without injecting org', async () => {
-    const unknownRepoResp = makeRepoDetailMobileFixture(false);
-    unknownRepoResp.repository = '';
-    unknownRepoResp.filters.repo = '';
+  it('renders fallback notice for unknown ?repo=unknown/org without injecting org into repo filter', async () => {
+    const unknownRepoResp = makeFullOverviewFixture();
     unknownRepoResp.notices = ['unknown repo "unknown/org"; showing fallback summary'];
-    if (unknownRepoResp.header.data) {
-      unknownRepoResp.header.data.repository = '';
-      unknownRepoResp.header.data.display_name = 'All repositories';
-    }
-    useKpiRepoDetailMock.mockReturnValue({
+    useKpiOverviewMock.mockReturnValue({
       data: unknownRepoResp,
       isLoading: false,
       error: null,
       refetch: vi.fn(),
     });
 
-    const { router, unmount } = await renderFullAppAt('/kpi?repo=unknown%2Forg');
+    const { unmount } = await renderFullAppAt('/kpi?repo=unknown%2Forg');
     expect(await screen.findByRole('heading', { name: 'Test Health KPIs' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'org' })).toBeNull();
     expect(
@@ -1327,27 +1139,6 @@ describe('M3b KPI pages (Overview, Repo Drill-Down, Metric Detail)', () => {
     ).toBeInTheDocument();
     const repoGroup = screen.getByRole('group', { name: 'Repository filter' });
     expect(within(repoGroup).queryByRole('button', { name: 'org' })).toBeNull();
-    await waitFor(() => {
-      expect(router.state.location.search).not.toHaveProperty('repo');
-    });
-
-    // Changing window on Overview clears the stale fallback notice, and revisiting the
-    // same invalid repo re-runs validation and strips ?repo again.
-    fireEvent.click(screen.getByRole('button', { name: '7d' }));
-    await waitFor(() => {
-      expect(screen.queryByText('unknown repo "unknown/org"; showing fallback summary')).toBeNull();
-    });
-
-    await router.navigate({
-      to: '/kpi',
-      search: { repo: 'unknown/org', window: '30d' } as never,
-    });
-    expect(
-      await screen.findByText('unknown repo "unknown/org"; showing fallback summary'),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(router.state.location.search).not.toHaveProperty('repo');
-    });
     unmount();
   });
 

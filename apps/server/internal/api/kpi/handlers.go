@@ -57,6 +57,7 @@ func (h *Handlers) Overview(w http.ResponseWriter, r *http.Request) {
 		panelErrEntry{"top_failures", resp.TopFailures.Error},
 		panelErrEntry{"top_flaky", resp.TopFlaky.Error},
 		panelErrEntry{"triage_summary", resp.TriageSummary.Error},
+		panelErrEntry{"platform_comparison", resp.PlatformComparison.Error},
 	)
 	WriteJSONWithETag(w, r, h.httpCacheTTL(), resp, resp.Degraded)
 }
@@ -64,13 +65,6 @@ func (h *Handlers) Overview(w http.ResponseWriter, r *http.Request) {
 // MetricDetail serves GET /api/v1/kpi/metrics/{metric}.
 func (h *Handlers) MetricDetail(w http.ResponseWriter, r *http.Request) {
 	h.serveMetricDetail(w, r, strings.TrimSpace(chi.URLParam(r, "metric")))
-}
-
-// MetricDetailAlias returns a handler bound to a fixed metric slug (e.g. /api/v1/kpi/main-pass).
-func (h *Handlers) MetricDetailAlias(metricSlug string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		h.serveMetricDetail(w, r, metricSlug)
-	}
 }
 
 func (h *Handlers) serveMetricDetail(w http.ResponseWriter, r *http.Request, metricSlug string) {
@@ -103,51 +97,6 @@ func (h *Handlers) serveMetricDetail(w http.ResponseWriter, r *http.Request, met
 		panelErrEntry{"lanes", resp.Lanes.Error},
 		panelErrEntry{"top_reasons", resp.TopReasons.Error},
 		panelErrEntry{"failed_runs", resp.FailedRuns.Error},
-	)
-	WriteJSONWithETag(w, r, h.httpCacheTTL(), resp, resp.Degraded)
-}
-
-// RepoDetail serves GET /api/v1/kpi/repos/{repo} and GET /api/v1/kpi/repos/{owner}/{repo}.
-func (h *Handlers) RepoDetail(w http.ResponseWriter, r *http.Request) {
-	if h == nil || h.Store == nil || h.Store.Pool == nil {
-		api.WriteError(w, r, api.ErrInternal)
-		return
-	}
-	owner := strings.TrimSpace(unescapePathParam(chi.URLParam(r, "owner")))
-	repo := strings.TrimSpace(unescapePathParam(chi.URLParam(r, "repo")))
-	if owner != "" && repo != "" {
-		repo = owner + "/" + repo
-	}
-	if repo == "" {
-		api.WriteError(w, r, api.ErrNotFound)
-		return
-	}
-	sq, _ := kpi.ParseKPIEndpointQuery(rawQueryString(r), h.Store.NowTime(), kpi.AllowlistOptions{
-		DefaultWindow: kpi.Window30d,
-	})
-	if kpi.IsValidRepoSlug(repo) {
-		sq.Filters.Repo = repo
-	} else {
-		sq.Filters.Repo = ""
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	resp, err := h.Store.QueryRepoDetail(ctx, repo, sq.Filters)
-	if err != nil {
-		h.handleKPIError(w, r, "repo_detail", sq.Filters, "", err)
-		return
-	}
-	resp.Notices = mergeNotices(sq.Notices, resp.Notices)
-	h.logDegradedPanels(r, "repo_detail", resp.Filters, "",
-		panelErrEntry{"header", resp.Header.Error},
-		panelErrEntry{"tiles", resp.Tiles.Error},
-		panelErrEntry{"weekly_trends", resp.WeeklyTrends.Error},
-		panelErrEntry{"platform_comparison", resp.PlatformComparison.Error},
-		panelErrEntry{"lanes", resp.Lanes.Error},
-		panelErrEntry{"top_failures", resp.TopFailures.Error},
-		panelErrEntry{"top_flaky", resp.TopFlaky.Error},
 	)
 	WriteJSONWithETag(w, r, h.httpCacheTTL(), resp, resp.Degraded)
 }
@@ -390,35 +339,6 @@ func (h *Handlers) FailureDetail(w http.ResponseWriter, r *http.Request) {
 	h.writeCachedJSON(w, r, resp)
 }
 
-// Search serves GET /api/v1/kpi/search.
-func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
-	if h == nil || h.Store == nil || h.Store.Pool == nil {
-		api.WriteError(w, r, api.ErrInternal)
-		return
-	}
-	raw := rawQueryString(r)
-	q, rawNotices := kpi.ParseRawQueryPermissive(raw)
-	limit := 5
-	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
-		if n, err := strconv.Atoi(rawLimit); err != nil || n <= 0 {
-			kpi.AppendNoticeUnique(&rawNotices, fmt.Sprintf("invalid limit %q; defaulted to 5", rawLimit))
-		} else {
-			limit = n
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	resp, err := h.Store.QuerySearch(ctx, q.Get("q"), limit)
-	if err != nil {
-		h.handleKPIError(w, r, "search", kpi.FilterParams{}, "", err)
-		return
-	}
-	resp.Notices = mergeNotices(rawNotices, resp.Notices)
-	h.writeCachedJSON(w, r, resp)
-}
-
 // TestState serves GET /api/v1/tests/{id}/state.
 func (h *Handlers) TestState(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.Store == nil || h.Store.Pool == nil {
@@ -519,16 +439,6 @@ func (h *Handlers) handleKPIError(
 		)
 	}
 	api.WriteError(w, r, err)
-}
-
-func unescapePathParam(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	if unescaped, err := url.PathUnescape(raw); err == nil {
-		return unescaped
-	}
-	return raw
 }
 
 func rawQueryString(r *http.Request) string {

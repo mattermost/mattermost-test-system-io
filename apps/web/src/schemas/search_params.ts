@@ -1,39 +1,12 @@
-import { z } from 'zod';
-
-export const kpiWindowSchema = z.enum(['7d', '14d', '30d', '90d', '6m']);
-export type KpiWindow = z.infer<typeof kpiWindowSchema>;
-
-export const kpiStageSchema = z.enum(['pr', 'main', 'release', 'nightly', 'manual', 'other']);
-export type KpiStage = z.infer<typeof kpiStageSchema>;
-
-export const kpiFlakyStateSchema = z.enum(['all', 'new', 'ongoing', 'fixed']);
-export type KpiFlakyState = z.infer<typeof kpiFlakyStateSchema>;
-
-export const kpiTriageVerdictSchema = z.enum(['all', 'unblocked', 'blocked', 'needs_review']);
-export type KpiTriageVerdict = z.infer<typeof kpiTriageVerdictSchema>;
-
-export const kpiFalseRedCauseSchema = z.enum(['flaky_rerun', 'shared_or_main', 'pr_specific']);
-export type KpiFalseRedCause = z.infer<typeof kpiFalseRedCauseSchema>;
-
-export const kpiFailureStateSchema = z.enum(['active', 'dormant', 'new', 'rising', 'all']);
-export type KpiFailureState = z.infer<typeof kpiFailureStateSchema>;
-
-export const reportsEventSchema = z.enum([
-  '',
-  'pr',
-  'main',
-  'release',
-  'nightly',
-  'manual',
-  'other',
-]);
-export type ReportsEventFilter = z.infer<typeof reportsEventSchema>;
-
-export const reportsStatusSchema = z.enum(['', 'failed', 'passed', 'flaky', 'in_progress']);
-export type ReportsStatusFilter = z.infer<typeof reportsStatusSchema>;
-
-export const reportsCauseSchema = z.enum(['', 'flaky_rerun', 'shared_or_main', 'pr_specific']);
-export type ReportsCauseFilter = z.infer<typeof reportsCauseSchema>;
+export type KpiWindow = '7d' | '14d' | '30d' | '90d' | '6m';
+export type KpiStage = 'pr' | 'main' | 'release' | 'nightly' | 'manual' | 'other';
+export type KpiFlakyState = 'all' | 'new' | 'ongoing' | 'fixed';
+export type KpiTriageVerdict = 'all' | 'unblocked' | 'blocked' | 'needs_review';
+export type KpiFalseRedCause = 'flaky_rerun' | 'shared_or_main' | 'pr_specific';
+export type KpiFailureState = 'active' | 'dormant' | 'new' | 'rising' | 'all';
+export type ReportsEventFilter = '' | KpiStage;
+export type ReportsStatusFilter = '' | 'failed' | 'passed' | 'flaky' | 'in_progress';
+export type ReportsCauseFilter = '' | KpiFalseRedCause;
 
 // Must equal the server's maxCursorLen (apps/server/internal/kpi/pagination.go): a lower
 // cap makes Next a no-op on cursors the server legitimately issues.
@@ -44,11 +17,16 @@ export const MAX_CURSOR_LEN = 4096;
 // limit the page actually uses.
 export const KPI_PAGE_SIZES: ReadonlyArray<number> = [25, 50, 100];
 
-const kpiPageLimitSchema = z.coerce
-  .number()
-  .int()
-  .refine((n) => KPI_PAGE_SIZES.includes(n), { message: 'Must be 25, 50 or 100' })
-  .optional();
+type FieldParser<V> = (raw: string) => V | undefined;
+
+export interface SearchSchema<T extends object> {
+  readonly fields: { [K in keyof T]-?: FieldParser<Exclude<T[K], undefined>> };
+}
+
+function enumParser<const T extends readonly string[]>(values: T): FieldParser<T[number]> {
+  const allowed = new Set<string>(values);
+  return (raw) => (allowed.has(raw) ? (raw as T[number]) : undefined);
+}
 
 function hasNoControlChars(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
@@ -60,178 +38,295 @@ function hasNoControlChars(s: string): boolean {
   return true;
 }
 
-const optionalTrimmedString = (maxLen: number) =>
-  z
-    .string()
-    .transform((s) => s.trim())
-    .refine(hasNoControlChars, { message: 'Must not contain control characters' })
-    .refine((s) => [...s].length <= maxLen, { message: `Must be <= ${maxLen} characters` })
-    .optional();
+function trimmedStringParser(maxLen: number): FieldParser<string> {
+  return (raw) => {
+    const s = raw.trim();
+    if (!hasNoControlChars(s) || [...s].length > maxLen) {
+      return undefined;
+    }
+    return s;
+  };
+}
 
-export const kpiBaseSearchSchema = z.object({
-  repo: optionalTrimmedString(256),
-  window: kpiWindowSchema.optional(),
-  platform: optionalTrimmedString(64),
-  lane: optionalTrimmedString(256),
-  stage: kpiStageSchema.optional(),
-  app: optionalTrimmedString(64),
-  from: z.enum(['prs']).optional(),
-});
+function kpiPageLimitParser(raw: string): number | undefined {
+  const n = Number(raw);
+  return Number.isInteger(n) && KPI_PAGE_SIZES.includes(n) ? n : undefined;
+}
 
-export type KpiBaseSearch = z.infer<typeof kpiBaseSearchSchema>;
+function reportsPageParser(raw: string): number | undefined {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : undefined;
+}
 
-export const kpiOverviewMetricSchema = z.enum([
-  'main_pass_rate',
-  'first_try_test_rate',
-  'pr_false_red_rate',
-  'flaky_test_rate',
-  'pr_run_time_p50_ms',
-  'main-pass',
-  'first-try',
-  'run-time',
-  'false-red',
-  'flaky',
-]);
+const parseWindow = enumParser(['7d', '14d', '30d', '90d', '6m']);
+const parseStage = enumParser(['pr', 'main', 'release', 'nightly', 'manual', 'other']);
 
-export const kpiOverviewSortSchema = z.enum([
-  'lane_asc',
-  'pass_rate_asc',
-  'pass_rate_desc',
-  'duration_desc',
-  'duration_asc',
-]);
+export type KpiBaseSearch = {
+  repo?: string;
+  window?: KpiWindow;
+  platform?: string;
+  lane?: string;
+  stage?: KpiStage;
+  app?: string;
+  from?: 'prs';
+};
 
-export const kpiFlakySortSchema = z.enum([
-  'impact_desc',
-  'flaky_commits_desc',
-  'flake_rate_desc',
-  'total_runs_desc',
-  'last_flaky_desc',
-  'name_asc',
-]);
+const baseFields: SearchSchema<KpiBaseSearch>['fields'] = {
+  repo: trimmedStringParser(256),
+  window: parseWindow,
+  platform: trimmedStringParser(64),
+  lane: trimmedStringParser(256),
+  stage: parseStage,
+  app: trimmedStringParser(64),
+  from: enumParser(['prs']),
+};
 
-export const kpiFailuresSortSchema = z.enum([
-  'occurrences_desc',
-  'count_desc',
-  'rate_desc',
-  'trend_desc',
-  'last_seen_desc',
-  'name_asc',
-]);
+export const kpiBaseSearchSchema: SearchSchema<KpiBaseSearch> = {
+  fields: baseFields,
+};
 
-export const overviewSearchSchema = kpiBaseSearchSchema.extend({
-  metric: kpiOverviewMetricSchema.optional(),
-  sort: kpiOverviewSortSchema.optional(),
-});
+export type KpiOverviewMetric =
+  | 'main_pass_rate'
+  | 'first_try_test_rate'
+  | 'pr_false_red_rate'
+  | 'flaky_test_rate'
+  | 'pr_run_time_p50_ms'
+  | 'main-pass'
+  | 'first-try'
+  | 'run-time'
+  | 'false-red'
+  | 'flaky';
 
-export type OverviewSearch = z.infer<typeof overviewSearchSchema>;
+export type KpiOverviewSort =
+  | 'lane_asc'
+  | 'pass_rate_asc'
+  | 'pass_rate_desc'
+  | 'duration_desc'
+  | 'duration_asc';
 
-export const flakySearchSchema = kpiBaseSearchSchema.extend({
-  state: kpiFlakyStateSchema.optional(),
-  sort: kpiFlakySortSchema.optional(),
-  q: optionalTrimmedString(128),
-  cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: kpiPageLimitSchema,
-});
+export type KpiFlakySort =
+  | 'impact_desc'
+  | 'flaky_commits_desc'
+  | 'flake_rate_desc'
+  | 'total_runs_desc'
+  | 'last_flaky_desc'
+  | 'name_asc';
 
-export type FlakySearch = z.infer<typeof flakySearchSchema>;
+export type KpiFailuresSort =
+  | 'occurrences_desc'
+  | 'count_desc'
+  | 'rate_desc'
+  | 'trend_desc'
+  | 'last_seen_desc'
+  | 'name_asc';
 
-export const triageSearchSchema = kpiBaseSearchSchema.extend({
-  verdict: kpiTriageVerdictSchema.optional(),
-  cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: kpiPageLimitSchema,
-});
+export type OverviewSearch = KpiBaseSearch & {
+  metric?: KpiOverviewMetric;
+  sort?: KpiOverviewSort;
+};
 
-export type TriageSearch = z.infer<typeof triageSearchSchema>;
+export const overviewSearchSchema: SearchSchema<OverviewSearch> = {
+  fields: {
+    ...baseFields,
+    metric: enumParser([
+      'main_pass_rate',
+      'first_try_test_rate',
+      'pr_false_red_rate',
+      'flaky_test_rate',
+      'pr_run_time_p50_ms',
+      'main-pass',
+      'first-try',
+      'run-time',
+      'false-red',
+      'flaky',
+    ]),
+    sort: enumParser([
+      'lane_asc',
+      'pass_rate_asc',
+      'pass_rate_desc',
+      'duration_desc',
+      'duration_asc',
+    ]),
+  },
+};
 
-export const falseRedSearchSchema = kpiBaseSearchSchema.extend({
-  cause: kpiFalseRedCauseSchema.optional(),
-  cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: kpiPageLimitSchema,
-});
+export type FlakySearch = KpiBaseSearch & {
+  state?: KpiFlakyState;
+  sort?: KpiFlakySort;
+  q?: string;
+  cursor?: string;
+  limit?: number;
+};
 
-export type FalseRedSearch = z.infer<typeof falseRedSearchSchema>;
+export const flakySearchSchema: SearchSchema<FlakySearch> = {
+  fields: {
+    ...baseFields,
+    state: enumParser(['all', 'new', 'ongoing', 'fixed']),
+    sort: enumParser([
+      'impact_desc',
+      'flaky_commits_desc',
+      'flake_rate_desc',
+      'total_runs_desc',
+      'last_flaky_desc',
+      'name_asc',
+    ]),
+    q: trimmedStringParser(128),
+    cursor: trimmedStringParser(MAX_CURSOR_LEN),
+    limit: kpiPageLimitParser,
+  },
+};
 
-export const failuresSearchSchema = kpiBaseSearchSchema.extend({
-  state: kpiFailureStateSchema.optional(),
-  error_type: optionalTrimmedString(64),
-  token: optionalTrimmedString(128),
-  sort: kpiFailuresSortSchema.optional(),
-  q: optionalTrimmedString(128),
-  cursor: optionalTrimmedString(MAX_CURSOR_LEN),
-  limit: kpiPageLimitSchema,
-});
+export type TriageSearch = KpiBaseSearch & {
+  verdict?: KpiTriageVerdict;
+  cursor?: string;
+  limit?: number;
+};
 
-export type FailuresSearch = z.infer<typeof failuresSearchSchema>;
+export const triageSearchSchema: SearchSchema<TriageSearch> = {
+  fields: {
+    ...baseFields,
+    verdict: enumParser(['all', 'unblocked', 'blocked', 'needs_review']),
+    cursor: trimmedStringParser(MAX_CURSOR_LEN),
+    limit: kpiPageLimitParser,
+  },
+};
 
-export const reportsSearchSchema = z.object({
-  individual: z.enum(['1']).optional(),
-  view: z.enum(['grouped', 'individual']).optional(),
-  repository: optionalTrimmedString(256),
-  branch_filter: optionalTrimmedString(256),
-  event: reportsEventSchema.optional(),
-  status: reportsStatusSchema.optional(),
-  cause: reportsCauseSchema.optional(),
-  lane: optionalTrimmedString(256),
-  window: kpiWindowSchema.optional(),
-  settled: z.enum(['', '0', '1', 'true', 'false']).optional(),
-  page: z.coerce.number().int().min(1).max(10_000).optional(),
-});
+export type FalseRedSearch = KpiBaseSearch & {
+  cause?: KpiFalseRedCause;
+  cursor?: string;
+  limit?: number;
+};
 
-export type ReportsSearch = z.infer<typeof reportsSearchSchema>;
+export const falseRedSearchSchema: SearchSchema<FalseRedSearch> = {
+  fields: {
+    ...baseFields,
+    cause: enumParser(['flaky_rerun', 'shared_or_main', 'pr_specific']),
+    cursor: trimmedStringParser(MAX_CURSOR_LEN),
+    limit: kpiPageLimitParser,
+  },
+};
+
+export type FailuresSearch = KpiBaseSearch & {
+  state?: KpiFailureState;
+  error_type?: string;
+  token?: string;
+  sort?: KpiFailuresSort;
+  q?: string;
+  cursor?: string;
+  limit?: number;
+};
+
+export const failuresSearchSchema: SearchSchema<FailuresSearch> = {
+  fields: {
+    ...baseFields,
+    state: enumParser(['active', 'dormant', 'new', 'rising', 'all']),
+    error_type: trimmedStringParser(64),
+    token: trimmedStringParser(128),
+    sort: enumParser([
+      'occurrences_desc',
+      'count_desc',
+      'rate_desc',
+      'trend_desc',
+      'last_seen_desc',
+      'name_asc',
+    ]),
+    q: trimmedStringParser(128),
+    cursor: trimmedStringParser(MAX_CURSOR_LEN),
+    limit: kpiPageLimitParser,
+  },
+};
+
+export type ReportsSearch = {
+  individual?: '1';
+  view?: 'grouped' | 'individual';
+  repository?: string;
+  branch_filter?: string;
+  event?: ReportsEventFilter;
+  status?: ReportsStatusFilter;
+  cause?: ReportsCauseFilter;
+  lane?: string;
+  window?: KpiWindow;
+  settled?: '' | '0' | '1' | 'true' | 'false';
+  page?: number;
+};
+
+export const reportsSearchSchema: SearchSchema<ReportsSearch> = {
+  fields: {
+    individual: enumParser(['1']),
+    view: enumParser(['grouped', 'individual']),
+    repository: trimmedStringParser(256),
+    branch_filter: trimmedStringParser(256),
+    event: enumParser(['', 'pr', 'main', 'release', 'nightly', 'manual', 'other']),
+    status: enumParser(['', 'failed', 'passed', 'flaky', 'in_progress']),
+    cause: enumParser(['', 'flaky_rerun', 'shared_or_main', 'pr_specific']),
+    lane: trimmedStringParser(256),
+    window: parseWindow,
+    settled: enumParser(['', '0', '1', 'true', 'false']),
+    page: reportsPageParser,
+  },
+};
 
 export interface SearchValidationResult<T> {
   search: T;
   notices: string[];
 }
 
-function coercePrimitiveValue(rawVal: unknown): unknown {
+function coercePrimitiveValue(rawVal: unknown): string | undefined {
   if (rawVal === undefined || rawVal === null || rawVal === '') {
     return undefined;
   }
-  return typeof rawVal === 'string' || typeof rawVal === 'number' || typeof rawVal === 'boolean'
-    ? String(rawVal)
-    : rawVal;
+  if (typeof rawVal === 'string' || typeof rawVal === 'number' || typeof rawVal === 'boolean') {
+    return String(rawVal);
+  }
+  return undefined;
 }
 
 /**
- * Validate URL search parameters key-by-key against a Zod object schema.
+ * Validate URL search parameters key-by-key against a SearchSchema.
  * Invalid values fall back to safe defaults (undefined or defaultValue) and
  * produce human-readable fallback notices instead of throwing/500ing.
  */
 const DEFAULT_EMPTY_DEFAULTS = {};
 
-export function parseSearchWithNotices<Shape extends z.ZodRawShape>(
+export function parseSearchWithNotices<T extends object>(
   raw: Record<string, unknown>,
-  schema: z.ZodObject<Shape>,
-  defaults?: Partial<z.infer<z.ZodObject<Shape>>>,
-): SearchValidationResult<z.infer<z.ZodObject<Shape>>> {
-  const resolvedDefaults =
-    defaults ?? (DEFAULT_EMPTY_DEFAULTS as Partial<z.infer<z.ZodObject<Shape>>>);
+  schema: SearchSchema<T>,
+  defaults?: Partial<T>,
+): SearchValidationResult<T> {
+  const resolvedDefaults = (defaults ?? DEFAULT_EMPTY_DEFAULTS) as Partial<T>;
   const notices: string[] = [];
   const parsedOutput: Record<string, unknown> = {};
-  const shape = schema.shape;
 
-  for (const key of Object.keys(shape)) {
-    const fieldSchema = shape[key];
-    if (!fieldSchema) continue;
+  for (const key of Object.keys(schema.fields) as Array<keyof T & string>) {
+    const parseField = schema.fields[key];
+    const hasRaw = raw[key] !== undefined && raw[key] !== null && raw[key] !== '';
     const rawVal = coercePrimitiveValue(raw[key]);
     if (rawVal === undefined) {
-      if (resolvedDefaults[key as keyof typeof resolvedDefaults] !== undefined) {
-        parsedOutput[key] = resolvedDefaults[key as keyof typeof resolvedDefaults];
+      if (hasRaw) {
+        const fallback = resolvedDefaults[key];
+        if (fallback !== undefined) {
+          parsedOutput[key] = fallback;
+          notices.push(
+            `Invalid URL parameter "${key}=${String(raw[key])}" was reset to "${String(fallback)}".`,
+          );
+        } else {
+          notices.push(`Invalid URL parameter "${key}=${String(raw[key])}" was ignored.`);
+        }
+      } else if (resolvedDefaults[key] !== undefined) {
+        parsedOutput[key] = resolvedDefaults[key];
       }
       continue;
     }
 
-    const result = z.safeParse(fieldSchema, rawVal);
-    if (result.success) {
-      if (result.data !== undefined && result.data !== '') {
-        parsedOutput[key] = result.data;
-      } else if (resolvedDefaults[key as keyof typeof resolvedDefaults] !== undefined) {
-        parsedOutput[key] = resolvedDefaults[key as keyof typeof resolvedDefaults];
+    const parsed = parseField(rawVal);
+    if (parsed !== undefined) {
+      if (parsed !== '') {
+        parsedOutput[key] = parsed;
+      } else if (resolvedDefaults[key] !== undefined) {
+        parsedOutput[key] = resolvedDefaults[key];
       }
     } else {
-      const fallback = resolvedDefaults[key as keyof typeof resolvedDefaults];
+      const fallback = resolvedDefaults[key];
       if (fallback !== undefined) {
         parsedOutput[key] = fallback;
         notices.push(
@@ -244,7 +339,7 @@ export function parseSearchWithNotices<Shape extends z.ZodRawShape>(
   }
 
   return {
-    search: parsedOutput as z.infer<z.ZodObject<Shape>>,
+    search: parsedOutput as T,
     notices,
   };
 }
@@ -290,9 +385,9 @@ export function stringifyPlainSearch(search: Record<string, unknown>): string {
 }
 
 /**
- * Resolve the route-specific Zod search schema for a `/kpi/*` pathname.
+ * Resolve the route-specific search schema for a `/kpi/*` pathname.
  */
-export function getKpiSearchSchemaForPath(pathname: string) {
+export function getKpiSearchSchemaForPath(pathname: string): SearchSchema<KpiBaseSearch> {
   const normalized = pathname.replace(/\/+$/, '') || '/';
   switch (normalized) {
     case '/kpi':

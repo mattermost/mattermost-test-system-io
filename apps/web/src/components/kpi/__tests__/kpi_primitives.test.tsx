@@ -11,7 +11,6 @@ import { LazyTrendChart } from '@/components/kpi/lazy_trend_chart';
 import { computeNicePercentAxis } from '@/components/kpi/trend_chart_inner';
 import { NoticeBanner } from '@/components/kpi/notice_banner';
 import { PanelBoundary } from '@/components/kpi/panel_boundary';
-import { SafeTriageMarkdown } from '@/components/kpi/safe_triage_markdown';
 import { ScreenshotGallery } from '@/components/ui/screenshot-gallery';
 import { renderWithTestRouter } from '@/test_utils/router';
 import type { KpiOverviewCard } from '@/schemas/kpi';
@@ -792,29 +791,6 @@ describe('KPI primitives', () => {
       domain: [0, 80],
       ticks: [0, 20, 40, 60, 80],
     });
-  });
-
-  it('SafeTriageMarkdown preserves URL fragments on internal links', async () => {
-    const md = [
-      '- [With query and fragment](/reports/mattermost/main/abc/e2e?tab=failed#test-123)',
-      '- [With fragment only](/kpi/triage#verdicts-table)',
-      '- [Without fragment](/kpi/triage?window=30d)',
-    ].join('\n');
-
-    await renderWithTestRouter(<SafeTriageMarkdown content={md} />);
-
-    expect(screen.getByRole('link', { name: 'With query and fragment' })).toHaveAttribute(
-      'href',
-      '/reports/mattermost/main/abc/e2e?tab=failed#test-123',
-    );
-    expect(screen.getByRole('link', { name: 'With fragment only' })).toHaveAttribute(
-      'href',
-      '/kpi/triage#verdicts-table',
-    );
-    expect(screen.getByRole('link', { name: 'Without fragment' })).toHaveAttribute(
-      'href',
-      '/kpi/triage?window=30d',
-    );
   });
 
   it('GradePill exposes visually hidden status context for value-only labels without duplicating status labels', () => {

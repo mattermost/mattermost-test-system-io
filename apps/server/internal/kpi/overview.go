@@ -162,22 +162,33 @@ type OverviewTriagePanel struct {
 	Href             string              `json:"href"`
 }
 
+// RepoPlatformRow compares metrics across platforms (e.g. Android vs iOS) for multi-platform repos.
+type RepoPlatformRow struct {
+	Platform         string      `json:"platform"`
+	RunsCount        int         `json:"runs_count"`
+	MainPassRate     GradeResult `json:"main_pass_rate"`
+	FirstTryTestRate GradeResult `json:"first_try_test_rate"`
+	PRFalseRedRate   GradeResult `json:"pr_false_red_rate"`
+	FlakyTestRate    GradeResult `json:"flaky_test_rate"`
+}
+
 // OverviewResponse is the wire shape for GET /api/v1/kpi/overview.
 type OverviewResponse struct {
-	ComputedAt        time.Time                              `json:"computed_at"`
-	Filters           FilterParams                           `json:"filters"`
-	HighlightedMetric string                                 `json:"highlighted_metric"`
-	SampleSize        int                                    `json:"sample_size"`
-	FilterOptions     FilterOptions                          `json:"filter_options"`
-	Notices           []string                               `json:"notices"`
-	Degraded          bool                                   `json:"degraded"`
-	Cards             PanelResult[OverviewCardsPanel]        `json:"cards"`
-	WeeklyTrends      PanelResult[OverviewWeeklyTrendsPanel] `json:"weekly_trends"`
-	MoMTable          PanelResult[OverviewMoMPanel]          `json:"mom_table"`
-	Scorecard         PanelResult[OverviewScorecardPanel]    `json:"scorecard"`
-	TopFailures       PanelResult[OverviewTopFailuresPanel]  `json:"top_failures"`
-	TopFlaky          PanelResult[OverviewTopFlakyPanel]     `json:"top_flaky"`
-	TriageSummary     PanelResult[OverviewTriagePanel]       `json:"triage_summary"`
+	ComputedAt         time.Time                              `json:"computed_at"`
+	Filters            FilterParams                           `json:"filters"`
+	HighlightedMetric  string                                 `json:"highlighted_metric"`
+	SampleSize         int                                    `json:"sample_size"`
+	FilterOptions      FilterOptions                          `json:"filter_options"`
+	Notices            []string                               `json:"notices"`
+	Degraded           bool                                   `json:"degraded"`
+	Cards              PanelResult[OverviewCardsPanel]        `json:"cards"`
+	WeeklyTrends       PanelResult[OverviewWeeklyTrendsPanel] `json:"weekly_trends"`
+	MoMTable           PanelResult[OverviewMoMPanel]          `json:"mom_table"`
+	Scorecard          PanelResult[OverviewScorecardPanel]    `json:"scorecard"`
+	TopFailures        PanelResult[OverviewTopFailuresPanel]  `json:"top_failures"`
+	TopFlaky           PanelResult[OverviewTopFlakyPanel]     `json:"top_flaky"`
+	TriageSummary      PanelResult[OverviewTriagePanel]       `json:"triage_summary"`
+	PlatformComparison PanelResult[[]RepoPlatformRow]         `json:"platform_comparison,omitempty"`
 }
 
 // QueryOverview computes GET /api/v1/kpi/overview using 1 outer conditional cache/bulkhead
@@ -248,10 +259,14 @@ func (s *Store) queryOverviewUncached(
 		failuresPanel  PanelResult[OverviewTopFailuresPanel]
 		flakyPanel     PanelResult[OverviewTopFlakyPanel]
 		triagePanel    PanelResult[OverviewTriagePanel]
+		platformPanel  PanelResult[[]RepoPlatformRow]
 	)
 
 	var wg sync.WaitGroup
 	wg.Add(7)
+	if f.Repo != "" {
+		wg.Add(1)
+	}
 
 	go func() {
 		defer wg.Done()
@@ -302,6 +317,15 @@ func (s *Store) queryOverviewUncached(
 		})
 	}()
 
+	if f.Repo != "" {
+		go func() {
+			defer wg.Done()
+			platformPanel = RunPanel(ctx, timeout, func(pCtx context.Context) ([]RepoPlatformRow, error) {
+				return s.computeRepoPlatformComparison(pCtx, f.Repo, f, refNow)
+			})
+		}()
+	}
+
 	wg.Wait()
 
 	degraded := optErr != nil ||
@@ -311,7 +335,8 @@ func (s *Store) queryOverviewUncached(
 		scorecardPanel.Error != nil ||
 		failuresPanel.Error != nil ||
 		flakyPanel.Error != nil ||
-		triagePanel.Error != nil
+		triagePanel.Error != nil ||
+		platformPanel.Error != nil
 
 	sampleSize := 0
 	if cardsPanel.Data != nil {
@@ -327,20 +352,21 @@ func (s *Store) queryOverviewUncached(
 	}
 
 	return OverviewResponse{
-		ComputedAt:        s.now(),
-		Filters:           f,
-		HighlightedMetric: highlightedMetric,
-		SampleSize:        sampleSize,
-		FilterOptions:     filterOpts,
-		Notices:           []string{},
-		Degraded:          degraded,
-		Cards:             cardsPanel,
-		WeeklyTrends:      weeklyPanel,
-		MoMTable:          momPanel,
-		Scorecard:         scorecardPanel,
-		TopFailures:       failuresPanel,
-		TopFlaky:          flakyPanel,
-		TriageSummary:     triagePanel,
+		ComputedAt:         s.now(),
+		Filters:            f,
+		HighlightedMetric:  highlightedMetric,
+		SampleSize:         sampleSize,
+		FilterOptions:      filterOpts,
+		Notices:            []string{},
+		Degraded:           degraded,
+		Cards:              cardsPanel,
+		WeeklyTrends:       weeklyPanel,
+		MoMTable:           momPanel,
+		Scorecard:          scorecardPanel,
+		TopFailures:        failuresPanel,
+		TopFlaky:           flakyPanel,
+		TriageSummary:      triagePanel,
+		PlatformComparison: platformPanel,
 	}, nil
 }
 
@@ -615,10 +641,7 @@ func (s *Store) computeOverviewCardsWith(
 	trendLoader *sharedWeeklyTrend,
 ) (OverviewCardsPanel, error) {
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
-	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
-	if err != nil {
-		return OverviewCardsPanel{}, err
-	}
+	targets := DefaultTargets()
 
 	cur, err := s.queryWindowAggregateStatsWith(ctx, q, prFalseRedFn, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
@@ -750,6 +773,10 @@ func (s *Store) computeOverviewCardsWith(
 			"",
 			extractSpark(func(p WeeklyTrendPoint) *float64 { return p.E2EP50Ms }),
 		),
+	}
+	if f.Repo != "" && cards[4].SampleSize == 0 {
+		cards[4].Grade.Status = GradeNotApplicable
+		cards[4].Grade.Label = "Not tracked"
 	}
 
 	var rollup OverviewHealthRollup
@@ -922,32 +949,9 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 
 	// 1b. Mark any repo/week with commit-outcome test runs strictly within [CurFromDate, CurToDate] as active
 	// (matching queryWeeklyActivity; never let the 14-day trailing flaky lookback mark an empty gap week active).
-	ba := &sqlFilterBuilder{}
-	aFrom := ba.add(f.CurFromDate)
-	aTo := ba.add(f.CurToDate)
-	var aWhere strings.Builder
-	fmt.Fprintf(&aWhere, "c.metric_date >= %s AND c.metric_date <= %s", aFrom, aTo)
-	aWhere.WriteString(appendCommitFilters(ba, "c", f))
-	cWkExpr := fmt.Sprintf("to_char("+pgWeekStartExpr+", 'YYYY-MM-DD')", "c", "c")
-	aRows, err := q.Query(ctx, `
-		SELECT c.repository, `+cWkExpr+` AS wk
-		  FROM kpi_test_commit_outcomes c
-		 WHERE `+aWhere.String()+`
-		 GROUP BY 1, 2
-		HAVING COALESCE(SUM(c.run_count), 0) > 0
-	`, ba.args...)
-	if err != nil {
-		return nil, fmt.Errorf("weekly by repo commit activity: %w", err)
-	}
-	defer aRows.Close()
-	for aRows.Next() {
-		var repo, wk string
-		if err := aRows.Scan(&repo, &wk); err != nil {
-			return nil, err
-		}
+	if err := s.queryWeeklyCommitActivityWithRepo(ctx, q, f, true, func(repo, wk string) {
 		ensureRepo(repo).activityByWeek[wk] = true
-	}
-	if err := aRows.Err(); err != nil {
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1023,197 +1027,29 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 	}
 
 	// 4. Flaky rate grouped by (repository, week_start).
-	if err := populateWeeklyFlakyRatesByRepo(ctx, q, f, metas, ensureRepo); err != nil {
+	weeks := make([]time.Time, len(metas))
+	for i, m := range metas {
+		weeks[i] = m.WeekStart
+	}
+	if err := s.queryWeeklyFlakyRatesWithRepo(ctx, q, f, weeks, true, func(repo, wk string, bkt weeklyFlakyRateBucket) {
+		ensureRepo(repo).flakyByWeek[wk] = bkt
+	}); err != nil {
 		return nil, err
 	}
 
 	// 5. Recurring failure canonical-signature counts grouped by (repository, week_start).
-	if err := populateWeeklyRecurringFailureCountsByRepo(ctx, q, f, metas, ensureRepo); err != nil {
+	if err := s.queryWeeklyRecurringFailureCountsWithRepoQ(ctx, q, f, weeks, true, func(repo, wk string, cnt int) {
+		ensureRepo(repo).failuresByWeek[wk] = cnt
+	}); err != nil {
 		return nil, err
 	}
 
 	return out, nil
 }
 
-func populateWeeklyRecurringFailureCountsByRepo(
-	ctx context.Context,
-	q dbQuerier,
-	f FilterParams,
-	metas []WeeklyBucketMeta,
-	ensureRepo func(string) weeklyTrendInputs,
-) error {
-	if len(metas) == 0 {
-		return nil
-	}
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
-		fromPH, toPH, b.appendSignatureExecFilters("m", f))
-
-	rows, err := q.Query(ctx, `
-		WITH RECURSIVE
-		window_sigs AS (
-			SELECT m.repository, m.metric_date, m.signature_id
-			  FROM kpi_daily_signature_metrics m
-			 WHERE `+where+`
-		),
-		distinct_sigs AS (
-			SELECT DISTINCT signature_id FROM window_sigs
-		),
-		sig_up AS (
-			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
-			  FROM failure_signatures fs
-			  JOIN distinct_sigs d ON d.signature_id = fs.id
-			UNION ALL
-			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
-			  FROM sig_up u
-			  JOIN failure_signatures p ON p.id = u.merged_into_id
-			 WHERE u.merged_into_id IS NOT NULL
-			   AND NOT (p.id = ANY(u.path))
-		),
-		terminal_up AS (
-			SELECT DISTINCT ON (start_id)
-			       start_id,
-			       cur_id,
-			       merged_into_id,
-			       path
-			  FROM sig_up
-			 ORDER BY start_id, depth DESC
-		),
-		sig_root AS (
-			SELECT start_id AS sig_id,
-			       `+canonicalRootExprSQL+` AS canonical_id
-			  FROM terminal_up
-		),
-		weekly_distinct AS (
-			SELECT DISTINCT
-			       ws.repository,
-			       date_trunc('week', ws.metric_date::timestamp)::date AS week_start,
-			       sr.canonical_id
-			  FROM window_sigs ws
-			  JOIN sig_root sr ON sr.sig_id = ws.signature_id
-		)
-		SELECT repository, to_char(week_start, 'YYYY-MM-DD'), COUNT(*)::integer
-		  FROM weekly_distinct
-		 GROUP BY repository, week_start
-	`, b.args...)
-	if err != nil {
-		return fmt.Errorf("weekly by repo recurring failures: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var repo, wk string
-		var cnt int
-		if err := rows.Scan(&repo, &wk, &cnt); err != nil {
-			return fmt.Errorf("scan weekly by repo recurring failures: %w", err)
-		}
-		ensureRepo(repo).failuresByWeek[wk] = cnt
-	}
-	return rows.Err()
-}
-
-func populateWeeklyFlakyRatesByRepo(
-	ctx context.Context,
-	q dbQuerier,
-	f FilterParams,
-	metas []WeeklyBucketMeta,
-	ensureRepo func(string) weeklyTrendInputs,
-) error {
-	if len(metas) == 0 {
-		return nil
-	}
-	weekStarts := make([]string, len(metas))
-	flakyFroms := make([]string, len(metas))
-	flakyTos := make([]string, len(metas))
-	var minFrom, maxTo time.Time
-	for i, m := range metas {
-		sliceTo := m.WeekStart.AddDate(0, 0, 6)
-		if sliceTo.After(f.CurToDate) {
-			sliceTo = f.CurToDate
-		}
-		flakyFrom := sliceTo.AddDate(0, 0, -13)
-		if i == 0 || flakyFrom.Before(minFrom) {
-			minFrom = flakyFrom
-		}
-		if i == 0 || sliceTo.After(maxTo) {
-			maxTo = sliceTo
-		}
-		weekStarts[i] = m.WeekKey
-		flakyFroms[i] = flakyFrom.Format("2006-01-02")
-		flakyTos[i] = sliceTo.Format("2006-01-02")
-	}
-	bc := &sqlFilterBuilder{}
-	wkArrPH := bc.add(weekStarts)
-	fromArrPH := bc.add(flakyFroms)
-	toArrPH := bc.add(flakyTos)
-	minPH := bc.add(minFrom)
-	maxPH := bc.add(maxTo)
-	commitWhere := appendCommitFilters(bc, "c", f)
-	cRows, err := q.Query(ctx, `
-		WITH week_windows AS (
-			SELECT *
-			  FROM UNNEST(`+wkArrPH+`::date[], `+fromArrPH+`::date[], `+toArrPH+`::date[]) AS w(week_start, flaky_from, flaky_to)
-		),
-		commit_agg AS (
-			SELECT
-				w.week_start,
-				c.repository,
-				c.commit_sha,
-				c.test_id,
-				c.project,
-				c.platform,
-				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed,
-				SUM(c.run_count) AS commit_runs
-			  FROM week_windows w
-			  JOIN kpi_test_commit_outcomes c
-			    ON c.metric_date >= `+minPH+`
-			   AND c.metric_date <= `+maxPH+`
-			   AND c.metric_date >= w.flaky_from
-			   AND c.metric_date <= w.flaky_to`+commitWhere+`
-			 GROUP BY w.week_start, c.repository, c.commit_sha, c.test_id, c.project, c.platform
-		),
-		test_agg AS (
-			SELECT
-				week_start,
-				repository,
-				test_id,
-				project,
-				platform,
-				COUNT(*) FILTER (WHERE is_mixed)::integer AS flaky_commits,
-				SUM(commit_runs)::bigint AS total_runs
-			  FROM commit_agg
-			 GROUP BY week_start, repository, test_id, project, platform
-		)
-		SELECT
-			repository,
-			to_char(week_start, 'YYYY-MM-DD'),
-			COUNT(*) FILTER (WHERE flaky_commits >= 2)::integer,
-			COUNT(*) FILTER (WHERE total_runs > 0)::integer
-		  FROM test_agg
-		 GROUP BY repository, week_start
-	`, bc.args...)
-	if err != nil {
-		return fmt.Errorf("weekly by repo flaky: %w", err)
-	}
-	defer cRows.Close()
-	for cRows.Next() {
-		var repo, wk string
-		var bkt weeklyFlakyRateBucket
-		if err := cRows.Scan(&repo, &wk, &bkt.flakyCount, &bkt.totalTests); err != nil {
-			return err
-		}
-		ensureRepo(repo).flakyByWeek[wk] = bkt
-	}
-	return cRows.Err()
-}
-
 func (s *Store) computeOverviewMoM(ctx context.Context, f FilterParams, refNow time.Time) (OverviewMoMPanel, error) {
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
-	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
-	if err != nil {
-		return OverviewMoMPanel{}, err
-	}
+	targets := DefaultTargets()
 
 	u := refNow.UTC()
 	curMonthStart := time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
@@ -1473,14 +1309,11 @@ func (s *Store) computeOverviewScorecard(ctx context.Context, f FilterParams, re
 		return OverviewScorecardPanel{}, err
 	}
 
+	targets := DefaultTargets()
 	repos := make([]OverviewScorecardRow, 0, len(byRepo))
 	for repo, rb := range byRepo {
 		if rb.totalRuns == 0 && rb.flakyTotalTested == 0 && rb.prSettledRed == 0 {
 			continue
-		}
-		targets, tErr := s.ResolveTargets(ctx, repo, refNow)
-		if tErr != nil {
-			return OverviewScorecardPanel{}, fmt.Errorf("scorecard targets %s: %w", repo, tErr)
 		}
 		isOrch := rb.orchRuns > 0 || rb.durSamples > 0
 		durVal := ComputePRRunTimeMedian(rb.durP50Ms, rb.durSamples)
@@ -1645,4 +1478,49 @@ func (s *Store) computeOverviewTriage(ctx context.Context, f FilterParams) (Over
 		BlockReasons:     blockReasons,
 		Href:             "/kpi/triage",
 	}, nil
+}
+
+func (s *Store) computeRepoPlatformComparison(
+	ctx context.Context,
+	repo string,
+	f FilterParams,
+	refNow time.Time,
+) ([]RepoPlatformRow, error) {
+	platforms, err := s.queryDistinctStrings(ctx, `
+		SELECT DISTINCT platform
+		  FROM kpi_daily_lane_metrics
+		 WHERE metric_date BETWEEN $1 AND $2
+		   AND is_all_platforms = false
+		   AND platform <> ''
+		   AND lower(repository) = lower($3)
+		 ORDER BY platform ASC
+	`, f.CurFromDate, f.CurToDate, repo)
+	if err != nil {
+		return nil, err
+	}
+	if len(platforms) < 2 {
+		return []RepoPlatformRow{}, nil
+	}
+
+	targets := DefaultTargets()
+	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
+
+	out := make([]RepoPlatformRow, 0, len(platforms))
+	for _, plat := range platforms {
+		pf := f
+		pf.Platform = plat
+		st, err := s.queryWindowAggregateStats(ctx, pf, f.CurFromDate, f.CurToDate, settledCutoff)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, RepoPlatformRow{
+			Platform:         plat,
+			RunsCount:        st.totalRunsAll,
+			MainPassRate:     GradeWithCounts(MetricMainPassRate, pctPtr(st.mainLanesPassed, st.mainLanesTotal), targets[MetricMainPassRate], st.mainLanesPassed, st.mainLanesTotal, st.mainLanesTotal, nil, 0, 5, ""),
+			FirstTryTestRate: GradeWithCounts(MetricFirstTryTestRate, pctPtr(st.firstTryPassed, st.firstTryTotal), targets[MetricFirstTryTestRate], st.firstTryPassed, st.firstTryTotal, st.firstTryTotal, nil, 0, 5, ""),
+			PRFalseRedRate:   GradeWithCounts(MetricPRFalseRedRate, pctPtr(st.prFalseRedCount, st.prSettledRed), targets[MetricPRFalseRedRate], st.prFalseRedCount, st.prSettledRed, st.prSettledRed, nil, 0, 5, ""),
+			FlakyTestRate:    GradeWithCounts(MetricFlakyTestRate, pctPtr(st.flakyCount, st.flakyTotalTested), targets[MetricFlakyTestRate], st.flakyCount, st.flakyTotalTested, st.flakyTotalTested, nil, 0, 5, ""),
+		})
+	}
+	return out, nil
 }

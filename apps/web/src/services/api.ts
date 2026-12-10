@@ -19,8 +19,6 @@ import {
   type TestCaseStatus,
 } from '@/types/orchestration';
 import { isLiveHomeRun } from '@/components/report_summary';
-import { parseApiResponse } from '@/schemas/parse';
-import { groupedReportsResponseSchema } from '@/schemas/reports';
 
 export const API_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
@@ -188,12 +186,11 @@ export function useGroupedReports(
         params.set('settled', settled);
       }
       const response = await fetch(`${API_URL}/reports/grouped?${params}`, { cache: 'no-cache' });
-      const raw: unknown = await handleResponse<unknown>(response);
-      return parseApiResponse(
-        groupedReportsResponseSchema,
-        raw,
-        '/reports/grouped',
-      ) as GroupedReportsResponse;
+      const data = await handleResponse<GroupedReportsResponse>(response);
+      return {
+        ...data,
+        notices: data.notices ?? [],
+      };
     },
     enabled: options.enabled ?? true,
     refetchInterval: (query) => {

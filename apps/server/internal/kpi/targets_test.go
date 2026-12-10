@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -51,60 +50,6 @@ func TestDefaultTargets_Section23Values(t *testing.T) {
 	delete(defaults, MetricMainPassRate)
 	if _, ok := DefaultTargets()[MetricMainPassRate]; !ok {
 		t.Fatal("mutating returned DefaultTargets map affected subsequent call")
-	}
-}
-
-func TestMergeTargets_EffectiveFromAndRepoOverride(t *testing.T) {
-	dJan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	dJun := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	dDec := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-
-	rows := []TargetSpec{
-		// Global target tightened in June, and scheduled for December (future relative to Oct).
-		{Metric: MetricMainPassRate, Repository: "", Direction: DirectionGTE, Threshold: 92.0, Unit: UnitPercent, MinSampleSize: 1, Label: "Baseline", EffectiveFrom: dJan},
-		{Metric: MetricMainPassRate, Repository: "", Direction: DirectionGTE, Threshold: 96.0, Unit: UnitPercent, MinSampleSize: 1, Label: "Q2 target", EffectiveFrom: dJun},
-		{Metric: MetricMainPassRate, Repository: "", Direction: DirectionGTE, Threshold: 99.0, Unit: UnitPercent, MinSampleSize: 1, Label: "Future target", EffectiveFrom: dDec},
-		// Per-repo override for mattermost-mobile effective from Jan; should beat global Q2 target.
-		{Metric: MetricMainPassRate, Repository: "mattermost/mattermost-mobile", Direction: DirectionGTE, Threshold: 90.0, Unit: UnitPercent, MinSampleSize: 3, Label: "Mobile target", EffectiveFrom: dJan},
-		// Different repo should be ignored when resolving mobile or server.
-		{Metric: MetricPRFalseRedRate, Repository: "mattermost/mattermost-desktop", Direction: DirectionLTE, Threshold: 3.0, Unit: UnitPercent, MinSampleSize: 1, Label: "Desktop target", EffectiveFrom: dJan},
-	}
-
-	asOfOct := time.Date(2026, 10, 15, 14, 0, 0, 0, time.UTC)
-
-	// Global resolution (empty repo): picks June 96.0 (ignores Dec 99.0 and repo overrides).
-	globalTargets := mergeTargets(rows, "", asOfOct)
-	if got := globalTargets[MetricMainPassRate]; got.Threshold != 96.0 || got.Label != "Q2 target" {
-		t.Fatalf("global main_pass_rate = %+v, want threshold 96.0", got)
-	}
-	if got := globalTargets[MetricPRFalseRedRate]; got.Threshold != 5.0 {
-		t.Fatalf("global pr_false_red_rate = %+v, want default 5.0", got)
-	}
-
-	// Global resolution as of March (before June): picks Jan 92.0.
-	asOfMar := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	marTargets := mergeTargets(rows, "", asOfMar)
-	if got := marTargets[MetricMainPassRate]; got.Threshold != 92.0 {
-		t.Fatalf("march global main_pass_rate = %+v, want 92.0", got)
-	}
-
-	// Repo override with .git normalization & mixed case.
-	mobileTargets := mergeTargets(rows, "Mattermost/mattermost-mobile.git", asOfOct)
-	if got := mobileTargets[MetricMainPassRate]; got.Threshold != 90.0 || got.MinSampleSize != 3 || got.Label != "Mobile target" {
-		t.Fatalf("mobile main_pass_rate = %+v, want 90.0 override", got)
-	}
-
-	// Short repo slug fallback.
-	desktopTargets := mergeTargets(rows, "mattermost-desktop", asOfOct)
-	if got := desktopTargets[MetricPRFalseRedRate]; got.Threshold != 3.0 || got.Label != "Desktop target" {
-		t.Fatalf("desktop pr_false_red_rate = %+v, want 3.0 override", got)
-	}
-
-	// Future date activates Dec target for global.
-	asOfDec := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	decTargets := mergeTargets(rows, "", asOfDec)
-	if got := decTargets[MetricMainPassRate]; got.Threshold != 99.0 {
-		t.Fatalf("dec global main_pass_rate = %+v, want 99.0", got)
 	}
 }
 
@@ -363,44 +308,7 @@ func TestResolveCanonicalRepo_RejectsInvalidBytesWithoutDB(t *testing.T) {
 				t.Fatalf("validateRepoFilter(%q) = (repo=%q notices=%v calls=%d), want cleared with notice and 0 DB calls",
 					tc.slug, f.Repo, notices, q.calls)
 			}
-
-			merged := mergeTargets([]TargetSpec{{
-				Metric:        MetricMainPassRate,
-				Repository:    "mattermost/mattermost",
-				Direction:     DirectionGTE,
-				Threshold:     88.0,
-				Unit:          UnitPercent,
-				EffectiveFrom: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-			}}, tc.slug, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
-			if merged[MetricMainPassRate].Threshold != 95.0 {
-				t.Fatalf("mergeTargets(%q) unexpectedly matched repo override: %+v", tc.slug, merged[MetricMainPassRate])
-			}
 		})
-	}
-}
-
-func TestMergeTargets_RejectsNonFiniteThresholds(t *testing.T) {
-	dJan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	dJun := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	rows := []TargetSpec{
-		{Metric: MetricMainPassRate, Repository: "", Direction: DirectionGTE, Threshold: 93.0, Unit: UnitPercent, MinSampleSize: 1, Label: "Finite global", EffectiveFrom: dJan},
-		{Metric: MetricMainPassRate, Repository: "mattermost/mattermost", Direction: DirectionGTE, Threshold: math.NaN(), Unit: UnitPercent, MinSampleSize: 1, Label: "NaN override", EffectiveFrom: dJun},
-		{Metric: MetricFirstTryTestRate, Repository: "mattermost/mattermost", Direction: DirectionGTE, Threshold: math.Inf(1), Unit: UnitPercent, MinSampleSize: 1, Label: "+Inf override", EffectiveFrom: dJun},
-		{Metric: MetricPRFalseRedRate, Repository: "mattermost/mattermost", Direction: DirectionLTE, Threshold: math.Inf(-1), Unit: UnitPercent, MinSampleSize: 1, Label: "-Inf override", EffectiveFrom: dJun},
-	}
-
-	got := mergeTargets(rows, "mattermost/mattermost", dJun)
-	if got[MetricMainPassRate].Threshold != 93.0 {
-		t.Fatalf("MainPassRate threshold = %v, want finite 93.0", got[MetricMainPassRate].Threshold)
-	}
-	if got[MetricFirstTryTestRate].Threshold != 99.0 {
-		t.Fatalf("FirstTryTestRate threshold = %v, want finite default 99.0", got[MetricFirstTryTestRate].Threshold)
-	}
-	if got[MetricPRFalseRedRate].Threshold != 5.0 {
-		t.Fatalf("PRFalseRedRate threshold = %v, want finite default 5.0", got[MetricPRFalseRedRate].Threshold)
-	}
-	if _, err := json.Marshal(got); err != nil {
-		t.Fatalf("json.Marshal(mergeTargets) failed: %v", err)
 	}
 }
 

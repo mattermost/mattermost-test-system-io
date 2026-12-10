@@ -1,5 +1,4 @@
 import { Link } from '@tanstack/react-router';
-import NumberFlow, { useIsSupported } from '@number-flow/react';
 import { ArrowRight } from 'lucide-react';
 import type { KpiOverviewCard } from '@/schemas/kpi';
 import type { KpiBaseSearch } from '@/schemas/search_params';
@@ -26,12 +25,6 @@ export interface KpiCardProps {
 }
 
 export function KpiCard({ card, persistentSearch, className }: KpiCardProps) {
-  const isNumberFlowSupported = useIsSupported();
-  const prefersReducedMotion =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
-  const canAnimate = isNumberFlowSupported && !prefersReducedMotion;
   const isNotTracked = card.grade.status === 'not_applicable' && card.value === null;
   const displayValue = normalizeDisplayValue(card.display_value, card.value);
   const sampleCountText = formatTileSampleCount(card.sample_label);
@@ -50,7 +43,6 @@ export function KpiCard({ card, persistentSearch, className }: KpiCardProps) {
     ...parsedHref.search,
   };
   const directionTone = getDirectionTone(card.direction_label);
-  const canUseNumberFlow = canAnimate && card.value !== null && card.target.unit === 'percent';
   const showComparison =
     !isNotTracked &&
     Boolean(card.comparison_text) &&
@@ -86,11 +78,7 @@ export function KpiCard({ card, persistentSearch, className }: KpiCardProps) {
                 isNotTracked ? 'text-[var(--kpi-text-muted)]' : 'text-[var(--kpi-text-primary)]',
               )}
             >
-              {canUseNumberFlow && card.value !== null ? (
-                <NumberFlow value={card.value} suffix="%" format={{ maximumFractionDigits: 1 }} />
-              ) : (
-                <span>{displayValue}</span>
-              )}
+              <span>{displayValue}</span>
             </div>
             {sampleCountText && (
               <p className="mt-0.5 text-xs text-[var(--kpi-text-muted)]">{sampleCountText}</p>

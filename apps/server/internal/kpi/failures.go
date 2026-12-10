@@ -266,8 +266,22 @@ func (s *Store) queryRecurringFailuresSummaryQ(ctx context.Context, q dbQuerier,
 
 func (s *Store) queryWeeklyRecurringFailureCountsQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]int, error) {
 	counts := make(map[string]int, len(weeks))
+	err := s.queryWeeklyRecurringFailureCountsWithRepoQ(ctx, q, f, weeks, false, func(_ string, wk string, cnt int) {
+		counts[wk] = cnt
+	})
+	return counts, err
+}
+
+func (s *Store) queryWeeklyRecurringFailureCountsWithRepoQ(
+	ctx context.Context,
+	q dbQuerier,
+	f FilterParams,
+	weeks []time.Time,
+	byRepo bool,
+	onRow func(repo, wk string, cnt int),
+) error {
 	if len(weeks) == 0 {
-		return counts, nil
+		return nil
 	}
 
 	b := &sqlFilterBuilder{}
@@ -276,10 +290,18 @@ func (s *Store) queryWeeklyRecurringFailureCountsQ(ctx context.Context, q dbQuer
 	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
 		fromPH, toPH, b.appendSignatureExecFilters("m", f))
 
+	repoCol, repoDistinct, repoOut, repoGroup := "''", "", "'', ", ""
+	if byRepo {
+		repoCol = "m.repository"
+		repoDistinct = "ws.repository, "
+		repoOut = "repository, "
+		repoGroup = "repository, "
+	}
+
 	rows, err := q.Query(ctx, `
 		WITH RECURSIVE
 		window_sigs AS (
-			SELECT m.metric_date, m.signature_id
+			SELECT `+repoCol+` AS repository, m.metric_date, m.signature_id
 			  FROM kpi_daily_signature_metrics m
 			 WHERE `+where+`
 		),
@@ -313,29 +335,29 @@ func (s *Store) queryWeeklyRecurringFailureCountsQ(ctx context.Context, q dbQuer
 		),
 		weekly_distinct AS (
 			SELECT DISTINCT
-			       date_trunc('week', ws.metric_date::timestamp)::date AS week_start,
+			       `+repoDistinct+`date_trunc('week', ws.metric_date::timestamp)::date AS week_start,
 			       sr.canonical_id
 			  FROM window_sigs ws
 			  JOIN sig_root sr ON sr.sig_id = ws.signature_id
 		)
-		SELECT week_start, COUNT(*)::integer
+		SELECT `+repoOut+`to_char(week_start, 'YYYY-MM-DD'), COUNT(*)::integer
 		  FROM weekly_distinct
-		 GROUP BY week_start
+		 GROUP BY `+repoGroup+`week_start
 	`, b.args...)
 	if err != nil {
-		return nil, fmt.Errorf("query weekly recurring failure counts: %w", err)
+		return fmt.Errorf("query weekly recurring failure counts: %w", err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var ws time.Time
+		var repo, wk string
 		var cnt int
-		if err := rows.Scan(&ws, &cnt); err != nil {
-			return nil, fmt.Errorf("scan weekly recurring failure count: %w", err)
+		if err := rows.Scan(&repo, &wk, &cnt); err != nil {
+			return fmt.Errorf("scan weekly recurring failure count: %w", err)
 		}
-		counts[ws.UTC().Format("2006-01-02")] = cnt
+		onRow(repo, wk, cnt)
 	}
-	return counts, rows.Err()
+	return rows.Err()
 }
 
 type canonicalSigInfo struct {

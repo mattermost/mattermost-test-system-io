@@ -648,13 +648,6 @@ func TestSharedWeeklyTrend_ContextAwareWaitAndCardsPanelPreservesCards(t *testin
 			CacheTTL: time.Minute,
 			Now:      func() time.Time { return refNow },
 		}
-		// Pre-populate targets cache so ResolveTargets does not touch s.Pool.
-		asOfKey := fmt.Sprintf("targets:%q:%s", "", utcDate(refNow).Format("2006-01-02"))
-		if _, err := cachedQueryNoBulkhead(t.Context(), s, asOfKey, func(context.Context) (map[string]TargetSpec, error) {
-			return DefaultTargets(), nil
-		}); err != nil {
-			t.Fatalf("seed targets cache: %v", err)
-		}
 
 		releaseWeekly := make(chan struct{})
 		defer close(releaseWeekly)

@@ -23,18 +23,18 @@ func TestM2a_TargetsMigrationAndResolveTargets(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upSQL, err := migrations.FS.ReadFile("000041_kpi_targets.up.sql")
+	upSQL, err := migrations.FS.ReadFile("000042_kpi_targets.up.sql")
 	if err != nil {
-		t.Fatalf("read 000041 up: %v", err)
+		t.Fatalf("read 000042 up: %v", err)
 	}
-	downSQL, err := migrations.FS.ReadFile("000041_kpi_targets.down.sql")
+	downSQL, err := migrations.FS.ReadFile("000042_kpi_targets.down.sql")
 	if err != nil {
-		t.Fatalf("read 000041 down: %v", err)
+		t.Fatalf("read 000042 down: %v", err)
 	}
 
 	// Verify down -> up cleanly drops and re-seeds Section 2.3 defaults.
 	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("apply 000041 down: %v", err)
+		t.Fatalf("apply 000042 down: %v", err)
 	}
 	var reg *string
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.kpi_targets')`).Scan(&reg); err != nil {
@@ -44,7 +44,7 @@ func TestM2a_TargetsMigrationAndResolveTargets(t *testing.T) {
 		t.Fatalf("kpi_targets still exists after down: %s", *reg)
 	}
 	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-apply 000041 up: %v", err)
+		t.Fatalf("re-apply 000042 up: %v", err)
 	}
 
 	store := &kpi.Store{Pool: env.Pool, CacheTTL: time.Minute}

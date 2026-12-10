@@ -6,6 +6,7 @@ package authze2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -44,11 +45,10 @@ func seedUserAndSession(t *testing.T, env *testenv.Env, role string) (uuid.UUID,
 	return uid, sess, sessTok, refTok
 }
 
-func doCookieReq(t *testing.T, env *testenv.Env, method, path string, cookies ...*http.Cookie) (int, []*http.Cookie, []byte) {
-	t.Helper()
+func doCookieReqE(env *testenv.Env, method, path string, cookies ...*http.Cookie) (int, []*http.Cookie, []byte, error) {
 	req, err := http.NewRequest(method, env.ServerURL+path, nil)
 	if err != nil {
-		t.Fatalf("new request %s %s: %v", method, path, err)
+		return 0, nil, nil, fmt.Errorf("new request %s %s: %w", method, path, err)
 	}
 	for _, c := range cookies {
 		if c != nil {
@@ -58,11 +58,23 @@ func doCookieReq(t *testing.T, env *testenv.Env, method, path string, cookies ..
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("do %s %s: %v", method, path, err)
+		return 0, nil, nil, fmt.Errorf("do %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, resp.Cookies(), body
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("read %s %s: %w", method, path, err)
+	}
+	return resp.StatusCode, resp.Cookies(), body, nil
+}
+
+func doCookieReq(t *testing.T, env *testenv.Env, method, path string, cookies ...*http.Cookie) (int, []*http.Cookie, []byte) {
+	t.Helper()
+	code, respCookies, body, err := doCookieReqE(env, method, path, cookies...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, respCookies, body
 }
 
 func findRespCookie(cookies []*http.Cookie, name string) *http.Cookie {
@@ -280,6 +292,7 @@ func TestAuthRefreshConcurrentRace_RealPostgres(t *testing.T) {
 	type result struct {
 		code    int
 		cookies []*http.Cookie
+		err     error
 	}
 	const workers = 5
 	start := make(chan struct{})
@@ -290,9 +303,9 @@ func TestAuthRefreshConcurrentRace_RealPostgres(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			code, cookies, _ := doCookieReq(t, env, http.MethodPost, "/api/v1/auth/refresh",
+			code, cookies, _, err := doCookieReqE(env, http.MethodPost, "/api/v1/auth/refresh",
 				&http.Cookie{Name: refreshCookieName, Value: rTok1})
-			results <- result{code, cookies}
+			results <- result{code: code, cookies: cookies, err: err}
 		}()
 	}
 	close(start)
@@ -304,6 +317,9 @@ func TestAuthRefreshConcurrentRace_RealPostgres(t *testing.T) {
 	var okCount, conflictCount int
 	var winnerSession string
 	for r := range results {
+		if r.err != nil {
+			t.Fatalf("concurrent refresh worker failed: %v", r.err)
+		}
 		switch r.code {
 		case http.StatusNoContent:
 			okCount++

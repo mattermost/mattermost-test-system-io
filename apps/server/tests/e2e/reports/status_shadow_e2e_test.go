@@ -70,7 +70,7 @@ func TestStatusShadow_PostgresDeltasAndFilters(t *testing.T) {
 		return runID
 	}
 
-	// Run A (repo-a): flaky-only, pending, unknown, blank full_title, empty status (skipped under shared), skipped, passed, failed.
+	// Run A (repo-a): flaky-only, pending, unknown, blank full_title, empty status (failed under shared), skipped, passed, failed.
 	runAID := insertRunWithCases(repoA, "run-edge", "101", now.Add(-1*time.Minute), []map[string]any{
 		{"full_title": "t > passed", "status": "passed"},
 		{"full_title": "t > flaky", "status": "flaky"},

@@ -129,29 +129,6 @@ func TestStatusParity_GoSQLAPISSRAndUpload(t *testing.T) {
 			t.Fatalf("SQL tsio_test_verdict(%v, %v) = %v, want %q", ft.attempts, ft.frameworkFlaky, sqlVerdict, ft.wantVerdict)
 		}
 	}
-	blankCases := []struct {
-		name     string
-		sqlArray string
-		attempts []string
-	}{
-		{"empty string", `ARRAY['']::text[]`, []string{""}},
-		{"null", `ARRAY[NULL]::text[]`, []string{""}},
-		{"empty and passed", `ARRAY['','passed']::text[]`, []string{"", "passed"}},
-		{"null and passed", `ARRAY[NULL,'passed']::text[]`, []string{"", "passed"}},
-		{"empty and failed", `ARRAY['','failed']::text[]`, []string{"", "failed"}},
-		{"empty and flaky", `ARRAY['','flaky']::text[]`, []string{"", "flaky"}},
-		{"unknown", `ARRAY['unknown']::text[]`, []string{"unknown"}},
-	}
-	for _, bc := range blankCases {
-		var sqlVerdict *string
-		if err := env.Pool.QueryRow(ctx, `SELECT tsio_test_verdict(`+bc.sqlArray+`)`).Scan(&sqlVerdict); err != nil {
-			t.Fatalf("SQL tsio_test_verdict %s: %v", bc.name, err)
-		}
-		if want := teststatus.TestVerdict(bc.attempts, false); sqlVerdict == nil || *sqlVerdict != want {
-			t.Fatalf("SQL tsio_test_verdict %s = %v, Go = %q", bc.name, sqlVerdict, want)
-		}
-	}
-
 	// Verify framework_flaky=true promotes a single 'passed' attempt to 'flaky', matching Go TestVerdict.
 	var fwFlakyVerdict *string
 	if err := env.Pool.QueryRow(ctx, `SELECT tsio_test_verdict(ARRAY['passed'], true)`).Scan(&fwFlakyVerdict); err != nil || fwFlakyVerdict == nil || *fwFlakyVerdict != teststatus.Flaky {

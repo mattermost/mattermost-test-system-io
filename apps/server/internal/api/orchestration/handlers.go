@@ -27,6 +27,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // defaultMaxSpecsPerRun caps the total spec count summed across every
@@ -89,6 +90,9 @@ type Handlers struct {
 
 	// AuthzMode governs the token-to-repository check on orchestration writes.
 	AuthzMode authapi.AuthzMode
+
+	// StatusRule controls read-time test count aggregation ("" means legacy).
+	StatusRule teststatus.Rule
 }
 
 // ---------- request/response bodies ----------
@@ -742,7 +746,7 @@ func (h *Handlers) Status(w http.ResponseWriter, r *http.Request) {
 	// just omits the field in that case, matching the listing endpoints'
 	// `tests` shape. A failure here doesn't fail the request: status is
 	// the load-bearing field and was already produced above.
-	if t, terr := aggregateTestCounts(r.Context(), h.Pool, snap.Run.ID); terr == nil && t != nil {
+	if t, terr := aggregateTestCounts(r.Context(), h.Pool, snap.Run.ID, h.StatusRule); terr == nil && t != nil {
 		out["tests"] = t
 	} else if terr != nil {
 		h.Logger.Warn("status: aggregateTestCounts failed",
@@ -877,33 +881,20 @@ func utcOrNil(t *time.Time) *time.Time {
 
 // aggregateTestCounts walks every reported test_case across all attempts of
 // every dispatch_unit on the run and rolls them up to per-test-case
-// statuses, applying the same any-passed-AND-any-failed → flaky rule the
-// listing rollup uses (see reports.aggregateOrchestrationTestCounts).
+// statuses, applying the configured read-time rule (see
+// reports.aggregateOrchestrationTestCounts).
 // Returns (nil, nil) when no attempts have yet reported test_cases.
-func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) (*testCounts, error) {
-	var t testCounts
-	err := pool.QueryRow(ctx, `
-		WITH per_test AS (
-			SELECT
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				tsio_test_verdict(ARRAY_AGG(tc->>'status')) AS verdict
-			  FROM attempts a
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.run_id = $1
-			   AND a.test_cases IS NOT NULL
-			   AND jsonb_typeof(a.test_cases) = 'array'
-			   AND BTRIM(COALESCE(tc->>'full_title', ''), E' \t\n\r\u000b\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') <> ''
-			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
-		)
+func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID, rule teststatus.Rule) (*testCounts, error) {
+	query := "WITH " + teststatus.OrchestrationTestCountsCTE("counts", "FROM attempts a", "a.run_id = $1", rule) + `
 		SELECT
-			COUNT(*) FILTER (WHERE verdict = 'passed') AS passed,
-			COUNT(*) FILTER (WHERE verdict = 'failed') AS failed,
-			COUNT(*) FILTER (WHERE verdict = 'flaky') AS flaky,
-			COUNT(*) FILTER (WHERE verdict = 'skipped') AS skipped,
-			COUNT(*) FILTER (WHERE verdict IS NOT NULL) AS total
-		  FROM per_test
-	`, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
+			COALESCE(SUM(passed), 0),
+			COALESCE(SUM(failed), 0),
+			COALESCE(SUM(flaky), 0),
+			COALESCE(SUM(skipped), 0),
+			COALESCE(SUM(total), 0)
+		  FROM counts_agg`
+	var t testCounts
+	err := pool.QueryRow(ctx, query, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
 	if err != nil {
 		return nil, err
 	}

@@ -22,13 +22,16 @@ import (
 //
 // Asserting on leases row *count* alone can't catch this: the buggy path's
 // insert and delete happen in the same transaction, so the net row count is
-// unchanged either way. Postgres's own per-table write counters
-// (pg_stat_user_tables.n_tup_ins/n_tup_del) can tell the difference between
-// "no write happened" and "a write happened and was undone" — the fixed
-// code contributes zero to either counter on an empty poll, the buggy code
-// contributes +1 to both.
+// unchanged either way. Postgres's pg_stat_user_tables counters can't be
+// used either: a backend that flushed stats less than 1s earlier defers its
+// next flush by up to 10s (PGSTAT_IDLE_INTERVAL), so they are not readable
+// in time. Instead a row trigger bumps one sequence per insert and one per
+// delete. It runs inside the writing transaction, so the counts are exact
+// once the HTTP call returns, and nextval is non-transactional, so a write
+// that is later rolled back is still counted.
 func TestCheckoutEmptyPollDoesNotWriteLeases(t *testing.T) {
 	env, tok := startEnv(t)
+	installLeasesWriteProbe(t, env)
 
 	beginResp := postJSON(t, env, tok, "/api/v1/orchestration/begin",
 		beginRunBody([]string{
@@ -49,14 +52,12 @@ func TestCheckoutEmptyPollDoesNotWriteLeases(t *testing.T) {
 		t.Fatalf("worker A got %d units, want 2", got)
 	}
 
-	// pg_stat_user_tables lags the actual write by Postgres's stats-flush
-	// interval; poll for it rather than guessing a fixed duration.
-	pollUntil(t, 5*time.Second, 100*time.Millisecond,
-		"worker A's lease insert to appear in pg_stat_user_tables", func() bool {
-			ins, _ := leasesWriteCounters(t, env)
-			return ins >= 1
-		})
+	// Positive control: worker A's lease insert must register, or the probe
+	// is not observing the leases table at all.
 	insBefore, delBefore := leasesWriteCounters(t, env)
+	if insBefore != 1 || delBefore != 0 {
+		t.Fatalf("after worker A checkout: leases inserts=%d deletes=%d, want 1/0", insBefore, delBefore)
+	}
 
 	// Worker B polls an empty queue: everything is leased to A, nothing
 	// pending, retest is off by default so there's no fallback path either.
@@ -67,27 +68,9 @@ func TestCheckoutEmptyPollDoesNotWriteLeases(t *testing.T) {
 		t.Fatalf("worker B got queue_empty=false; expected empty queue")
 	}
 
-	// No positive condition to poll for here (we're confirming an absence,
-	// not waiting for a state) — check repeatedly across the flush-latency
-	// window instead, so a regression fails as soon as it appears.
-	assertLeasesWriteCountersStable(t, env, insBefore, delBefore, 1500*time.Millisecond, 100*time.Millisecond)
-}
-
-// assertLeasesWriteCountersStable fails immediately if the leases table's
-// write counters ever diverge from (wantIns, wantDel) within window.
-func assertLeasesWriteCountersStable(t *testing.T, env *testenv.Env, wantIns, wantDel int64, window, interval time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(window)
-	for {
-		ins, del := leasesWriteCounters(t, env)
-		if ins != wantIns || del != wantDel {
-			t.Fatalf("leases write counters changed: n_tup_ins %d->%d, n_tup_del %d->%d (want both unchanged)",
-				wantIns, ins, wantDel, del)
-		}
-		if time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(interval)
+	if ins, del := leasesWriteCounters(t, env); ins != insBefore || del != delBefore {
+		t.Fatalf("empty poll wrote to leases: inserts %d->%d, deletes %d->%d (want both unchanged)",
+			insBefore, ins, delBefore, del)
 	}
 }
 
@@ -185,10 +168,35 @@ func TestCheckoutFastPathAccountsForReclaimedUnits(t *testing.T) {
 	}
 }
 
+// installLeasesWriteProbe adds the per-row insert/delete counters read by
+// leasesWriteCounters.
+func installLeasesWriteProbe(t *testing.T, env *testenv.Env) {
+	t.Helper()
+	_, err := env.Pool.Exec(context.Background(), `
+		CREATE SEQUENCE leases_ins_probe;
+		CREATE SEQUENCE leases_del_probe;
+		CREATE FUNCTION leases_write_probe() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF TG_OP = 'INSERT' THEN
+				PERFORM nextval('leases_ins_probe');
+			ELSE
+				PERFORM nextval('leases_del_probe');
+			END IF;
+			RETURN NULL;
+		END $$;
+		CREATE TRIGGER leases_write_probe AFTER INSERT OR DELETE ON leases
+			FOR EACH ROW EXECUTE FUNCTION leases_write_probe();
+	`)
+	if err != nil {
+		t.Fatalf("install leases write probe: %v", err)
+	}
+}
+
 func leasesWriteCounters(t *testing.T, env *testenv.Env) (inserts, deletes int64) {
 	t.Helper()
 	err := env.Pool.QueryRow(context.Background(), `
-		SELECT n_tup_ins, n_tup_del FROM pg_stat_user_tables WHERE relname = 'leases'
+		SELECT (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM leases_ins_probe),
+		       (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM leases_del_probe)
 	`).Scan(&inserts, &deletes)
 	if err != nil {
 		t.Fatalf("read leases write counters: %v", err)

@@ -1,6 +1,8 @@
 package ingest
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestExtractCypress_StatusesAndRetries(t *testing.T) {
 	cases := []struct {

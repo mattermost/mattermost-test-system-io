@@ -57,15 +57,12 @@ func NormalizeTestFile(file string) string {
 	if f == "" {
 		return ""
 	}
-	f = relativeDetoxPath(f)
+	// Clean before the prefix check so /github//workspace/x matches too.
+	f = path.Clean(relativeDetoxPath(f))
 	if rest, ok := strings.CutPrefix(f, "/github/workspace"); ok && (rest == "" || strings.HasPrefix(rest, "/")) {
-		f = strings.TrimLeft(rest, "/")
+		f = strings.TrimPrefix(rest, "/")
 	}
-	if f == "" {
-		return ""
-	}
-	f = path.Clean(f)
-	if f == "." {
+	if f == "" || f == "." {
 		return ""
 	}
 	return f

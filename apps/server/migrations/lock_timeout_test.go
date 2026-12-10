@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-var altersTestCases = regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(IF\s+EXISTS\s+)?(ONLY\s+)?test_cases\b`)
+// Matches bare, quoted and schema-qualified names (public.test_cases, "public"."test_cases").
+var altersTestCases = regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?:"\w+"|\w+)\.)?(?:"test_cases"|test_cases\b)`)
 
 // Every migration that alters test_cases (hot table) must bound its lock wait
 // so a long reader can't queue all ingest behind it at boot.
@@ -32,5 +33,29 @@ func TestTestCasesAlteringMigrationsBoundLockWait(t *testing.T) {
 				t.Errorf("%s must either start with SET LOCAL lock_timeout = '5s'; or bracket statements with SET lock_timeout = '5s'; ... RESET lock_timeout;", name)
 			}
 		})
+	}
+}
+
+func TestAltersTestCasesMatcher(t *testing.T) {
+	cases := []struct {
+		sql  string
+		want bool
+	}{
+		{"ALTER TABLE test_cases ADD COLUMN x text;", true},
+		{"alter table if exists only test_cases add column x text;", true},
+		{"ALTER TABLE public.test_cases ADD COLUMN x text;", true},
+		{`ALTER TABLE "test_cases" ADD COLUMN x text;`, true},
+		{`ALTER TABLE public."test_cases" ADD COLUMN x text;`, true},
+		{`ALTER TABLE ONLY "public"."test_cases" ADD COLUMN x text;`, true},
+		{"ALTER TABLE test_cases_archive ADD COLUMN x text;", false},
+		{"ALTER TABLE other_test_cases ADD COLUMN x text;", false},
+		{"ALTER TABLE public.test_cases_archive ADD COLUMN x text;", false},
+		{`ALTER TABLE "test_cases_archive" ADD COLUMN x text;`, false},
+		{"ALTER TABLE tests ADD COLUMN x text;", false},
+	}
+	for _, tc := range cases {
+		if got := altersTestCases.MatchString(tc.sql); got != tc.want {
+			t.Errorf("altersTestCases.MatchString(%q) = %v, want %v", tc.sql, got, tc.want)
+		}
 	}
 }

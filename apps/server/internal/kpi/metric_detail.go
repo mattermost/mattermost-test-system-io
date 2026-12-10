@@ -331,14 +331,23 @@ func (s *Store) computeMetricHero(
 	}, nil
 }
 
+// metricStageExcluded reports whether an explicit stage filter rules out the metric's own
+// stage; the hero already comes back empty then, so every other panel must too.
+func metricStageExcluded(f FilterParams, stage string) bool {
+	return f.Stage != "" && f.Stage != stage
+}
+
 func (s *Store) computeMetricFailureShareByRepo(ctx context.Context, metric string, f FilterParams) ([]MetricRepoShareRow, error) {
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
 	stage := stageMain
 	if metric == MetricPRRunTimeP50Ms {
 		stage = "pr"
 	}
+	if metricStageExcluded(f, stage) {
+		return []MetricRepoShareRow{}, nil
+	}
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
 	var where strings.Builder
 	fmt.Fprintf(&where, "m.stage = '%s' AND m.metric_date >= %s AND m.metric_date <= %s", stage, fromPH, toPH)
 	where.WriteString(b.appendCommonFilters("m", f, false))
@@ -350,7 +359,7 @@ func (s *Store) computeMetricFailureShareByRepo(ctx context.Context, metric stri
 		       COALESCE(SUM(m.attempt1_lanes_total), 0)::integer,
 		       COALESCE(SUM(m.attempt1_first_attempt_passed_count), 0)::integer,
 		       COALESCE(SUM(m.attempt1_tests_run), 0)::integer,
-		       COALESCE(SUM(m.duration_count), 0)::integer
+		       COALESCE(SUM((SELECT COUNT(*) FROM UNNEST(m.duration_samples_ms) AS d(val) WHERE d.val > 0)), 0)::integer
 		  FROM kpi_daily_lane_metrics m
 		 WHERE `+where.String()+`
 		 GROUP BY m.repository
@@ -419,13 +428,16 @@ func (s *Store) computeMetricFailureShareByRepo(ctx context.Context, metric stri
 }
 
 func (s *Store) computeMetricLanes(ctx context.Context, metric string, f FilterParams) (MetricLanesPanel, error) {
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
 	stage := stageMain
 	if metric == MetricPRRunTimeP50Ms {
 		stage = "pr"
 	}
+	if metricStageExcluded(f, stage) {
+		return MetricLanesPanel{Items: []MetricLaneRow{}}, nil
+	}
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
 	var where strings.Builder
 	fmt.Fprintf(&where, "m.stage = '%s' AND m.metric_date >= %s AND m.metric_date <= %s", stage, fromPH, toPH)
 	where.WriteString(b.appendCommonFilters("m", f, false))
@@ -667,6 +679,9 @@ func (s *Store) queryMetricPassLaneRows(
 	return items, nil
 }
 func (s *Store) computeMetricTopReasons(ctx context.Context, stage string, f FilterParams) ([]MetricReasonRow, error) {
+	if metricStageExcluded(f, stage) {
+		return []MetricReasonRow{}, nil
+	}
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -803,6 +818,9 @@ func buildMetricFailedRunsQuery(metric, stage string, f FilterParams) (string, [
 }
 
 func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage string, f FilterParams) ([]MetricFailedRunRow, error) {
+	if metricStageExcluded(f, stage) {
+		return []MetricFailedRunRow{}, nil
+	}
 	query, args := buildMetricFailedRunsQuery(metric, stage, f)
 	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {

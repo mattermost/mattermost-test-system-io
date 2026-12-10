@@ -250,6 +250,7 @@ func (s *Store) queryOverviewUncached(
 	}
 
 	trendLoader := newSharedWeeklyTrend(ctx, timeout, s.queryWeeklyTrendUncached)
+	trendLoader.slot, _ = ctx.Value(bulkheadSlotKey{store: s}).(*bulkheadSlot)
 
 	var (
 		cardsPanel     PanelResult[OverviewCardsPanel]
@@ -450,7 +451,7 @@ func (s *Store) queryWindowAggregateStatsWith(
 			PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d.val),
 			COUNT(d.val)::integer
 		  FROM kpi_daily_lane_metrics m
-		 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+		 JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val) ON d.val > 0
 		 WHERE `+dWhere.String(),
 		bd.args...,
 	).Scan(&out.durP50Ms, &out.durSampleCount)
@@ -483,6 +484,7 @@ type sharedWeeklyTrend struct {
 	once      sync.Once
 	done      chan struct{}
 	parentCtx context.Context
+	slot      *bulkheadSlot
 	timeout   time.Duration
 	fetch     func(context.Context, FilterParams) ([]WeeklyTrendPoint, error)
 	points    []WeeklyTrendPoint
@@ -514,7 +516,14 @@ func (sh *sharedWeeklyTrend) load(ctx context.Context, f FilterParams) ([]Weekly
 		unionFilter := f
 		unionFilter.CurFromDate = unionFrom
 
+		// The worker can outlive the request that started it; hold the bulkhead token until it exits.
+		if sh.slot != nil {
+			sh.slot.acquire()
+		}
 		go func() {
+			if sh.slot != nil {
+				defer sh.slot.release()
+			}
 			defer close(sh.done)
 			defer func() {
 				if r := recover(); r != nil {
@@ -969,7 +978,7 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 		       PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val),
 		       COUNT(d.val)::integer
 		  FROM kpi_daily_lane_metrics m
-		 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+		 JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val) ON d.val > 0
 		 WHERE `+dWhere.String()+`
 		 GROUP BY 1, 2
 	`, bd.args...)

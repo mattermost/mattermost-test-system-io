@@ -268,14 +268,14 @@ func TestEncodeAnnotations_SkipsOutOfRangeNumbersOnly(t *testing.T) {
 }
 
 func TestEncodeAnnotations_SkipsMalformedEntriesOnly(t *testing.T) {
-	got := string(encodeAnnotations([]json.RawMessage{
+	got := string(EncodeAnnotations([]json.RawMessage{
 		json.RawMessage(`{"type":"first"}`),
 		json.RawMessage(`{invalid-json`),
 		json.RawMessage(`{"type":"trailing"} {"extra":true}`),
 		json.RawMessage(`{"type":"last"}`),
 	}))
 	if got != `[{"type":"first"},{"type":"last"}]` {
-		t.Fatalf("encodeAnnotations = %s, want valid entries preserved", got)
+		t.Fatalf("EncodeAnnotations = %s, want valid entries preserved", got)
 	}
 }
 

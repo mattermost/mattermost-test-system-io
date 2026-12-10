@@ -42,11 +42,11 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 		}
 	}
 
-	downSQL, err := migrations.FS.ReadFile("000033_run_context.down.sql")
+	downSQL, err := migrations.FS.ReadFile("000034_run_context.down.sql")
 	if err != nil {
 		t.Fatalf("read down migration: %v", err)
 	}
-	upSQL, err := migrations.FS.ReadFile("000033_run_context.up.sql")
+	upSQL, err := migrations.FS.ReadFile("000034_run_context.up.sql")
 	if err != nil {
 		t.Fatalf("read up migration: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 		t.Fatalf("exec down migration: %v", err)
 	}
 
-	// Seed pre-000033 report_groups rows and verify backfill SQL classifies every case.
+	// Seed pre-000034 report_groups rows and verify backfill SQL classifies every case.
 	type seedRow struct {
 		name   string
 		branch string

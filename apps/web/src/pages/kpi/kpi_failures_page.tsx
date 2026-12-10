@@ -666,7 +666,7 @@ export default function KpiFailuresPage() {
       >
         <Card>
           <CardHeader className="space-y-3">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <Tabs
                 value={selectedTabState}
                 onValueChange={(next) => {
@@ -674,7 +674,7 @@ export default function KpiFailuresPage() {
                   // Active stays explicit so the empty-Active redirect above doesn't undo it.
                   updateFilters({ state: next });
                 }}
-                className="w-full min-w-0 sm:w-auto sm:max-w-full"
+                className="w-full min-w-0 lg:w-auto lg:max-w-full"
               >
                 <TabsList ariaLabel="Pattern activity state">
                   <TabsTrigger value="active">

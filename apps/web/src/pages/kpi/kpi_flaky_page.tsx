@@ -611,7 +611,7 @@ export default function KpiFlakyPage() {
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <Tabs
                 value={activeState}
                 onValueChange={(nextState) => {
@@ -623,7 +623,7 @@ export default function KpiFlakyPage() {
                         : (nextState as NonNullable<FlakySearch['state']>),
                   });
                 }}
-                className="w-full min-w-0 sm:w-auto sm:max-w-full"
+                className="w-full min-w-0 lg:w-auto lg:max-w-full"
               >
                 <TabsList ariaLabel="Filter flaky tests by state">
                   <TabsTrigger value="all">

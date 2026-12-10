@@ -55,6 +55,7 @@ type beginBody struct {
 	Branch               string `json:"branch"`
 	GHPRNumber           *int   `json:"gh_pr_number,omitempty"`
 	TotalReportsExpected int    `json:"total_reports_expected"`
+	RunContext
 }
 
 type declaredFile struct {
@@ -78,6 +79,7 @@ type registerBody struct {
 	JSONFiles            []declaredFile  `json:"json_files"`
 	Screenshots          []declaredFile  `json:"screenshots"`
 	EnvironmentMetadata  json.RawMessage `json:"environment_metadata,omitempty"`
+	RunContext
 }
 
 // ---------- handlers ----------
@@ -115,6 +117,12 @@ func (h *Handlers) Begin(w http.ResponseWriter, r *http.Request) {
 			"total_reports_expected is required and must be > 0")
 		return
 	}
+	body.Normalize()
+	if body.Stage != "" && !IsValidRunStage(body.Stage) {
+		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
+			fmt.Sprintf("invalid stage %q", body.Stage))
+		return
+	}
 	runAttempt := firstNonEmptyStr(body.GHRunAttempt, "1")
 	total := body.TotalReportsExpected
 
@@ -124,7 +132,7 @@ func (h *Handlers) Begin(w http.ResponseWriter, r *http.Request) {
 		var err error
 		group, err = upsertReportGroup(ctx, tx,
 			body.Repository, body.Commit, body.GHRunID, runAttempt, body.Framework,
-			body.Name, body.RunGroup, body.Branch, body.GHPRNumber, &total, nil)
+			body.Name, body.RunGroup, body.Branch, body.GHPRNumber, &total, nil, body.RunContext)
 		if err != nil {
 			return err
 		}
@@ -186,6 +194,12 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 			"total_reports_expected, when supplied, must be > 0")
 		return
 	}
+	body.Normalize()
+	if body.Stage != "" && !IsValidRunStage(body.Stage) {
+		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
+			fmt.Sprintf("invalid stage %q", body.Stage))
+		return
+	}
 	runAttempt := firstNonEmptyStr(body.GHRunAttempt, "1")
 
 	var env json.RawMessage
@@ -227,7 +241,7 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		var err error
 		group, err = upsertReportGroup(ctx, tx,
 			body.Repository, body.Commit, body.GHRunID, runAttempt, body.Framework,
-			body.Name, body.RunGroup, body.Branch, body.GHPRNumber, body.TotalReportsExpected, env)
+			body.Name, body.RunGroup, body.Branch, body.GHPRNumber, body.TotalReportsExpected, env, body.RunContext)
 		if err != nil {
 			return err
 		}
@@ -235,15 +249,16 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO reports (report_group_id, name, status, gh_job_id, gh_job_name,
 			                     json_upload_status, screenshots_upload_status,
-			                     uploaded_by_api_key_id, uploaded_by_oidc_subject)
-			VALUES ($1,$2,'processing',$3,$4,'started',$5,$6,$7)
+			                     uploaded_by_api_key_id, uploaded_by_oidc_subject, platform)
+			VALUES ($1,$2,'processing',$3,$4,'started',$5,$6,$7,NULLIF($8,''))
 			ON CONFLICT (report_group_id, gh_job_id) WHERE gh_job_id IS NOT NULL
 			  DO UPDATE SET status='processing',
 			                gh_job_name=EXCLUDED.gh_job_name,
+			                platform=COALESCE(NULLIF(EXCLUDED.platform, ''), reports.platform),
 			                updated_at=now()
 			RETURNING id, (xmax = 0) AS created
 		`, group.id, name, jobID, jobName,
-			ssStartedIf(len(acceptedSS)), apiKeyID, oidcSub).Scan(&reportID, &reportCreated)
+			ssStartedIf(len(acceptedSS)), apiKeyID, oidcSub, body.Platform).Scan(&reportID, &reportCreated)
 		if err != nil {
 			return err
 		}
@@ -627,15 +642,26 @@ type reportGroupUpsert struct {
 func upsertReportGroup(
 	ctx context.Context, tx pgx.Tx,
 	repository, commit, runID, runAttempt, framework, name, runGroup, branch string,
-	prNumber *int, totalReportsExpected *int, env json.RawMessage,
+	prNumber *int, totalReportsExpected *int, env json.RawMessage, runCtx RunContext,
 ) (reportGroupUpsert, error) {
 	var group reportGroupUpsert
 	var storedTotal *int
 	var storedRunGroup *string
 	runGroupArg := strings.TrimSpace(runGroup)
+	runCtx.Normalize()
+	explicitStage := runCtx.Stage != ""
+	resolvedStage := ResolveRunStage(runCtx.Stage, runCtx.EventName, branch, prNumber)
 	err := tx.QueryRow(ctx, `
-		INSERT INTO report_groups (framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt, gh_pr_number, total_reports_expected, environment_metadata)
-		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9,$10, NULLIF($11::text,'')::jsonb)
+		INSERT INTO report_groups (
+			framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
+			gh_pr_number, total_reports_expected, environment_metadata,
+			stage, stage_explicit, event_name, base_ref, head_ref, platform, server_version, app_version, edition
+		)
+		VALUES (
+			$1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,
+			$9,$10,NULLIF($11::text,'')::jsonb,
+			$12,$20,NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,'')
+		)
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
 		  DO UPDATE SET updated_at = now(),
 		                branch = CASE WHEN report_groups.branch = '' THEN EXCLUDED.branch ELSE report_groups.branch END,
@@ -650,21 +676,38 @@ func upsertReportGroup(
 		                last_upload_at = CASE WHEN report_groups.status = 'completed'
 		                                       AND report_groups.total_reports_expected IS NULL
 		                                       AND EXCLUDED.total_reports_expected IS NOT NULL
-		                                      THEN now() ELSE report_groups.last_upload_at END
+		                                      THEN now() ELSE report_groups.last_upload_at END,
+		                stage = CASE
+		                    WHEN $20 THEN EXCLUDED.stage
+		                    WHEN NOT report_groups.stage_explicit AND report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
+		                    THEN EXCLUDED.stage
+		                    ELSE report_groups.stage
+		                END,
+		                stage_explicit = report_groups.stage_explicit OR $20,
+		                event_name = COALESCE(NULLIF(report_groups.event_name, ''), EXCLUDED.event_name),
+		                base_ref = COALESCE(NULLIF(report_groups.base_ref, ''), EXCLUDED.base_ref),
+		                head_ref = COALESCE(NULLIF(report_groups.head_ref, ''), EXCLUDED.head_ref),
+		                platform = COALESCE(NULLIF(report_groups.platform, ''), EXCLUDED.platform),
+		                server_version = COALESCE(NULLIF(report_groups.server_version, ''), EXCLUDED.server_version),
+		                app_version = COALESCE(NULLIF(report_groups.app_version, ''), EXCLUDED.app_version),
+		                edition = COALESCE(NULLIF(report_groups.edition, ''), EXCLUDED.edition)
 		RETURNING id, (xmax = 0) AS created, total_reports_expected, run_group,
 		          (old.status = 'completed' AND new.status = 'in_progress') IS TRUE AS reopened
-	`, framework, name, runGroupArg, repository, branch, commit, runID, runAttempt, prNumber, totalReportsExpected, string(env)).
-		Scan(&group.id, &group.created, &storedTotal, &storedRunGroup, &group.reopened)
+	`, framework, name, runGroupArg, repository, branch, commit, runID, runAttempt,
+		prNumber, totalReportsExpected, string(env),
+		resolvedStage, runCtx.EventName, runCtx.BaseRef, runCtx.HeadRef,
+		runCtx.Platform, runCtx.ServerVersion, runCtx.AppVersion, runCtx.Edition, explicitStage,
+	).Scan(&group.id, &group.created, &storedTotal, &storedRunGroup, &group.reopened)
 	if err != nil {
 		return reportGroupUpsert{}, fmt.Errorf("upsert report_group: %w", err)
 	}
 	// Return conflicts from inside the transaction so no fields from a
 	// rejected request take effect, even if one of them was unset.
-	if totalReportsExpected != nil && storedTotal != nil && *storedTotal != *totalReportsExpected {
+	if !group.created && totalReportsExpected != nil && storedTotal != nil && *storedTotal != *totalReportsExpected {
 		return reportGroupUpsert{}, fmt.Errorf("%w: requested=%d stored=%d",
 			errExpectedReportsMismatch, *totalReportsExpected, *storedTotal)
 	}
-	if runGroupArg != "" && storedRunGroup != nil && *storedRunGroup != "" && runGroupArg != *storedRunGroup {
+	if !group.created && runGroupArg != "" && storedRunGroup != nil && *storedRunGroup != "" && runGroupArg != *storedRunGroup {
 		return reportGroupUpsert{}, fmt.Errorf("%w: requested=%s stored=%s",
 			errRunGroupMismatch, runGroupArg, *storedRunGroup)
 	}

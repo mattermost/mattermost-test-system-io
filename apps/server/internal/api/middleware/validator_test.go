@@ -44,6 +44,18 @@ func TestValidatorBodyValidation(t *testing.T) {
 		{"begin accepts valid body", "/api/v1/reports/begin", "application/json",
 			`{"repository":"o/r","commit":"abc","gh_run_id":"1","framework":"playwright","name":"n","total_reports_expected":2}`,
 			http.StatusNoContent},
+		{"begin accepts valid run context", "/api/v1/reports/begin", "application/json",
+			`{"repository":"o/r","commit":"abc","gh_run_id":"1","framework":"playwright","name":"n","total_reports_expected":2,"stage":"nightly","event_name":"schedule","base_ref":"main","head_ref":"feat/x","platform":"linux","server_version":"10.5","app_version":"2.25","edition":"enterprise"}`,
+			http.StatusNoContent},
+		{"begin rejects invalid stage", "/api/v1/reports/begin", "application/json",
+			`{"repository":"o/r","commit":"abc","gh_run_id":"1","framework":"playwright","name":"n","total_reports_expected":2,"stage":"bogus"}`,
+			http.StatusBadRequest},
+		{"orchestration begin accepts run context", "/api/v1/orchestration/begin", "application/json",
+			`{"repository":"o/r","commit_sha":"abcdef1","gh_run_id":"1","gh_run_attempt":"1","framework":"playwright","name":"n","lease_timeout_ms":300000,"idle_timeout_ms":600000,"retest_on_fail":false,"retest_budget":1,"total_reports_expected":1,"dispatch_units":[{"spec_path":"a.spec.ts"}],"stage":"manual","event_name":"workflow_dispatch","platform":"ios"}`,
+			http.StatusNoContent},
+		{"orchestration begin rejects invalid stage", "/api/v1/orchestration/begin", "application/json",
+			`{"repository":"o/r","commit_sha":"abcdef1","gh_run_id":"1","name":"n","total_reports_expected":1,"dispatch_units":[{"spec_path":"a.spec.ts"}],"stage":"invalid"}`,
+			http.StatusBadRequest},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -623,4 +635,52 @@ func TestValidator413LogsBodySize(t *testing.T) {
 			t.Fatalf("got %d, want 413", rec.Code)
 		}
 	})
+}
+
+func TestValidatorAllowsNormalizedStageForms(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+
+	var called bool
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	post := func(path string, fields map[string]any) int {
+		called = false
+		req := httptest.NewRequest(http.MethodPost, testHost+path, strings.NewReader(mustJSON(t, fields)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for _, stage := range []string{"PR", " Nightly ", "other", ""} {
+		if code := post("/api/v1/reports/begin", map[string]any{
+			"repository": "o/r", "commit": "abcdef1", "gh_run_id": "1",
+			"framework": "playwright", "name": "n", "total_reports_expected": 1,
+			"stage": stage,
+		}); code != http.StatusNoContent || !called {
+			t.Fatalf("reports/begin stage=%q: code=%d called=%v, want 204/true", stage, code, called)
+		}
+		if code := post("/api/v1/orchestration/begin", map[string]any{
+			"repository": "o/r", "commit_sha": "abcdef1", "gh_run_id": "1",
+			"framework": "playwright", "name": "n", "total_reports_expected": 1,
+			"dispatch_units": []map[string]any{{"spec_path": "a.spec.ts"}},
+			"stage":          stage,
+		}); code != http.StatusNoContent || !called {
+			t.Fatalf("orchestration/begin stage=%q: code=%d called=%v, want 204/true", stage, code, called)
+		}
+	}
+
+	if code := post("/api/v1/reports/begin", map[string]any{
+		"repository": "o/r", "commit": "abcdef1", "gh_run_id": "1",
+		"framework": "playwright", "name": "n", "total_reports_expected": 1,
+		"stage": "bogus",
+	}); code != http.StatusBadRequest || called {
+		t.Fatalf("reports/begin stage=bogus: code=%d called=%v, want 400/false", code, called)
+	}
 }

@@ -149,7 +149,10 @@ func TestSuiteSpecOK(t *testing.T) {
 		{"one project flaky, the next failed", []specAttempt{try(teststatus.Failed, 0), try(teststatus.Passed, 1), try(teststatus.Failed, 0), try(teststatus.Failed, 1)}, false},
 		{"failed on every attempt", []specAttempt{try(teststatus.Failed, 0), try(teststatus.Failed, 1)}, false},
 		{"timed out", []specAttempt{try(teststatus.TimedOut, 0)}, false},
-		{"interrupted after a pass", []specAttempt{try(teststatus.Passed, 0), try(teststatus.Interrupted, 1)}, false},
+		{"interrupted", []specAttempt{try(teststatus.Interrupted, 0)}, false},
+		{"interrupted after a pass", []specAttempt{try(teststatus.Passed, 0), try(teststatus.Interrupted, 1)}, true},
+		{"timed out after a pass", []specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, true},
+		{"failed then timed out", []specAttempt{try(teststatus.Failed, 0), try(teststatus.TimedOut, 1)}, false},
 		{"unknown", []specAttempt{try("unknown", 0)}, false},
 		{"no attempts", nil, false},
 	}
@@ -163,7 +166,7 @@ func TestSuiteSpecOK(t *testing.T) {
 	if !suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleLegacy) {
 		t.Fatal("legacy suiteSpecOK treated timedOut retry after pass as flaky")
 	}
-	if suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleShared) {
-		t.Fatal("shared suiteSpecOK must reject timedOut retry after pass")
+	if !suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleShared) {
+		t.Fatal("shared suiteSpecOK aligns with TestVerdict on timedOut retry after pass")
 	}
 }

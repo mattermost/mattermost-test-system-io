@@ -47,6 +47,7 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_BOOTSTRAP_OIDC_POLICIES` | No | — | Comma-separated `pattern=role` list seeded into `github_oidc_policies` at startup (`ON CONFLICT (name) DO NOTHING`). Used by ephemeral staging deploys to re-seed the org-wide CI grant after the DB is recreated. Example: `mattermost/*=uploader`. |
 | `TSIO_OPENAPI_SPEC_PATH` | No | `api/openapi.yaml` | Path to the OpenAPI spec used for request validation. Pinned to `/api/openapi.yaml` in this image. The server refuses to start if the spec fails to load (an empty value falls back to the default). |
 | `TSIO_OPENAPI_VALIDATION` | No | `log` | `log` \| `enforce`. `log` warns on requests that fail the OpenAPI schema and still serves them; `enforce` rejects them with 400. Oversized bodies get 413 in both modes. Any other value stops the server at startup. |
+| `TSIO_AUTHZ_MODE` | No | `log-only` | `off` \| `log-only` \| `enforce`. Route roles and OIDC repository binding. `off` skips the checks; `log-only` logs would-be denials and still serves the request; `enforce` rejects them with 403. An empty value falls back to `log-only`; any other unrecognised value stops the server at startup. |
 | `TSIO_GITHUB_OAUTH_CLIENT_ID` | No | — | GitHub OAuth app client ID. Leave unset to disable human sign-in. |
 | `TSIO_GITHUB_OAUTH_CLIENT_SECRET` | No | — | GitHub OAuth app client secret. |
 | `TSIO_GITHUB_OAUTH_REDIRECT_URL` | No | — | OAuth redirect URL (e.g. `https://<host>/api/v1/auth/github/callback`). |

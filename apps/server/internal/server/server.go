@@ -63,6 +63,8 @@ type Deps struct {
 	CommitSHA string
 	BuildTime string
 	AdminKey  string
+	// AuthzMode for route-role and token-repository checks ("" means log-only).
+	AuthzMode authapi.AuthzMode
 
 	// Client-facing config surfaced via GET /api/v1/config.
 	UploadTimeoutMs int
@@ -117,6 +119,11 @@ func Build(d Deps) chi.Router {
 		r.Get("/api/v1/openapi.yaml", rawSpecH)
 	}
 
+	authzMode := d.AuthzMode
+	if authzMode == "" {
+		authzMode = authapi.AuthzLogOnly
+	}
+
 	reportsH := &reports.Handlers{
 		Pool:             d.Pool,
 		Store:            d.Store,
@@ -127,6 +134,7 @@ func Build(d Deps) chi.Router {
 		PresignTTL:       d.PresignTTL,
 		SearchMinLength:  d.SearchMinLength,
 		FinalizeTimeout:  d.FinalizeTimeout,
+		AuthzMode:        authzMode,
 	}
 	artifactsH := &artifactapi.Handlers{Pool: d.Pool, Store: d.Store, PresignTTL: d.PresignTTL}
 	wsH := &wsapi.Handler{Hub: d.Hub}
@@ -224,6 +232,7 @@ func Build(d Deps) chi.Router {
 		// --- Protected: writes + admin-ish reads ---
 		r.Group(func(r chi.Router) {
 			r.Use(authapi.RequireAuth(d.APIKeys, d.Sessions, d.OIDC, d.Policy))
+			r.Use(authapi.RequireAuthz(authzMode))
 			jsonRoutes := r.With(validate(d.MaxJSONBodyBytes))
 			uploadRoutes := r.With(validateUpload)
 
@@ -251,6 +260,7 @@ func Build(d Deps) chi.Router {
 				Refresher:          d.ProjectionRefresher,
 				LeaseRetentionMs:   60_000,
 				MaxScreenshotBytes: 10 * 1024 * 1024,
+				AuthzMode:          authzMode,
 			}
 			orchapi.Register(jsonRoutes, r.With(completeGate(completeSlotCount, completeSlotWait, completeBodyReadTimeout), validate(completeMaxBodyBytes)), uploadRoutes, orchH)
 		})

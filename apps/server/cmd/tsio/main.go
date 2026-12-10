@@ -13,6 +13,7 @@ import (
 	"time"
 
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
+	apimw "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/middleware"
 	orchapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
@@ -144,36 +145,51 @@ func run() error {
 	}
 	defer reportsReaper.Stop()
 
+	// Fail closed: an unloadable spec would otherwise serve /api/v1
+	// unvalidated (a relative path once did that in production). An empty
+	// TSIO_OPENAPI_SPEC_PATH falls back to the default, so this always runs.
+	var validator *apimw.OpenAPIValidator
+	if cfg.OpenAPISpecPath != "" {
+		if validator, err = apimw.NewOpenAPIValidator(cfg.OpenAPISpecPath); err != nil {
+			return fmt.Errorf("openapi validator: %w", err)
+		}
+		validator.LogOnly = cfg.OpenAPIValidation == "log"
+		validator.Logger = logger
+	}
+
 	handler := server.Build(server.Deps{
-		Logger:                 logger,
-		Pool:                   pool,
-		Store:                  store,
-		APIKeys:                &apikey.Repo{Pool: pool},
-		Sessions:               &session.Manager{Pool: pool, TTL: cfg.SessionTTL},
-		Refresh:                &session.RefreshManager{Pool: pool, TTL: cfg.RefreshTokenTTL},
-		Policy:                 &policy.Engine{Pool: pool},
-		OIDC:                   oidcVerifier,
-		OAuth:                  oauthFlow,
-		Hub:                    hub,
-		Publisher:              publisher,
-		OrchestrationStore:     orchestrationStore,
-		OrchestrationPublisher: orchestrationPublisher,
-		ProjectionRefresher:    projectionRefresher,
-		Version:                version,
-		CommitSHA:              commitSHA,
-		BuildTime:              buildTime,
-		AdminKey:               cfg.AdminKey,
-		UploadTimeoutMs:        cfg.UploadTimeoutMs,
-		HTMLViewEnabled:        cfg.HTMLViewEnabled,
-		SearchMinLength:        cfg.SearchMinLength,
-		Environment:            cfg.Environment,
-		RepoURL:                cfg.RepoURL,
-		CORSAllowedOrigins:     cfg.CORSAllowedOrigins,
-		OpenAPISpecPath:        cfg.OpenAPISpecPath,
-		PostLoginRedirect:      "/",
-		MaxUploadBytes:         cfg.MaxUploadBytes,
-		MaxArtifactBytes:       cfg.MaxArtifactBytes,
-		PresignTTL:             5 * time.Minute,
+		Logger:                            logger,
+		Pool:                              pool,
+		Store:                             store,
+		APIKeys:                           &apikey.Repo{Pool: pool},
+		Sessions:                          &session.Manager{Pool: pool, TTL: cfg.SessionTTL},
+		Refresh:                           &session.RefreshManager{Pool: pool, TTL: cfg.RefreshTokenTTL},
+		Policy:                            &policy.Engine{Pool: pool},
+		OIDC:                              oidcVerifier,
+		OAuth:                             oauthFlow,
+		Hub:                               hub,
+		Publisher:                         publisher,
+		OrchestrationStore:                orchestrationStore,
+		OrchestrationPublisher:            orchestrationPublisher,
+		ProjectionRefresher:               projectionRefresher,
+		Version:                           version,
+		CommitSHA:                         commitSHA,
+		BuildTime:                         buildTime,
+		AdminKey:                          cfg.AdminKey,
+		UploadTimeoutMs:                   cfg.UploadTimeoutMs,
+		HTMLViewEnabled:                   cfg.HTMLViewEnabled,
+		SearchMinLength:                   cfg.SearchMinLength,
+		Environment:                       cfg.Environment,
+		RepoURL:                           cfg.RepoURL,
+		CORSAllowedOrigins:                cfg.CORSAllowedOrigins,
+		OpenAPISpecPath:                   cfg.OpenAPISpecPath,
+		OpenAPIValidator:                  validator,
+		MaxJSONBodyBytes:                  cfg.MaxJSONBodyBytes,
+		MaxOrchestrationCompleteBodyBytes: cfg.MaxOrchestrationCompleteBodyBytes,
+		PostLoginRedirect:                 "/",
+		MaxUploadBytes:                    cfg.MaxUploadBytes,
+		MaxArtifactBytes:                  cfg.MaxArtifactBytes,
+		PresignTTL:                        5 * time.Minute,
 	})
 
 	srv := &http.Server{

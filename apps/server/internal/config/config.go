@@ -75,8 +75,15 @@ type Config struct {
 	// absolute path so the file is discoverable regardless of WORKDIR.
 	OpenAPISpecPath string `env:"TSIO_OPENAPI_SPEC_PATH" envDefault:"api/openapi.yaml"`
 
+	// Request validation rollout: log (warn on schema failures, still serve) | enforce.
+	OpenAPIValidation string `env:"TSIO_OPENAPI_VALIDATION" envDefault:"log"`
+
 	MaxUploadBytes   int64 `env:"TSIO_MAX_UPLOAD_BYTES" envDefault:"1073741824"`  // 1 GiB
 	MaxArtifactBytes int64 `env:"TSIO_MAX_ARTIFACT_BYTES" envDefault:"104857600"` // 100 MiB
+	// The validator reads JSON bodies whole. A lease completion has a larger
+	// budget because workers can include diagnostics for every test attempt.
+	MaxJSONBodyBytes                  int64 `env:"TSIO_MAX_JSON_BODY_BYTES" envDefault:"10485760"`                   // 10 MiB
+	MaxOrchestrationCompleteBodyBytes int64 `env:"TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES" envDefault:"67108864"` // 64 MiB
 
 	LogLevel  string `env:"TSIO_LOG_LEVEL" envDefault:"info"`
 	LogFormat string `env:"TSIO_LOG_FORMAT" envDefault:"json"` // json | text
@@ -184,11 +191,22 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("invalid TSIO_LOG_FORMAT %q (want json|text)", c.LogFormat)
 	}
+	switch c.OpenAPIValidation {
+	case "log", "enforce":
+	default:
+		return fmt.Errorf("invalid TSIO_OPENAPI_VALIDATION %q (want log|enforce)", c.OpenAPIValidation)
+	}
 	if c.MaxUploadBytes <= 0 {
 		return errors.New("TSIO_MAX_UPLOAD_BYTES must be > 0")
 	}
 	if c.MaxArtifactBytes <= 0 {
 		return errors.New("TSIO_MAX_ARTIFACT_BYTES must be > 0")
+	}
+	if c.MaxJSONBodyBytes <= 0 {
+		return errors.New("TSIO_MAX_JSON_BODY_BYTES must be > 0")
+	}
+	if c.MaxOrchestrationCompleteBodyBytes <= 0 {
+		return errors.New("TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES must be > 0")
 	}
 	return nil
 }

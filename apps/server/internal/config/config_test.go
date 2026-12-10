@@ -1,15 +1,19 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
-		LogFormat:        "json",
-		MaxUploadBytes:   1024,
-		MaxArtifactBytes: 512,
+		LogFormat:                         "json",
+		OpenAPIValidation:                 "log",
+		MaxUploadBytes:                    1024,
+		MaxArtifactBytes:                  512,
+		MaxJSONBodyBytes:                  256,
+		MaxOrchestrationCompleteBodyBytes: 512,
 	}
 	if err := c.validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -23,17 +27,54 @@ func TestValidate_rejectsBadLogFormat(t *testing.T) {
 	}
 }
 
-func TestValidate_rejectsZeroMaxUpload(t *testing.T) {
-	c := Config{LogFormat: "json", MaxUploadBytes: 0, MaxArtifactBytes: 1}
-	if err := c.validate(); err == nil {
-		t.Fatal("expected error for zero MaxUploadBytes")
+func TestValidate_openAPIValidationMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		wantErr bool
+	}{
+		{"log", false},
+		{"enforce", false},
+		{"", true},
+		{"off", true},
+		{"Enforce", true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			c := Config{
+				LogFormat: "json", OpenAPIValidation: tc.mode,
+				MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
+			}
+			if err := c.validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("validate(%q) err = %v, wantErr %v", tc.mode, err, tc.wantErr)
+			}
+		})
 	}
 }
 
-func TestValidate_rejectsNegativeMaxArtifact(t *testing.T) {
-	c := Config{LogFormat: "json", MaxUploadBytes: 1, MaxArtifactBytes: -1}
-	if err := c.validate(); err == nil {
-		t.Fatal("expected error for negative MaxArtifactBytes")
+func validConfig() Config {
+	return Config{
+		LogFormat: "json", OpenAPIValidation: "log",
+		MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
+	}
+}
+
+func TestValidate_rejectsNonPositiveSizes(t *testing.T) {
+	for _, tc := range []struct {
+		setting string
+		mutate  func(*Config)
+	}{
+		{"TSIO_MAX_UPLOAD_BYTES", func(c *Config) { c.MaxUploadBytes = 0 }},
+		{"TSIO_MAX_ARTIFACT_BYTES", func(c *Config) { c.MaxArtifactBytes = -1 }},
+		{"TSIO_MAX_JSON_BODY_BYTES", func(c *Config) { c.MaxJSONBodyBytes = 0 }},
+		{"TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES", func(c *Config) { c.MaxOrchestrationCompleteBodyBytes = 0 }},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			c := validConfig()
+			tc.mutate(&c)
+			err := c.validate()
+			if err == nil || !strings.Contains(err.Error(), tc.setting) {
+				t.Fatalf("validate err = %v, want error naming %s", err, tc.setting)
+			}
+		})
 	}
 }
 
@@ -46,6 +87,8 @@ func TestLoad_readsEnv(t *testing.T) {
 	t.Setenv("TSIO_LOG_LEVEL", "debug")
 	t.Setenv("TSIO_LOG_FORMAT", "text")
 	t.Setenv("TSIO_SESSION_TTL", "48h")
+	t.Setenv("TSIO_OPENAPI_VALIDATION", "enforce")
+	t.Chdir(t.TempDir())
 
 	cfg, err := Load()
 	if err != nil {
@@ -66,11 +109,30 @@ func TestLoad_readsEnv(t *testing.T) {
 	if cfg.SessionTTL != 48*time.Hour {
 		t.Errorf("SessionTTL = %v", cfg.SessionTTL)
 	}
+	if cfg.OpenAPIValidation != "enforce" {
+		t.Errorf("OpenAPIValidation = %q", cfg.OpenAPIValidation)
+	}
 	if cfg.S3Region != "us-east-1" {
 		t.Errorf("S3Region default = %q", cfg.S3Region)
 	}
 	if !cfg.DBAutoMigrate {
 		t.Error("DBAutoMigrate should default to true")
+	}
+}
+
+func TestLoad_openAPIValidationDefaultsToLog(t *testing.T) {
+	t.Setenv("TSIO_DATABASE_URL", "postgres://user:pass@localhost/db?sslmode=disable")
+	t.Setenv("TSIO_S3_BUCKET", "reports")
+	t.Setenv("TSIO_SESSION_SECRET", "test-secret")
+	t.Setenv("TSIO_OPENAPI_VALIDATION", "")
+	t.Chdir(t.TempDir())
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OpenAPIValidation != "log" {
+		t.Errorf("OpenAPIValidation default = %q", cfg.OpenAPIValidation)
 	}
 }
 

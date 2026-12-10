@@ -24676,6 +24676,53 @@ async function fetchWithAuthRetry(makeRequest) {
   return res;
 }
 
+// src/completion.ts
+var DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024;
+async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_BYTES) {
+  const full = JSON.stringify(body);
+  const fullBytes = Buffer.byteLength(full);
+  const overCap = fullBytes > maxBodyBytes;
+  let fullError;
+  if (!overCap) {
+    try {
+      const response = await post(full);
+      if (response.status !== 413) return response;
+    } catch (err) {
+      fullError = err;
+    }
+  }
+  const compact = JSON.stringify({
+    ...body,
+    results: body.results.map((result) => ({
+      ...withoutDiagnosticText(result),
+      test_cases: result.test_cases.map(withoutDiagnosticText)
+    }))
+  });
+  const compactBytes = Buffer.byteLength(compact);
+  if (fullError !== void 0 && compactBytes >= fullBytes) {
+    throw fullError;
+  }
+  if (overCap && compactBytes > maxBodyBytes) {
+    warn(
+      `complete payload is still ${compactBytes} bytes without error messages and stacks, over the default ${maxBodyBytes}-byte cap; sending it anyway because the server's cap is configurable`
+    );
+  }
+  if (overCap || compactBytes < fullBytes) {
+    warn(
+      overCap ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : fullError !== void 0 ? `complete request failed (${fullError instanceof Error ? fullError.message : String(fullError)}); resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
+    );
+    const retry = await post(compact);
+    if (retry.status !== 413) return retry;
+  }
+  throw new Error(
+    `complete failed: HTTP 413 for a ${compactBytes}-byte payload without error messages or stacks`
+  );
+}
+function withoutDiagnosticText(result) {
+  const { error_message: _message, error_stack: _stack, ...remaining } = result;
+  return remaining;
+}
+
 // src/playwright.ts
 var fs3 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
@@ -30496,10 +30543,11 @@ function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
   return exp + Math.floor(random() * jitterMs);
 }
-function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS) {
+function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS, stopAtDeadline = false) {
   if (elapsedMs >= budgetMs) return null;
-  const ms = backoffMs(attempt, 1e3, 3e4, 500, random);
-  return Math.min(ms, budgetMs - elapsedMs);
+  const ms = Math.min(backoffMs(attempt, 1e3, 3e4, 500, random), budgetMs - elapsedMs);
+  if (stopAtDeadline && elapsedMs + ms >= budgetMs) return null;
+  return ms;
 }
 function activeLeaseWaitMs(attempt, random = Math.random) {
   return backoffMs(attempt, 2e3, 3e4, 1e3, random);
@@ -30511,6 +30559,7 @@ function shouldLogActiveLeaseWait(attempt) {
 // src/main.ts
 var PRODUCTION_URL = "https://test-io.test.mattermost.com";
 var STAGING_URL = "https://staging-test-io.test.mattermost.com";
+var MAX_CHECKOUT_BATCH_SIZE = 64;
 async function run() {
   const baseURL = resolveBaseURL();
   const audience = getInput("oidc-audience") || "mattermost-test-system-io";
@@ -30698,7 +30747,7 @@ async function drain(cfg) {
       );
       break;
     }
-    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
+    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
     const checkout = await postJSON2(
       cfg,
       "/api/v1/orchestration/checkout",
@@ -30838,15 +30887,15 @@ async function drain(cfg) {
         unitInvocationsFrom
       });
     }
-    const completeRes = await postJSON2(
-      cfg,
-      "/api/v1/orchestration/complete",
+    const completeRes = await postCompletion(
+      (body2) => postJSON2(cfg, "/api/v1/orchestration/complete", body2),
       {
         ...cfg.compositeIdentity,
         gh_job_name: cfg.ghJobName,
         gh_job_id: cfg.ghJobId,
         results
-      }
+      },
+      warning
     );
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
@@ -31010,6 +31059,7 @@ async function resolveJobId(token, ghJobName) {
   return { id: String(m.id), name: m.name };
 }
 async function postJSON2(cfg, urlPath, body, opts = {}) {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   const startedAt = Date.now();
   const budgetMs = serverErrorRetryBudget(
     startedAt,
@@ -31023,11 +31073,22 @@ async function postJSON2(cfg, urlPath, body, opts = {}) {
       return fetch(`${cfg.baseURL}${urlPath}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
-        body: JSON.stringify(body)
+        body: payload
       });
     });
     const text = await res.text();
-    const ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, Date.now() - startedAt, Math.random, budgetMs) : null;
+    const elapsedMs = Date.now() - startedAt;
+    let ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs, opts.stopAtDeadline) : null;
+    if (ms !== null) {
+      const retryAfterSec = Number(res.headers.get("retry-after"));
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        const retryAfterMs = Math.min(retryAfterSec * 1e3, 3e4) + Math.floor(Math.random() * 250);
+        ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
+      }
+      if (opts.stopAtDeadline && elapsedMs + ms >= budgetMs) {
+        ms = null;
+      }
+    }
     if (ms !== null) {
       warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`

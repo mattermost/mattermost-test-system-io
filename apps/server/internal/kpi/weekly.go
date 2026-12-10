@@ -271,6 +271,21 @@ func (s *Store) queryWeeklyActivity(ctx context.Context, q dbQuerier, f FilterPa
 	}
 
 	// Also mark any week with commit-outcome test runs as active when lane rows are filtered differently.
+	if err := s.queryWeeklyCommitActivityWithRepo(ctx, q, f, false, func(_, wk string) {
+		out[wk] = true
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) queryWeeklyCommitActivityWithRepo(
+	ctx context.Context,
+	q dbQuerier,
+	f FilterParams,
+	byRepo bool,
+	onRow func(repo, wk string),
+) error {
 	bc := &sqlFilterBuilder{}
 	cFromPH := bc.add(f.CurFromDate)
 	cToPH := bc.add(f.CurToDate)
@@ -278,31 +293,49 @@ func (s *Store) queryWeeklyActivity(ctx context.Context, q dbQuerier, f FilterPa
 	fmt.Fprintf(&cWhere, "c.metric_date >= %s AND c.metric_date <= %s", cFromPH, cToPH)
 	cWhere.WriteString(appendCommitFilters(bc, "c", f))
 	cWkExpr := fmt.Sprintf("to_char("+pgWeekStartExpr+", 'YYYY-MM-DD')", "c", "c")
+	repoSel, groupBy := "''", "1, 2"
+	if byRepo {
+		repoSel = "c.repository"
+	}
 	cRows, err := q.Query(ctx, `
-		SELECT `+cWkExpr+` AS wk
+		SELECT `+repoSel+`, `+cWkExpr+` AS wk
 		  FROM kpi_test_commit_outcomes c
 		 WHERE `+cWhere.String()+`
-		 GROUP BY 1
+		 GROUP BY `+groupBy+`
 		HAVING COALESCE(SUM(c.run_count), 0) > 0
 	`, bc.args...)
 	if err != nil {
-		return nil, fmt.Errorf("weekly commit activity: %w", err)
+		return fmt.Errorf("weekly commit activity: %w", err)
 	}
 	defer cRows.Close()
 	for cRows.Next() {
-		var wk string
-		if err := cRows.Scan(&wk); err != nil {
-			return nil, fmt.Errorf("scan weekly commit activity: %w", err)
+		var repo, wk string
+		if err := cRows.Scan(&repo, &wk); err != nil {
+			return fmt.Errorf("scan weekly commit activity: %w", err)
 		}
-		out[wk] = true
+		onRow(repo, wk)
 	}
-	return out, cRows.Err()
+	return cRows.Err()
 }
 
 func (s *Store) queryWeeklyFlakyRates(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]weeklyFlakyRateBucket, error) {
 	out := map[string]weeklyFlakyRateBucket{}
+	err := s.queryWeeklyFlakyRatesWithRepo(ctx, q, f, weeks, false, func(_ string, wk string, bkt weeklyFlakyRateBucket) {
+		out[wk] = bkt
+	})
+	return out, err
+}
+
+func (s *Store) queryWeeklyFlakyRatesWithRepo(
+	ctx context.Context,
+	q dbQuerier,
+	f FilterParams,
+	weeks []time.Time,
+	byRepo bool,
+	onRow func(repo, wk string, bkt weeklyFlakyRateBucket),
+) error {
 	if len(weeks) == 0 {
-		return out, nil
+		return nil
 	}
 
 	weekStarts := make([]string, len(weeks))
@@ -334,6 +367,12 @@ func (s *Store) queryWeeklyFlakyRates(ctx context.Context, q dbQuerier, f Filter
 	minPH := b.add(minFrom)
 	maxPH := b.add(maxTo)
 
+	repoCol, repoPrefix, repoOutSel := "repository", "", "''"
+	if byRepo {
+		repoPrefix = repoCol + ", "
+		repoOutSel = repoCol
+	}
+
 	commitWhere := appendCommitFilters(b, "c", f)
 	rows, err := q.Query(ctx, `
 		WITH week_windows AS (
@@ -361,35 +400,36 @@ func (s *Store) queryWeeklyFlakyRates(ctx context.Context, q dbQuerier, f Filter
 		test_agg AS (
 			SELECT
 				week_start,
-				test_id,
+				`+repoPrefix+`test_id,
 				project,
 				platform,
 				COUNT(*) FILTER (WHERE is_mixed)::integer AS flaky_commits,
 				SUM(commit_runs)::bigint AS total_runs
 			  FROM commit_agg
-			 GROUP BY week_start, test_id, project, platform
+			 GROUP BY week_start, `+repoPrefix+`test_id, project, platform
 		)
 		SELECT
+			`+repoOutSel+`,
 			to_char(week_start, 'YYYY-MM-DD'),
 			COUNT(*) FILTER (WHERE flaky_commits >= 2)::integer,
 			COUNT(*) FILTER (WHERE total_runs > 0)::integer
 		  FROM test_agg
-		 GROUP BY week_start
+		 GROUP BY `+repoPrefix+`week_start
 	`, b.args...)
 	if err != nil {
-		return nil, fmt.Errorf("weekly flaky rate: %w", err)
+		return fmt.Errorf("weekly flaky rate: %w", err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var wk string
+		var repo, wk string
 		var bkt weeklyFlakyRateBucket
-		if err := rows.Scan(&wk, &bkt.flakyCount, &bkt.totalTests); err != nil {
-			return nil, fmt.Errorf("scan weekly flaky rate: %w", err)
+		if err := rows.Scan(&repo, &wk, &bkt.flakyCount, &bkt.totalTests); err != nil {
+			return fmt.Errorf("scan weekly flaky rate: %w", err)
 		}
-		out[wk] = bkt
+		onRow(repo, wk, bkt)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 func intPtr(v int) *int { return &v }

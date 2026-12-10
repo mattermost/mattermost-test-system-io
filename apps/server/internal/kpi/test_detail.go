@@ -404,9 +404,9 @@ func (s *Store) loadTestRecentGroupsQ(
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
 	scope := b.appendCommonFilters("gr", f, true)
-	platScope := ""
+	platJoin := " AND gr.is_all_platforms = false"
 	if f.Platform != "" {
-		platScope = " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = " + b.add(f.Platform)
+		platJoin += " AND gr.platform = " + b.add(f.Platform)
 	}
 	gRows, err := q.Query(ctx, `
 		WITH keys AS (
@@ -430,17 +430,10 @@ func (s *Store) loadTestRecentGroupsQ(
 		  JOIN kpi_group_rollups gr
 		    ON gr.repository = k.repo
 		   AND gr.commit_sha = k.sha
-		   AND gr.lane = k.lane
-		   AND gr.is_all_platforms = true
+		   AND gr.lane = k.lane`+platJoin+`
 		  JOIN report_groups rg ON rg.id = gr.report_group_id
 		 WHERE gr.metric_date >= `+fromPH+` AND gr.metric_date <= `+toPH+scope+`
-		   AND EXISTS (
-			SELECT 1
-			  FROM reports r
-			  JOIN suites s ON s.report_id = r.id
-			  JOIN test_cases tc ON tc.suite_id = s.id
-			 WHERE r.report_group_id = rg.id
-			   AND tc.test_id = `+testPH+platScope+`)
+		   AND gr.test_counts ? `+testPH+`::text
 		 ORDER BY rg.id, rg.created_at DESC
 	`, b.args...)
 	if err != nil {

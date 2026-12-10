@@ -109,12 +109,6 @@ func TestPathValidationAndNotFoundErrors(t *testing.T) {
 	if recUnknownMetric.Code != http.StatusNotFound {
 		t.Fatalf("MetricDetail unknown metric status = %d, want 404 (body=%s)", recUnknownMetric.Code, recUnknownMetric.Body.String())
 	}
-
-	recEmptyRepo := httptest.NewRecorder()
-	h.RepoDetail(recEmptyRepo, withParam("repo", "", "/api/v1/kpi/repos/"))
-	if recEmptyRepo.Code != http.StatusNotFound {
-		t.Fatalf("RepoDetail empty repo status = %d, want 404 (body=%s)", recEmptyRepo.Code, recEmptyRepo.Body.String())
-	}
 }
 
 func TestNilStoreReturnsInternalError(t *testing.T) {
@@ -125,7 +119,6 @@ func TestNilStoreReturnsInternalError(t *testing.T) {
 	}{
 		{"Overview", h.Overview},
 		{"MetricDetail", h.MetricDetail},
-		{"RepoDetail", h.RepoDetail},
 		{"Summary", h.Summary},
 		{"Flaky", h.Flaky},
 		{"TestDetail", h.TestDetail},
@@ -135,7 +128,6 @@ func TestNilStoreReturnsInternalError(t *testing.T) {
 		{"PRsRed", h.PRsRed},
 		{"Failures", h.Failures},
 		{"FailureDetail", h.FailureDetail},
-		{"Search", h.Search},
 		{"TestState", h.TestState},
 	}
 	for _, tc := range handlers {
@@ -203,19 +195,4 @@ func TestHandlers_HTTPCacheTTLAndCacheDisabled(t *testing.T) {
 			t.Fatalf("Cache-Control = %q", cc)
 		}
 	})
-}
-
-func TestUnescapePathParam(t *testing.T) {
-	if got := unescapePathParam("mattermost%2Fmattermost"); got != "mattermost/mattermost" {
-		t.Fatalf("unescapePathParam(mattermost%%2Fmattermost) = %q, want mattermost/mattermost", got)
-	}
-	if got := unescapePathParam("invalid%2Frepo"); got != "invalid/repo" {
-		t.Fatalf("unescapePathParam(invalid%%2Frepo) = %q, want invalid/repo", got)
-	}
-	if got := unescapePathParam("%ZZ"); got != "%ZZ" {
-		t.Fatalf("unescapePathParam(%%ZZ) = %q, want raw fallback", got)
-	}
-	if got := unescapePathParam(""); got != "" {
-		t.Fatalf("unescapePathParam(\"\") = %q, want empty", got)
-	}
 }

@@ -772,64 +772,6 @@ func TestKPICache_WaitEntryRetriesAfterInvalidateOnErrorAndCanceledFlight(t *tes
 	})
 }
 
-func TestResolveTargets_SharedCacheHitAndNoDeadlock(t *testing.T) {
-	asOf := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-	key := fmt.Sprintf("targets:%q:%s", "mattermost/mattermost", asOf.Format("2006-01-02"))
-	s := &Store{
-		Pool:                 new(pgxpool.Pool),
-		CacheTTL:             time.Minute,
-		CacheMaxEntries:      8,
-		MaxConcurrentQueries: 1,
-	}
-
-	var loads atomic.Int32
-	// Simulate an outer KPI flight holding the sole bulkhead slot and populating the unified
-	// "targets:..." cache entry, then verify top-level ResolveTargets hits the exact same entry
-	// without touching Pool or deadlocking under MaxConcurrentQueries=1.
-	_, err := cachedQueryConditional(t.Context(), s, "outer-overview", func(outerCtx context.Context) (int, bool, error) {
-		res, qErr := cachedQueryNoBulkhead(outerCtx, s, key, func(context.Context) (map[string]TargetSpec, error) {
-			loads.Add(1)
-			return DefaultTargets(), nil
-		})
-		if qErr != nil {
-			return 0, false, qErr
-		}
-		nested, nErr := s.ResolveTargets(outerCtx, "mattermost/mattermost", asOf)
-		if nErr != nil {
-			return 0, false, nErr
-		}
-		if len(nested) != len(res) {
-			return 0, false, fmt.Errorf("nested len = %d, want %d", len(nested), len(res))
-		}
-		return len(nested), true, nil
-	})
-	if err != nil {
-		t.Fatalf("outer flight failed: %v", err)
-	}
-
-	// Top-level ResolveTargets (without bulkheadHeldKey) must hit the exact same cached key.
-	top, err := s.ResolveTargets(t.Context(), "mattermost/mattermost", asOf)
-	if err != nil {
-		t.Fatalf("top-level ResolveTargets failed: %v", err)
-	}
-	if len(top) != len(DefaultTargets()) {
-		t.Fatalf("top len = %d, want %d", len(top), len(DefaultTargets()))
-	}
-	if loads.Load() != 1 {
-		t.Fatalf("loads = %d, want 1 (shared cache across nested and top-level ResolveTargets)", loads.Load())
-	}
-
-	// Mutating returned map must not mutate cached entry (maps.Clone preserved).
-	delete(top, MetricMainPassRate)
-	top2, err := s.ResolveTargets(t.Context(), "mattermost/mattermost", asOf)
-	if err != nil {
-		t.Fatalf("second top-level ResolveTargets failed: %v", err)
-	}
-	if _, ok := top2[MetricMainPassRate]; !ok {
-		t.Fatal("mutating ResolveTargets result leaked into shared cache")
-	}
-}
-
 func TestKPICache_BoundedInvalidationRetriesDuringSlowQuery(t *testing.T) {
 	t.Run("returns completed result without caching after retry bound", func(t *testing.T) {
 		s := &Store{CacheTTL: time.Minute, QueryTimeout: 2 * time.Second, CacheMaxEntries: 8}

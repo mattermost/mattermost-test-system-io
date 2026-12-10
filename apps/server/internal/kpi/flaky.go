@@ -308,17 +308,6 @@ func (s *Store) populateFlakyLastRunURLs(
 		         COALESCE((gr.test_counts -> u.test_id::text ->> 'fail')::int, 0) > 0
 		      OR COALESCE((gr.test_counts -> u.test_id::text ->> 'flaky')::int, 0) > 0
 		   )
-		   AND EXISTS (
-		         SELECT 1
-		           FROM reports rp
-		           JOIN suites s ON s.report_id = rp.id
-		           JOIN test_cases tc ON tc.suite_id = s.id
-		          WHERE rp.report_group_id = rg.id
-		            AND COALESCE(NULLIF(rp.platform, ''), NULLIF(rg.platform, ''), '') = u.platform
-		            AND tc.test_id = u.test_id
-		            AND COALESCE(tc.project, '') = u.project
-		            AND COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending', '')
-		   )
 		 ORDER BY u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name,
 		          rg.created_at DESC
 	`, b.args...)
@@ -533,10 +522,7 @@ func (s *Store) queryFlakyIndexUncached(
 	hasCur bool,
 ) (FlakyIndexResponse, bool, error) {
 	refNow := s.effectiveRefNow(f)
-	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
-	if err != nil {
-		return FlakyIndexResponse{}, false, err
-	}
+	targets := DefaultTargets()
 
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,

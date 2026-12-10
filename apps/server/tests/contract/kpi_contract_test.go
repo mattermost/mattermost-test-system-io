@@ -30,12 +30,8 @@ func TestKPIContract(t *testing.T) {
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/main-pass", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/first-try", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/run-time", "", nil, nil, http.StatusOK, true)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/main-pass", "", nil, nil, http.StatusOK, true)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/first-try", "", nil, nil, http.StatusOK, true)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/run-time", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/false-red", "", nil, nil, http.StatusOK, true)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/search?q=login", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/summary", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/flaky", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/prs/red", "", nil, nil, http.StatusOK, true)
@@ -51,8 +47,6 @@ func TestKPIContract(t *testing.T) {
 	for _, u := range []string{
 		"/api/v1/kpi/overview?window=99d",
 		"/api/v1/kpi/overview?repo=unknown/org",
-		"/api/v1/kpi/repos/unknown-repo",
-		"/api/v1/kpi/repos/invalid%2Frepo",
 		"/api/v1/kpi/summary?window=99d",
 		"/api/v1/kpi/summary?stage=invalid",
 		"/api/v1/kpi/summary?sort=bogus",
@@ -204,22 +198,20 @@ func TestKPIContract(t *testing.T) {
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/main-pass?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/first-try?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/metrics/run-time?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/repos/mattermost/mattermost?window=30d", "", nil, nil, http.StatusOK, true)
-	rawEscapedRepo := exchange(t, c, http.MethodGet, "/api/v1/kpi/repos/mattermost%2Fmattermost?window=30d", "", nil, nil, http.StatusOK, true)
-	var escapedRepoResp kpi.RepoDetailResponse
-	if err := json.Unmarshal(rawEscapedRepo, &escapedRepoResp); err != nil {
-		t.Fatalf("unmarshal escaped repo detail: %v", err)
+	rawRepoOv := exchange(t, c, http.MethodGet, "/api/v1/kpi/overview?repo=mattermost/mattermost&window=30d", "", nil, nil, http.StatusOK, true)
+	var repoOvResp kpi.OverviewResponse
+	if err := json.Unmarshal(rawRepoOv, &repoOvResp); err != nil {
+		t.Fatalf("unmarshal repo overview: %v", err)
 	}
-	if escapedRepoResp.Repository != "mattermost/mattermost" || len(escapedRepoResp.Notices) != 0 {
-		t.Fatalf("escaped repo detail = (repo=%q, notices=%v), want mattermost/mattermost with 0 notices",
-			escapedRepoResp.Repository, escapedRepoResp.Notices)
+	if repoOvResp.Filters.Repo != "mattermost/mattermost" || len(repoOvResp.Notices) != 0 {
+		t.Fatalf("repo overview = (repo=%q, notices=%v), want mattermost/mattermost with 0 notices",
+			repoOvResp.Filters.Repo, repoOvResp.Notices)
 	}
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/repos/mattermost?window=30d", "", nil, nil, http.StatusOK, true)
+	exchange(t, c, http.MethodGet, "/api/v1/kpi/overview?repo=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/triage/"+gidPR.String(), "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/false-red?app=mattermost&window=30d", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/kpi/tests/"+testID.String()+"?window=30d", "", nil, nil, http.StatusOK, true)
-	exchange(t, c, http.MethodGet, "/api/v1/kpi/search?q=login", "", nil, nil, http.StatusOK, true)
 	exchange(t, c, http.MethodGet, "/api/v1/reports/grouped?event=pr&status=failed&cause=flaky_rerun", "", nil, nil, http.StatusOK, true)
 	rawGrpBogus := exchange(t, c, http.MethodGet, "/api/v1/reports/grouped?event=bogus&status=bogus&cause=bogus", "", nil, nil, http.StatusOK, true)
 	var grpBogusNotes struct {

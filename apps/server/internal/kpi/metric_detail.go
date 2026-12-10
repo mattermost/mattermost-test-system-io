@@ -77,18 +77,6 @@ type MetricLanesPanel struct {
 	UnorchestratedRepos []string        `json:"unorchestrated_repos,omitempty"`
 }
 
-// MetricRetriedTestRow represents one main-branch attempt-1 test that needed retries most.
-type MetricRetriedTestRow struct {
-	TestID      string   `json:"test_id"`
-	FullTitle   string   `json:"full_title"`
-	Repository  string   `json:"repository"`
-	DisplayName string   `json:"display_name"`
-	RetryCount  int      `json:"retry_count"`
-	RunsCount   int      `json:"runs_count"`
-	Lanes       []string `json:"lanes"`
-	Href        string   `json:"href"`
-}
-
 // MetricReasonRow summarizes a top failure signature in the metric's stage.
 type MetricReasonRow struct {
 	SignatureID     string `json:"signature_id"`
@@ -134,7 +122,6 @@ type MetricDetailResponse struct {
 	Lanes              PanelResult[MetricLanesPanel]          `json:"lanes"`
 	TopReasons         PanelResult[[]MetricReasonRow]         `json:"top_reasons"`
 	FailedRuns         PanelResult[[]MetricFailedRunRow]      `json:"failed_runs"`
-	RetriedTests       PanelResult[[]MetricRetriedTestRow]    `json:"retried_tests,omitempty"`
 }
 
 // ResolveMetricSlug maps a URL slug or canonical metric ID to (canonicalMetric, canonicalSlug, ok).
@@ -190,20 +177,16 @@ func (s *Store) queryMetricDetailUncached(
 	}
 
 	var (
-		heroPanel         PanelResult[MetricDetailHero]
-		weeklyPanel       PanelResult[OverviewWeeklyTrendsPanel]
-		sharePanel        PanelResult[[]MetricRepoShareRow]
-		lanesPanel        PanelResult[MetricLanesPanel]
-		reasonPanel       PanelResult[[]MetricReasonRow]
-		runsPanel         PanelResult[[]MetricFailedRunRow]
-		retriedTestsPanel PanelResult[[]MetricRetriedTestRow]
+		heroPanel   PanelResult[MetricDetailHero]
+		weeklyPanel PanelResult[OverviewWeeklyTrendsPanel]
+		sharePanel  PanelResult[[]MetricRepoShareRow]
+		lanesPanel  PanelResult[MetricLanesPanel]
+		reasonPanel PanelResult[[]MetricReasonRow]
+		runsPanel   PanelResult[[]MetricFailedRunRow]
 	)
 
 	var wg sync.WaitGroup
 	wg.Add(6)
-	if metric == MetricFirstTryTestRate {
-		wg.Add(1)
-	}
 
 	go func() {
 		defer wg.Done()
@@ -229,7 +212,7 @@ func (s *Store) queryMetricDetailUncached(
 	go func() {
 		defer wg.Done()
 		lanesPanel = RunPanel(ctx, timeout, func(pCtx context.Context) (MetricLanesPanel, error) {
-			return s.computeMetricLanes(pCtx, metric, f, refNow)
+			return s.computeMetricLanes(pCtx, metric, f)
 		})
 	}()
 
@@ -247,15 +230,6 @@ func (s *Store) queryMetricDetailUncached(
 		})
 	}()
 
-	if metric == MetricFirstTryTestRate {
-		go func() {
-			defer wg.Done()
-			retriedTestsPanel = RunPanel(ctx, timeout, func(pCtx context.Context) ([]MetricRetriedTestRow, error) {
-				return s.computeMetricRetriedTests(pCtx, f)
-			})
-		}()
-	}
-
 	wg.Wait()
 
 	sampleSize := 0
@@ -269,8 +243,7 @@ func (s *Store) queryMetricDetailUncached(
 		sharePanel.Error != nil ||
 		lanesPanel.Error != nil ||
 		reasonPanel.Error != nil ||
-		runsPanel.Error != nil ||
-		retriedTestsPanel.Error != nil
+		runsPanel.Error != nil
 
 	return MetricDetailResponse{
 		ComputedAt:         s.now(),
@@ -287,7 +260,6 @@ func (s *Store) queryMetricDetailUncached(
 		Lanes:              lanesPanel,
 		TopReasons:         reasonPanel,
 		FailedRuns:         runsPanel,
-		RetriedTests:       retriedTestsPanel,
 	}, nil
 }
 
@@ -298,10 +270,7 @@ func (s *Store) computeMetricHero(
 	refNow time.Time,
 ) (MetricDetailHero, error) {
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
-	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
-	if err != nil {
-		return MetricDetailHero{}, err
-	}
+	targets := DefaultTargets()
 	cur, err := s.queryWindowAggregateStats(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
 		return MetricDetailHero{}, err
@@ -449,7 +418,7 @@ func (s *Store) computeMetricFailureShareByRepo(ctx context.Context, metric stri
 	return out, nil
 }
 
-func (s *Store) computeMetricLanes(ctx context.Context, metric string, f FilterParams, refNow time.Time) (MetricLanesPanel, error) {
+func (s *Store) computeMetricLanes(ctx context.Context, metric string, f FilterParams) (MetricLanesPanel, error) {
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)
 	toPH := b.add(f.CurToDate)
@@ -467,13 +436,13 @@ func (s *Store) computeMetricLanes(ctx context.Context, metric string, f FilterP
 	orchRepoSet := map[string]struct{}{}
 	if metric == MetricPRRunTimeP50Ms {
 		var durErr error
-		items, unorchRepoSet, orchRepoSet, durErr = s.queryMetricDurationLaneRows(ctx, b, where.String(), stage, refNow)
+		items, unorchRepoSet, orchRepoSet, durErr = s.queryMetricDurationLaneRows(ctx, b, where.String(), stage)
 		if durErr != nil {
 			return MetricLanesPanel{}, durErr
 		}
 	} else {
 		var passErr error
-		items, passErr = s.queryMetricPassLaneRows(ctx, metric, b, where.String(), stage, refNow)
+		items, passErr = s.queryMetricPassLaneRows(ctx, metric, b, where.String(), stage)
 		if passErr != nil {
 			return MetricLanesPanel{}, passErr
 		}
@@ -542,7 +511,6 @@ func (s *Store) queryMetricDurationLaneRows(
 	b *sqlFilterBuilder,
 	whereClause string,
 	stage string,
-	refNow time.Time,
 ) (items []MetricLaneRow, unorchRepoSet map[string]struct{}, orchRepoSet map[string]struct{}, err error) {
 	items = []MetricLaneRow{}
 	unorchRepoSet = map[string]struct{}{}
@@ -603,17 +571,8 @@ func (s *Store) queryMetricDurationLaneRows(
 	}
 	rows.Close()
 
-	targetCache := map[string]map[string]TargetSpec{}
+	targets := DefaultTargets()
 	for _, r := range pending {
-		targets, ok := targetCache[r.repo]
-		if !ok {
-			var tErr error
-			targets, tErr = s.ResolveTargets(ctx, r.repo, refNow)
-			if tErr != nil {
-				return nil, nil, nil, fmt.Errorf("metric lanes targets %s: %w", r.repo, tErr)
-			}
-			targetCache[r.repo] = targets
-		}
 		grade := GradeWithCounts(MetricPRRunTimeP50Ms, r.val, targets[MetricPRRunTimeP50Ms], 0, r.sampleCnt, r.sampleCnt, nil, 0, 5, "")
 		items = append(items, MetricLaneRow{
 			Repository:     r.repo,
@@ -637,7 +596,6 @@ func (s *Store) queryMetricPassLaneRows(
 	b *sqlFilterBuilder,
 	whereClause string,
 	stage string,
-	refNow time.Time,
 ) ([]MetricLaneRow, error) {
 	items := []MetricLaneRow{}
 	rows, err := s.Pool.Query(ctx, `
@@ -674,17 +632,8 @@ func (s *Store) queryMetricPassLaneRows(
 	}
 	rows.Close()
 
-	targetCache := map[string]map[string]TargetSpec{}
+	targets := DefaultTargets()
 	for _, r := range pending {
-		targets, ok := targetCache[r.repo]
-		if !ok {
-			var tErr error
-			targets, tErr = s.ResolveTargets(ctx, r.repo, refNow)
-			if tErr != nil {
-				return nil, fmt.Errorf("metric lanes targets %s: %w", r.repo, tErr)
-			}
-			targetCache[r.repo] = targets
-		}
 		var passed, total, runs int
 		var val *float64
 		if metric == MetricFirstTryTestRate {
@@ -895,74 +844,6 @@ func (s *Store) computeMetricFailedRuns(ctx context.Context, metric, stage strin
 			TestsTotal:    testsTotal,
 			DurationMs:    durMs,
 		})
-	}
-	return out, rows.Err()
-}
-
-func buildMetricRetriedTestsQuery(f FilterParams) (string, []any) {
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-	var groupWhere strings.Builder
-	fmt.Fprintf(&groupWhere, "gr.stage = 'main' AND gr.is_attempt1 = true AND gr.metric_date >= %s AND gr.metric_date <= %s", fromPH, toPH)
-	groupWhere.WriteString(b.appendCommonFilters("gr", f, false))
-	groupWhere.WriteString(appendPlatformScope(b, "gr", f.Platform))
-
-	reportGroupJoin := ""
-	outerWhere := "tc.retry_count > 0 AND tc.test_id IS NOT NULL"
-	if f.Platform != "" {
-		platPH := b.add(f.Platform)
-		reportGroupJoin = "\n\t\t  JOIN report_groups rg ON rg.id = gr.report_group_id"
-		outerWhere += " AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = " + platPH
-	}
-
-	// Cap scanned main groups before joining reports/suites/test_cases on wide windows.
-	query := `
-		WITH candidate_groups AS (
-			SELECT gr.report_group_id, gr.repository, gr.lane
-			  FROM kpi_group_rollups gr
-			 WHERE ` + groupWhere.String() + `
-			 ORDER BY gr.group_created_at DESC, gr.report_group_id DESC
-			 LIMIT 500
-		)
-		SELECT
-			tc.test_id::text,
-			t.full_title,
-			gr.repository,
-			COUNT(*)::integer AS retry_count,
-			COUNT(DISTINCT gr.report_group_id)::integer AS runs_count,
-			COALESCE(ARRAY_AGG(DISTINCT gr.lane ORDER BY gr.lane), '{}'::text[]) AS lanes
-		  FROM candidate_groups gr` + reportGroupJoin + `
-		  JOIN reports r ON r.report_group_id = gr.report_group_id
-		  JOIN suites s ON s.report_id = r.id
-		  JOIN test_cases tc ON tc.suite_id = s.id
-		  JOIN tests t ON t.id = tc.test_id
-		 WHERE ` + outerWhere + `
-		 GROUP BY tc.test_id, t.full_title, gr.repository
-		 ORDER BY retry_count DESC, runs_count DESC, tc.test_id ASC
-		 LIMIT 15
-	`
-	return query, b.args
-}
-
-func (s *Store) computeMetricRetriedTests(ctx context.Context, f FilterParams) ([]MetricRetriedTestRow, error) {
-	query, args := buildMetricRetriedTestsQuery(f)
-	rows, err := s.Pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("metric retried tests: %w", err)
-	}
-	defer rows.Close()
-
-	out := []MetricRetriedTestRow{}
-	for rows.Next() {
-		var row MetricRetriedTestRow
-		if err := rows.Scan(&row.TestID, &row.FullTitle, &row.Repository, &row.RetryCount, &row.RunsCount, &row.Lanes); err != nil {
-			return nil, err
-		}
-		row.DisplayName = RepoDisplayName(row.Repository)
-		row.Lanes = ensureNonNilSlice(row.Lanes)
-		row.Href = "/kpi/tests/" + row.TestID
-		out = append(out, row)
 	}
 	return out, rows.Err()
 }

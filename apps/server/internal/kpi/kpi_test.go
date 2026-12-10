@@ -633,9 +633,6 @@ func TestNilPoolAndStoreGuards(t *testing.T) {
 		if _, err := store.QueryMetricDetail(ctx, "main-pass", p); err == nil {
 			t.Fatal("QueryMetricDetail with nil store/pool should fail")
 		}
-		if _, err := store.QueryRepoDetail(ctx, "mattermost/mattermost", p); err == nil {
-			t.Fatal("QueryRepoDetail with nil store/pool should fail")
-		}
 		if _, err := store.QuerySummary(ctx, p); err == nil {
 			t.Fatal("QuerySummary with nil store/pool should fail")
 		}

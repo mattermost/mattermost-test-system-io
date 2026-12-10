@@ -323,6 +323,7 @@ func encodeAnnotations(anns []json.RawMessage) []byte {
 		return []byte("[]")
 	}
 	out := make([]any, 0, len(anns))
+	seen := make(map[string]struct{}, len(anns))
 	for _, raw := range anns {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
@@ -334,10 +335,21 @@ func encodeAnnotations(anns []json.RawMessage) []byte {
 		if err := dec.Decode(&trailing); err != io.EOF {
 			continue
 		}
-		if _, ok := canonicalJSONValue(v); !ok {
+		clean := sanitizeJSONValue(v)
+		// Dedup after sanitizing ("a\x00" == "a") on canonical numbers, keeping the first spelling.
+		cv, ok := canonicalJSONValue(clean)
+		if !ok {
 			continue // a number outside PostgreSQL numeric range would abort the jsonb insert
 		}
-		out = append(out, sanitizeJSONValue(v))
+		key, err := json.Marshal(cv)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[string(key)]; dup {
+			continue
+		}
+		seen[string(key)] = struct{}{}
+		out = append(out, clean)
 	}
 	return encodeJSONArray(out)
 }

@@ -495,15 +495,15 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	mustRefresh(t, ctx, env.Pool, gidFlakyB)
 
 	flakyResp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?repo="+url.QueryEscape(secMMRepo)+"&window=14d")
-	if len(flakyResp.Page.Items) != 1 || flakyResp.Page.Items[0].LastRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1` {
+	if len(flakyResp.Page.Items) != 1 || flakyResp.Page.Items[0].LastRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1&gid=`+gidFlakyB.String() {
 		t.Fatalf("/kpi/flaky must link the flaky lane (lane-b-flaky, run 903), got %+v", flakyResp.Page.Items)
 	}
 
 	detailResp := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigID.String())
-	if detailResp.LatestRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1` {
+	if detailResp.LatestRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1&gid=`+gidFlakyB.String() {
 		t.Fatalf("/kpi/failures/{id} latest_run_url = %q, want run 903", detailResp.LatestRunURL)
 	}
-	if detailResp.FirstSeen.RunURL != `/reports/mattermost/main/cafe000/lane-b-flaky?gh_run_id=901&gh_run_attempt=1` {
+	if detailResp.FirstSeen.RunURL != `/reports/mattermost/main/cafe000/lane-b-flaky?gh_run_id=901&gh_run_attempt=1&gid=`+gidC1.String() {
 		t.Fatalf("/kpi/failures/{id} first_seen.run_url = %q, want run 901", detailResp.FirstSeen.RunURL)
 	}
 
@@ -543,7 +543,7 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	mustRefresh(t, ctx, env.Pool, gidPlatIOS)
 
 	platFlakyResp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&platform=android&window=14d")
-	if len(platFlakyResp.Page.Items) != 1 || platFlakyResp.Page.Items[0].LastRunURL != `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&gh_run_attempt=1` {
+	if len(platFlakyResp.Page.Items) != 1 || platFlakyResp.Page.Items[0].LastRunURL != `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&gh_run_attempt=1&gid=`+gidPlatAnd.String() {
 		t.Fatalf("/kpi/flaky android must link android run 904, got %+v", platFlakyResp.Page.Items)
 	}
 }

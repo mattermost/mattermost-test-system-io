@@ -172,3 +172,83 @@ func TestCreate_RejectsOverMaxBatchSizeDuringDecode(t *testing.T) {
 		t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPR146CodeRabbitFixes(t *testing.T) {
+	t.Run("default log-only AuthzMode still enforces RoleUploader and OIDC repo match on Create", func(t *testing.T) {
+		for _, mode := range []authapi.AuthzMode{"", authapi.AuthzLogOnly} {
+			h := &Handlers{
+				Store:     &verdicts.Store{},
+				Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+				AuthzMode: mode,
+			}
+
+			// Viewer with matching repo must receive 403.
+			viewerReq := httptest.NewRequest(http.MethodPost, "/api/v1/verdicts",
+				strings.NewReader(`{"repository":"mattermost/repo-a","verdicts":[{"label":"flaky"}]}`))
+			viewerReq = viewerReq.WithContext(authapi.WithSubject(viewerReq.Context(), authapi.Subject{
+				Kind:       "oidc",
+				Role:       policy.RoleViewer,
+				Repository: "mattermost/repo-a",
+			}))
+			viewerRec := httptest.NewRecorder()
+			h.Create(viewerRec, viewerReq)
+			if viewerRec.Code != http.StatusForbidden {
+				t.Fatalf("mode=%q viewer status = %d, want 403", mode, viewerRec.Code)
+			}
+
+			// Uploader targeting another repo must receive 403.
+			mismatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/verdicts",
+				strings.NewReader(`{"repository":"mattermost/repo-b","verdicts":[{"label":"flaky"}]}`))
+			mismatchReq = mismatchReq.WithContext(authapi.WithSubject(mismatchReq.Context(), authapi.Subject{
+				Kind:       "oidc",
+				Role:       policy.RoleUploader,
+				Repository: "mattermost/repo-a",
+			}))
+			mismatchRec := httptest.NewRecorder()
+			h.Create(mismatchRec, mismatchReq)
+			if mismatchRec.Code != http.StatusForbidden {
+				t.Fatalf("mode=%q mismatched OIDC repo status = %d, want 403", mode, mismatchRec.Code)
+			}
+
+			// Matching uploader clears authz checks and reaches payload validation (400 for invalid UUID).
+			matchReq := httptest.NewRequest(http.MethodPost, "/api/v1/verdicts",
+				strings.NewReader(`{"repository":"mattermost/repo-a","report_group_id":"not-a-uuid","verdicts":[{"label":"flaky"}]}`))
+			matchReq = matchReq.WithContext(authapi.WithSubject(matchReq.Context(), authapi.Subject{
+				Kind:       "oidc",
+				Role:       policy.RoleUploader,
+				Repository: "mattermost/repo-a",
+			}))
+			matchRec := httptest.NewRecorder()
+			h.Create(matchRec, matchReq)
+			if matchRec.Code != http.StatusBadRequest {
+				t.Fatalf("mode=%q matching OIDC uploader status = %d, want 400 (past authz)", mode, matchRec.Code)
+			}
+		}
+	})
+
+	t.Run("BySignature rejects non-canonical zero-padded or signed window_days and whitespace escaped fingerprint", func(t *testing.T) {
+		h := &Handlers{
+			Store:  &verdicts.Store{},
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		r := chi.NewRouter()
+		r.Get("/api/v1/verdicts/by-signature/{fingerprint}", h.BySignature)
+
+		for _, badWin := range []string{"08", "010", "+8", "%208%20", "0"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/verdicts/by-signature/deadbeef?window_days="+badWin, nil)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("window_days=%q status = %d, want 400", badWin, rec.Code)
+			}
+		}
+
+		// Percent-encoded whitespace routes via RawPath and decodes to blank -> 400.
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/verdicts/by-signature/%20%20", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("escaped whitespace fingerprint status = %d, want 400", rec.Code)
+		}
+	})
+}

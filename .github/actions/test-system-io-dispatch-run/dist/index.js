@@ -24899,6 +24899,7 @@ async function runUnit(cfg, iterationSeq, specPaths) {
   const args = ["playwright", "test", `--project=${cfg.playwrightProject}`, "--no-deps"];
   if (cfg.playwrightRetries > 0) args.push(`--retries=${cfg.playwrightRetries}`);
   args.push(...specPaths);
+  fs3.rmSync(cfg.resultsDir, { recursive: true, force: true });
   const startedAt = Date.now();
   const child = await spawnWithDeadline("npx", args, {
     cwd: cfg.playwrightDir,
@@ -24924,15 +24925,24 @@ async function runUnit(cfg, iterationSeq, specPaths) {
       screenshots: []
     };
   }
-  if (!fs3.existsSync(cfg.resultsDir)) {
-    throw new Error(`results dir missing after playwright run: ${cfg.resultsDir}`);
-  }
   const archivedResults = path2.join(iterDir, "results");
-  fs3.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
   const playwrightJsonPath = path2.join(archivedResults, "reporter", "results.json");
-  if (!fs3.existsSync(playwrightJsonPath)) {
-    throw new Error(`playwright results.json missing: ${playwrightJsonPath}`);
+  if (!fs3.existsSync(path2.join(cfg.resultsDir, "reporter", "results.json"))) {
+    const message = `playwright produced no results.json (exit ${child.status})`;
+    warning(`${message}; reporting failed for ${specPaths.join(", ")}`);
+    return {
+      invocation: { specPath: specPaths[0], iterDir: archivedResults, playwrightJsonPath },
+      results: specPaths.map((p) => ({
+        spec_path: p,
+        status: "failed",
+        actual_duration_ms: durationMs,
+        error_message: message,
+        test_cases: []
+      })),
+      screenshots: []
+    };
   }
+  fs3.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
   const json = JSON.parse(fs3.readFileSync(playwrightJsonPath, "utf8"));
   const results = [];
   const screenshots = [];
@@ -24975,13 +24985,17 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
         const specTitle = [...here, s.title];
         for (const t of s.tests || []) {
           let everPassed = false;
+          let everFlaky = false;
           let everFailed = false;
           let everTimedOut = false;
           let everInterrupted = false;
           let everSkipped = false;
           for (const r of t.results || []) {
             const status = mapStatus(r.status);
-            if (status === "passed" || status === "flaky") everPassed = true;
+            if (status === "flaky") {
+              everFlaky = true;
+              everPassed = true;
+            } else if (status === "passed") everPassed = true;
             else if (status === "failed") everFailed = true;
             else if (status === "timedOut") everTimedOut = true;
             else if (status === "interrupted") everInterrupted = true;
@@ -25006,11 +25020,12 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
             totalMs += tc.duration_ms;
           }
           let testOutcome = null;
-          if (everPassed && (everFailed || everTimedOut || everInterrupted)) testOutcome = "flaky";
-          else if (everPassed) testOutcome = "passed";
+          if (everFlaky || everPassed && (everFailed || everTimedOut || everInterrupted))
+            testOutcome = "flaky";
           else if (everInterrupted) testOutcome = "interrupted";
           else if (everTimedOut) testOutcome = "timedOut";
           else if (everFailed) testOutcome = "failed";
+          else if (everPassed) testOutcome = "passed";
           else if (everSkipped) testOutcome = "skipped";
           if (testOutcome == null) continue;
           if (RANKS[testOutcome] > RANKS[worst]) worst = testOutcome;
@@ -25021,8 +25036,27 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
   }
   for (const s of json.suites || []) visit(s, [], "");
   if (cases.length === 0) {
+    const errors = json.errors || [];
+    if (errors.length > 0 && errors.every((e) => e.message?.includes("No tests found"))) {
+      return {
+        result: {
+          spec_path: specPath,
+          status: "skipped",
+          actual_duration_ms: 0,
+          error_message: "excluded by project (no tests found)",
+          test_cases: []
+        },
+        screenshots: []
+      };
+    }
     return {
-      result: { spec_path: specPath, status: "skipped", actual_duration_ms: 0, test_cases: [] },
+      result: {
+        spec_path: specPath,
+        status: "failed",
+        actual_duration_ms: 0,
+        error_message: "spec-did-not-run",
+        test_cases: []
+      },
       screenshots: []
     };
   }
@@ -25049,7 +25083,10 @@ function mapStatus(s) {
       return "failed";
     case "flaky":
       return "flaky";
+    case void 0:
+    case "":
     case "skipped":
+    case "pending":
       return "skipped";
     case "timedOut":
       return "timedOut";
@@ -25405,14 +25442,20 @@ function detoxStatus(s) {
   switch (s) {
     case "passed":
       return "passed";
-    case "failed":
-      return "failed";
+    case "flaky":
+      return "flaky";
+    case "timedOut":
+      return "timedOut";
+    case "interrupted":
+      return "interrupted";
+    case void 0:
+    case "":
     case "pending":
     case "skipped":
     case "todo":
       return "skipped";
     default:
-      return "skipped";
+      return "failed";
   }
 }
 function aggregateDetoxFile(file, specPath) {

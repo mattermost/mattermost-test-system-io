@@ -202,7 +202,11 @@ export async function run(): Promise<void> {
     // workflow rather than the dispatch flow. Both excluded here so
     // the consumer's playwright.config doesn't have to encode
     // dispatch-runtime concerns.
-    specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);
+    specs = discoverPlaywrightSpecs(
+      playwrightDir,
+      ["test_setup.ts", "specs/visual/"],
+      playwrightProject,
+    );
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }

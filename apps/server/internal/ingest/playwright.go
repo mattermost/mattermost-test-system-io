@@ -108,7 +108,6 @@ func walkPlaywrightSuite(
 					Title:       spec.Title,
 					FullTitle:   combine(fullPrefix, spec.Title),
 					Status:      mapPlaywrightStatus(res.Status),
-					Outcome:     playwrightOutcome(t.Status),
 					DurationMs:  res.Duration,
 					RetryCount:  res.Retry,
 					Project:     project,
@@ -222,25 +221,17 @@ func mapPlaywrightStatus(resultStatus string) string {
 		return StatusPassed
 	case "failed", "unexpected":
 		return StatusFailed
-	case StatusSkipped, cypressStatePending:
+	case StatusFlaky:
+		return StatusFlaky
+	case "", StatusSkipped, cypressStatePending:
 		return StatusSkipped
 	case "timedOut":
 		return StatusTimedOut
 	case "interrupted":
 		return StatusInterrupted
 	default:
-		return StatusPassed
+		return StatusFailed
 	}
-}
-
-// playwrightOutcome keeps Playwright's test-level "flaky" verdict. The attempts
-// alone can't always give it: a test.fail() test that passed and then failed is
-// flaky to Playwright, though its last attempt failed.
-func playwrightOutcome(testStatus string) string {
-	if testStatus == StatusFlaky {
-		return StatusFlaky
-	}
-	return ""
 }
 
 func combine(prefix, title string) string {

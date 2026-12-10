@@ -667,8 +667,8 @@ func TestMigration000032BackfillsLeaseAndAttemptKinds(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = m.Close() })
 
-	if err := m.Steps(-1); err != nil {
-		t.Fatalf("migrate down 1 step (000032 -> 000031): %v", err)
+	if err := m.Migrate(31); err != nil {
+		t.Fatalf("migrate to 000031: %v", err)
 	}
 
 	runID := uuid.Must(uuid.NewV7())

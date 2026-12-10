@@ -26,21 +26,21 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
+func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upSQL, err := migrations.FS.ReadFile("000038_kpi_e2e_lanes.up.sql")
+	upSQL, err := migrations.FS.ReadFile("000039_kpi_e2e_lanes.up.sql")
 	if err != nil {
-		t.Fatalf("read 000038 up: %v", err)
+		t.Fatalf("read 000039 up: %v", err)
 	}
-	downSQL, err := migrations.FS.ReadFile("000038_kpi_e2e_lanes.down.sql")
+	downSQL, err := migrations.FS.ReadFile("000039_kpi_e2e_lanes.down.sql")
 	if err != nil {
-		t.Fatalf("read 000038 down: %v", err)
+		t.Fatalf("read 000039 down: %v", err)
 	}
 	if strings.Contains(strings.ToUpper(string(upSQL)), "CONCURRENTLY") ||
 		strings.Contains(strings.ToUpper(string(downSQL)), "CONCURRENTLY") {
-		t.Fatal("000038 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
+		t.Fatal("000039 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
 	snapshotTableIndexes := func() []string {
@@ -104,18 +104,18 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	assertObjects(true)
 
 	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("exec 000038 down: %v", err)
+		t.Fatalf("exec 000039 down: %v", err)
 	}
 	assertObjects(false)
 	indexesBefore := snapshotTableIndexes()
 
 	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-exec 000038 up: %v", err)
+		t.Fatalf("re-exec 000039 up: %v", err)
 	}
 	assertObjects(true)
 	indexesAfter := snapshotTableIndexes()
 	if !slices.Equal(indexesBefore, indexesAfter) {
-		t.Fatalf("000038 changed test_cases/suites indexes:\nbefore=%v\nafter=%v", indexesBefore, indexesAfter)
+		t.Fatalf("000039 changed test_cases/suites indexes:\nbefore=%v\nafter=%v", indexesBefore, indexesAfter)
 	}
 }
 

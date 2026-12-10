@@ -166,7 +166,7 @@ func TestSuiteSpecOK(t *testing.T) {
 	if !suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleLegacy) {
 		t.Fatal("legacy suiteSpecOK treated timedOut retry after pass as flaky")
 	}
-	if suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleShared) {
-		t.Fatal("shared suiteSpecOK must reject timedOut retry after pass")
+	if !suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleShared) {
+		t.Fatal("shared suiteSpecOK aligns with TestVerdict on timedOut retry after pass")
 	}
 }

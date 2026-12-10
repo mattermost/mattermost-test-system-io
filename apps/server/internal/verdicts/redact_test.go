@@ -1309,4 +1309,17 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 			t.Errorf("metadata altered: %v", got)
 		}
 	})
+
+	t.Run("redacts markdown-formatted credential keys while preserving safe markdown", func(t *testing.T) {
+		in := "Check `password` = `sunflower-42`, **password**: `secret value`, `token = ghp_1234567890abcdef`, and keep `count` = `42`."
+		got := RedactString(in)
+		for _, leak := range []string{"sunflower-42", "secret value", "ghp_1234567890abcdef"} {
+			if strings.Contains(got, leak) {
+				t.Fatalf("markdown credential leaked %q in %q", leak, got)
+			}
+		}
+		if !strings.Contains(got, "`count` = `42`") {
+			t.Fatalf("non-sensitive markdown altered: %q", got)
+		}
+	})
 }

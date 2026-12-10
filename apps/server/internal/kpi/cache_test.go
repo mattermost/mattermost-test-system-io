@@ -537,3 +537,78 @@ func TestKPIBulkhead_RejectsAlreadyCanceledContext(t *testing.T) {
 		t.Fatalf("canceled context entered bulkhead callback %d times", entered.Load())
 	}
 }
+
+func TestQueryPRsRedCached_InvalidatesAtSettlementAndUpdatesAge(t *testing.T) {
+	createdAt := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	settlesAt := createdAt.Add(24 * time.Hour)
+	now := settlesAt.Add(-30 * time.Minute)
+	s := &Store{
+		CacheTTL:        time.Hour,
+		CacheMaxEntries: 16,
+		Now:             func() time.Time { return now },
+	}
+	f := FilterParams{
+		CurFromDate: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		CurToDate:   time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
+		Window:      Window14d,
+		Page:        1,
+		Limit:       20,
+	}
+
+	var calls int
+	compute := func(context.Context) (prRedCacheEntry, error) {
+		calls++
+		settled := !now.Before(settlesAt)
+		return prRedCacheEntry{
+			nextSettlementAt: func() *time.Time {
+				if settled {
+					return nil
+				}
+				return &settlesAt
+			}(),
+			resp: PRRedResponse{
+				UnsettledRedLanes: func() int {
+					if settled {
+						return 0
+					}
+					return 1
+				}(),
+				SettledRedLanes: func() int {
+					if settled {
+						return 1
+					}
+					return 0
+				}(),
+				Lanes: []RedPRLaneRow{{CreatedAt: createdAt, Settled: settled}},
+			},
+		}, nil
+	}
+
+	r1, err := s.queryPRsRedCached(t.Context(), f, compute)
+	if err != nil {
+		t.Fatalf("first query: %v", err)
+	}
+	if calls != 1 || r1.Lanes[0].Settled || r1.Lanes[0].AgeSeconds != 23*3600+1800 {
+		t.Fatalf("first response = %+v (calls=%d)", r1, calls)
+	}
+
+	// Still before settlement: cache hit updates AgeSeconds without recomputing.
+	now = settlesAt.Add(-10 * time.Minute)
+	r2, err := s.queryPRsRedCached(t.Context(), f, compute)
+	if err != nil {
+		t.Fatalf("second query: %v", err)
+	}
+	if calls != 1 || r2.Lanes[0].Settled || r2.Lanes[0].AgeSeconds != 23*3600+3000 {
+		t.Fatalf("second response = %+v (calls=%d)", r2, calls)
+	}
+
+	// Past 24h settlement cutoff: cache entry is invalidated and recomputed.
+	now = settlesAt.Add(5 * time.Minute)
+	r3, err := s.queryPRsRedCached(t.Context(), f, compute)
+	if err != nil {
+		t.Fatalf("third query: %v", err)
+	}
+	if calls != 2 || !r3.Lanes[0].Settled || r3.SettledRedLanes != 1 || r3.Lanes[0].AgeSeconds != 24*3600+300 {
+		t.Fatalf("third response = %+v (calls=%d)", r3, calls)
+	}
+}

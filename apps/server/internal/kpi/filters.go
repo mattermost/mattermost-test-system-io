@@ -30,6 +30,8 @@ const (
 	defaultLimit   = 50
 	maxLimit       = 100
 	maxPage        = 1000
+	// MaxTriagePage is the highest triage_page accepted by ParseTriagePage.
+	MaxTriagePage = maxPage
 )
 
 // ParseSummaryParams parses and validates query parameters for GET /api/v1/kpi/summary.

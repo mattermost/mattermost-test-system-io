@@ -490,8 +490,9 @@ func (s *Store) populateFlakyLastRunURLs(
 	dbRows, err := q.Query(ctx, `
 		SELECT DISTINCT ON (u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name)
 		       u.test_id::text, u.project, u.platform,
-		       rg.repository, rg.commit_sha, COALESCE(rg.branch, ''), rg.name,
-		       COALESCE(rg.run_group, ''), COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, '')
+		       rg.id::text, rg.repository, rg.commit_sha, COALESCE(rg.branch, ''), rg.name,
+		       COALESCE(rg.run_group, ''), COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, ''),
+		       rg.created_at
 		  FROM UNNEST(`+reposPH+`::text[], `+shasPH+`::text[], `+testIDsPH+`::uuid[], `+projectsPH+`::text[], `+platformsPH+`::text[])
 		    AS u(repo, sha, test_id, project, platform)
 		  JOIN report_groups rg
@@ -527,50 +528,25 @@ func (s *Store) populateFlakyLastRunURLs(
 	}
 	defer dbRows.Close()
 
-	type runEntry struct {
-		lane string
-		url  string
-	}
-	byKey := map[flakyURLKey][]runEntry{}
+	byKey := map[flakyURLKey][]flakyRunEntry{}
 	for dbRows.Next() {
-		var testID, project, platform, repo, sha, branch, name, runGroup, ghRunID, ghRunAttempt string
-		if err := dbRows.Scan(&testID, &project, &platform, &repo, &sha, &branch, &name, &runGroup, &ghRunID, &ghRunAttempt); err != nil {
+		var testID, project, platform, groupID, repo, sha, branch, name, runGroup, ghRunID, ghRunAttempt string
+		var createdAt time.Time
+		if err := dbRows.Scan(&testID, &project, &platform, &groupID, &repo, &sha, &branch, &name, &runGroup, &ghRunID, &ghRunAttempt, &createdAt); err != nil {
 			return fmt.Errorf("scan flaky last run url: %w", err)
 		}
-		u := buildRunURL(repo, branch, sha, name, runGroup, ghRunID, ghRunAttempt)
+		u := appendGroupIDParam(buildRunURL(repo, branch, sha, name, runGroup, ghRunID, ghRunAttempt), groupID)
 		if u != "/" {
 			k := flakyURLKey{testID: testID, project: project, platform: platform, repo: repo, sha: sha}
-			byKey[k] = append(byKey[k], runEntry{lane: name, url: u})
+			byKey[k] = append(byKey[k], flakyRunEntry{lane: name, url: u, createdAt: createdAt})
 		}
 	}
 	if err := dbRows.Err(); err != nil {
 		return fmt.Errorf("iterate flaky last run urls: %w", err)
 	}
 
-	pickEntry := func(entries []runEntry, matchLanes []string) string {
-		if len(matchLanes) == 0 {
-			return ""
-		}
-		laneSet := make(map[string]struct{}, len(matchLanes))
-		for _, ln := range matchLanes {
-			laneSet[ln] = struct{}{}
-		}
-		for _, e := range entries {
-			if _, ok := laneSet[e.lane]; ok {
-				return e.url
-			}
-		}
-		return ""
-	}
-
 	for i := range rows {
-		proj, plat := "", ""
-		if rows[i].Project != nil {
-			proj = *rows[i].Project
-		}
-		if rows[i].Platform != nil {
-			plat = *rows[i].Platform
-		}
+		proj, plat := derefOrEmpty(rows[i].Project), derefOrEmpty(rows[i].Platform)
 		entries := byKey[flakyURLKey{
 			testID:   rows[i].TestID,
 			project:  proj,
@@ -582,13 +558,54 @@ func (s *Store) populateFlakyLastRunURLs(
 			continue
 		}
 		if i < len(lastFlakyLanes) && len(lastFlakyLanes[i]) > 0 {
-			rows[i].LastRunURL = pickEntry(entries, lastFlakyLanes[i])
+			rows[i].LastRunURL = pickNewestFlakyRunURL(entries, lastFlakyLanes[i])
 		}
 		if rows[i].LastRunURL == "" {
-			rows[i].LastRunURL = pickEntry(entries, rows[i].Lanes)
+			rows[i].LastRunURL = pickNewestFlakyRunURL(entries, rows[i].Lanes)
+		}
+		if rows[i].LastRunURL == "" {
+			rows[i].LastRunURL = pickNewestFlakyRunURL(entries, nil)
 		}
 	}
 	return nil
+}
+
+type flakyRunEntry struct {
+	lane      string
+	url       string
+	createdAt time.Time
+}
+
+func derefOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func pickNewestFlakyRunURL(entries []flakyRunEntry, matchLanes []string) string {
+	var laneSet map[string]struct{}
+	if len(matchLanes) > 0 {
+		laneSet = make(map[string]struct{}, len(matchLanes))
+		for _, ln := range matchLanes {
+			laneSet[ln] = struct{}{}
+		}
+	}
+	var best *flakyRunEntry
+	for i := range entries {
+		if laneSet != nil {
+			if _, ok := laneSet[entries[i].lane]; !ok {
+				continue
+			}
+		}
+		if best == nil || entries[i].createdAt.After(best.createdAt) {
+			best = &entries[i]
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.url
 }
 
 func safePageOffset(page, limit int) (int, bool) {

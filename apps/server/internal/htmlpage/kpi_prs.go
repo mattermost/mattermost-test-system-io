@@ -208,18 +208,30 @@ func BuildKPIPRsPageWithTriage(
 		reasonTotal = data.ReasonMix.WentGreenOnRerun + data.ReasonMix.FailingElsewhere + data.ReasonMix.Other
 	}
 	if data.FalseRedRate != nil {
-		headlineRate = fmt.Sprintf("%.1f%%", *data.FalseRedRate)
+		qualifier := data.RateQualifier
+		if qualifier == "" && data.IsLowerBound {
+			qualifier = "at least"
+		}
+		if qualifier != "" {
+			headlineRate = fmt.Sprintf("%s %.1f%%", qualifier, *data.FalseRedRate)
+		} else {
+			headlineRate = fmt.Sprintf("%.1f%%", *data.FalseRedRate)
+		}
 		hasRateData = true
-		healthLabel, healthClass = healthBadgeLowerGood(data.FalseRedRate, 5, 15)
+		if reasonTotal > 0 && data.ReasonMix.Other == reasonTotal {
+			healthLabel, healthClass = "Unclassified", kpiBadgeNeutral
+		} else {
+			healthLabel, healthClass = healthBadgeLowerGood(data.FalseRedRate, 5, 15)
+		}
 	}
 
 	deltaText, deltaClass := formatPRFalseRedDelta(data.DeltaPP, data.SettledRedLanes, data.PriorSettledRedLanes)
-	settledNote := fmt.Sprintf("Excludes runs <%dh old and failures resolved on a new commit.", settledHours)
+	settledNote := fmt.Sprintf("Confirmed same-commit reruns turning green across settled (>%dh old) red PR runs (including failures resolved on a newer commit); lower bound.", settledHours)
 
 	reasonSegments := []KPIReasonMixSegment{
 		buildReasonSegment("Flaky rerun", "Same PR & commit later passed on CI rerun without new commits", data.ReasonMix.WentGreenOnRerun, reasonTotal, "kpi-mix-rerun"),
 		buildReasonSegment("Shared / main issue", "Every failing error signature on this run also failed on main or ≥3 other PRs within ±24h", data.ReasonMix.FailingElsewhere, reasonTotal, "kpi-mix-elsewhere"),
-		buildReasonSegment("PR-specific", "Failure only seen on this PR (not shared by main or ≥3 other PRs within ±24h)", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
+		buildReasonSegment("PR-specific", "Not fully explained by shared failures on main or ≥3 other PRs within ±24h", data.ReasonMix.Other, reasonTotal, "kpi-mix-other"),
 	}
 
 	rows := make([]KPIRedPRRow, 0, len(data.Lanes))
@@ -409,6 +421,9 @@ func buildKPITriagePRSection(
 	totalPages, rowStart, showEnd := paginateRange(page, limit, total)
 	if data.Pagination.TotalPages > 0 {
 		totalPages = data.Pagination.TotalPages
+	}
+	if totalPages > kpi.MaxTriagePage {
+		totalPages = kpi.MaxTriagePage
 	}
 	triageBaseHref := kpiHref("/kpi/prs", state, state.Page, state.Sort, true)
 	triageHref := func(targetPage int) string {

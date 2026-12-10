@@ -35,7 +35,18 @@ func (m *mockRows) Next() bool {
 func (m *mockRows) Scan(dest ...any) error {
 	row := m.data[m.idx-1]
 	for i := range dest {
-		*(dest[i].(*string)) = row[i].(string)
+		switch d := dest[i].(type) {
+		case *string:
+			*d = row[i].(string)
+		case *time.Time:
+			*d = row[i].(time.Time)
+		case *int:
+			*d = row[i].(int)
+		case *bool:
+			*d = row[i].(bool)
+		case **float64:
+			*d = row[i].(*float64)
+		}
 	}
 	return nil
 }
@@ -72,15 +83,23 @@ func (m *mockQuerier) QueryRow(_ context.Context, sql string, args ...any) pgx.R
 func TestPopulateFlakyLastRunURLs_FiltersFailingGroupAndPropagatesError(t *testing.T) {
 	id1 := uuid.New().String()
 	id2 := uuid.New().String()
+	rg1 := uuid.New().String()
+	rg2 := uuid.New().String()
+	rgOlder := uuid.New().String()
+	rgNewer := uuid.New().String()
 	projA := "chromium"
 	projB := "firefox"
 	plat := "linux"
+	t10 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	t11 := time.Date(2026, 11, 10, 11, 0, 0, 0, time.UTC)
 
 	q := &mockQuerier{
 		rows: &mockRows{
 			data: [][]any{
-				{id1, projA, plat, "mattermost/mattermost", "abc1234", "main", "lane-e2e", "", "101", "1"},
-				{id2, projB, "", "mattermost/mattermost", "abc1234", "main", "lane-e2e", "", "102", "1"},
+				{id1, projA, plat, rg1, "mattermost/mattermost", "abc1234", "main", "lane-e2e", "", "101", "1", t10},
+				{id2, projB, "", rgOlder, "mattermost/mattermost", "abc1234", "main", "lane-a", "", "102", "1", t10},
+				{id2, projB, "", rgNewer, "mattermost/mattermost", "abc1234", "main", "lane-z", "", "103", "1", t11},
+				{id2, projB, "", rg2, "mattermost/mattermost", "abc1234", "main", "lane-other", "", "104", "1", t11.Add(time.Hour)},
 			},
 		},
 	}
@@ -92,10 +111,10 @@ func TestPopulateFlakyLastRunURLs_FiltersFailingGroupAndPropagatesError(t *testi
 	}
 	rows := []FlakyTestRow{
 		{TestID: id1, Project: &projA, Platform: &plat, Repository: "mattermost/mattermost", LastCommitSHA: "abc1234", Lanes: []string{"lane-e2e"}},
-		{TestID: id2, Project: &projB, Repository: "mattermost/mattermost", LastCommitSHA: "abc1234", Lanes: []string{"lane-e2e"}},
+		{TestID: id2, Project: &projB, Repository: "mattermost/mattermost", LastCommitSHA: "abc1234", Lanes: []string{"lane-a", "lane-z"}},
 	}
 
-	if err := s.populateFlakyLastRunURLs(t.Context(), q, f, rows, [][]string{{"lane-e2e"}, {"lane-e2e"}}); err != nil {
+	if err := s.populateFlakyLastRunURLs(t.Context(), q, f, rows, [][]string{{"lane-e2e"}, {"lane-a", "lane-z"}}); err != nil {
 		t.Fatalf("populateFlakyLastRunURLs err = %v", err)
 	}
 
@@ -109,11 +128,13 @@ func TestPopulateFlakyLastRunURLs_FiltersFailingGroupAndPropagatesError(t *testi
 		}
 	}
 
-	if rows[0].LastRunURL != "/reports/mattermost/main/abc1234/lane-e2e?gh_run_id=101&gh_run_attempt=1" {
-		t.Fatalf("rows[0].LastRunURL = %q, want run 101", rows[0].LastRunURL)
+	want0 := "/reports/mattermost/main/abc1234/lane-e2e?gh_run_id=101&gh_run_attempt=1&gid=" + rg1
+	if rows[0].LastRunURL != want0 {
+		t.Fatalf("rows[0].LastRunURL = %q, want %q", rows[0].LastRunURL, want0)
 	}
-	if rows[1].LastRunURL != "/reports/mattermost/main/abc1234/lane-e2e?gh_run_id=102&gh_run_attempt=1" {
-		t.Fatalf("rows[1].LastRunURL = %q, want run 102", rows[1].LastRunURL)
+	want1 := "/reports/mattermost/main/abc1234/lane-z?gh_run_id=103&gh_run_attempt=1&gid=" + rgNewer
+	if rows[1].LastRunURL != want1 {
+		t.Fatalf("rows[1].LastRunURL = %q, want latest matching lane %q", rows[1].LastRunURL, want1)
 	}
 
 	errQ := &mockQuerier{queryErr: errors.New("db timeout")}

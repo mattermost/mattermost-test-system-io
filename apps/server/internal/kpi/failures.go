@@ -1165,7 +1165,7 @@ func (s *Store) loadFailureFirstSeen(ctx context.Context, q dbQuerier, firstSeen
 	fs.Branch = &branch
 	fs.CommitSHA = &commitSHA
 	fs.GHPRNumber = prNum
-	fs.RunURL = buildRunURL(repo, rawBranch, commitSHA, lane, runGroup, ghRunID, ghRunAttempt)
+	fs.RunURL = appendGroupIDParam(buildRunURL(repo, rawBranch, commitSHA, lane, runGroup, ghRunID, ghRunAttempt), groupID.String())
 	return fs, nil
 }
 
@@ -1200,23 +1200,23 @@ func (s *Store) loadFailureLatestRunURL(ctx context.Context, q dbQuerier, member
 		sigPH, fromPH, toPH, b.appendSignatureExecFilters("gs", f),
 	)
 
-	var repo, lane, rawBranch, runGroup, commitSHA, ghRunID, ghRunAttempt string
+	var groupID, repo, lane, rawBranch, runGroup, commitSHA, ghRunID, ghRunAttempt string
 	err := q.QueryRow(ctx, `
-		SELECT rg.repository, rg.name, COALESCE(rg.branch, ''), COALESCE(rg.run_group, ''),
+		SELECT rg.id::text, rg.repository, rg.name, COALESCE(rg.branch, ''), COALESCE(rg.run_group, ''),
 		       rg.commit_sha, COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, '')
 		  FROM kpi_group_signature_rollups gs
 		  JOIN report_groups rg ON rg.id = gs.report_group_id
 		 WHERE `+where+`
 		 ORDER BY gs.last_seen_at DESC, rg.created_at DESC
 		 LIMIT 1
-	`, b.args...).Scan(&repo, &lane, &rawBranch, &runGroup, &commitSHA, &ghRunID, &ghRunAttempt)
+	`, b.args...).Scan(&groupID, &repo, &lane, &rawBranch, &runGroup, &commitSHA, &ghRunID, &ghRunAttempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("load latest failure run url: %w", err)
 	}
-	u := buildRunURL(repo, rawBranch, commitSHA, lane, runGroup, ghRunID, ghRunAttempt)
+	u := appendGroupIDParam(buildRunURL(repo, rawBranch, commitSHA, lane, runGroup, ghRunID, ghRunAttempt), groupID)
 	if u == "/" {
 		return "", nil
 	}

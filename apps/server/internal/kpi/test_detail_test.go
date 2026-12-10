@@ -118,19 +118,19 @@ func TestTestDetailPlatformScoping_EffectivePlatformRule(t *testing.T) {
 	const wantPlat = "macos"
 	const otherPlat = "linux"
 
-	t.Run("recent groups query uses effective platform rule", func(t *testing.T) {
+	t.Run("recent groups query scopes via kpi_group_rollups platform", func(t *testing.T) {
 		q := &testDetailMockQuerier{rows: &testDetailFakeRows{}}
 		f := FilterParams{CurFromDate: curFrom, CurToDate: curTo, Platform: wantPlat}
 		_, err := s.loadTestRecentGroupsQ(t.Context(), q, testID, []string{"mattermost/mattermost-mobile"}, []string{"abc"}, []string{"detox"}, f)
 		if err != nil {
 			t.Fatalf("loadTestRecentGroupsQ: %v", err)
 		}
-		wantExpr := "COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = $"
+		wantExpr := "gr.is_all_platforms = false AND gr.platform = $"
 		if !strings.Contains(q.lastSQL, wantExpr) {
-			t.Fatalf("recent groups SQL missing effective platform filter %q:\n%s", wantExpr, q.lastSQL)
+			t.Fatalf("recent groups SQL missing rollup platform filter %q:\n%s", wantExpr, q.lastSQL)
 		}
-		if strings.Contains(q.lastSQL, "COALESCE(r.platform, '') = ''") {
-			t.Fatalf("recent groups SQL still allows blank report platform fallback:\n%s", q.lastSQL)
+		if strings.Contains(q.lastSQL, "JOIN test_cases") {
+			t.Fatalf("recent groups SQL must not scan test_cases:\n%s", q.lastSQL)
 		}
 		if len(q.lastArgs) == 0 || q.lastArgs[len(q.lastArgs)-1] != wantPlat {
 			t.Fatalf("expected last arg %q, got %v", wantPlat, q.lastArgs)

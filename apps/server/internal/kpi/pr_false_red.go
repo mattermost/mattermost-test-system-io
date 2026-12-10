@@ -1223,10 +1223,7 @@ func (s *Store) queryFalseRedUncached(
 ) (FalseRedResponse, error) {
 	refNow := s.effectiveRefNow(f)
 	settledCutoff := SettledFalseRedCutoff(refNow)
-	targets, err := s.ResolveTargets(ctx, f.Repo, refNow)
-	if err != nil {
-		return FalseRedResponse{}, err
-	}
+	targets := DefaultTargets()
 
 	var notes []string
 	if f.Stage != "" && f.Stage != "pr" {
@@ -1244,7 +1241,7 @@ func (s *Store) queryFalseRedUncached(
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
-	byRepo, err := s.queryFalseRedByRepo(ctx, f, settledCutoff, refNow)
+	byRepo, err := s.queryFalseRedByRepo(ctx, f, settledCutoff)
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
@@ -1343,7 +1340,7 @@ func (s *Store) queryFalseRedUncached(
 func (s *Store) queryFalseRedByRepo(
 	ctx context.Context,
 	f FilterParams,
-	settledCutoff, refNow time.Time,
+	settledCutoff time.Time,
 ) ([]FalseRedRepoRow, error) {
 	override := parseConfiguredE2ELanes(s.E2ELanes)
 	b := &sqlFilterBuilder{}
@@ -1417,16 +1414,13 @@ func (s *Store) queryFalseRedByRepo(
 	}
 	rows.Close()
 
+	targets := DefaultTargets()
 	out := make([]FalseRedRepoRow, 0, len(scanned))
 	for _, item := range scanned {
 		r := item.row
 		r.DisplayName = RepoDisplayName(r.Repository)
 		r.FalseRedRate = pctPtr(r.SettledFalseRedLanes, r.SettledRedLanes)
 		priorRate := pctPtr(item.priorSettledFalseRed, item.priorSettledRed)
-		targets, tErr := s.ResolveTargets(ctx, r.Repository, refNow)
-		if tErr != nil {
-			targets = DefaultTargets()
-		}
 		r.Grade = GradeWithCounts(MetricPRFalseRedRate, r.FalseRedRate, targets[MetricPRFalseRedRate], r.SettledFalseRedLanes, r.SettledRedLanes, r.SettledRedLanes, priorRate, item.priorSettledRed, 0, "")
 		r.ReportsHref = falseRedReportsHref(f, r.Repository, "")
 		out = append(out, r)

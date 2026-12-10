@@ -212,8 +212,8 @@ func ResolveCaseIdentities(
 			sig := errorsig.Compute(errorsig.Input{
 				Framework:    meta.Framework,
 				Status:       status,
-				ErrorMessage: c.ErrorMessage,
-				ErrorStack:   c.ErrorStack,
+				ErrorMessage: sanitizeUTF8(c.ErrorMessage),
+				ErrorStack:   sanitizeUTF8(c.ErrorStack),
 			})
 			caseFPs[i] = sig.Fingerprint
 			if cur, ok := uniqueSigs[sig.Fingerprint]; ok {
@@ -285,12 +285,19 @@ func upsertTestsTx(
 		FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[], $8::timestamptz[])
 		     AS u(test_key, zephyr_key, file, full_title, first_seen_at, last_seen_at)
 		ON CONFLICT (repository, test_key) DO UPDATE SET
-			framework     = EXCLUDED.framework,
-			zephyr_key    = COALESCE(EXCLUDED.zephyr_key, tests.zephyr_key),
-			file          = CASE WHEN EXCLUDED.file <> '' THEN EXCLUDED.file ELSE tests.file END,
-			full_title    = CASE WHEN EXCLUDED.full_title <> '' THEN EXCLUDED.full_title ELSE tests.full_title END,
+			-- Retain first-seen non-empty metadata when a Zephyr key is shared across frameworks/platforms.
+			framework     = CASE WHEN tests.framework <> '' THEN tests.framework ELSE EXCLUDED.framework END,
+			zephyr_key    = COALESCE(tests.zephyr_key, EXCLUDED.zephyr_key),
+			file          = CASE WHEN tests.file <> '' THEN tests.file ELSE EXCLUDED.file END,
+			full_title    = CASE WHEN tests.full_title <> '' THEN tests.full_title ELSE EXCLUDED.full_title END,
 			first_seen_at = LEAST(tests.first_seen_at, EXCLUDED.first_seen_at),
 			last_seen_at  = GREATEST(tests.last_seen_at, EXCLUDED.last_seen_at)
+		WHERE (tests.framework = '' AND EXCLUDED.framework <> '')
+		   OR (tests.zephyr_key IS NULL AND EXCLUDED.zephyr_key IS NOT NULL)
+		   OR (tests.file = '' AND EXCLUDED.file <> '')
+		   OR (tests.full_title = '' AND EXCLUDED.full_title <> '')
+		   OR EXCLUDED.first_seen_at < tests.first_seen_at
+		   OR EXCLUDED.last_seen_at > tests.last_seen_at
 		RETURNING test_key, id
 	`, repository, framework, keys, zephyrs, files, titles, firstSeens, lastSeens)
 	if err != nil {
@@ -309,6 +316,34 @@ func upsertTestsTx(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate upserted tests: %w", err)
+	}
+	if len(out) < len(keys) {
+		missing := make([]string, 0, len(keys)-len(out))
+		for _, k := range keys {
+			if _, ok := out[k]; !ok {
+				missing = append(missing, k)
+			}
+		}
+		selRows, err := tx.Query(ctx, `
+			SELECT test_key, id
+			FROM tests
+			WHERE repository = $1 AND test_key = ANY($2::text[])
+		`, repository, missing)
+		if err != nil {
+			return nil, fmt.Errorf("select unchanged tests: %w", err)
+		}
+		defer selRows.Close()
+		for selRows.Next() {
+			var k string
+			var id uuid.UUID
+			if err := selRows.Scan(&k, &id); err != nil {
+				return nil, fmt.Errorf("scan unchanged test: %w", err)
+			}
+			out[k] = id
+		}
+		if err := selRows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate unchanged tests: %w", err)
+		}
 	}
 	return out, nil
 }
@@ -334,10 +369,10 @@ func upsertFailureSignaturesTx(
 	for i, fp := range fps {
 		r := unique[fp]
 		algos[i] = r.sig.AlgoVersion
-		errClasses[i] = r.sig.ErrorClass
-		normMsgs[i] = r.sig.NormalizedMessage
-		topFrames[i] = r.sig.TopFrame
-		sampleMsgs[i] = r.sig.SampleMessage
+		errClasses[i] = sanitizeUTF8(r.sig.ErrorClass)
+		normMsgs[i] = sanitizeUTF8(r.sig.NormalizedMessage)
+		topFrames[i] = sanitizeUTF8(r.sig.TopFrame)
+		sampleMsgs[i] = sanitizeUTF8(r.sig.SampleMessage)
 		firstSeens[i] = r.firstSeen
 	}
 

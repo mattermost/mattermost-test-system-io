@@ -1,4 +1,4 @@
-SET lock_timeout = '5s';
+SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE tests (
     id            uuid        PRIMARY KEY DEFAULT uuidv7(),
@@ -22,11 +22,13 @@ CREATE TABLE failure_signatures (
     top_frame                  text,
     sample_message             text,
     first_seen_at              timestamptz NOT NULL,
+    -- No FK to report_groups so retention deletes on report_groups do not fail or cascade.
     first_seen_report_group_id uuid,
     merged_into_id             uuid        REFERENCES failure_signatures(id)
 );
 
--- Indexes on test_cases(test_id) and test_cases(signature_id) are deferred to SEC-11506.
+-- Indexes on test_cases(test_id) and test_cases(signature_id) are deferred to SEC-11506
+-- (built via CREATE INDEX CONCURRENTLY outside transactional migrations to avoid locking test_cases).
 -- Add columns first, then attach NOT VALID foreign keys and validate separately
 -- so PostgreSQL avoids an ACCESS EXCLUSIVE table scan on test_cases.
 ALTER TABLE test_cases
@@ -54,5 +56,3 @@ BEGIN
             FOREIGN KEY (signature_id) REFERENCES failure_signatures(id) NOT VALID;
     END IF;
 END $$;
-
-RESET lock_timeout;

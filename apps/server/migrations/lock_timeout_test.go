@@ -26,11 +26,10 @@ func TestTestCasesAlteringMigrationsBoundLockWait(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			sql := strings.TrimSpace(string(b))
-			if !strings.HasPrefix(sql, "SET lock_timeout = '5s';") {
-				t.Errorf("%s must start with SET lock_timeout = '5s';", name)
-			}
-			if !strings.HasSuffix(sql, "RESET lock_timeout;") {
-				t.Errorf("%s must end with RESET lock_timeout;", name)
+			hasLocal := strings.HasPrefix(sql, "SET LOCAL lock_timeout = '5s';")
+			hasSession := strings.HasPrefix(sql, "SET lock_timeout = '5s';") && strings.HasSuffix(sql, "RESET lock_timeout;")
+			if !hasLocal && !hasSession {
+				t.Errorf("%s must either start with SET LOCAL lock_timeout = '5s'; or bracket statements with SET lock_timeout = '5s'; ... RESET lock_timeout;", name)
 			}
 		})
 	}

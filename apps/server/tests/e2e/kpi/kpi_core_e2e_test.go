@@ -26,32 +26,32 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000037_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
+func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	down38SQL, err := migrations.FS.ReadFile("000038_kpi_e2e_lanes.down.sql")
+	down39SQL, err := migrations.FS.ReadFile("000039_kpi_e2e_lanes.down.sql")
 	if err != nil {
-		t.Fatalf("read 000038 down: %v", err)
+		t.Fatalf("read 000039 down: %v", err)
 	}
-	up38SQL, err := migrations.FS.ReadFile("000038_kpi_e2e_lanes.up.sql")
+	up39SQL, err := migrations.FS.ReadFile("000039_kpi_e2e_lanes.up.sql")
+	if err != nil {
+		t.Fatalf("read 000039 up: %v", err)
+	}
+	upSQL, err := migrations.FS.ReadFile("000038_kpi_rollups.up.sql")
 	if err != nil {
 		t.Fatalf("read 000038 up: %v", err)
 	}
-	upSQL, err := migrations.FS.ReadFile("000037_kpi_rollups.up.sql")
+	downSQL, err := migrations.FS.ReadFile("000038_kpi_rollups.down.sql")
 	if err != nil {
-		t.Fatalf("read 000037 up: %v", err)
-	}
-	downSQL, err := migrations.FS.ReadFile("000037_kpi_rollups.down.sql")
-	if err != nil {
-		t.Fatalf("read 000037 down: %v", err)
+		t.Fatalf("read 000038 down: %v", err)
 	}
 	if strings.Contains(strings.ToUpper(string(upSQL)), "CONCURRENTLY") ||
 		strings.Contains(strings.ToUpper(string(downSQL)), "CONCURRENTLY") {
-		t.Fatal("000037 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
+		t.Fatal("000038 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
-	// Verify zero indexes added to test_cases or suites by 000037.
+	// Verify zero indexes added to test_cases or suites by 000038.
 	rows, err := env.Pool.Query(ctx, `
 		SELECT tablename, indexname, indexdef
 		  FROM pg_indexes
@@ -104,19 +104,19 @@ func TestMigration000037_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 
 	assertRegclass(true)
 
-	if _, err := env.Pool.Exec(ctx, string(down38SQL)); err != nil {
-		t.Fatalf("exec 000038 down: %v", err)
+	if _, err := env.Pool.Exec(ctx, string(down39SQL)); err != nil {
+		t.Fatalf("exec 000039 down: %v", err)
 	}
 	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("exec 000037 down: %v", err)
+		t.Fatalf("exec 000038 down: %v", err)
 	}
 	assertRegclass(false)
 
 	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-exec 000037 up: %v", err)
-	}
-	if _, err := env.Pool.Exec(ctx, string(up38SQL)); err != nil {
 		t.Fatalf("re-exec 000038 up: %v", err)
+	}
+	if _, err := env.Pool.Exec(ctx, string(up39SQL)); err != nil {
+		t.Fatalf("re-exec 000039 up: %v", err)
 	}
 	assertRegclass(true)
 }

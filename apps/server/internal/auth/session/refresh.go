@@ -108,6 +108,9 @@ func (m *RefreshManager) Rotate(
 	if err != nil {
 		return RotateResult{}, err
 	}
+	if sessionRevokedAt != nil {
+		return RotateResult{}, ErrNotFound
+	}
 
 	var id uuid.UUID
 	var usedAt *time.Time
@@ -115,7 +118,7 @@ func (m *RefreshManager) Rotate(
 	var inGrace bool
 	err = tx.QueryRow(ctx, `
 		SELECT id, used_at, expires_at,
-		       COALESCE(used_at > now() - make_interval(secs => $3), false)
+		       COALESCE(used_at > clock_timestamp() - make_interval(secs => $3), false)
 		FROM refresh_tokens
 		WHERE token_hash = $1 AND session_id = $2
 		LIMIT 1
@@ -128,7 +131,7 @@ func (m *RefreshManager) Rotate(
 		return RotateResult{}, err
 	}
 	if usedAt != nil {
-		if inGrace && sessionRevokedAt == nil {
+		if inGrace {
 			return RotateResult{}, ErrConcurrentRefresh
 		}
 		if err := revokeSessionChainTx(ctx, tx, sessionID); err != nil {
@@ -139,7 +142,7 @@ func (m *RefreshManager) Rotate(
 		}
 		return RotateResult{}, ErrReuseDetected
 	}
-	if sessionRevokedAt != nil || time.Now().UTC().After(expiresAt) {
+	if time.Now().UTC().After(expiresAt) {
 		return RotateResult{}, ErrNotFound
 	}
 
@@ -164,7 +167,7 @@ func (m *RefreshManager) Rotate(
 		return RotateResult{}, err
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE refresh_tokens SET used_at = now(), replaced_by = $2 WHERE id = $1`,
+		`UPDATE refresh_tokens SET used_at = clock_timestamp(), replaced_by = $2 WHERE id = $1`,
 		id, newID); err != nil {
 		return RotateResult{}, err
 	}

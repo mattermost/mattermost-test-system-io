@@ -54,15 +54,28 @@ export function LoginButton() {
   }
 
   return (
-    <button
-      type="button"
-      onClick={login}
-      className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-      title="Sign in with GitHub"
-      aria-label="Sign in with GitHub"
-    >
-      <LogIn className="h-4 w-4" />
-      <span className="hidden sm:inline">Sign in</span>
-    </button>
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={login}
+        className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+        title="Sign in with GitHub"
+        aria-label="Sign in with GitHub"
+      >
+        <LogIn className="h-4 w-4" />
+        <span className="hidden sm:inline">Sign in</span>
+      </button>
+      {logoutFailed && (
+        <span
+          role="alert"
+          className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+        >
+          <span>Sign out incomplete — server session may still be active.</span>
+          <button type="button" onClick={handleLogout} className="underline hover:no-underline">
+            Retry sign out
+          </button>
+        </span>
+      )}
+    </div>
   );
 }

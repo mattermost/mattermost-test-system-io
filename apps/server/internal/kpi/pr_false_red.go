@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -124,6 +125,11 @@ func (s *Store) effectiveRefNow(f FilterParams) time.Time {
 	return s.now()
 }
 
+type prRedCacheEntry struct {
+	resp             PRRedResponse
+	nextSettlementAt *time.Time
+}
+
 // QueryPRsRed computes GET /api/v1/kpi/prs/red strictly from pre-aggregated rollup tables.
 func (s *Store) QueryPRsRed(ctx context.Context, f FilterParams) (PRRedResponse, error) {
 	if s == nil || s.Pool == nil {
@@ -132,12 +138,51 @@ func (s *Store) QueryPRsRed(ctx context.Context, f FilterParams) (PRRedResponse,
 	if err := validatePaginationParams(f); err != nil {
 		return PRRedResponse{}, err
 	}
-	return cachedQuery(ctx, s, filterCacheKey("prs_red", f, ""), func(ctx context.Context) (PRRedResponse, error) {
+	return s.queryPRsRedCached(ctx, f, func(ctx context.Context) (prRedCacheEntry, error) {
 		return s.queryPRsRedUncached(ctx, f)
 	})
 }
 
-func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (PRRedResponse, error) {
+func (s *Store) queryPRsRedCached(
+	ctx context.Context,
+	f FilterParams,
+	compute func(context.Context) (prRedCacheEntry, error),
+) (PRRedResponse, error) {
+	key := filterCacheKey("prs_red", f, "")
+	entry, err := cachedQuery(ctx, s, key, compute)
+	if err != nil {
+		return PRRedResponse{}, err
+	}
+	refNow := s.effectiveRefNow(f)
+	if entry.nextSettlementAt != nil && !refNow.Before(*entry.nextSettlementAt) {
+		if cache := s.getCache(); cache != nil {
+			cache.deleteKey(key)
+		}
+		entry, err = cachedQuery(ctx, s, key, compute)
+		if err != nil {
+			return PRRedResponse{}, err
+		}
+	}
+	return withCurrentLaneAges(entry.resp, refNow), nil
+}
+
+func withCurrentLaneAges(resp PRRedResponse, refNow time.Time) PRRedResponse {
+	if len(resp.Lanes) == 0 {
+		return resp
+	}
+	lanes := slices.Clone(resp.Lanes)
+	for i := range lanes {
+		age := int64(refNow.Sub(lanes[i].CreatedAt).Seconds())
+		if age < 0 {
+			age = 0
+		}
+		lanes[i].AgeSeconds = age
+	}
+	resp.Lanes = lanes
+	return resp
+}
+
+func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (prRedCacheEntry, error) {
 
 	refNow := s.effectiveRefNow(f)
 	settledCutoff := SettledFalseRedCutoff(refNow)
@@ -149,27 +194,27 @@ func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (PRRedR
 
 	cov, err := s.queryPRLaneCoverage(ctx, s.Pool, f, notes)
 	if err != nil {
-		return PRRedResponse{}, err
+		return prRedCacheEntry{}, err
 	}
 
 	configuredLanes, err := s.queryConfiguredE2ELanes(ctx, f)
 	if err != nil {
-		return PRRedResponse{}, err
+		return prRedCacheEntry{}, err
 	}
 
 	curAgg, err := s.queryPRRedTotals(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
-		return PRRedResponse{}, err
+		return prRedCacheEntry{}, err
 	}
 
 	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, s.Pool, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
-		return PRRedResponse{}, err
+		return prRedCacheEntry{}, err
 	}
 
 	lanes, err := s.queryRedPRLaneRows(ctx, f, refNow, settledCutoff)
 	if err != nil {
-		return PRRedResponse{}, err
+		return prRedCacheEntry{}, err
 	}
 
 	curRate := pctPtr(curAgg.settledFalseRed, curAgg.settledRed)
@@ -181,31 +226,40 @@ func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (PRRedR
 		totalPages = int(math.Ceil(float64(total) / float64(f.Limit)))
 	}
 
-	return PRRedResponse{
-		Filters:                   f,
-		WindowDays:                f.WindowDays,
-		SettledAfterHours:         settledAfterHours,
-		IsLowerBound:              true,
-		RateQualifier:             rateQualifierAtLeast,
-		FalseRedRate:              curRate,
-		PriorFalseRedRate:         priorRate,
-		DeltaPP:                   diffFloatPtr(curRate, priorRate),
-		SettledRedLanes:           curAgg.settledRed,
-		SettledFalseRedLanes:      curAgg.settledFalseRed,
-		PriorSettledRedLanes:      priorSettledRed,
-		PriorSettledFalseRedLanes: priorFalseRed,
-		UnsettledRedLanes:         curAgg.unsettledRed,
-		StillRedLanes:             curAgg.stillRed,
-		ReasonMix:                 curAgg.reasonMix,
-		ConfiguredE2ELanes:        configuredLanes,
-		LaneCoverage:              cov,
-		Pagination: Pagination{
-			Page:       f.Page,
-			Limit:      f.Limit,
-			Total:      total,
-			TotalPages: totalPages,
+	var nextSettlementAt *time.Time
+	if curAgg.oldestUnsettledAt != nil {
+		t := curAgg.oldestUnsettledAt.Add(settledAfterHours * time.Hour)
+		nextSettlementAt = &t
+	}
+
+	return prRedCacheEntry{
+		nextSettlementAt: nextSettlementAt,
+		resp: PRRedResponse{
+			Filters:                   f,
+			WindowDays:                f.WindowDays,
+			SettledAfterHours:         settledAfterHours,
+			IsLowerBound:              true,
+			RateQualifier:             rateQualifierAtLeast,
+			FalseRedRate:              curRate,
+			PriorFalseRedRate:         priorRate,
+			DeltaPP:                   diffFloatPtr(curRate, priorRate),
+			SettledRedLanes:           curAgg.settledRed,
+			SettledFalseRedLanes:      curAgg.settledFalseRed,
+			PriorSettledRedLanes:      priorSettledRed,
+			PriorSettledFalseRedLanes: priorFalseRed,
+			UnsettledRedLanes:         curAgg.unsettledRed,
+			StillRedLanes:             curAgg.stillRed,
+			ReasonMix:                 curAgg.reasonMix,
+			ConfiguredE2ELanes:        configuredLanes,
+			LaneCoverage:              cov,
+			Pagination: Pagination{
+				Page:       f.Page,
+				Limit:      f.Limit,
+				Total:      total,
+				TotalPages: totalPages,
+			},
+			Lanes: lanes,
 		},
-		Lanes: lanes,
 	}, nil
 }
 
@@ -318,11 +372,12 @@ func (s *Store) queryPRFalseRedSummary(ctx context.Context, q dbQuerier, f Filte
 }
 
 type prRedTotals struct {
-	settledRed      int
-	settledFalseRed int
-	unsettledRed    int
-	stillRed        int
-	reasonMix       PRFalseRedReasonMix
+	settledRed        int
+	settledFalseRed   int
+	unsettledRed      int
+	stillRed          int
+	oldestUnsettledAt *time.Time
+	reasonMix         PRFalseRedReasonMix
 }
 
 func (s *Store) queryPRRedTotals(
@@ -346,6 +401,7 @@ func (s *Store) queryPRRedTotals(
 	err := s.Pool.QueryRow(ctx, `
 		WITH red_lanes AS (
 			SELECT
+				gr.group_created_at,
 				(gr.group_created_at < `+cutoffPH+`) AS settled,
 				`+rerunGreenExpr("gr")+` AS went_green_on_rerun,
 				`+allSigsFailingElsewhereExpr("gr")+` AS all_signatures_failing_elsewhere,
@@ -360,7 +416,8 @@ func (s *Store) queryPRRedTotals(
 			COUNT(*) FILTER (WHERE NOT went_green_on_rerun AND no_green_later)::integer,
 			COUNT(*) FILTER (WHERE settled AND went_green_on_rerun)::integer,
 			COUNT(*) FILTER (WHERE settled AND NOT went_green_on_rerun AND all_signatures_failing_elsewhere)::integer,
-			COUNT(*) FILTER (WHERE settled AND NOT went_green_on_rerun AND NOT all_signatures_failing_elsewhere)::integer
+			COUNT(*) FILTER (WHERE settled AND NOT went_green_on_rerun AND NOT all_signatures_failing_elsewhere)::integer,
+			MIN(group_created_at) FILTER (WHERE NOT settled)
 		  FROM red_lanes
 	`, b.args...).Scan(
 		&t.settledRed,
@@ -370,6 +427,7 @@ func (s *Store) queryPRRedTotals(
 		&t.reasonMix.WentGreenOnRerun,
 		&t.reasonMix.FailingElsewhere,
 		&t.reasonMix.Other,
+		&t.oldestUnsettledAt,
 	)
 	if err != nil {
 		return prRedTotals{}, fmt.Errorf("query pr red totals: %w", err)
@@ -1784,4 +1842,15 @@ func (s *Store) queryTestsBehindFalseReds(
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func appendGroupIDParam(rawURL, groupID string) string {
+	if rawURL == "" || rawURL == "/" || groupID == "" {
+		return rawURL
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + "gid=" + url.QueryEscape(groupID)
 }

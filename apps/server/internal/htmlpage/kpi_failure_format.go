@@ -166,7 +166,7 @@ func cleanPrefixBeforeJSON(before string) string {
 }
 
 func extractErrorPrefix(raw, marker string) string {
-	idx := strings.Index(strings.ToLower(raw), marker)
+	idx := indexFoldASCII(raw, marker)
 	if idx <= 0 {
 		return ""
 	}
@@ -203,6 +203,42 @@ func stripErrorPrefixes(s string) string {
 		out = trimmed
 	}
 	return out
+}
+
+func asciiLower(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		if asciiLower(s[i]) != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func indexFoldASCII(s, lowerNeedle string) int {
+	if lowerNeedle == "" {
+		return 0
+	}
+	n := len(lowerNeedle)
+	if len(s) < n {
+		return -1
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		if hasPrefixFoldASCII(s[i:], lowerNeedle) {
+			return i
+		}
+	}
+	return -1
 }
 
 func shortFrameLocation(topFrame string) string {

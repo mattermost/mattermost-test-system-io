@@ -27,7 +27,7 @@
     {{if .HasRateData}}
     <p class="kpi-card-meta tabular">{{.SettledFalseRedLanes}} {{if eq .SettledFalseRedLanes 1}}false red{{else}}false reds{{end}} across {{.SettledRedLanes}} red PR {{if eq .SettledRedLanes 1}}run{{else}}runs{{end}}{{if gt .UnsettledRedLanes 0}} · {{.UnsettledRedLanes}} pending{{end}}</p>
     {{else}}
-    <p class="kpi-card-empty">No red PR runs in this window{{if gt .UnsettledRedLanes 0}} · {{.UnsettledRedLanes}} pending{{end}}</p>
+    <p class="kpi-card-empty">{{if gt .UnsettledRedLanes 0}}No settled red PR runs · {{.UnsettledRedLanes}} pending{{else}}No red PR runs in this window{{end}}</p>
     {{end}}
   </article>
 
@@ -38,7 +38,7 @@
     </div>
     {{if eq .ReasonMixTotal 0}}
     <div class="empty-state empty-state-inline">
-      <p class="empty-hint">No red PR runs to classify in this window</p>
+      <p class="empty-hint">No settled red PR runs to classify in this window</p>
     </div>
     {{else}}
     <div class="kpi-mix-bar" role="img" aria-label="Red PR failure breakdown">

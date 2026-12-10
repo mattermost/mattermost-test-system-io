@@ -1,4 +1,4 @@
--- Migration 000037: KPI base view, pre-aggregated daily/commit rollup tables,
+-- Migration 000038: KPI base view, pre-aggregated daily/commit rollup tables,
 -- and incremental catch-up sweep tracking (SEC-11516).
 --
 -- Production rollout note: zero indexes are added to test_cases or suites,

@@ -151,20 +151,20 @@ func seedSignature(t *testing.T, env *testenv.Env, fp string, algo int16, merged
 	return id
 }
 
-func TestMigration000036_UpDownAndIndexes(t *testing.T) {
+func TestMigration000037_UpDownAndIndexes(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upBytes, err := migrations.FS.ReadFile("000036_verdicts.up.sql")
+	upBytes, err := migrations.FS.ReadFile("000037_verdicts.up.sql")
 	if err != nil {
 		t.Fatalf("read up migration: %v", err)
 	}
-	downBytes, err := migrations.FS.ReadFile("000036_verdicts.down.sql")
+	downBytes, err := migrations.FS.ReadFile("000037_verdicts.down.sql")
 	if err != nil {
 		t.Fatalf("read down migration: %v", err)
 	}
 	if strings.Contains(strings.ToUpper(string(upBytes)), "CONCURRENTLY") {
-		t.Fatalf("000036 up migration must not use CONCURRENTLY")
+		t.Fatalf("000037 up migration must not use CONCURRENTLY")
 	}
 
 	var uqName, mergedIdx *string

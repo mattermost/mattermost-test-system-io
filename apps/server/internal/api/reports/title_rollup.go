@@ -32,6 +32,8 @@ func statusIsPass(s string, rule teststatus.Rule) bool {
 	return s == teststatus.Passed || s == teststatus.Flaky
 }
 
+// RuleLegacy preserves pre-SEC-11512 main Go rollup semantics (failed|timedOut;
+// interrupted was only in main's SQL ever_failed). RuleShared unifies both.
 func statusIsFail(s string, rule teststatus.Rule) bool {
 	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
 		return teststatus.IsFail(s)
@@ -98,10 +100,6 @@ func suiteSpecOK(attempts []specAttempt, rule teststatus.Rule) bool {
 	if shared {
 		if teststatus.IsPass(final.Status) || teststatus.IsSkip(final.Status) {
 			return true
-		}
-		// Interrupted / timedOut / unknown retries are not treated as test.fail() flaky.
-		if final.Status != teststatus.Failed {
-			return false
 		}
 	} else if statusIsPass(final.Status, rule) || final.Status == teststatus.Skipped {
 		return true

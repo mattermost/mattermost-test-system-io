@@ -521,9 +521,15 @@ func assertNoKPIGuardrailViolations(t *testing.T, label, htmlBody string, secret
 			t.Fatalf("%s must not contain %q", label, forbid)
 		}
 	}
-	// Red E2E queue rows must never call a raw E2E failure "blocked" (reserved strictly for AI triage verdicts).
-	if strings.Contains(htmlBody, `kpi-status-e2e-red">Blocked`) {
-		t.Fatalf("%s must not label E2E red runs as 'blocked'", label)
+	// Red E2E queue rows must never call a raw E2E failure "Blocked" (reserved strictly for AI triage verdicts).
+	if start := strings.Index(htmlBody, `data-kpi-anchor="red-prs"`); start >= 0 {
+		redSection := htmlBody[start:]
+		if end := strings.Index(redSection, "</section>"); end >= 0 {
+			redSection = redSection[:end]
+		}
+		if strings.Contains(redSection, ">Blocked<") {
+			t.Fatalf("%s must not label E2E red runs as 'Blocked'", label)
+		}
 	}
 }
 

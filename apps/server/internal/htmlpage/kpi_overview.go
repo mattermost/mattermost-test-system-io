@@ -587,7 +587,12 @@ func formatRepoScorecardRow(
 	flakyByApp map[string]kpi.AppFlakyCount,
 	base KPIFilterState,
 ) KPIRepoScorecardRow {
-	rState := KPIFilterState{Repo: a.repo, Window: base.Window, Limit: base.Limit}
+	rState := base
+	rState.Repo = a.repo
+	rState.App = ""
+	rState.Lane = ""
+	rState.Page = 1
+	rState.Sort = ""
 	prsHref := kpiHref("/kpi/prs", rState, 1, "", false)
 	flakyHref := kpiFlakyHref(rState)
 	isOrch := a.orchRuns+a.prOrch > 0
@@ -860,7 +865,7 @@ func buildFailureTableRows(rows []kpi.RecurringFailureRow, state KPIFilterState,
 		rawTooltip := truncateRunes(collapseSpaces(r.NormalizedMessage), 400)
 
 		out = append(out, KPIRecurringFailureRow{
-			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, 1, "", false),
+			Href:               kpiHref("/kpi/failures/"+url.PathEscape(r.SignatureID), state, state.Page, state.Sort, true),
 			Category:           cat,
 			CategoryClass:      catClass,
 			Summary:            summary,
@@ -905,13 +910,25 @@ func buildPRFalseRedCard(pr *kpi.PRFalseRedSummary, prsHref string) KPIPRFalseRe
 	switch {
 	case pr.FalseRedRate != nil:
 		card.HasData = true
-		card.HeadlineRate = fmt.Sprintf("%.1f%%", *pr.FalseRedRate)
-		card.HealthLabel, card.HealthClass = healthBadgeLowerGood(pr.FalseRedRate, 5, 15)
-		card.SettledNote = fmt.Sprintf("Excludes runs <%dh old and failures resolved on a new commit.", settledHours)
+		qualifier := pr.RateQualifier
+		if qualifier == "" && pr.IsLowerBound {
+			qualifier = "at least"
+		}
+		if qualifier != "" {
+			card.HeadlineRate = fmt.Sprintf("%s %.1f%%", qualifier, *pr.FalseRedRate)
+		} else {
+			card.HeadlineRate = fmt.Sprintf("%.1f%%", *pr.FalseRedRate)
+		}
+		if pr.ReasonMix.Total > 0 && pr.ReasonMix.Other == pr.ReasonMix.Total {
+			card.HealthLabel, card.HealthClass = "Unclassified", kpiBadgeNeutral
+		} else {
+			card.HealthLabel, card.HealthClass = healthBadgeLowerGood(pr.FalseRedRate, 5, 15)
+		}
+		card.SettledNote = fmt.Sprintf("Confirmed same-commit reruns turning green across settled (>%dh old) red PR runs (including failures resolved on a newer commit); lower bound.", settledHours)
 	case pr.UnsettledRedLanes > 0:
-		card.SettledNote = fmt.Sprintf("%d pending red runs (<%dh old); excludes failures resolved on a new commit.", pr.UnsettledRedLanes, settledHours)
+		card.SettledNote = fmt.Sprintf("%d pending red PR runs (<%dh old); settled runs include failures resolved on a newer commit.", pr.UnsettledRedLanes, settledHours)
 	default:
-		card.SettledNote = fmt.Sprintf("No red PR runs >%dh old in window.", settledHours)
+		card.SettledNote = fmt.Sprintf("No settled red PR runs (>%dh old) in window.", settledHours)
 	}
 	return card
 }

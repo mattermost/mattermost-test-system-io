@@ -254,7 +254,7 @@ func buildFailureBreadcrumbs(filterState KPIFilterState, overviewHref, errClass 
 	}
 	breadcrumbs := []Crumb{{
 		Label: "KPIs",
-		Href:  kpiScopeHref(filterState, "", ""),
+		Href:  overviewHref,
 	}}
 	if filterState.Repo != "" {
 		breadcrumbs = append(breadcrumbs, Crumb{

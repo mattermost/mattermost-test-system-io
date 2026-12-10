@@ -1,6 +1,7 @@
 (function () {
   var MAIN_ID = 'tsio-page-main';
   var activeController = null;
+  var pendingUrl = null;
 
   function getMain() {
     return document.getElementById(MAIN_ID);
@@ -13,7 +14,8 @@
   }
 
   function buildSelectUrl(sel) {
-    var params = new URLSearchParams(location.search);
+    var base = new URL(pendingUrl || location.href, location.href);
+    var params = base.searchParams;
     var name = sel.getAttribute('name');
     if (!name) return null;
     var val = (sel.value || '').trim();
@@ -27,7 +29,7 @@
       params.delete('triage_page');
     }
     var q = params.toString();
-    return location.pathname + (q ? '?' + q : '');
+    return base.pathname + (q ? '?' + q : '');
   }
 
   function captureAnchor(triggerEl) {
@@ -67,19 +69,24 @@
     if (activeController) {
       activeController.abort();
     }
-    activeController = new AbortController();
+    var controller = new AbortController();
+    activeController = controller;
+    pendingUrl = targetUrl;
     main.classList.add('kpi-loading');
 
     fetch(targetUrl, {
       credentials: 'same-origin',
       headers: { 'X-Requested-With': 'tsio-kpi-pjax' },
-      signal: activeController.signal,
+      signal: controller.signal,
     })
       .then(function (resp) {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         return resp.text();
       })
       .then(function (htmlText) {
+        if (activeController !== controller) return;
+        activeController = null;
+        pendingUrl = null;
         var doc = new DOMParser().parseFromString(htmlText, 'text/html');
         var nextMain = doc.getElementById(MAIN_ID);
         if (!nextMain) {
@@ -96,6 +103,9 @@
       })
       .catch(function (err) {
         if (err && err.name === 'AbortError') return;
+        if (activeController !== controller) return;
+        activeController = null;
+        pendingUrl = null;
         main.classList.remove('kpi-loading');
         location.href = targetUrl;
       });
@@ -136,6 +146,7 @@
   });
 
   window.addEventListener('popstate', function () {
+    pendingUrl = null;
     if (location.pathname.indexOf('/kpi') !== 0) return;
     navigateInPlace(location.pathname + location.search, { key: null, topBefore: 0, scrollX: window.scrollX, scrollY: window.scrollY }, false);
   });

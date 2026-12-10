@@ -108,7 +108,7 @@
     {{if .PRFalseRed.HasData}}
     <p class="kpi-card-meta tabular">{{.PRFalseRed.SettledFalseRedLanes}} {{if eq .PRFalseRed.SettledFalseRedLanes 1}}false red{{else}}false reds{{end}} across {{.PRFalseRed.SettledRedLanes}} red PR {{if eq .PRFalseRed.SettledRedLanes 1}}run{{else}}runs{{end}}{{if gt .PRFalseRed.UnsettledRedLanes 0}} · {{.PRFalseRed.UnsettledRedLanes}} pending{{end}}</p>
     {{else}}
-    <p class="kpi-card-empty">No red PR runs{{if gt .PRFalseRed.UnsettledRedLanes 0}} · {{.PRFalseRed.UnsettledRedLanes}} pending{{end}}</p>
+    <p class="kpi-card-empty">{{if gt .PRFalseRed.UnsettledRedLanes 0}}No settled red PR runs · {{.PRFalseRed.UnsettledRedLanes}} pending{{else}}No red PR runs{{end}}</p>
     {{end}}
     <p class="kpi-card-link-row"><a href="{{.PRFalseRed.PRsHref}}" class="kpi-inline-link">View red PR runs &rarr;</a></p>
   </article>

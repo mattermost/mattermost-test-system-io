@@ -355,9 +355,10 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	if lease == nil {
 		// Re-read counts to decide whether the worker should poll again or
 		// exit cleanly. Counts loaded earlier (line ~252) are stale after
-		// AtomicCheckout / AtomicRetestCheckout. When something is still
-		// in flight (leased > 0) or queued for retest (retest_eligible > 0),
-		// the worker should sleep and re-check rather than exit.
+		// AtomicCheckout / AtomicRetestCheckout. When work is still pending
+		// (e.g. transiently locked by SKIP LOCKED), in flight (leased > 0), or
+		// queued for retest (retest_eligible > 0), the worker should sleep and
+		// re-check rather than exit.
 		resp := map[string]any{
 			"queue_empty": true,
 			"is_retest":   false,
@@ -365,7 +366,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		}
 		if freshRun, ferr := h.Store.FindRunByIdentity(r.Context(), identity); ferr == nil {
 			c := freshRun.Counts
-			if c.Leased > 0 || c.RetestEligible > 0 {
+			if freshRun.Status == orchestration.RunStatusInProgress && (c.Pending > 0 || c.Leased > 0 || c.RetestEligible > 0) {
 				resp["retry_after_ms"] = checkoutRetryAfterMs()
 			}
 			// Lets a polling worker log queue depth alongside its own
@@ -582,6 +583,7 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) {
 			"accepted":            true,
 			"late_report":         outcome.LateReport,
 			"unit_states_changed": []any{},
+			"superseded_unit_ids": []string{},
 			// outcome.RunCounts is populated on every RecordCompletion path,
 			// idempotent replay included — no extra query needed here.
 			"counts":  queueCountsPayload(outcome.RunCounts),
@@ -616,6 +618,7 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) {
 		"accepted":            true,
 		"late_report":         outcome.LateReport,
 		"unit_states_changed": unitStateChangesPayload(outcome.UnitStatesChanged),
+		"superseded_unit_ids": uuidStrings(outcome.SupersededUnitIDs),
 		"counts":              queueCountsPayload(outcome.RunCounts),
 		"db_pool":             dbPoolPayload(h.Pool),
 	}
@@ -791,9 +794,11 @@ type runDurations struct {
 
 // aggregateDurations splits the run's wall-clock into a first-pass and a
 // retest portion using the attempts table. "First attempt per unit" is
-// MIN(created_at) for each dispatch_unit_id; everything later on the same
-// unit is a retest. Also counts how many distinct units were re-leased so
-// the consumer can render `:repeat: re-run N spec(s)`, and surfaces the
+// MIN(created_at) for each dispatch_unit_id; a retest is a later attempt on
+// the same unit whose attempts.kind is 'retest' (reclaim attempts are not
+// retests, but still count toward last_test_at). Also counts how many
+// distinct units have a retest attempt (kind='retest') so the consumer can
+// render `:repeat: re-run N spec(s)`, and surfaces the
 // absolute timestamps behind the durations so the dashboard's timeline
 // row can show begin → first test → first retest → last test. Returns
 // (nil, nil) when no attempts have reported yet.
@@ -805,6 +810,7 @@ func aggregateDurations(
 		firstPassEnd      *time.Time
 		retestStart       *time.Time
 		retestEnd         *time.Time
+		lastReportedAt    *time.Time
 		retestUnitCount   int
 	)
 	err := pool.QueryRow(ctx, `
@@ -821,14 +827,16 @@ func aggregateDurations(
 			  JOIN first_per_unit f ON a.dispatch_unit_id = f.dispatch_unit_id
 			 WHERE a.run_id = $1
 			   AND a.created_at > f.created_at
+			   AND a.kind = 'retest'
 		)
 		SELECT
 			(SELECT MIN(created_at)  FROM first_per_unit)                                AS first_attempt_start,
 			(SELECT MAX(reported_at) FROM first_per_unit WHERE reported_at IS NOT NULL)  AS first_pass_end,
 			(SELECT MIN(created_at)  FROM retests)                                       AS retest_start,
 			(SELECT MAX(reported_at) FROM retests WHERE reported_at IS NOT NULL)         AS retest_end,
-			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count
-	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount)
+			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count,
+			(SELECT MAX(reported_at) FROM attempts WHERE run_id = $1 AND reported_at IS NOT NULL) AS last_reported_at
+	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount, &lastReportedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -840,7 +848,7 @@ func aggregateDurations(
 		BeginAt:         runStartedAt.UTC(),
 		FirstTestAt:     utcOrNil(firstAttemptStart),
 		FirstRetestAt:   utcOrNil(retestStart),
-		LastTestAt:      utcOrNil(latestNonNil(firstPassEnd, retestEnd)),
+		LastTestAt:      utcOrNil(lastReportedAt),
 	}
 	if firstPassEnd != nil {
 		ms := firstPassEnd.Sub(runStartedAt).Milliseconds()
@@ -865,19 +873,6 @@ func utcOrNil(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
-}
-
-func latestNonNil(a, b *time.Time) *time.Time {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	case b.After(*a):
-		return b
-	default:
-		return a
-	}
 }
 
 // aggregateTestCounts walks every reported test_case across all attempts of
@@ -1280,6 +1275,15 @@ func unitStateChangesPayload(changes []orchestration.UnitStateChange) []map[stri
 	return out
 }
 
+// uuidStrings converts UUIDs into a non-nil string slice so empty serializes as [].
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	return out
+}
+
 // unitsPayload serializes the run's dispatch units (with current lease and
 // attempt history) for the /status and /begin response bodies. The shape
 // matches the OpenAPI Unit / Attempt / CurrentLease schemas.
@@ -1300,6 +1304,7 @@ func unitsPayload(units []orchestration.UnitView) []map[string]any {
 				"id":          u.CurrentLease.ID.String(),
 				"gh_job_name": u.CurrentLease.GHJobName,
 				"gh_job_id":   u.CurrentLease.GHJobID,
+				"kind":        u.CurrentLease.Kind,
 				"issued_at":   u.CurrentLease.IssuedAt.UTC(),
 				"deadline":    u.CurrentLease.Deadline.UTC(),
 			}
@@ -1328,6 +1333,7 @@ func attemptsPayload(attempts []orchestration.AttemptView) []map[string]any {
 			"id":                 a.ID.String(),
 			"lease_id":           a.LeaseID.String(),
 			"spec_path":          a.SpecPath,
+			"kind":               a.Kind,
 			"status":             a.Status,
 			"actual_duration_ms": a.ActualDurationMs,
 			"error_message":      a.ErrorMessage,

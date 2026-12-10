@@ -1,7 +1,7 @@
 import * as assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { test } from "node:test";
-import { postCompletion } from "./completion.ts";
+import { postCompletion, warnSuperseded } from "./completion.ts";
 import type { SpecResult } from "./types.ts";
 
 const identity = { repository: "example/project", gh_job_id: "42", gh_job_name: "worker" };
@@ -147,6 +147,18 @@ test("skips the full completion when it exceeds the body cap", async () => {
     [{ ...identity, results: [failedSpec] }],
   );
   assert.match(warnings[0]!, /over the 1024-byte cap/);
+});
+
+test("warns naming each superseded unit and stays quiet otherwise", () => {
+  const warnings: string[] = [];
+  warnSuperseded(undefined, (m) => warnings.push(m));
+  warnSuperseded([], (m) => warnings.push(m));
+  assert.deepEqual(warnings, []);
+  warnSuperseded(["u1", "u2"], (m) => warnings.push(m));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /u1, u2/);
+  assert.match(warnings[0], /not applied/);
+  assert.match(warnings[0], /unit no longer owned by the reporting lease/);
 });
 
 test("falls back to compact completion when full post throws (e.g. socket drop under lowered cap)", async () => {

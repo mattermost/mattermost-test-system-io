@@ -60,10 +60,6 @@ func suiteSpecOK(attempts []specAttempt) bool {
 	if teststatus.IsPass(final.Status) || teststatus.IsSkip(final.Status) {
 		return true
 	}
-	// Interrupted / timedOut / unknown retries are not treated as test.fail() flaky.
-	if final.Status != teststatus.Failed {
-		return false
-	}
 	start := len(attempts) - 1
 	for start > 0 && attempts[start-1].Retry < attempts[start].Retry {
 		start--

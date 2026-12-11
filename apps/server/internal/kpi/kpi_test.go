@@ -101,38 +101,6 @@ func TestComputeGroupFlags_SinglePlatformStatsFallback(t *testing.T) {
 	}
 }
 
-func TestParseFailuresParams_DefaultsAndSorts(t *testing.T) {
-	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-
-	params, err := ParseFailuresParams(url.Values{}, now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if params.Window != Window30d || params.WindowDays != 30 {
-		t.Fatalf("window = %q (%d), want 30d (30)", params.Window, params.WindowDays)
-	}
-	if params.Sort != SortOccurrencesDesc {
-		t.Fatalf("sort = %q, want %q", params.Sort, SortOccurrencesDesc)
-	}
-
-	for _, s := range []string{SortOccurrencesDesc, SortCountDesc, SortRateDesc, SortTrendDesc, SortLastSeenDesc, SortNameAsc} {
-		p, err := ParseFailuresParams(url.Values{"sort": {s}}, now)
-		if err != nil || p.Sort != s {
-			t.Fatalf("sort %q failed: p=%+v err=%v", s, p, err)
-		}
-	}
-	if _, err := ParseFailuresParams(url.Values{"sort": {SortFlakyCommitsDesc}}, now); err == nil {
-		t.Fatal("expected flaky sort to fail validation on /failures")
-	}
-	if _, err := ParseFailureDetailParams(url.Values{"window": {"99d"}}, now); err == nil {
-		t.Fatal("expected invalid window to fail validation on /failures/{id}")
-	}
-	// The detail operation declares no page/limit/sort, so list-only values must not reject it.
-	if p, err := ParseFailureDetailParams(url.Values{"limit": {"101"}, "sort": {"bogus"}}, now); err != nil || p.Sort != SortOccurrencesDesc {
-		t.Fatalf("detail parser must ignore list-only params and reset an unknown sort, got sort=%q err=%v", p.Sort, err)
-	}
-}
-
 func TestComputeFailureState_AllFourStatesAndBoundaries(t *testing.T) {
 	today := utcDayNum(time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC))
 
@@ -383,27 +351,5 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 	resurfRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &oldBound)
 	if resurfRates.state != FailureStateResurfaced {
 		t.Fatalf("pre-history scoped state = %q, want %q", resurfRates.state, FailureStateResurfaced)
-	}
-}
-
-func TestPaginateRecurringFailures_OverflowAndBounds(t *testing.T) {
-	rows := []RecurringFailureRow{
-		{SignatureID: "s1"},
-		{SignatureID: "s2"},
-		{SignatureID: "s3"},
-	}
-
-	if got := paginateRecurringFailures(rows, 1, 2); len(got) != 2 || got[0].SignatureID != "s1" || got[1].SignatureID != "s2" {
-		t.Fatalf("page=1 limit=2 got %+v", got)
-	}
-	if got := paginateRecurringFailures(rows, 2, 2); len(got) != 1 || got[0].SignatureID != "s3" {
-		t.Fatalf("page=2 limit=2 got %+v", got)
-	}
-	if got := paginateRecurringFailures(rows, 3, 2); got == nil || len(got) != 0 {
-		t.Fatalf("page=3 limit=2 got %+v, want non-nil empty slice", got)
-	}
-	// Overflow boundary: (page-1)*limit would wrap negative in signed arithmetic without safePageOffset.
-	if got := paginateRecurringFailures(rows, math.MaxInt, 50); got == nil || len(got) != 0 {
-		t.Fatalf("overflow page=MaxInt limit=50 got %+v, want non-nil empty slice", got)
 	}
 }

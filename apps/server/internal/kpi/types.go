@@ -3,8 +3,10 @@
 package kpi
 
 import (
+	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -283,16 +285,6 @@ type RecurringFailureRow struct {
 	Lanes                []string  `json:"lanes"`
 	PRNumbers            []int     `json:"pr_numbers"`
 	LatestVerdictLabel   *string   `json:"latest_verdict_label"`
-}
-
-// FailuresResponse is the wire shape for GET /api/v1/kpi/failures.
-type FailuresResponse struct {
-	Filters      FilterParams             `json:"filters"`
-	WindowDays   int                      `json:"window_days"`
-	Summary      RecurringFailuresSummary `json:"summary"`
-	LaneCoverage LaneCoverage             `json:"lane_coverage"`
-	Pagination   Pagination               `json:"pagination"`
-	Failures     []RecurringFailureRow    `json:"failures"`
 }
 
 // FailureVerdict holds non-sensitive latest triage metadata for a failure signature.

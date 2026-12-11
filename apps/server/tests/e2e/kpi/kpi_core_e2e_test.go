@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -546,6 +548,26 @@ func doReq(t *testing.T, ctx context.Context, method, url, apiKey string, body [
 	return resp.StatusCode
 }
 
+func failureFilters(window, repo, stage, lane string) kpi.FilterParams {
+	days, _ := kpi.WindowDays(window)
+	now := time.Now().UTC()
+	curFrom, curTo, priorFrom, priorTo := kpi.WindowBounds(now, days)
+	return kpi.FilterParams{
+		Repo: repo, Stage: stage, Lane: lane, Window: window, Sort: kpi.SortOccurrencesDesc, WindowDays: days,
+		From: curFrom, To: now, CurFromDate: curFrom, CurToDate: curTo, PriorFromDate: priorFrom, PriorToDate: priorTo,
+	}
+}
+
+func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s = nil, want %.4f", label, want)
+	}
+	if math.Abs(*got-want) > tol {
+		t.Fatalf("%s = %.6f, want %.6f (tol %.6f)", label, *got, want, tol)
+	}
+}
+
 func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
@@ -559,14 +581,14 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	// 2. Quiet (>=500 runs in trailing 7d, 0 occurrences in trailing 7d).
 	// 3. Not enough runs (<500 runs in trailing 7d, 0 occurrences in trailing 7d).
 	// 4. Resurfaced (prior 7d >=500 runs with 0 occurrences, then recurred in trailing 7d) + empty prior 14d (null prior rate & delta).
-	tActive := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:rf-active", "RF > active merged test")
-	tQuiet := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:rf-quiet", "RF > quiet test")
-	tLow := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:rf-low", "RF > low runs test")
-	tResurf := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:rf-resurf", "RF > resurfaced test")
+	tActive := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-active", "RF > active merged test")
+	tQuiet := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-quiet", "RF > quiet test")
+	tLow := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-low", "RF > low runs test")
+	tResurf := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-resurf", "RF > resurfaced test")
 
 	// Seed initial report group for first_seen metadata on sigOld1.
 	prFirst := 888
-	gFirst := insertGroup(t, ctx, env.Pool, groupSeed{
+	gFirst := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-rf-pr", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "pr-888", Commit: "first-seen-sha",
 		RunID: "rf-first-1", Attempt: "1", PRNum: &prFirst, Stage: "pr", CreatedAt: today.AddDate(0, 0, -20),
@@ -683,108 +705,24 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("post verdict status = %d, want 200", vResp.StatusCode)
 	}
 
-	// ---- Assert /api/v1/kpi/failures?window=30d ----
-	rawFailures := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?window=30d&sort=occurrences_desc")
-	if strings.Contains(rawFailures, "ghp_super_secret_error_context_12345") || strings.Contains(rawFailures, "error_context") {
-		t.Fatal("/kpi/failures leaked error_context")
+	// ---- Assert store.QueryFailureDetail(oldMergedID) lineage + detail + redaction ----
+	store := &kpi.Store{Pool: env.Pool}
+	detail, err := store.QueryFailureDetail(ctx, sigOld1, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
 	}
-	var failResp kpi.FailuresResponse
-	if err := json.Unmarshal([]byte(rawFailures), &failResp); err != nil {
-		t.Fatalf("unmarshal /kpi/failures: %v", err)
+	detailJSON, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatalf("marshal detail: %v", err)
 	}
-
-	if failResp.Summary.TotalSignatures != 4 ||
-		failResp.Summary.ActiveCount != 1 ||
-		failResp.Summary.ResurfacedCount != 1 ||
-		failResp.Summary.QuietCount != 1 ||
-		failResp.Summary.NotEnoughRunsCount != 1 ||
-		failResp.Summary.TotalOccurrences != 11 ||
-		failResp.Summary.TriagedCount != 1 {
-		t.Fatalf("unexpected failures summary: %+v", failResp.Summary)
-	}
-
-	bySig := map[string]kpi.RecurringFailureRow{}
-	for _, row := range failResp.Failures {
-		bySig[row.SignatureID] = row
-		if row.State == "Fixed" {
-			t.Fatalf("state must never be Fixed: %+v", row)
-		}
-	}
-
-	activeRow, ok := bySig[sigCanon.String()]
-	if !ok {
-		t.Fatalf("canonical signature %s missing from /kpi/failures (keys=%v)", sigCanon, len(bySig))
-	}
-	if _, mergedPresent := bySig[sigOld1.String()]; mergedPresent {
-		t.Fatal("merged alias sigOld1 must not appear as a separate row")
-	}
-	if activeRow.State != kpi.FailureStateActive || activeRow.QuietDays != nil {
-		t.Fatalf("activeRow state = (%q, %v), want Active/nil", activeRow.State, activeRow.QuietDays)
-	}
-	if activeRow.OccurrenceCount != 6 || activeRow.AffectedTestCount != 1 || activeRow.AffectedTestRuns != 300 {
-		t.Fatalf("activeRow counts = occ:%d tests:%d runs:%d, want 6/1/300",
-			activeRow.OccurrenceCount, activeRow.AffectedTestCount, activeRow.AffectedTestRuns)
-	}
-	assertNearPtr(t, "active rate_per_1k (30d)", activeRow.RatePer1k, 20.0, 1e-6)
-	assertNearPtr(t, "active rate_per_1k_14d", activeRow.RatePer1k14d, 40.0, 1e-6)
-	assertNearPtr(t, "active prior_rate_per_1k_14d", activeRow.PriorRatePer1k14d, 10.0, 1e-6)
-	assertNearPtr(t, "active delta_rate_per_1k", activeRow.DeltaRatePer1k, 30.0, 1e-6)
-	if activeRow.LatestVerdictLabel == nil || *activeRow.LatestVerdictLabel != "flaky-infra" {
-		t.Fatalf("activeRow latest_verdict_label = %v, want flaky-infra", activeRow.LatestVerdictLabel)
-	}
-	if len(activeRow.MergedSignatureIDs) != 2 {
-		t.Fatalf("activeRow merged_signature_ids = %v, want 2 merged IDs", activeRow.MergedSignatureIDs)
-	}
-
-	quietRow, ok := bySig[sigQuiet.String()]
-	if !ok || quietRow.State != kpi.FailureStateQuiet || quietRow.QuietDays == nil || *quietRow.QuietDays != 10 {
-		t.Fatalf("quietRow = %+v, want Quiet (10d)", quietRow)
-	}
-
-	lowRow, ok := bySig[sigLow.String()]
-	if !ok || lowRow.State != kpi.FailureStateNotEnoughRuns || lowRow.QuietDays == nil || *lowRow.QuietDays != 9 {
-		t.Fatalf("lowRow = %+v, want Not enough runs (9d)", lowRow)
-	}
-
-	resurfRow, ok := bySig[sigResurf.String()]
-	if !ok || resurfRow.State != kpi.FailureStateResurfaced || resurfRow.QuietDays != nil {
-		t.Fatalf("resurfRow = %+v, want Resurfaced/nil", resurfRow)
-	}
-	if resurfRow.PriorRatePer1k14d != nil || resurfRow.DeltaRatePer1k != nil {
-		t.Fatalf("resurfRow prior/delta = (%v, %v), want nil/nil due to 0 prior runs",
-			resurfRow.PriorRatePer1k14d, resurfRow.DeltaRatePer1k)
-	}
-
-	// Verify Resurfaced persists under window=14d as well.
-	fail14d := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=14d")
-	foundResurf14d := false
-	for _, r := range fail14d.Failures {
-		if r.SignatureID == sigResurf.String() {
-			foundResurf14d = true
-			if r.State != kpi.FailureStateResurfaced {
-				t.Fatalf("under window=14d resurfRow state = %q, want Resurfaced", r.State)
-			}
-		}
-	}
-	if !foundResurf14d {
-		t.Fatal("sigResurf missing under window=14d")
-	}
-
-	// ---- Assert GET /api/v1/kpi/failures/{oldMergedID} lineage + detail + redaction ----
-	rawDetail := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld1.String()+"?window=30d")
-	for label, body := range map[string]string{"list": rawFailures, "detail": rawDetail} {
-		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
-			if strings.Contains(body, secret) {
-				t.Fatalf("/kpi/failures %s leaked stored credential %q", label, secret)
-			}
+	rawDetail := string(detailJSON)
+	for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
+		if strings.Contains(rawDetail, secret) {
+			t.Fatalf("failure detail leaked stored credential %q", secret)
 		}
 	}
 	if strings.Contains(rawDetail, "ghp_super_secret_error_context_12345") || strings.Contains(rawDetail, "error_context") {
-		t.Fatal("/kpi/failures/{id} leaked error_context")
-	}
-	var detail kpi.FailureDetailResponse
-	if err := json.Unmarshal([]byte(rawDetail), &detail); err != nil {
-		t.Fatalf("unmarshal detail: %v", err)
+		t.Fatal("failure detail leaked error_context")
 	}
 	if detail.RequestedSignatureID != sigOld1.String() || detail.CanonicalSignatureID != sigCanon.String() {
 		t.Fatalf("detail IDs = (%s -> %s), want (%s -> %s)",
@@ -816,72 +754,8 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("detail affected_repos = %+v", detail.AffectedRepos)
 	}
 
-	// ---- Assert 400 and 404 on /kpi/failures/{id} ----
-	badResp, err := http.Get(env.ServerURL + "/api/v1/kpi/failures/invalid-uuid") //nolint:gosec
-	if err != nil {
-		t.Fatalf("GET invalid uuid: %v", err)
-	}
-	badResp.Body.Close()
-	if badResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("invalid uuid status = %d, want 400", badResp.StatusCode)
-	}
-
-	notFoundResp, err := http.Get(env.ServerURL + "/api/v1/kpi/failures/" + uuid.NewString()) //nolint:gosec
-	if err != nil {
-		t.Fatalf("GET unknown uuid: %v", err)
-	}
-	notFoundResp.Body.Close()
-	if notFoundResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unknown uuid status = %d, want 404", notFoundResp.StatusCode)
-	}
-
-	// ---- Assert KPISummaryResponse.recurring_failures & weekly_series[].recurring_failures_count ----
-	summary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	if summary.RecurringFailures == nil || *summary.RecurringFailures != failResp.Summary {
-		t.Fatalf("summary.recurring_failures = %+v, want %+v", summary.RecurringFailures, failResp.Summary)
-	}
-	mondayOf := func(dayOffset int) string {
-		d := today.AddDate(0, 0, dayOffset)
-		u := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
-		offset := (int(u.Weekday()) + 6) % 7 // Monday = 0, Sunday = 6
-		return u.AddDate(0, 0, -offset).Format("2006-01-02")
-	}
-	wantWeeklyCanon := map[string]map[uuid.UUID]struct{}{}
-	for _, seed := range []struct {
-		dayOffset int
-		canonID   uuid.UUID
-	}{
-		{-20, sigCanon},
-		{-12, sigResurf},
-		{-10, sigQuiet},
-		{-9, sigLow},
-		{-2, sigCanon},
-		{-1, sigResurf},
-	} {
-		wk := mondayOf(seed.dayOffset)
-		if wantWeeklyCanon[wk] == nil {
-			wantWeeklyCanon[wk] = map[uuid.UUID]struct{}{}
-		}
-		wantWeeklyCanon[wk][seed.canonID] = struct{}{}
-	}
-	hasEmptyWeek := false
-	hasNonZeroWeek := false
-	for _, wp := range summary.WeeklySeries {
-		if wp.RecurringFailuresCount == nil {
-			t.Fatalf("weekly_series[%s].recurring_failures_count is nil", wp.WeekStart)
-		}
-		want := len(wantWeeklyCanon[wp.WeekStart])
-		if *wp.RecurringFailuresCount != want {
-			t.Fatalf("weekly_series[%s].recurring_failures_count = %d, want %d", wp.WeekStart, *wp.RecurringFailuresCount, want)
-		}
-		if want == 0 {
-			hasEmptyWeek = true
-		} else {
-			hasNonZeroWeek = true
-		}
-	}
-	if !hasEmptyWeek || !hasNonZeroWeek {
-		t.Fatalf("expected both an empty week and a non-zero week in weekly_series: %+v", summary.WeeklySeries)
+	if _, err := store.QueryFailureDetail(ctx, uuid.New(), failureFilters("30d", "", "", "")); !errors.Is(err, kpi.ErrNotFound) {
+		t.Fatalf("unknown signature err = %v, want kpi.ErrNotFound", err)
 	}
 }
 
@@ -891,8 +765,8 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 
-	tCross := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:rf-cross", "RF > cross scope")
-	tLasso := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:rf-lasso", "RF > lasso cycle")
+	tCross := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-cross", "RF > cross scope")
+	tLasso := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-lasso", "RF > lasso cycle")
 
 	// 1. Cross-scope first_seen_at regression:
 	//    sCross occurred on stage='main' at -25d (global first_seen_at = -25d).
@@ -940,22 +814,22 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	insertMetric(-1, "pr", "e2e-cross-pr", sCross, 1, tCross)
 	insertExec(-1, "pr", "e2e-cross-pr", tCross, 10, 1)
 
-	prList := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?repo=mattermost/mattermost&stage=pr&window=30d")
-	if len(prList.Failures) != 1 || prList.Failures[0].SignatureID != sCross.String() {
-		t.Fatalf("prList.Failures = %+v, want 1 row for %s", prList.Failures, sCross)
+	store := &kpi.Store{Pool: env.Pool}
+	prDetail, err := store.QueryFailureDetail(ctx, sCross, failureFilters("30d", "mattermost/mattermost", "pr", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail stage=pr: %v", err)
 	}
-	if prList.Failures[0].State != kpi.FailureStateActive {
-		t.Fatalf("GET /kpi/failures?stage=pr state = %q, want %q", prList.Failures[0].State, kpi.FailureStateActive)
-	}
-	prDetail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sCross.String()+"?repo=mattermost/mattermost&stage=pr&window=30d")
 	if prDetail.State != kpi.FailureStateActive {
-		t.Fatalf("GET /kpi/failures/{id}?stage=pr state = %q, want %q", prDetail.State, kpi.FailureStateActive)
+		t.Fatalf("failure detail stage=pr state = %q, want %q", prDetail.State, kpi.FailureStateActive)
 	}
 
 	// Unscoped (global across main + pr): was seen at -25d on main, had 600 runs at -20d, recurred at -1d => Resurfaced.
-	unscopedDetail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sCross.String()+"?window=30d")
+	unscopedDetail, err := store.QueryFailureDetail(ctx, sCross, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail unscoped: %v", err)
+	}
 	if unscopedDetail.State != kpi.FailureStateResurfaced {
-		t.Fatalf("unscoped GET /kpi/failures/{id} state = %q, want %q", unscopedDetail.State, kpi.FailureStateResurfaced)
+		t.Fatalf("unscoped failure detail state = %q, want %q", unscopedDetail.State, kpi.FailureStateResurfaced)
 	}
 
 	// 2. Lasso cycle canonicalization regression:
@@ -997,39 +871,18 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	insertMetric(-1, "pr", "e2e-lasso", l2, 2, tLasso)
 	insertExec(-1, "pr", "e2e-lasso", tLasso, 100, 3)
 
-	lassoList := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?lane=e2e-lasso&window=30d")
-	if lassoList.Summary.TotalSignatures != 1 || lassoList.Summary.TotalOccurrences != 3 || len(lassoList.Failures) != 1 {
-		t.Fatalf("lassoList summary/len = (%+v, %d), want 1 sig / 3 occ", lassoList.Summary, len(lassoList.Failures))
-	}
-	if lassoList.Failures[0].SignatureID != l2.String() || lassoList.Failures[0].OccurrenceCount != 3 || lassoList.Failures[0].AffectedTestRuns != 100 {
-		t.Fatalf("lassoList row = %+v, want sig=%s occ=3 runs=100", lassoList.Failures[0], l2)
-	}
-
 	for _, reqID := range []uuid.UUID{l1, l2, l3} {
-		d := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+reqID.String()+"?lane=e2e-lasso&window=30d")
+		d, err := store.QueryFailureDetail(ctx, reqID, failureFilters("30d", "", "", "e2e-lasso"))
+		if err != nil {
+			t.Fatalf("QueryFailureDetail %s: %v", reqID, err)
+		}
 		if d.CanonicalSignatureID != l2.String() || d.OccurrenceCount != 3 || d.AffectedTestRuns != 100 {
-			t.Fatalf("GET /kpi/failures/%s = canon:%s occ:%d runs:%d, want canon:%s occ:3 runs:100",
+			t.Fatalf("failure detail %s = canon:%s occ:%d runs:%d, want canon:%s occ:3 runs:100",
 				reqID, d.CanonicalSignatureID, d.OccurrenceCount, d.AffectedTestRuns, l2)
 		}
 		if len(d.MergedSignatureIDs) != 2 || d.MergedSignatureIDs[0] != l1.String() || d.MergedSignatureIDs[1] != l3.String() {
-			t.Fatalf("GET /kpi/failures/%s merged_signature_ids = %v, want [%s %s]", reqID, d.MergedSignatureIDs, l1, l3)
+			t.Fatalf("failure detail %s merged_signature_ids = %v, want [%s %s]", reqID, d.MergedSignatureIDs, l1, l3)
 		}
-	}
-
-	lassoSummary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?lane=e2e-lasso&window=30d")
-	if lassoSummary.RecurringFailures == nil ||
-		lassoSummary.RecurringFailures.TotalSignatures != 1 ||
-		lassoSummary.RecurringFailures.TotalOccurrences != 3 {
-		t.Fatalf("lassoSummary.RecurringFailures = %+v, want total_sig=1 total_occ=3", lassoSummary.RecurringFailures)
-	}
-	weeklyCountSum := 0
-	for _, wp := range lassoSummary.WeeklySeries {
-		if wp.RecurringFailuresCount != nil {
-			weeklyCountSum += *wp.RecurringFailuresCount
-		}
-	}
-	if weeklyCountSum != 1 {
-		t.Fatalf("lassoSummary weekly recurring_failures_count sum = %d, want 1", weeklyCountSum)
 	}
 }
 
@@ -1047,28 +900,33 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 		t.Fatalf("insert signature: %v", err)
 	}
 	const repo = "mattermost/mattermost-mobile"
-	tA := insertTest(t, ctx, env.Pool, repo, "detox", "h:gc-a", "GC > a")
-	tB := insertTest(t, ctx, env.Pool, repo, "detox", "h:gc-b", "GC > b")
+	tA := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-a", "GC > a")
+	tB := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-b", "GC > b")
 
 	seed := func(runID string, age int, platforms map[string]uuid.UUID) {
 		t.Helper()
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: "detox", Name: "detox-pr", Status: "completed", Repo: repo,
 			Branch: "pr-" + runID, Commit: "gc-sha-" + runID, RunID: runID, Attempt: "1",
 			Stage: "pr", CreatedAt: now.AddDate(0, 0, -age),
 		})
 		for platform, testID := range platforms {
-			rid := insertReport(t, ctx, env.Pool, gid, "detox-"+platform, platform)
-			sid := insertSuite(t, ctx, env.Pool, rid, "GC")
-			insertCaseWithSig(t, ctx, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
+			rid := testenv.InsertReport(t, env.Pool, gid, "detox-"+platform, platform)
+			sid := testenv.InsertSuite(t, env.Pool, rid, "GC")
+			testenv.InsertCaseWithSig(t, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
 		}
-		mustRefresh(t, ctx, env.Pool, gid)
+		if err := kpi.RefreshGroupRollups(ctx, env.Pool, gid); err != nil {
+			t.Fatalf("refresh rollups: %v", err)
+		}
 	}
 	// G1: test A fails on both platforms. G2 (same day, later): test B fails on iOS only.
 	seed("gc-1", 1, map[string]uuid.UUID{"ios": tA, "android": tA})
 	seed("gc-2", 1, map[string]uuid.UUID{"ios": tB})
 
-	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigID.String()+"?window=30d&limit=101")
+	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sigID, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
 	if detail.GroupCount != 2 {
 		t.Fatalf("detail group_count = %d, want 2 (one group per run, not per platform)", detail.GroupCount)
 	}
@@ -1084,9 +942,5 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 	}
 	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
 		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
-	}
-	list := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
-	if len(list.Failures) != 1 || list.Failures[0].GroupCount != 2 {
-		t.Fatalf("list failures = %+v, want 1 row with group_count 2", list.Failures)
 	}
 }

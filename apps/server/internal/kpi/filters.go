@@ -2,11 +2,16 @@ package kpi
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
 // ErrValidation indicates an invalid KPI query parameter.
 var ErrValidation = errors.New("invalid KPI query parameter")
+
+// ErrNotFound indicates a requested KPI resource (such as a signature ID) does not exist.
+var ErrNotFound = errors.New("kpi resource not found")
 
 // WindowDays returns the number of UTC days in a window literal.
 func WindowDays(w string) (int, bool) {

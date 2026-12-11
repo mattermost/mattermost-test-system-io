@@ -88,6 +88,7 @@ func TestKPICache_BoundedEntries(t *testing.T) {
 }
 
 func TestKPICache_InvalidateDuringFlight(t *testing.T) {
+	const fresh = "fresh"
 	synctest.Test(t, func(t *testing.T) {
 		s := &Store{CacheTTL: time.Minute}
 		c := s.getCache()
@@ -98,14 +99,14 @@ func TestKPICache_InvalidateDuringFlight(t *testing.T) {
 				<-gate
 				return "stale", true, nil
 			}
-			return "fresh", true, nil
+			return fresh, true, nil
 		}
 		var stale any
 		var wg sync.WaitGroup
 		wg.Go(func() { stale, _ = c.get(t.Context(), "k", compute) })
 		synctest.Wait()
 		s.InvalidateCache()
-		if v, err := c.get(t.Context(), "k", compute); err != nil || v != "fresh" {
+		if v, err := c.get(t.Context(), "k", compute); err != nil || v != fresh {
 			t.Fatalf("post-invalidate get joined stale flight: %v, %v", v, err)
 		}
 		close(gate)
@@ -113,7 +114,7 @@ func TestKPICache_InvalidateDuringFlight(t *testing.T) {
 		if stale != "stale" {
 			t.Fatalf("in-flight caller got %v, want stale", stale)
 		}
-		if v, _ := c.get(t.Context(), "k", compute); v != "fresh" {
+		if v, _ := c.get(t.Context(), "k", compute); v != fresh {
 			t.Fatalf("stale flight repopulated the cache: %v", v)
 		}
 		if got := calls.Load(); got != 2 {

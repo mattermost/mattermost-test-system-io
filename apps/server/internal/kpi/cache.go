@@ -3,230 +3,120 @@ package kpi
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	defaultKPICacheMaxEntries = 512
-	defaultKPIFlightTimeout   = 10 * time.Second
+	kpiCacheMaxEntries = 512
+	kpiFlightTimeout   = 10 * time.Second
 )
 
+type kpiCacheEntry struct {
+	val any
+	exp time.Time
+}
+
 type kpiCache struct {
-	ttl          time.Duration
-	queryTimeout time.Duration
-	maxEntries   int
+	ttl        time.Duration
+	timeout    time.Duration
+	maxEntries int
+	flights    singleflight.Group
 
 	mu      sync.Mutex
-	entries map[string]*kpiCacheEntry
+	gen     uint64
+	entries map[string]kpiCacheEntry
 }
 
-type kpiCacheEntry struct {
-	done        chan struct{}
-	waiters     atomic.Int32
-	active      int
-	completed   bool
-	shouldCache bool
-	cancel      context.CancelFunc
-	expiresAt   time.Time
-	timer       *time.Timer
-	val         any
-	err         error
+func newKPICache(ttl, timeout time.Duration, maxEntries int) *kpiCache {
+	return &kpiCache{ttl: ttl, timeout: timeout, maxEntries: maxEntries, entries: map[string]kpiCacheEntry{}}
 }
 
-func newKPICache(ttl, queryTimeout time.Duration, maxEntries int) *kpiCache {
-	if maxEntries <= 0 {
-		maxEntries = defaultKPICacheMaxEntries
-	}
-	if queryTimeout <= 0 {
-		queryTimeout = defaultKPIFlightTimeout
-	}
-	return &kpiCache{
-		ttl:          ttl,
-		queryTimeout: queryTimeout,
-		maxEntries:   maxEntries,
-		entries:      make(map[string]*kpiCacheEntry),
-	}
-}
-
-func (c *kpiCache) getConditional(
-	ctx context.Context,
-	key string,
-	compute func(context.Context) (any, bool, error),
-) (any, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-
+func (c *kpiCache) get(ctx context.Context, key string, compute func(context.Context) (any, bool, error)) (any, error) {
 	c.mu.Lock()
-	if e, ok := c.entries[key]; ok {
-		if e.completed {
-			if e.err == nil && e.shouldCache && time.Now().Before(e.expiresAt) {
-				val := e.val
-				c.mu.Unlock()
-				return val, nil
-			}
-			c.deleteEntryLocked(key, e)
-		} else {
-			e.active++
-			e.waiters.Add(1)
-			c.mu.Unlock()
-			return c.waitEntry(ctx, key, e, compute, true)
-		}
+	if e, ok := c.entries[key]; ok && time.Now().Before(e.exp) {
+		c.mu.Unlock()
+		return e.val, nil
 	}
-
-	if len(c.entries) >= c.maxEntries {
-		c.evictLocked(time.Now())
-		if len(c.entries) >= c.maxEntries {
-			// All slots are occupied by in-flight queries; compute directly without exceeding maxEntries.
-			c.mu.Unlock()
-			directCtx, directCancel := context.WithTimeout(ctx, c.queryTimeout)
-			defer directCancel()
-			val, _, err := compute(directCtx)
-			return val, err
-		}
-	}
-
-	// Bound shared singleflight SQL work to queryTimeout independently of cache TTL,
-	// canceling the flight automatically only when all active callers leave.
-	flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.queryTimeout)
-	e := &kpiCacheEntry{
-		done:   make(chan struct{}),
-		active: 1,
-		cancel: cancel,
-	}
-	c.entries[key] = e
+	gen := c.gen
 	c.mu.Unlock()
 
-	go func() {
-		defer cancel()
+	ch := c.flights.DoChan(strconv.FormatUint(gen, 10)+":"+key, func() (val any, err error) {
 		defer func() {
 			if r := recover(); r != nil {
-				c.mu.Lock()
-				e.completed = true
-				e.err = fmt.Errorf("kpi cache compute panic: %v", r)
-				if c.entries[key] == e {
-					c.deleteEntryLocked(key, e)
-				}
-				close(e.done)
-				c.mu.Unlock()
+				val, err = nil, fmt.Errorf("kpi cache compute panic: %v", r)
 			}
 		}()
-
-		val, shouldCache, err := compute(flightCtx)
-
-		c.mu.Lock()
-		e.completed = true
-		e.shouldCache = shouldCache && err == nil
-		e.val = val
-		e.err = err
-		e.expiresAt = time.Now().Add(c.ttl)
-		if err != nil || !e.shouldCache {
-			if c.entries[key] == e {
-				c.deleteEntryLocked(key, e)
-			}
-		} else if c.entries[key] == e {
-			e.timer = time.AfterFunc(c.ttl, func() {
-				c.mu.Lock()
-				if cur, ok := c.entries[key]; ok && cur == e {
-					c.deleteEntryLocked(key, e)
-				}
-				c.mu.Unlock()
-			})
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
+		defer cancel()
+		val, keep, err := compute(flightCtx)
+		if err == nil && keep {
+			c.put(gen, key, val)
 		}
-		close(e.done)
-		c.mu.Unlock()
-	}()
-
-	return c.waitEntry(ctx, key, e, compute, false)
-}
-
-func (c *kpiCache) waitEntry(
-	ctx context.Context,
-	key string,
-	e *kpiCacheEntry,
-	compute func(context.Context) (any, bool, error),
-	isFollower bool,
-) (any, error) {
+		return val, err
+	})
 	select {
-	case <-e.done:
-		if isFollower {
-			e.waiters.Add(-1)
-		}
-		if e.err != nil {
-			return nil, e.err
-		}
-		if e.shouldCache && time.Now().Before(e.expiresAt) {
-			return e.val, nil
-		}
-		if !e.shouldCache {
-			return e.val, nil
-		}
-		c.mu.Lock()
-		if cur, ok := c.entries[key]; ok && cur == e {
-			c.deleteEntryLocked(key, e)
-		}
-		c.mu.Unlock()
-		return c.getConditional(ctx, key, compute)
+	case r := <-ch:
+		return r.Val, r.Err
 	case <-ctx.Done():
-		c.mu.Lock()
-		if isFollower {
-			e.waiters.Add(-1)
-		}
-		e.active--
-		if !e.completed && e.active == 0 {
-			if e.cancel != nil {
-				e.cancel()
-			}
-			if cur, ok := c.entries[key]; ok && cur == e {
-				c.deleteEntryLocked(key, e)
-			}
-		}
-		c.mu.Unlock()
 		return nil, ctx.Err()
 	}
 }
 
-func (c *kpiCache) deleteKey(key string) {
+func (c *kpiCache) put(gen uint64, key string, val any) {
 	c.mu.Lock()
-	if e, ok := c.entries[key]; ok {
-		c.deleteEntryLocked(key, e)
+	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
 	}
-	c.mu.Unlock()
-}
-
-func (c *kpiCache) deleteEntryLocked(key string, e *kpiCacheEntry) {
-	if e != nil && e.timer != nil {
-		e.timer.Stop()
-		e.timer = nil
-	}
-	delete(c.entries, key)
-}
-
-// evictLocked removes expired entries first, then the soonest-expiring completed entry.
-func (c *kpiCache) evictLocked(now time.Time) {
-	var oldestKey string
-	var oldestEntry *kpiCacheEntry
-	var oldestExp time.Time
-
-	for k, e := range c.entries {
-		select {
-		case <-e.done:
-			if !now.Before(e.expiresAt) || e.err != nil {
-				c.deleteEntryLocked(k, e)
-				continue
+	now := time.Now()
+	if len(c.entries) >= c.maxEntries {
+		for k, e := range c.entries {
+			if !now.Before(e.exp) {
+				delete(c.entries, k)
 			}
-			if oldestEntry == nil || e.expiresAt.Before(oldestExp) {
-				oldestKey = k
-				oldestEntry = e
-				oldestExp = e.expiresAt
-			}
-		default:
+		}
+		if len(c.entries) >= c.maxEntries {
+			return
 		}
 	}
-	if len(c.entries) >= c.maxEntries && oldestEntry != nil {
-		c.deleteEntryLocked(oldestKey, oldestEntry)
+	c.entries[key] = kpiCacheEntry{val: val, exp: now.Add(c.ttl)}
+}
+
+func (c *kpiCache) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	clear(c.entries)
+}
+
+// FlightCache exposes the KPI singleflight + TTL cache to other packages.
+// It never uses the KPI bulkhead or InvalidateCache.
+type FlightCache struct{ c *kpiCache }
+
+// NewFlightCache returns a FlightCache holding at most maxEntries values for ttl,
+// with each shared compute bounded by timeout.
+func NewFlightCache(ttl, timeout time.Duration, maxEntries int) *FlightCache {
+	return &FlightCache{c: newKPICache(ttl, timeout, maxEntries)}
+}
+
+// Get returns the fresh cached value for key or runs compute once for all concurrent callers.
+// Errors are never cached.
+func (f *FlightCache) Get(ctx context.Context, key string, compute func(context.Context) (any, error)) (any, error) {
+	return f.c.get(ctx, key, func(ctx context.Context) (any, bool, error) {
+		val, err := compute(ctx)
+		return val, true, err
+	})
+}
+
+// InvalidateCache drops every cached KPI value; flights already running when it is
+// called do not repopulate the cache. Safe on a nil Store or a disabled cache.
+func (s *Store) InvalidateCache() {
+	if c := s.getCache(); c != nil {
+		c.invalidate()
 	}
 }
 
@@ -235,7 +125,7 @@ func (s *Store) getCache() *kpiCache {
 		return nil
 	}
 	s.cacheOnce.Do(func() {
-		s.cache = newKPICache(s.CacheTTL, s.QueryTimeout, s.CacheMaxEntries)
+		s.cache = newKPICache(s.CacheTTL, kpiFlightTimeout, kpiCacheMaxEntries)
 	})
 	return s.cache
 }
@@ -250,36 +140,23 @@ func (s *Store) getSem() chan struct{} {
 	return s.sem
 }
 
+type bulkheadHeldKey struct{ store *Store }
+
 func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
 	}
 	sem := s.getSem()
-	if sem == nil {
+	if sem == nil || ctx.Value(bulkheadHeldKey{store: s}) != nil {
 		return fn(ctx)
 	}
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
-		}
-		return fn(ctx)
+		return fn(context.WithValue(ctx, bulkheadHeldKey{store: s}, true))
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, ctx.Err())
 	}
-}
-
-func cachedQuery[T any](
-	ctx context.Context,
-	s *Store,
-	key string,
-	compute func(context.Context) (T, error),
-) (T, error) {
-	return cachedQueryConditional(ctx, s, key, func(ctx context.Context) (T, bool, error) {
-		v, err := compute(ctx)
-		return v, err == nil, err
-	})
 }
 
 func cachedQueryConditional[T any](
@@ -288,28 +165,22 @@ func cachedQueryConditional[T any](
 	key string,
 	compute func(context.Context) (T, bool, error),
 ) (T, error) {
-	cache := s.getCache()
-	if cache == nil {
-		raw, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
-			v, _, err := compute(ctx)
+	run := func(ctx context.Context) (any, bool, error) {
+		var keep bool
+		val, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
+			v, k, err := compute(ctx)
+			keep = k
 			return v, err
 		})
-		if err != nil {
-			var zero T
-			return zero, err
-		}
-		return raw.(T), nil
+		return val, keep, err
 	}
-
-	raw, err := cache.getConditional(ctx, key, func(ctx context.Context) (any, bool, error) {
-		var shouldCache bool
-		val, err := s.withBulkhead(ctx, func(ctx context.Context) (any, error) {
-			v, sc, e := compute(ctx)
-			shouldCache = sc
-			return v, e
-		})
-		return val, shouldCache, err
-	})
+	var raw any
+	var err error
+	if c := s.getCache(); c != nil {
+		raw, err = c.get(ctx, key, run)
+	} else {
+		raw, _, err = run(ctx)
+	}
 	if err != nil {
 		var zero T
 		return zero, err

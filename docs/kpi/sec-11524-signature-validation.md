@@ -9,10 +9,11 @@
 
 ## 1. Frozen `algo_version = 2` Decision
 
-**Decision:** **`frame_file(top_frame)` (with `:line[:col]` stripped) is INCLUDED in the `fingerprint` SHA-256 hash in `algo_version = 2`**, and **`top_frame` (including `:line[:col]`) is ALWAYS extracted and stored unhashed** on `failure_signatures.top_frame`.
+**Decision:** **`frame_file(top_frame)` (with `:line[:col]`, any leading callee and the `<repo>/` prefix stripped) is INCLUDED in the `fingerprint` SHA-256 hash in `algo_version = 2`**, and **`top_frame` (including `:line[:col]`) is ALWAYS extracted and stored unhashed** on `failure_signatures.top_frame`.
 
 ```text
-fingerprint = sha256(algo_version + "|" + error_class + "|" + normalized_message + "|" + frame_file(top_frame))
+fingerprint = sha256(f(algo_version) + "|" + f(error_class) + "|" + f(normalized_message) + "|" + f(frame_file(top_frame)))
+where f(s) = len(s) + ":" + s   (length-prefixed, so a "|" inside a field cannot collide with a field boundary)
 ```
 
 ### Live-Prod 592-Failure Validation Findings & Rationale
@@ -86,7 +87,7 @@ Measured by `TestTop50ValidationComparison` (`cd apps/server && go test -race -v
    - ISO 8601 / log timestamps -> `<ts>`
    - HTTP/HTTPS/WS/WSS URLs, including balanced parentheses in the path -> `<url>`
    - Temp paths (`/tmp/...`, `/private/tmp/...`, `/var/folders/...`, Windows `Temp\...`) -> `<tmp>`
-   - CI workspace prefixes (`/home/runner/work/<org>/<repo>/`, `/Users/runner/work/<org>/<repo>/`, `/github/workspace/`) -> `<repo>/`
+   - CI workspace prefixes (`/home/runner/work/<org>/<repo>/`, `/Users/runner/work/<org>/<repo>/`, `/github/workspace/`, Windows `D:\a\<org>\<repo>\`) -> `<repo>/`
    - Hex IDs (`0x...`, >=16 hex chars, separator-prefixed `[-_.]` 6–15 char hex tokens with >=1 digit and >=1 hex letter, and 26-char Mattermost alphanumeric IDs containing digits) -> `<hex>`
    - Durations (`ms`, `us`, `µs`, `ns`, `h`, `m`, `s`, including compound forms such as `1m30s`) -> `<dur>`
    - Standalone numbers -> `<num>`

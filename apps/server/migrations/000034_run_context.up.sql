@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+
 -- Add CI run context columns to report_groups, per-shard platform to reports,
 -- repository->app config table, and backfill historical stage values matching
 -- internal/api/reports/branch_filter.go rules.

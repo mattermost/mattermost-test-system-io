@@ -104,7 +104,8 @@ var (
 	bareSimpleFrameRE = regexp.MustCompile(`^(?:webpack://[^/\s]*/|https?://[^\s/]+/)?[^/\\\s(:*][^\s(:]*$`)
 	copyNumberBaseRE  = regexp.MustCompile(`^[^ ()]+ \(\d+\)(?:\.[^ ()]+)+$`)
 	frameWorkRE       = regexp.MustCompile(`^(?:(?:/?[A-Za-z]:)?(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/?[A-Za-z]:/a/[^/\s]+/[^/\s]+/|/github/workspace/)`)
-	unparenRootRE     = regexp.MustCompile(` (?:file://|[A-Za-z]:/|/|webpack://|https?://)`)
+	unparenRootRE     = regexp.MustCompile(` (?:<repo>/|file://|[A-Za-z]:/|/|webpack://|https?://)`)
+	frameCalleeRE     = regexp.MustCompile(`^(?:[A-Za-z_$][\w$.<>]*\s+)+`)
 	webpackPrefixRE   = regexp.MustCompile(`webpack://[^/]*/(?:\./)?`)
 	cypressProxyRE    = regexp.MustCompile(`https?://[^/]+/__cypress/tests\?p=`)
 )
@@ -616,20 +617,20 @@ func fallbackForEmpty(status, framework string) string {
 
 func frameFile(topFrame string) string {
 	_, loc, _ := splitFrame(topFrame)
-	return frameLineColRE.ReplaceAllString(loc, "$1")
+	loc = frameCalleeRE.ReplaceAllString(loc, "") // callee left on a relative loc, e.g. "async e2e/x.js"
+	return strings.TrimPrefix(frameLineColRE.ReplaceAllString(loc, "$1"), phRepo)
 }
 
 func hashSignature(sig Signature, includeTopFrame bool) string {
-	var payload string
-	if includeTopFrame {
-		ver := strconv.Itoa(int(sig.AlgoVersion))
-		payload = strconv.Itoa(len(ver)) + ":" + ver + "|" +
-			strconv.Itoa(len(sig.ErrorClass)) + ":" + sig.ErrorClass + "|" +
-			strconv.Itoa(len(sig.NormalizedMessage)) + ":" + sig.NormalizedMessage + "|" +
-			strconv.Itoa(len(sig.TopFrame)) + ":" + sig.TopFrame
-	} else {
-		payload = strconv.Itoa(int(sig.AlgoVersion)) + "|" + sig.ErrorClass + "|" + sig.NormalizedMessage + "|" + frameFile(sig.TopFrame)
+	frame := sig.TopFrame
+	if !includeTopFrame {
+		frame = frameFile(frame)
 	}
+	ver := strconv.Itoa(int(sig.AlgoVersion))
+	payload := strconv.Itoa(len(ver)) + ":" + ver + "|" +
+		strconv.Itoa(len(sig.ErrorClass)) + ":" + sig.ErrorClass + "|" +
+		strconv.Itoa(len(sig.NormalizedMessage)) + ":" + sig.NormalizedMessage + "|" +
+		strconv.Itoa(len(frame)) + ":" + frame
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
 }

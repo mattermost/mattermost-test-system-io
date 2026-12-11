@@ -325,7 +325,9 @@ func TestBackfill_StagesCasesDryRunAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-run: %v", err)
 	}
-	if again.ReportsScanned != 4 || again.ReportsSkipped != again.ReportsScanned || again.ReportsUpdated != 0 ||
+	// Converged reports (cypress) are filtered in SQL; reports whose S3-only fields are
+	// legitimately empty (playwright annotations, maestro stacks) are rescanned and skipped.
+	if again.ReportsScanned != 3 || again.ReportsSkipped != again.ReportsScanned || again.ReportsUpdated != 0 ||
 		again.CasesUpdated != 0 || again.CasesEnrichedFromS3 != 0 || again.StageGroupsUpdated != 0 {
 		t.Fatalf("re-run not idempotent: %+v", again)
 	}

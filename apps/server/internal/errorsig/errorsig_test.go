@@ -119,8 +119,8 @@ func TestGoldenCorpus(t *testing.T) {
 }
 
 func TestVersion2FingerprintEncodingPinned(t *testing.T) {
-	// Pinned SHA-256 of "2|TimeoutError|TimeoutError: waiting for #submit-1 after <dur>|specs/login.spec.ts"
-	const wantFingerprint = "0cd85473d914edeb96a6476beeb8179f7b831db581496e8ab2911cfd1a8eab03"
+	// Pinned SHA-256 of "1:2|12:TimeoutError|47:TimeoutError: waiting for #submit-1 after <dur>|19:specs/login.spec.ts"
+	const wantFingerprint = "636a198c578ed4f6d4b0b57c8add532d14741cfcf1773280e28f1c0edd7ee24f"
 
 	sig := Compute(Input{
 		Framework:    "playwright",
@@ -1013,6 +1013,39 @@ func TestNormalizationAndHeadingRegressions(t *testing.T) {
 		}
 		if got := ExtractTopFrame("    at Array.map (<anonymous>))", ""); got != "Array.map (<anonymous>)" {
 			t.Errorf("repaired native callback alone got %q", got)
+		}
+	})
+}
+
+func TestFingerprintFrameFileEquivalence(t *testing.T) {
+	t.Parallel()
+
+	fp := func(msg, stack string) string {
+		return Compute(Input{Framework: "playwright", Status: "failed", ErrorMessage: msg, ErrorStack: stack}).Fingerprint
+	}
+	const msg = "Error: boom"
+
+	for _, tc := range []struct {
+		name string
+		a, b string
+		same bool
+	}{
+		{"github_workspace_matches_relative", "    at specs/a.spec.ts:10:2", "    at /home/runner/work/org/org/specs/a.spec.ts:10:2", true},
+		{"windows_workspace_matches_relative", "    at specs/a.spec.ts:10:2", `    at D:\a\org\org\specs\a.spec.ts:10:2`, true},
+		{"unparenthesised_callee_matches_parenthesised", "    at myFunc (/home/runner/work/org/org/specs/a.spec.ts:10:2)", "    at myFunc /home/runner/work/org/org/specs/a.spec.ts:10:2", true},
+		{"async_callee_on_webpack_frame_matches_parenthesised", "    at async webpack://mm/./e2e/x.js:1:2", "    at Context.eval (webpack://mm/./e2e/x.js:1:2)", true},
+		{"different_file_differs", "    at specs/a.spec.ts:10:2", "    at /home/runner/work/org/org/specs/b.spec.ts:10:2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fp(msg, tc.a) == fp(msg, tc.b); got != tc.same {
+				t.Fatalf("equal fingerprints = %v, want %v", got, tc.same)
+			}
+		})
+	}
+
+	t.Run("pipe_in_message_does_not_collide_with_frame", func(t *testing.T) {
+		if fp("Error: A|B", "    at specs/c.ts:1:1") == fp("Error: A", "    at B|specs/c.ts:1:1") {
+			t.Fatal("field-boundary collision")
 		}
 	})
 }

@@ -171,9 +171,6 @@ func (s *Store) LookupBySignatureFingerprint(ctx context.Context, fingerprint st
 	if fp == "" {
 		return nil, fmt.Errorf("%w: fingerprint is required", ErrValidation)
 	}
-	if windowDays == 0 {
-		windowDays = DefaultWindowDays
-	}
 	if windowDays < MinWindowDays || windowDays > MaxWindowDays {
 		return nil, fmt.Errorf("%w: window_days must be between %d and %d", ErrValidation, MinWindowDays, MaxWindowDays)
 	}
@@ -488,8 +485,6 @@ func upsertItemTx(ctx context.Context, tx pgx.Tx, repo string, rgID *uuid.UUID, 
 	}
 	if err == nil {
 		if isSame {
-			existing.Created = false
-			existing.SupersededID = nil
 			return existing, nil
 		}
 		if _, err := tx.Exec(ctx, `UPDATE verdicts SET superseded_at = statement_timestamp() WHERE id = $1`, existing.ID); err != nil {

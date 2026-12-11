@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestParseConfiguredE2ELanes(t *testing.T) {
@@ -69,25 +68,6 @@ func TestParseConfiguredE2ELanes(t *testing.T) {
 				t.Fatalf("unexpected deduped entries: %+v", deduped)
 			}
 		})
-	}
-}
-
-func TestResolveRepoApp(t *testing.T) {
-	const mobileApp = "mobile"
-	exact := map[string]string{"mattermost/mattermost-mobile": mobileApp, "mattermost/desktop": "desktop"}
-	lower := map[string]string{"mattermost/mattermost-mobile": mobileApp, "mattermost/desktop": "desktop"}
-
-	if got := resolveRepoApp("mattermost/mattermost-mobile", exact, lower); got != mobileApp {
-		t.Fatalf("exact match = %q, want %s", got, mobileApp)
-	}
-	if got := resolveRepoApp("Mattermost/Mattermost-Mobile", exact, lower); got != mobileApp {
-		t.Fatalf("case-insensitive match = %q, want %s", got, mobileApp)
-	}
-	if got := resolveRepoApp("mattermost/mattermost", exact, lower); got != "mattermost" {
-		t.Fatalf("split_part fallback = %q, want mattermost", got)
-	}
-	if got := resolveRepoApp("custom-repo", exact, lower); got != "custom-repo" {
-		t.Fatalf("bare repo fallback = %q, want custom-repo", got)
 	}
 }
 
@@ -544,31 +524,6 @@ func TestWindowBoundsAndZeroDenominatorGuards(t *testing.T) {
 			}
 		})
 	}
-
-	if got := pctPtr(0, 0); got != nil {
-		t.Fatalf("pctPtr(0, 0) = %v, want nil", *got)
-	}
-	if got := pctPtr(5, 0); got != nil {
-		t.Fatalf("pctPtr(5, 0) = %v, want nil", *got)
-	}
-	if got := pctPtr(1, -2); got != nil {
-		t.Fatalf("pctPtr(1, -2) = %v, want nil", *got)
-	}
-	if got := pctPtr(3, 4); got == nil || *got != 75.0 {
-		t.Fatalf("pctPtr(3, 4) = %v, want 75.0", got)
-	}
-
-	// All-in-progress runs yield completion denominator = 0 -> CompletionRate must be nil.
-	allInProg := buildTriageSummary(dailyTriageAgg{
-		totalRuns:      4,
-		inProgressRuns: 4,
-	}, timedOutSplit{}, map[string]int{})
-	if allInProg.RunCompletion.CompletionRate != nil {
-		t.Fatalf("expected nil completion rate when all runs are in_progress, got %v", *allInProg.RunCompletion.CompletionRate)
-	}
-	if allInProg.RunCoverageRate != nil || allInProg.TestCoverageRate != nil || allInProg.VerdictReuseRate != nil {
-		t.Fatalf("expected nil triage rates on zero denominators, got %+v", allInProg)
-	}
 }
 
 func TestNilPoolAndStoreGuards(t *testing.T) {
@@ -622,52 +577,6 @@ func TestFailureHistoryStart_CoversFullClassifierWindow(t *testing.T) {
 	want := to.AddDate(0, 0, -failureHistoryMaxDays)
 	if !got.Equal(want) {
 		t.Fatalf("failureHistoryStart(14d) = %s, want %s (365d classifier history)", got, want)
-	}
-}
-
-func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
-	t1, t2 := uuid.New(), uuid.New()
-	s1, s2 := uuid.New(), uuid.New()
-	results := []testResultRow{
-		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // matches (t1, s1) -> triaged
-		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1, s2}}, // matches (t1, s1) -> triaged
-		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s2}},     // same test, diff sig -> untriaged
-		{TestID: t2, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // diff test, same sig -> untriaged
-	}
-	all, perPlat := aggregateGroupSlices(results, []string{""}, []verdictRow{{TestID: &t1, SignatureID: &s1}}, "1")
-	if all.FailedTestOccurrences != 4 || all.TriagedTestOccurrences != 2 {
-		t.Fatalf("all = %d failed / %d triaged, want 4 failed / 2 triaged", all.FailedTestOccurrences, all.TriagedTestOccurrences)
-	}
-	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
-		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
-	}
-}
-
-func TestComputeWindowRates_AffectedRuns7dUsesAllHistoryTests(t *testing.T) {
-	today := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
-	todayDay := utcDayNum(today)
-	curFromDay := utcDayNum(today.AddDate(0, 0, -6))
-
-	acc := newSigAccum(nil)
-	acc.addMetricRow(dailySigMetricRow{
-		MetricDate:      today.AddDate(0, 0, -10),
-		OccurrenceCount: 1,
-		RawAttemptCount: 1,
-		GroupCount:      1,
-		LastSeenAt:      today.AddDate(0, 0, -10),
-	}, curFromDay, todayDay)
-
-	runsByDay := map[int64]int{
-		todayDay - 2: 550,
-	}
-	winRunsByDay := map[int64]int{}
-
-	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, todayDay, nil)
-	if rates.state != FailureStateQuiet {
-		t.Fatalf("state = %q, want Quiet", rates.state)
-	}
-	if rates.affectedRuns7d != 550 || rates.affectedRunsWin != 0 {
-		t.Fatalf("affectedRuns7d=%d affectedRunsWin=%d, want 550 and 0", rates.affectedRuns7d, rates.affectedRunsWin)
 	}
 }
 

@@ -19,7 +19,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/clientcfg"
 	filesapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/files"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/health"
-	kpiapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/kpi"
 	apimw "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/middleware"
 	orchapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
@@ -32,7 +31,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/session"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/htmlpage"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -172,10 +170,6 @@ func Build(d Deps) chi.Router {
 		KPIInvalidator: kpiStore,
 	}
 	kpiLimiter := apimw.NewIPRateLimiter(d.KPIRateLimitPerMin, 0)
-	kpiH := &kpiapi.Handlers{
-		Store:  kpiStore,
-		Logger: d.Logger,
-	}
 	wsH := &wsapi.Handler{Hub: d.Hub}
 	authH := &authapi.Handlers{
 		Flow:              d.OAuth,
@@ -254,23 +248,6 @@ func Build(d Deps) chi.Router {
 
 			// --- Public: AI triage verdict lookup ---
 			r.Get("/verdicts/by-signature/{fingerprint}", verdictsH.BySignature)
-
-			// --- Public: KPI read endpoints (rate-limited + cached + bulkhead protected) ---
-			r.Group(func(r chi.Router) {
-				r.Use(kpiLimiter.Middleware)
-				r.Get("/kpi/overview", kpiH.Overview)
-				r.Get("/kpi/metrics/{metric}", kpiH.MetricDetail)
-				r.Get("/kpi/flaky", kpiH.Flaky)
-				r.Get("/kpi/tests/{id}", kpiH.TestDetail)
-				r.Get("/kpi/triage", kpiH.Triage)
-				r.Get("/kpi/triage/{id}", kpiH.TriageDetail)
-				r.Get("/kpi/false-red", kpiH.FalseRed)
-				r.Get("/kpi/prs/red", kpiH.PRsRed)
-				r.Get("/kpi/failures", kpiH.Failures)
-				r.Get("/kpi/failures/{id}", kpiH.FailureDetail)
-				r.Get("/kpi/summary", kpiH.Summary)
-				r.Get("/tests/{id}/state", kpiH.TestState)
-			})
 
 			// --- Public: WebSocket (anonymous; the dashboard never attaches creds) ---
 			r.Get("/ws", wsH.Events)

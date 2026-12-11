@@ -28,7 +28,6 @@ import (
 const (
 	groupedCacheMaxEntries      = 512
 	defaultGroupedFlightTimeout = 15 * time.Second
-	maxGroupedCacheRetries      = 3
 )
 
 type groupedCache struct {
@@ -36,7 +35,7 @@ type groupedCache struct {
 }
 
 func newGroupedCache(ttl time.Duration) *groupedCache {
-	return &groupedCache{flight: kpi.NewFlightCache("grouped", ttl, defaultGroupedFlightTimeout, groupedCacheMaxEntries, maxGroupedCacheRetries)}
+	return &groupedCache{flight: kpi.NewFlightCache(ttl, defaultGroupedFlightTimeout, groupedCacheMaxEntries)}
 }
 
 // get returns the cached body for (limit, offset, filters), or computes one via

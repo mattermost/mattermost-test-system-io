@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -672,10 +671,6 @@ func groupExecRunsByTestDay(execRows []dailyExecRow) map[uuid.UUID]map[int64]int
 	return out
 }
 
-func collectRunsForTests(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int) map[int64]int {
-	return collectRunsForTestsWindow(testIDs, execByTestDay, math.MinInt64, math.MaxInt64)
-}
-
 func collectRunsForTestsWindow(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int, fromDay, toDay int64) map[int64]int {
 	runsByDay := map[int64]int{}
 	for tid := range testIDs {
@@ -910,131 +905,6 @@ func buildAffectedRepos(
 		return affectedRepos[i].Repository < affectedRepos[j].Repository
 	})
 	return affectedRepos
-}
-
-func (s *Store) loadActiveCanonicalFamilies(
-	ctx context.Context,
-	q dbQuerier,
-	f FilterParams,
-) (map[uuid.UUID]*canonicalSigInfo, map[uuid.UUID]uuid.UUID, []uuid.UUID, error) {
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
-		fromPH, toPH, b.appendSignatureExecFilters("m", f))
-
-	rows, err := q.Query(ctx, `
-		WITH RECURSIVE
-		active_sigs AS (
-			SELECT DISTINCT m.signature_id
-			  FROM kpi_daily_signature_metrics m
-			 WHERE `+where+`
-		),
-		sig_up AS (
-			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
-			  FROM failure_signatures fs
-			  JOIN active_sigs a ON a.signature_id = fs.id
-			UNION ALL
-			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
-			  FROM sig_up u
-			  JOIN failure_signatures p ON p.id = u.merged_into_id
-			 WHERE u.merged_into_id IS NOT NULL
-			   AND NOT (p.id = ANY(u.path))
-		),
-		terminal_up AS (
-			SELECT DISTINCT ON (start_id)
-			       cur_id,
-			       merged_into_id,
-			       path
-			  FROM sig_up
-			 ORDER BY start_id, depth DESC
-		),
-		distinct_roots AS (
-			SELECT `+canonicalRootExprSQL+` AS canonical_id
-			  FROM terminal_up
-		),
-		unique_roots AS (
-			SELECT DISTINCT canonical_id FROM distinct_roots
-		),
-		family AS (
-			SELECT r.canonical_id, r.canonical_id AS member_id, ARRAY[r.canonical_id] AS path
-			  FROM unique_roots r
-			UNION ALL
-			SELECT fam.canonical_id, c.id AS member_id, fam.path || c.id
-			  FROM family fam
-			  JOIN failure_signatures c ON c.merged_into_id = fam.member_id
-			 WHERE NOT (c.id = ANY(fam.path))
-		)
-		SELECT DISTINCT
-		       fam.canonical_id,
-		       fam.member_id,
-		       c.fingerprint,
-		       c.algo_version,
-		       c.error_class,
-		       c.normalized_message,
-		       c.top_frame,
-		       mfs.first_seen_at
-		  FROM family fam
-		  JOIN failure_signatures c ON c.id = fam.canonical_id
-		  JOIN failure_signatures mfs ON mfs.id = fam.member_id
-	`, b.args...)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("load active canonical signature families: %w", err)
-	}
-	defer rows.Close()
-
-	canonMap := map[uuid.UUID]*canonicalSigInfo{}
-	memberToCanon := map[uuid.UUID]uuid.UUID{}
-	memberSeen := map[uuid.UUID]struct{}{}
-
-	for rows.Next() {
-		var (
-			canonID, memberID uuid.UUID
-			fp, normMsg       string
-			algo              int
-			errCls, topFrame  *string
-			firstSeen         time.Time
-		)
-		if err := rows.Scan(&canonID, &memberID, &fp, &algo, &errCls, &normMsg, &topFrame, &firstSeen); err != nil {
-			return nil, nil, nil, fmt.Errorf("scan canonical signature family: %w", err)
-		}
-		info := canonMap[canonID]
-		if info == nil {
-			info = &canonicalSigInfo{
-				ID:                canonID,
-				Fingerprint:       fp,
-				AlgoVersion:       algo,
-				ErrorClass:        errCls,
-				NormalizedMessage: verdicts.RedactString(normMsg),
-				TopFrame:          redactOptionalFrame(topFrame),
-				FirstSeenAt:       firstSeen,
-				MergedIDs:         []string{},
-			}
-			canonMap[canonID] = info
-		} else if firstSeen.Before(info.FirstSeenAt) {
-			info.FirstSeenAt = firstSeen
-		}
-		memberToCanon[memberID] = canonID
-		if _, exists := memberSeen[memberID]; !exists {
-			memberSeen[memberID] = struct{}{}
-			info.MemberIDs = append(info.MemberIDs, memberID)
-			if memberID != canonID {
-				info.MergedIDs = append(info.MergedIDs, memberID.String())
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, nil, err
-	}
-
-	allMembers := make([]uuid.UUID, 0, len(memberSeen))
-	for id := range memberSeen {
-		allMembers = append(allMembers, id)
-	}
-	for _, info := range canonMap {
-		sort.Strings(info.MergedIDs)
-	}
-	return canonMap, memberToCanon, allMembers, nil
 }
 
 type signatureFamilyDetail struct {
@@ -1635,57 +1505,6 @@ func appendVerdictScopeFilters(b *sqlFilterBuilder, f FilterParams) string {
 		) = %s`, ph)
 	}
 	return sb.String()
-}
-
-func (s *Store) loadLatestVerdictLabelsBatch(
-	ctx context.Context,
-	q dbQuerier,
-	memberToCanon map[uuid.UUID]uuid.UUID,
-	f FilterParams,
-) (map[uuid.UUID]string, error) {
-	if len(memberToCanon) == 0 {
-		return map[uuid.UUID]string{}, nil
-	}
-	sigIDs := make([]uuid.UUID, 0, len(memberToCanon))
-	canonIDs := make([]uuid.UUID, 0, len(memberToCanon))
-	for mid, cid := range memberToCanon {
-		sigIDs = append(sigIDs, mid)
-		canonIDs = append(canonIDs, cid)
-	}
-
-	b := &sqlFilterBuilder{}
-	sigPH := b.add(sigIDs)
-	canonPH := b.add(canonIDs)
-	scopeWhere := appendVerdictScopeFilters(b, f)
-
-	// error_context is deliberately omitted from SELECT so it can never leak.
-	rows, err := q.Query(ctx, `
-		WITH sig_map AS (
-			SELECT * FROM UNNEST(`+sigPH+`::uuid[], `+canonPH+`::uuid[]) AS m(sig_id, canonical_id)
-		)
-		SELECT DISTINCT ON (sm.canonical_id)
-		       sm.canonical_id,
-		       v.label
-		  FROM verdicts v
-		  JOIN sig_map sm ON sm.sig_id = v.signature_id
-		 WHERE v.superseded_at IS NULL`+scopeWhere+`
-		 ORDER BY sm.canonical_id, v.created_at DESC, v.id DESC
-	`, b.args...)
-	if err != nil {
-		return nil, fmt.Errorf("load latest verdict labels: %w", err)
-	}
-	defer rows.Close()
-
-	out := map[uuid.UUID]string{}
-	for rows.Next() {
-		var cid uuid.UUID
-		var label string
-		if err := rows.Scan(&cid, &label); err != nil {
-			return nil, fmt.Errorf("scan latest verdict label: %w", err)
-		}
-		out[cid] = label
-	}
-	return out, rows.Err()
 }
 
 func (s *Store) loadLatestFailureVerdict(

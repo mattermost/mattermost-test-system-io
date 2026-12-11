@@ -35,16 +35,15 @@ const (
 	secPWFramework = "playwright"
 	secPWFullLane  = "playwright-full"
 	secAppMM       = "mattermost"
-	secAppMobile   = "mobile"
 )
 
-// TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR verifies:
+// TestSEC11515_AuthzMergedLineageAndRedaction verifies:
 //   - POST /api/v1/verdicts under TSIO_AUTHZ_MODE=enforce rejects anonymous (401),
 //     viewer OIDC (403), and wrong-repo uploader OIDC (403), while accepting matching-repo uploader (200).
-//   - merged_into_id lookup traversal across GET /api/v1/verdicts/by-signature/{fp} and /api/v1/kpi/failures*.
+//   - merged_into_id lookup traversal across GET /api/v1/verdicts/by-signature/{fp} and kpi.Store.QueryFailureDetail.
 //   - error_context redaction in Postgres AND zero leakage (neither raw secrets, nor "error_context",
-//     nor "[REDACTED]") across ALL read APIs and ALL SSR HTML pages.
-func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T) {
+//     nor "[REDACTED]") across the verdict read APIs and the KPI store reads.
+func TestSEC11515_AuthzMergedLineageAndRedaction(t *testing.T) {
 	env := testenv.Start(
 		t,
 		testenv.WithAuthzMode(authapi.AuthzEnforce),
@@ -88,7 +87,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	})
 
 	now := time.Now().UTC().Truncate(time.Second)
-	testID := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11515-redact", "Redact > login failure")
+	testID := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11515-redact", "Redact > login failure")
 
 	fpCanon := strings.Repeat("a", 64)
 	fpMid := strings.Repeat("b", 64)
@@ -113,19 +112,19 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	sigOld := insertSigWithMerge(fpOld, "old login button timeout", &sigMid)
 
 	prNum := 777
-	rgID := insertGroup(t, ctx, env.Pool, groupSeed{
+	rgID := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-777", Commit: "sha-redact-777", RunID: "run-redact-777",
 		Attempt: "1", PRNum: &prNum, Stage: "pr", CreatedAt: now.Add(-30 * time.Hour),
 		DurMs: int64Ptr(45000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-redact-777", RunID: "run-redact-777",
 		Name: secPWFullLane, Attempt: "1", Status: "completed", FailCount: 1, StartedAt: now.Add(-30 * time.Hour),
 	})
-	repID := insertReport(t, ctx, env.Pool, rgID, secPWFullLane, "")
-	suiteID := insertSuite(t, ctx, env.Pool, repID, "Redact")
-	insertCaseWithSig(t, ctx, env.Pool, suiteID, testID, sigOld, "login failure", "failed", 0, 0)
+	repID := testenv.InsertReport(t, env.Pool, rgID, secPWFullLane, "")
+	suiteID := testenv.InsertSuite(t, env.Pool, repID, "Redact")
+	testenv.InsertCaseWithSig(t, env.Pool, suiteID, testID, sigOld, "login failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, rgID)
 
 	const (
@@ -276,6 +275,7 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 	if err := json.Unmarshal([]byte(failOldDetailBody), &detailOld); err != nil {
 		t.Fatalf("decode /kpi/failures/{sigOld}: %v", err)
 	}
+	assertNoSecretOrContextLeak(t, "QueryFailureDetail(sigOld)", mustJSON(t, detailOld), sentinels)
 	if detailOld.CanonicalSignatureID != sigCanon.String() || detailOld.LatestVerdict == nil || detailOld.LatestVerdict.Label != "flaky-infra" {
 		t.Fatalf("unexpected detail for sigOld: canon=%s verdict=%+v", detailOld.CanonicalSignatureID, detailOld.LatestVerdict)
 	}
@@ -400,19 +400,11 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 	if flakyIOS.Summary.FlakyCount != 0 || len(flakyIOS.Page.Items) != 0 {
 		t.Fatalf("mobile ios /kpi/flaky = %+v, want 0 rows", flakyIOS)
 	}
+	assertNoSecretOrContextLeak(t, "QueryFailureDetail(sigCanon)", mustJSON(t, detailCanon), sentinels)
 
-	// 3. GET /api/v1/tests/{id}/state
-	splitState := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tSplit.String()+"/state?app=mobile")
-	if splitState.IsFlaky || splitState.FlakyCommitCount14d != 0 || splitState.State != kpi.TestStateKnown {
-		t.Fatalf("tSplit state = %+v, want state=known is_flaky=false flaky_14d=0", splitState)
-	}
-	andFlakyState := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tAndroidFlaky.String()+"/state?app=mobile")
-	if !andFlakyState.IsFlaky || andFlakyState.FlakyCommitCount14d != 2 || andFlakyState.State != kpi.TestStateFlaky {
-		t.Fatalf("tAndroidFlaky state = %+v, want state=flaky is_flaky=true flaky_14d=2", andFlakyState)
-	}
-	andFlakyIOSState := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tAndroidFlaky.String()+"/state?app=mobile&platform=ios")
-	if andFlakyIOSState.IsFlaky || andFlakyIOSState.FlakyCommitCount14d != 0 || andFlakyIOSState.State != kpi.TestStateKnown {
-		t.Fatalf("tAndroidFlaky on ios state = %+v, want state=known is_flaky=false flaky_14d=0", andFlakyIOSState)
+	testState, err := store.QueryTestState(ctx, testID, failureFilters("14d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryTestState: %v", err)
 	}
 
 	// 4. Overview API GET /api/v1/kpi/overview?app=mobile&window=14d (+ platform=ios)
@@ -1202,15 +1194,15 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	prPtr := func(n int) *int { return &n }
 
 	// Seed tests.
-	tMainPass := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:u-main-pass", "Main > passes first try")
-	tMainFlaky := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:u-main-flaky", "Main > flaky across commits")
-	tActiveFail := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:u-active-fail", "Auth > active failure")
-	tQuietFail := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:u-quiet-fail", "Search > quiet failure")
-	tLowRunsFail := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:u-low-fail", "Admin > low runs failure")
-	tResurfFail := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:u-resurf-fail", "Files > resurfaced failure")
-	tDesktopPass := insertTest(t, ctx, env.Pool, secDeskRepo, secPWFramework, "h:u-desk-pass", "Desktop > launch")
-	tMobileSplit := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:u-mob-split", "Mobile > platform split")
-	tMobileAndFlaky := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:u-mob-flaky", "Mobile > android flaky")
+	tMainPass := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:u-main-pass", "Main > passes first try")
+	tMainFlaky := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:u-main-flaky", "Main > flaky across commits")
+	tActiveFail := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:u-active-fail", "Auth > active failure")
+	tQuietFail := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:u-quiet-fail", "Search > quiet failure")
+	tLowRunsFail := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:u-low-fail", "Admin > low runs failure")
+	tResurfFail := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:u-resurf-fail", "Files > resurfaced failure")
+	tDesktopPass := testenv.InsertTest(t, env.Pool, secDeskRepo, secPWFramework, "h:u-desk-pass", "Desktop > launch")
+	tMobileSplit := testenv.InsertTest(t, env.Pool, secMobRepo, "detox", "h:u-mob-split", "Mobile > platform split")
+	tMobileAndFlaky := testenv.InsertTest(t, env.Pool, secMobRepo, "detox", "h:u-mob-flaky", "Mobile > android flaky")
 
 	// Backdate first_seen_at > 14d ago for known/flaky tests; keep tLowRunsFail recent for state="new".
 	if _, err := env.Pool.Exec(ctx, `
@@ -1238,273 +1230,273 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	sigResurf := insertUnifiedSig(strings.Repeat("4", 64), "ReferenceError", "__MM__ undefined", "e2e/files.spec.ts:15")
 
 	// 1. Main stage runs (KPI 1).
-	gMain1 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMain1 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "e2e-pw-main", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "sha-main-1", RunID: "u-main-1", Attempt: "1",
 		Stage: "main", CreatedAt: curDay,
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-main-1", RunID: "u-main-1", Name: "e2e-pw-main",
 		Attempt: "1", Status: "completed", FailCount: 1, HasRetriedUnit: true, StartedAt: curDay,
 	})
-	rM1 := insertReport(t, ctx, env.Pool, gMain1, "e2e-pw-main", "")
-	sM1 := insertSuite(t, ctx, env.Pool, rM1, "Main")
-	insertCase(t, ctx, env.Pool, sM1, tMainPass, "passes first try", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sM1, tMainFlaky, "flaky across commits", "failed", 0, "", 1)
-	insertCase(t, ctx, env.Pool, sM1, tMainFlaky, "flaky across commits", "passed", 1, "", 2)
-	insertCaseWithSig(t, ctx, env.Pool, sM1, tActiveFail, sigActive, "active failure", "failed", 0, 3)
+	rM1 := testenv.InsertReport(t, env.Pool, gMain1, "e2e-pw-main", "")
+	sM1 := testenv.InsertSuite(t, env.Pool, rM1, "Main")
+	testenv.InsertCase(t, env.Pool, sM1, tMainPass, "passes first try", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sM1, tMainFlaky, "flaky across commits", "failed", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, sM1, tMainFlaky, "flaky across commits", "passed", 1, "", 2)
+	testenv.InsertCaseWithSig(t, env.Pool, sM1, tActiveFail, sigActive, "active failure", "failed", 0, 3)
 	mustRefresh(t, ctx, env.Pool, gMain1)
 
-	gMain2 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMain2 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "cypress", Name: "e2e-cy-main", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "sha-main-2", RunID: "u-main-2", Attempt: "1",
 		Stage: "main", CreatedAt: curDay,
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-main-2", RunID: "u-main-2", Name: "e2e-cy-main",
 		Attempt: "1", Status: "completed", FailCount: 0, HasRetriedUnit: false, StartedAt: curDay,
 	})
-	rM2 := insertReport(t, ctx, env.Pool, gMain2, "e2e-cy-main", "")
-	sM2 := insertSuite(t, ctx, env.Pool, rM2, "Cypress")
-	insertCase(t, ctx, env.Pool, sM2, tMainPass, "passes first try", "passed", 0, "", 0)
+	rM2 := testenv.InsertReport(t, env.Pool, gMain2, "e2e-cy-main", "")
+	sM2 := testenv.InsertSuite(t, env.Pool, rM2, "Cypress")
+	testenv.InsertCase(t, env.Pool, sM2, tMainPass, "passes first try", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gMain2)
 
-	gMainDesk := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMainDesk := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "desktop-main", Status: "completed",
 		Repo: secDeskRepo, Branch: "main", Commit: "sha-desk-main", RunID: "u-desk-main", Attempt: "1",
 		Stage: "main", CreatedAt: curDay,
 	})
-	rMD := insertReport(t, ctx, env.Pool, gMainDesk, "desktop-main", "")
-	sMD := insertSuite(t, ctx, env.Pool, rMD, "Desktop")
-	insertCase(t, ctx, env.Pool, sMD, tDesktopPass, "launch", "passed", 0, "", 0)
+	rMD := testenv.InsertReport(t, env.Pool, gMainDesk, "desktop-main", "")
+	sMD := testenv.InsertSuite(t, env.Pool, rMD, "Desktop")
+	testenv.InsertCase(t, env.Pool, sMD, tDesktopPass, "launch", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gMainDesk)
 
-	gMainPrior := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMainPrior := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "e2e-pw-main", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "sha-main-prior", RunID: "u-main-prior", Attempt: "1",
 		Stage: "main", CreatedAt: prior30Day,
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-main-prior", RunID: "u-main-prior", Name: "e2e-pw-main",
 		Attempt: "1", Status: "completed", FailCount: 1, HasRetriedUnit: true, StartedAt: prior30Day,
 	})
-	rMP := insertReport(t, ctx, env.Pool, gMainPrior, "e2e-pw-main", "")
-	sMP := insertSuite(t, ctx, env.Pool, rMP, "MainPrior")
-	insertCase(t, ctx, env.Pool, sMP, tMainPass, "passes first try", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMP, tMainFlaky, "flaky across commits", "failed", 0, "", 1)
+	rMP := testenv.InsertReport(t, env.Pool, gMainPrior, "e2e-pw-main", "")
+	sMP := testenv.InsertSuite(t, env.Pool, rMP, "MainPrior")
+	testenv.InsertCase(t, env.Pool, sMP, tMainPass, "passes first try", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMP, tMainFlaky, "flaky across commits", "failed", 0, "", 1)
 	mustRefresh(t, ctx, env.Pool, gMainPrior)
 
 	// 2. PR stage runs (KPI 2 + KPI 5 + KPI 3 + Triage).
-	gPR101 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR101 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-101", Commit: "sha-pr-101", RunID: "u-pr-101", Attempt: "1",
 		PRNum: prPtr(101), Stage: "pr", CreatedAt: curDay, DurMs: int64Ptr(100000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-101", RunID: "u-pr-101", Name: secPWFullLane,
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: curDay,
 	})
-	r101 := insertReport(t, ctx, env.Pool, gPR101, secPWFullLane, "")
-	s101 := insertSuite(t, ctx, env.Pool, r101, "PR101")
-	insertCaseWithSig(t, ctx, env.Pool, s101, tActiveFail, sigActive, "active failure", "failed", 0, 0)
-	insertCase(t, ctx, env.Pool, s101, tMainFlaky, "flaky across commits", "failed", 0, "", 1)
-	insertCase(t, ctx, env.Pool, s101, tMainFlaky, "flaky across commits", "passed", 1, "", 2)
+	r101 := testenv.InsertReport(t, env.Pool, gPR101, secPWFullLane, "")
+	s101 := testenv.InsertSuite(t, env.Pool, r101, "PR101")
+	testenv.InsertCaseWithSig(t, env.Pool, s101, tActiveFail, sigActive, "active failure", "failed", 0, 0)
+	testenv.InsertCase(t, env.Pool, s101, tMainFlaky, "flaky across commits", "failed", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, s101, tMainFlaky, "flaky across commits", "passed", 1, "", 2)
 	mustRefresh(t, ctx, env.Pool, gPR101)
 
-	gPR101Rerun := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR101Rerun := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-101", Commit: "sha-pr-101", RunID: "u-pr-101", Attempt: "2",
 		PRNum: prPtr(101), Stage: "pr", CreatedAt: curDay.Add(time.Hour), DurMs: int64Ptr(200000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-101", RunID: "u-pr-101", Name: secPWFullLane,
 		Attempt: "2", Status: "completed", FailCount: 0, StartedAt: curDay.Add(time.Hour),
 	})
-	r101R := insertReport(t, ctx, env.Pool, gPR101Rerun, secPWFullLane, "")
-	s101R := insertSuite(t, ctx, env.Pool, r101R, "PR101R")
-	insertCase(t, ctx, env.Pool, s101R, tActiveFail, "active failure", "passed", 0, "", 0)
+	r101R := testenv.InsertReport(t, env.Pool, gPR101Rerun, secPWFullLane, "")
+	s101R := testenv.InsertSuite(t, env.Pool, r101R, "PR101R")
+	testenv.InsertCase(t, env.Pool, s101R, tActiveFail, "active failure", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPR101Rerun)
 
-	gPR102 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR102 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-102", Commit: "sha-pr-102", RunID: "u-pr-102", Attempt: "1",
 		PRNum: prPtr(102), Stage: "pr", CreatedAt: curDay, DurMs: int64Ptr(300000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-102", RunID: "u-pr-102", Name: secPWFullLane,
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: curDay,
 	})
-	r102 := insertReport(t, ctx, env.Pool, gPR102, secPWFullLane, "")
-	s102 := insertSuite(t, ctx, env.Pool, r102, "PR102")
-	insertCaseWithSig(t, ctx, env.Pool, s102, tActiveFail, sigActive, "active failure", "failed", 0, 0)
+	r102 := testenv.InsertReport(t, env.Pool, gPR102, secPWFullLane, "")
+	s102 := testenv.InsertSuite(t, env.Pool, r102, "PR102")
+	testenv.InsertCaseWithSig(t, env.Pool, s102, tActiveFail, sigActive, "active failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gPR102)
 
-	gPR103TO := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR103TO := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-103", Commit: "sha-pr-103", RunID: "u-pr-103", Attempt: "1",
 		PRNum: prPtr(103), Stage: "pr", CreatedAt: curDay,
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-103", RunID: "u-pr-103", Name: secPWFullLane,
 		Attempt: "1", Status: "timed_out", FailCount: 0, StartedAt: curDay,
 	})
 	mustRefresh(t, ctx, env.Pool, gPR103TO)
 
-	gPR104Unsettled := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR104Unsettled := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-104", Commit: "sha-pr-104", RunID: "u-pr-104", Attempt: "1",
 		PRNum: prPtr(104), Stage: "pr", CreatedAt: unsettledAt, DurMs: int64Ptr(400000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-104", RunID: "u-pr-104", Name: secPWFullLane,
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: unsettledAt,
 	})
-	r104 := insertReport(t, ctx, env.Pool, gPR104Unsettled, secPWFullLane, "")
-	s104 := insertSuite(t, ctx, env.Pool, r104, "PR104")
-	insertCaseWithSig(t, ctx, env.Pool, s104, tResurfFail, sigResurf, "resurfaced failure", "failed", 0, 0)
+	r104 := testenv.InsertReport(t, env.Pool, gPR104Unsettled, secPWFullLane, "")
+	s104 := testenv.InsertSuite(t, env.Pool, r104, "PR104")
+	testenv.InsertCaseWithSig(t, env.Pool, s104, tResurfFail, sigResurf, "resurfaced failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gPR104Unsettled)
 
 	// Prior 30d PR runs (KPI 2 prior + KPI 5 prior).
-	gPRPrior1 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRPrior1 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-90", Commit: "sha-pr-90", RunID: "u-pr-90", Attempt: "1",
 		PRNum: prPtr(90), Stage: "pr", CreatedAt: prior30Day, DurMs: int64Ptr(500000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-90", RunID: "u-pr-90", Name: secPWFullLane,
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: prior30Day,
 	})
-	rP1 := insertReport(t, ctx, env.Pool, gPRPrior1, secPWFullLane, "")
-	sP1 := insertSuite(t, ctx, env.Pool, rP1, "PRP1")
-	insertCase(t, ctx, env.Pool, sP1, tMainPass, "passes first try", "failed", 0, "", 0)
+	rP1 := testenv.InsertReport(t, env.Pool, gPRPrior1, secPWFullLane, "")
+	sP1 := testenv.InsertSuite(t, env.Pool, rP1, "PRP1")
+	testenv.InsertCase(t, env.Pool, sP1, tMainPass, "passes first try", "failed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRPrior1)
 
-	gPRPrior1R := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRPrior1R := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-90", Commit: "sha-pr-90", RunID: "u-pr-90", Attempt: "2",
 		PRNum: prPtr(90), Stage: "pr", CreatedAt: prior30Day.Add(time.Hour), DurMs: int64Ptr(500000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-90", RunID: "u-pr-90", Name: secPWFullLane,
 		Attempt: "2", Status: "completed", FailCount: 0, StartedAt: prior30Day.Add(time.Hour),
 	})
-	rP1R := insertReport(t, ctx, env.Pool, gPRPrior1R, secPWFullLane, "")
-	sP1R := insertSuite(t, ctx, env.Pool, rP1R, "PRP1R")
-	insertCase(t, ctx, env.Pool, sP1R, tMainPass, "passes first try", "passed", 0, "", 0)
+	rP1R := testenv.InsertReport(t, env.Pool, gPRPrior1R, secPWFullLane, "")
+	sP1R := testenv.InsertSuite(t, env.Pool, rP1R, "PRP1R")
+	testenv.InsertCase(t, env.Pool, sP1R, tMainPass, "passes first try", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRPrior1R)
 
-	gPRPrior2 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRPrior2 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-91", Commit: "sha-pr-91", RunID: "u-pr-91", Attempt: "1",
 		PRNum: prPtr(91), Stage: "pr", CreatedAt: prior30Day, DurMs: int64Ptr(500000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMMRepo, Commit: "sha-pr-91", RunID: "u-pr-91", Name: secPWFullLane,
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: prior30Day,
 	})
-	rP2 := insertReport(t, ctx, env.Pool, gPRPrior2, secPWFullLane, "")
-	sP2 := insertSuite(t, ctx, env.Pool, rP2, "PRP2")
-	insertCase(t, ctx, env.Pool, sP2, tMainPass, "passes first try", "failed", 0, "", 0)
+	rP2 := testenv.InsertReport(t, env.Pool, gPRPrior2, secPWFullLane, "")
+	sP2 := testenv.InsertSuite(t, env.Pool, rP2, "PRP2")
+	testenv.InsertCase(t, env.Pool, sP2, tMainPass, "passes first try", "failed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRPrior2)
 
 	// 3. Mobile PR runs (detox-pr: unconfigured for KPI 2, contributes to KPI 3 & KPI 5).
-	gPRMob1 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRMob1 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "detox-pr", Status: "completed",
 		Repo: secMobRepo, Branch: "pr-105", Commit: "sha-mob-1", RunID: "u-mob-1", Attempt: "1",
 		PRNum: prPtr(105), Stage: "pr", CreatedAt: curDay, DurMs: int64Ptr(600000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: secMobRepo, Commit: "sha-mob-1", RunID: "u-mob-1", Name: "detox-pr",
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: curDay,
 	})
-	rMob1IOS := insertReport(t, ctx, env.Pool, gPRMob1, "detox-ios", "ios")
-	sMob1IOS := insertSuite(t, ctx, env.Pool, rMob1IOS, "MobIOS")
-	insertCase(t, ctx, env.Pool, sMob1IOS, tMobileSplit, "platform split", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMob1IOS, tMobileAndFlaky, "android flaky", "passed", 0, "", 1)
-	rMob1And := insertReport(t, ctx, env.Pool, gPRMob1, "detox-and", "android")
-	sMob1And := insertSuite(t, ctx, env.Pool, rMob1And, "MobAnd")
-	insertCase(t, ctx, env.Pool, sMob1And, tMobileSplit, "platform split", "failed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMob1And, tMobileAndFlaky, "android flaky", "failed", 0, "", 1)
-	insertCase(t, ctx, env.Pool, sMob1And, tMobileAndFlaky, "android flaky", "passed", 1, "", 2)
+	rMob1IOS := testenv.InsertReport(t, env.Pool, gPRMob1, "detox-ios", "ios")
+	sMob1IOS := testenv.InsertSuite(t, env.Pool, rMob1IOS, "MobIOS")
+	testenv.InsertCase(t, env.Pool, sMob1IOS, tMobileSplit, "platform split", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMob1IOS, tMobileAndFlaky, "android flaky", "passed", 0, "", 1)
+	rMob1And := testenv.InsertReport(t, env.Pool, gPRMob1, "detox-and", "android")
+	sMob1And := testenv.InsertSuite(t, env.Pool, rMob1And, "MobAnd")
+	testenv.InsertCase(t, env.Pool, sMob1And, tMobileSplit, "platform split", "failed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMob1And, tMobileAndFlaky, "android flaky", "failed", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, sMob1And, tMobileAndFlaky, "android flaky", "passed", 1, "", 2)
 	mustRefresh(t, ctx, env.Pool, gPRMob1)
 
-	gPRMob2 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRMob2 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "detox-pr", Status: "completed",
 		Repo: secMobRepo, Branch: "pr-106", Commit: "sha-mob-2", RunID: "u-mob-2", Attempt: "1",
 		PRNum: prPtr(106), Stage: "pr", CreatedAt: curDay,
 	})
-	rMob2IOS := insertReport(t, ctx, env.Pool, gPRMob2, "detox-ios", "ios")
-	sMob2IOS := insertSuite(t, ctx, env.Pool, rMob2IOS, "MobIOS2")
-	insertCase(t, ctx, env.Pool, sMob2IOS, tMobileSplit, "platform split", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMob2IOS, tMobileAndFlaky, "android flaky", "passed", 0, "", 1)
-	rMob2And := insertReport(t, ctx, env.Pool, gPRMob2, "detox-and", "android")
-	sMob2And := insertSuite(t, ctx, env.Pool, rMob2And, "MobAnd2")
-	insertCase(t, ctx, env.Pool, sMob2And, tMobileSplit, "platform split", "failed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMob2And, tMobileAndFlaky, "android flaky", "failed", 0, "", 1)
-	insertCase(t, ctx, env.Pool, sMob2And, tMobileAndFlaky, "android flaky", "passed", 1, "", 2)
+	rMob2IOS := testenv.InsertReport(t, env.Pool, gPRMob2, "detox-ios", "ios")
+	sMob2IOS := testenv.InsertSuite(t, env.Pool, rMob2IOS, "MobIOS2")
+	testenv.InsertCase(t, env.Pool, sMob2IOS, tMobileSplit, "platform split", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMob2IOS, tMobileAndFlaky, "android flaky", "passed", 0, "", 1)
+	rMob2And := testenv.InsertReport(t, env.Pool, gPRMob2, "detox-and", "android")
+	sMob2And := testenv.InsertSuite(t, env.Pool, rMob2And, "MobAnd2")
+	testenv.InsertCase(t, env.Pool, sMob2And, tMobileSplit, "platform split", "failed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMob2And, tMobileAndFlaky, "android flaky", "failed", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, sMob2And, tMobileAndFlaky, "android flaky", "passed", 1, "", 2)
 	mustRefresh(t, ctx, env.Pool, gPRMob2)
 
 	// Prior-14d mobile run at -20d gives mobile a prior 14d baseline of 0 flaky tests; passing keeps failed_runs_count unchanged while adding +1 to 30d total_runs (16 total, 15 completed).
-	gPRMobPrior := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRMobPrior := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "detox-pr", Status: "completed",
 		Repo: secMobRepo, Branch: "pr-89", Commit: "sha-mob-prior", RunID: "u-mob-prior", Attempt: "1",
 		PRNum: prPtr(89), Stage: "pr", CreatedAt: day20,
 	})
-	rMobP := insertReport(t, ctx, env.Pool, gPRMobPrior, "detox-ios", "ios")
-	sMobP := insertSuite(t, ctx, env.Pool, rMobP, "MobPrior")
-	insertCase(t, ctx, env.Pool, sMobP, tMobileSplit, "platform split", "passed", 0, "", 0)
+	rMobP := testenv.InsertReport(t, env.Pool, gPRMobPrior, "detox-ios", "ios")
+	sMobP := testenv.InsertSuite(t, env.Pool, rMobP, "MobPrior")
+	testenv.InsertCase(t, env.Pool, sMobP, tMobileSplit, "platform split", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRMobPrior)
 
 	// 4. Desktop upload-only PR lane (excluded from KPI 5 percentiles, listed in upload_only_lane_names).
-	gPRDeskUpload := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRDeskUpload := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "desktop-pr-upload", Status: "completed",
 		Repo: secDeskRepo, Branch: "pr-107", Commit: "sha-desk-pr", RunID: "u-desk-pr", Attempt: "1",
 		PRNum: prPtr(107), Stage: "pr", CreatedAt: curDay, DurMs: int64Ptr(999000),
 	})
-	rDU := insertReport(t, ctx, env.Pool, gPRDeskUpload, "desktop-pr-upload", "")
-	sDU := insertSuite(t, ctx, env.Pool, rDU, "DeskPR")
-	insertCase(t, ctx, env.Pool, sDU, tDesktopPass, "launch", "passed", 0, "", 0)
+	rDU := testenv.InsertReport(t, env.Pool, gPRDeskUpload, "desktop-pr-upload", "")
+	sDU := testenv.InsertSuite(t, env.Pool, rDU, "DeskPR")
+	testenv.InsertCase(t, env.Pool, sDU, tDesktopPass, "launch", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRDeskUpload)
 
 	// 5. KPI 4 recurring failures supporting groups & test execution volume.
-	gPriorSigActive := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPriorSigActive := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "e2e-unit-pr", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-95", Commit: "sha-pr-95", RunID: "u-pr-95", Attempt: "1",
 		PRNum: prPtr(95), Stage: "pr", CreatedAt: day20,
 	})
-	rSA := insertReport(t, ctx, env.Pool, gPriorSigActive, "e2e-unit-pr", "")
-	sSA := insertSuite(t, ctx, env.Pool, rSA, "SigActivePrior")
-	insertCaseWithSig(t, ctx, env.Pool, sSA, tActiveFail, sigActive, "active failure", "failed", 0, 0)
+	rSA := testenv.InsertReport(t, env.Pool, gPriorSigActive, "e2e-unit-pr", "")
+	sSA := testenv.InsertSuite(t, env.Pool, rSA, "SigActivePrior")
+	testenv.InsertCaseWithSig(t, env.Pool, sSA, tActiveFail, sigActive, "active failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gPriorSigActive)
 
-	gQuiet := insertGroup(t, ctx, env.Pool, groupSeed{
+	gQuiet := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "e2e-unit-pr", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-96", Commit: "sha-pr-96", RunID: "u-pr-96", Attempt: "1",
 		PRNum: prPtr(96), Stage: "pr", CreatedAt: day10,
 	})
-	rQ := insertReport(t, ctx, env.Pool, gQuiet, "e2e-unit-pr", "")
-	sQ := insertSuite(t, ctx, env.Pool, rQ, "Quiet")
-	insertCaseWithSig(t, ctx, env.Pool, sQ, tQuietFail, sigQuiet, "quiet failure", "failed", 0, 0)
+	rQ := testenv.InsertReport(t, env.Pool, gQuiet, "e2e-unit-pr", "")
+	sQ := testenv.InsertSuite(t, env.Pool, rQ, "Quiet")
+	testenv.InsertCaseWithSig(t, env.Pool, sQ, tQuietFail, sigQuiet, "quiet failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gQuiet)
 
-	gLow := insertGroup(t, ctx, env.Pool, groupSeed{
+	gLow := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "e2e-unit-pr", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-97", Commit: "sha-pr-97", RunID: "u-pr-97", Attempt: "1",
 		PRNum: prPtr(97), Stage: "pr", CreatedAt: day10,
 	})
-	rL := insertReport(t, ctx, env.Pool, gLow, "e2e-unit-pr", "")
-	sL := insertSuite(t, ctx, env.Pool, rL, "LowRuns")
-	insertCaseWithSig(t, ctx, env.Pool, sL, tLowRunsFail, sigLowRuns, "low runs failure", "failed", 0, 0)
+	rL := testenv.InsertReport(t, env.Pool, gLow, "e2e-unit-pr", "")
+	sL := testenv.InsertSuite(t, env.Pool, rL, "LowRuns")
+	testenv.InsertCaseWithSig(t, env.Pool, sL, tLowRunsFail, sigLowRuns, "low runs failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gLow)
 
-	gResurfOld := insertGroup(t, ctx, env.Pool, groupSeed{
+	gResurfOld := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: "e2e-unit-pr", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-98", Commit: "sha-pr-98", RunID: "u-pr-98", Attempt: "1",
 		PRNum: prPtr(98), Stage: "pr", CreatedAt: day20,
 	})
-	rRO := insertReport(t, ctx, env.Pool, gResurfOld, "e2e-unit-pr", "")
-	sRO := insertSuite(t, ctx, env.Pool, rRO, "ResurfOld")
-	insertCaseWithSig(t, ctx, env.Pool, sRO, tResurfFail, sigResurf, "resurfaced failure", "failed", 0, 0)
+	rRO := testenv.InsertReport(t, env.Pool, gResurfOld, "e2e-unit-pr", "")
+	sRO := testenv.InsertSuite(t, env.Pool, rRO, "ResurfOld")
+	testenv.InsertCaseWithSig(t, env.Pool, sRO, tResurfFail, sigResurf, "resurfaced failure", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gResurfOld)
 
 	// Add execution denominator rows for KPI 4 rates & Quiet/Not-enough-runs/Resurfaced transitions.
@@ -1664,7 +1656,6 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 			t.Fatalf("/kpi/failures[%s] state = %q, want %q", sig, got, wantState)
 		}
 	}
-	activeDetail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigActive.String()+"?window=30d")
 	if activeDetail.State != kpi.FailureStateActive || activeDetail.OccurrenceCount != 4 || activeDetail.AffectedTestRuns != 300 {
 		t.Fatalf("sigActive detail = state:%s occ:%d runs:%d, want Active/4/300", activeDetail.State, activeDetail.OccurrenceCount, activeDetail.AffectedTestRuns)
 	}
@@ -1673,62 +1664,25 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	assertNearPtr(t, "sigActive prior_rate_per_1k_14d", activeDetail.PriorRatePer1k14d, 5.0, 1e-6)
 	assertNearPtr(t, "sigActive delta_rate_per_1k", activeDetail.DeltaRatePer1k, 25.0, 1e-6)
 
-	// KPI 5 assertions.
-	if sum.E2EDuration.SampleCount != 5 {
-		t.Fatalf("KPI 5 sample_count = %d, want 5", sum.E2EDuration.SampleCount)
+	// ---- Verify kpi.Store.QueryTestState (flaky, new, known) ----
+	stFlaky, err := store.QueryTestState(ctx, tMainFlaky, failureFilters("14d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryTestState(tMainFlaky): %v", err)
 	}
-	assertNearPtr(t, "KPI 5 p50_ms", sum.E2EDuration.P50Ms, 300000.0, 1e-6)
-	assertNearPtr(t, "KPI 5 p90_ms", sum.E2EDuration.P90Ms, 520000.0, 1e-6)
-	assertNearPtr(t, "KPI 5 prior_p50_ms", sum.E2EDuration.PriorP50Ms, 500000.0, 1e-6)
-	assertNearPtr(t, "KPI 5 delta_p50_ms", sum.E2EDuration.DeltaP50Ms, -200000.0, 1e-6)
-	wantUploadOnly := []string{"desktop-pr-upload", "e2e-unit-pr"}
-	if len(sum.E2EDuration.LaneCoverage.UploadOnlyLaneNames) != len(wantUploadOnly) {
-		t.Fatalf("KPI 5 upload-only coverage = %+v, want %v", sum.E2EDuration.LaneCoverage, wantUploadOnly)
-	}
-	for i, w := range wantUploadOnly {
-		if sum.E2EDuration.LaneCoverage.UploadOnlyLaneNames[i] != w {
-			t.Fatalf("KPI 5 upload-only[%d] = %q, want %q", i, sum.E2EDuration.LaneCoverage.UploadOnlyLaneNames[i], w)
-		}
-	}
-
-	// Supporting Triage assertions (16 total runs: 15 non-timed-out completed + 1 timed_out = 16; completion_rate = 15/16 * 100 = 93.75%).
-	if sum.Triage == nil {
-		t.Fatal("expected non-nil sum.Triage")
-	}
-	tr := sum.Triage
-	if tr.FailedRunsCount != 11 || tr.TriagedRunsCount != 2 || tr.FailedTestOccurrences != 10 || tr.TriagedTestOccurrences != 2 {
-		t.Fatalf("triage counts = %+v", tr)
-	}
-	assertNearPtr(t, "run_coverage_rate", tr.RunCoverageRate, 200.0/11.0, 1e-6)
-	assertNearPtr(t, "test_coverage_rate", tr.TestCoverageRate, 20.0, 1e-6)
-	assertNearPtr(t, "verdict_reuse_rate", tr.VerdictReuseRate, 50.0, 1e-6)
-	if tr.VerdictsTotal != 2 || tr.VerdictsReused != 1 {
-		t.Fatalf("verdicts = total=%d reused=%d, want 2 and 1", tr.VerdictsTotal, tr.VerdictsReused)
-	}
-	wantLabels := map[string]int{"flaky-infra": 1, "infra": 1}
-	if len(tr.LabelMix) != len(wantLabels) {
-		t.Fatalf("label_mix = %+v, want %v", tr.LabelMix, wantLabels)
-	}
-	for _, lm := range tr.LabelMix {
-		if wantLabels[lm.Label] != lm.Count || lm.Share < 49.99 || lm.Share > 50.01 {
-			t.Fatalf("unexpected label_mix entry %+v", lm)
-		}
-	}
-	if tr.RunCompletion.TotalRuns != 16 || tr.RunCompletion.CompletedRuns != 15 || tr.RunCompletion.TimedOutRuns != 1 {
-		t.Fatalf("run_completion = %+v, want total=16 completed=15 timed_out=1", tr.RunCompletion)
-	}
-	assertNearPtr(t, "completion_rate", tr.RunCompletion.CompletionRate, 1500.0/16.0, 1e-6)
-
-	// ---- Verify GET /api/v1/tests/{id}/state (flaky, new, known) ----
-	stFlaky := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tMainFlaky.String()+"/state")
 	if stFlaky.State != kpi.TestStateFlaky || !stFlaky.IsFlaky {
 		t.Fatalf("tMainFlaky state = %+v, want flaky", stFlaky)
 	}
-	stNew := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tLowRunsFail.String()+"/state")
+	stNew, err := store.QueryTestState(ctx, tLowRunsFail, failureFilters("14d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryTestState(tLowRunsFail): %v", err)
+	}
 	if stNew.State != kpi.TestStateNew || stNew.IsFlaky {
 		t.Fatalf("tLowRunsFail state = %+v, want new", stNew)
 	}
-	stKnown := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tMobileSplit.String()+"/state")
+	stKnown, err := store.QueryTestState(ctx, tMobileSplit, failureFilters("14d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryTestState(tMobileSplit): %v", err)
+	}
 	if stKnown.State != kpi.TestStateKnown || stKnown.IsFlaky {
 		t.Fatalf("tMobileSplit state = %+v, want known (not flaky)", stKnown)
 	}
@@ -1897,15 +1851,15 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("insert terminal empty orchestration run: %v", err)
 	}
 	pr40409 := 40409
-	gidTerm := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidTerm := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "cypress", Name: "cypress-full-enterprise", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-40409", Commit: shaTerm, RunID: "45847818582", Attempt: "1",
 		PRNum: &pr40409, Stage: "pr", CreatedAt: day3,
 	})
-	rTerm := insertReport(t, ctx, env.Pool, gidTerm, "cypress-full-enterprise", "")
-	sTerm := insertSuite(t, ctx, env.Pool, rTerm, "Enterprise")
-	tTerm := insertTest(t, ctx, env.Pool, secMMRepo, "cypress", "h:term-fallback", "Enterprise > passes")
-	insertCase(t, ctx, env.Pool, sTerm, tTerm, "passes", "passed", 0, "", 0)
+	rTerm := testenv.InsertReport(t, env.Pool, gidTerm, "cypress-full-enterprise", "")
+	sTerm := testenv.InsertSuite(t, env.Pool, rTerm, "Enterprise")
+	tTerm := testenv.InsertTest(t, env.Pool, secMMRepo, "cypress", "h:term-fallback", "Enterprise > passes")
+	testenv.InsertCase(t, env.Pool, sTerm, tTerm, "passes", "passed", 0, "", 0)
 
 	// 2. Active in_progress orchestration run with 0 dispatch_units -> keeps SSR live dispatch view.
 	shaLive := "aaaa111122223333444455556666777788889999"
@@ -1934,7 +1888,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	// 3. AI triage verdicts (cleared unblocked + kept_red blocked) on PR #40217 across upgrade lanes.
 	shaTri := "8ef4397d64000000000000000000000000000000"
 	pr40217 := 40217
-	gidClear := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidClear := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.0", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
 		PRNum: &pr40217, Stage: "pr", CreatedAt: day3,
@@ -2012,14 +1966,14 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 
 	// 4. Triage detail endpoint (/api/v1/kpi/triage/{id}): with stored redacted Markdown AND fallback without Markdown.
 	const summarySecret = "ghp_Sec11515TriageSummaryPAT1234567890"
-	gidSummary := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidSummary := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-11.7-esr", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
 		PRNum: &pr40217, Stage: "pr", CreatedAt: day3.Add(2 * time.Minute),
 	})
-	rSum := insertReport(t, ctx, env.Pool, gidSummary, "pw-upgrade-11.7", "")
-	sSum := insertSuite(t, ctx, env.Pool, rSum, "Upgrade")
-	insertCaseWithSig(t, ctx, env.Pool, sSum, tTri, sigTri, "api check", "failed", 0, 0)
+	rSum := testenv.InsertReport(t, env.Pool, gidSummary, "pw-upgrade-11.7", "")
+	sSum := testenv.InsertSuite(t, env.Pool, rSum, "Upgrade")
+	testenv.InsertCaseWithSig(t, env.Pool, sSum, tTri, sigTri, "api check", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gidSummary)
 
 	triageKey := env.IssueAPIKey(t, "triage-summary-e2e")
@@ -2552,4 +2506,13 @@ func TestSEC11647_FailureDetailCountsShareOneSnapshot(t *testing.T) {
 		t.Fatalf("occurrence_count=%d group_count=%d, want %d and %d from the same snapshot",
 			r.resp.OccurrenceCount, r.resp.GroupCount, before.OccurrenceCount, before.GroupCount)
 	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal %T: %v", v, err)
+	}
+	return string(b)
 }

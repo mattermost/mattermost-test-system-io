@@ -150,18 +150,3 @@ func TestRunFilterParamsStatusFailedAndFlakySQL(t *testing.T) {
 		}
 	}
 }
-
-func TestGroupedCache_BoundedRetryOnCanceledCompute(t *testing.T) {
-	c := newGroupedCache(5 * time.Second)
-	var calls atomic.Int32
-	_, err := c.get(t.Context(), 50, 0, "", "", RunFilterParams{}, func(context.Context) ([]byte, error) {
-		calls.Add(1)
-		return nil, context.Canceled
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if got := calls.Load(); got != maxGroupedCacheRetries+1 {
-		t.Fatalf("calls = %d, want %d (bounded retries)", got, maxGroupedCacheRetries+1)
-	}
-}

@@ -12,11 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type dbQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // Store reads pre-aggregated KPI rollups from PostgreSQL.
 type Store struct {
 	Pool *pgxpool.Pool
@@ -88,9 +83,6 @@ const (
 // Supported sort literals for /kpi/prs/red.
 const (
 	SortCreatedDesc = "created_desc"
-	SortAgeDesc     = "age_desc"
-	SortPRDesc      = "pr_desc"
-	SortReasonAsc   = "reason_asc"
 )
 
 // Attribution reason literals for red PR E2E lanes (KPI 2).
@@ -155,21 +147,6 @@ type FilterParams struct {
 	PriorToDate   time.Time `json:"-"`
 }
 
-// LaneCoverage declares which lanes contributed to a KPI calculation, including
-// orchestrated vs upload-only distinction.
-type LaneCoverage struct {
-	TotalLanes           int      `json:"total_lanes"`
-	OrchestratedLanes    int      `json:"orchestrated_lanes"`
-	UploadOnlyLanes      int      `json:"upload_only_lanes"`
-	StrictSupportedLanes int      `json:"strict_supported_lanes"`
-	TotalRuns            int      `json:"total_runs"`
-	OrchestratedRuns     int      `json:"orchestrated_runs"`
-	UploadOnlyRuns       int      `json:"upload_only_runs"`
-	CoveredLanes         []string `json:"covered_lanes"`
-	UploadOnlyLaneNames  []string `json:"upload_only_lane_names"`
-	Notes                []string `json:"notes"`
-}
-
 // TestLevelPassRate holds KPI 1 primary test-level pass rate on main attempt 1.
 type TestLevelPassRate struct {
 	PassRate           *float64 `json:"pass_rate"`
@@ -214,10 +191,9 @@ type MainLaneRow struct {
 
 // MainPassRate bundles KPI 1 primary, secondary, per-lane breakdown, and coverage.
 type MainPassRate struct {
-	TestLevel    TestLevelPassRate `json:"test_level"`
-	LaneLevel    LaneLevelPassRate `json:"lane_level"`
-	ByLane       []MainLaneRow     `json:"by_lane"`
-	LaneCoverage LaneCoverage      `json:"lane_coverage"`
+	TestLevel TestLevelPassRate `json:"test_level"`
+	LaneLevel LaneLevelPassRate `json:"lane_level"`
+	ByLane    []MainLaneRow     `json:"by_lane"`
 }
 
 // AppFlakyCount aggregates flaky test counts for one app.
@@ -673,4 +649,61 @@ type FailureDetailResponse struct {
 	AffectedTestsLimit     int                   `json:"affected_tests_limit"`
 	AffectedRepos          []FailureAffectedRepo `json:"affected_repos"`
 	PRNumbers              []int                 `json:"pr_numbers"`
+}
+
+// TriageLabelMix describes one verdict label's count and percentage share.
+type TriageLabelMix struct {
+	Label string  `json:"label"`
+	Count int     `json:"count"`
+	Share float64 `json:"share"`
+}
+
+// RunCompletionSummary summarizes run lifecycle completion vs incomplete and timed-out runs.
+// TotalRuns == CompletedRuns + IncompleteRuns + TimedOutRuns + InProgressRuns (mutually exclusive:
+// runs with orch_status='timed_out' are counted in TimedOutRuns and subtracted from their group_status
+// bucket so timed-out runs are neither double-counted nor dropped).
+// CompletionRate = CompletedRuns / (TotalRuns - InProgressRuns) * 100 (nil when denominator is 0).
+type RunCompletionSummary struct {
+	TotalRuns      int      `json:"total_runs"`
+	CompletedRuns  int      `json:"completed_runs"`
+	IncompleteRuns int      `json:"incomplete_runs"`
+	InProgressRuns int      `json:"in_progress_runs"`
+	TimedOutRuns   int      `json:"timed_out_runs"`
+	CompletionRate *float64 `json:"completion_rate"`
+}
+
+// TriageSummary holds SEC-11520 triage coverage, verdict reuse, label mix, and run completion metrics.
+type TriageSummary struct {
+	RunCoverageRate        *float64             `json:"run_coverage_rate"`
+	TestCoverageRate       *float64             `json:"test_coverage_rate"`
+	FailedRunsCount        int                  `json:"failed_runs_count"`
+	TriagedRunsCount       int                  `json:"triaged_runs_count"`
+	FailedTestOccurrences  int                  `json:"failed_test_occurrences"`
+	TriagedTestOccurrences int                  `json:"triaged_test_occurrences"`
+	VerdictReuseRate       *float64             `json:"verdict_reuse_rate"`
+	VerdictsTotal          int                  `json:"verdicts_total"`
+	VerdictsReused         int                  `json:"verdicts_reused"`
+	LabelMix               []TriageLabelMix     `json:"label_mix"`
+	RunCompletion          RunCompletionSummary `json:"run_completion"`
+}
+
+// TestStateResponse is the wire shape for GET /api/v1/tests/{id}/state.
+// error_context is deliberately excluded and never queried.
+type TestStateResponse struct {
+	TestID              string    `json:"test_id"`
+	TestKey             string    `json:"test_key"`
+	ZephyrKey           *string   `json:"zephyr_key"`
+	File                string    `json:"file"`
+	FullTitle           string    `json:"full_title"`
+	Repository          string    `json:"repository"`
+	App                 string    `json:"app"`
+	Framework           string    `json:"framework"`
+	State               string    `json:"state"`
+	IsFlaky             bool      `json:"is_flaky"`
+	FlakyCommitCount14d int       `json:"flaky_commit_count_14d"`
+	TotalCommits        int       `json:"total_commits"`
+	TotalRuns           int       `json:"total_runs"`
+	FirstSeenAt         time.Time `json:"first_seen_at"`
+	LastSeenAt          time.Time `json:"last_seen_at"`
+	LatestVerdictLabel  *string   `json:"latest_verdict_label"`
 }

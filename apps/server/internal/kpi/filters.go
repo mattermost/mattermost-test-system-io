@@ -6,9 +6,6 @@ import (
 	"math"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 )
 
 // ErrValidation indicates an invalid KPI query parameter.
@@ -127,6 +124,16 @@ func (b *sqlFilterBuilder) appendCommonFilters(alias string, f FilterParams, inc
 }
 
 func (b *sqlFilterBuilder) appendSignatureExecFilters(alias string, f FilterParams) string {
+	var sb strings.Builder
+	sb.WriteString(b.appendCommonFilters(alias, f, true))
+	if f.Platform != "" {
+		ph := b.add(f.Platform)
+		fmt.Fprintf(&sb, " AND %s.platform = %s", alias, ph)
+	}
+	return sb.String()
+}
+
+func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) string {
 	var sb strings.Builder
 	sb.WriteString(b.appendCommonFilters(alias, f, true))
 	if f.Platform != "" {

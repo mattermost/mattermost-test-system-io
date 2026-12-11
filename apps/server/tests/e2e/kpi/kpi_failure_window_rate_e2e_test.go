@@ -4,7 +4,6 @@
 package kpie2e
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -25,8 +24,8 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 
-	tWindow := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:wr-window", "WR > hit in window")
-	tHistory := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:wr-history", "WR > hit 35d ago only")
+	tWindow := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:wr-window", "WR > hit in window")
+	tHistory := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:wr-history", "WR > hit 35d ago only")
 
 	var sig uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
@@ -111,7 +110,7 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 
-	testID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:deep-chain", "RF > deep merge chain")
+	testID := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:deep-chain", "RF > deep merge chain")
 
 	const chainLinks = 33
 	nodes := make([]uuid.UUID, chainLinks+1)
@@ -177,25 +176,14 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 		{"33_links", hop33},
 		{"32_links", hop32},
 	} {
-		detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+tc.sigID.String()+"?lane=e2e-deep-chain&window=30d")
+		detail, err := store.QueryFailureDetail(ctx, tc.sigID, failureFilters("30d", "", "", "e2e-deep-chain"))
+		if err != nil {
+			t.Fatalf("%s QueryFailureDetail: %v", tc.name, err)
+		}
 		if detail.CanonicalSignatureID != root.String() || detail.OccurrenceCount != 3 || len(detail.MergedSignatureIDs) != chainLinks {
 			t.Fatalf("%s detail = canon:%s occ:%d merged:%d, want canon:%s occ:3 merged:%d",
 				tc.name, detail.CanonicalSignatureID, detail.OccurrenceCount, len(detail.MergedSignatureIDs), root, chainLinks)
 		}
-	}
-
-	summary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?lane=e2e-deep-chain&window=30d")
-	if summary.RecurringFailures == nil || summary.RecurringFailures.TotalSignatures != 1 || summary.RecurringFailures.TotalOccurrences != 3 {
-		t.Fatalf("summary.RecurringFailures = %+v, want total_sig=1 total_occ=3", summary.RecurringFailures)
-	}
-	weeklyCountSum := 0
-	for _, wp := range summary.WeeklySeries {
-		if wp.RecurringFailuresCount != nil {
-			weeklyCountSum += *wp.RecurringFailuresCount
-		}
-	}
-	if weeklyCountSum != 1 {
-		t.Fatalf("weekly recurring_failures_count sum = %d, want 1", weeklyCountSum)
 	}
 }
 

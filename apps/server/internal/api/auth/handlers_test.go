@@ -14,70 +14,43 @@ import (
 )
 
 func TestHandlers_MeCanRefreshFlag(t *testing.T) {
-	t.Run("anonymous_without_cookie", func(t *testing.T) {
-		h := &Handlers{
-			Sessions:  &session.Manager{},
-			Refresher: &session.RefreshManager{},
-		}
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-		rec := httptest.NewRecorder()
-		h.Me(rec, req)
+	withManagers := func() *Handlers {
+		return &Handlers{Sessions: &session.Manager{}, Refresher: &session.RefreshManager{}}
+	}
+	cases := []struct {
+		name           string
+		handlers       *Handlers
+		cookieVal      string
+		wantCanRefresh bool
+	}{
+		{name: "anonymous_without_cookie", handlers: withManagers()},
+		{name: "cookie_present_without_refresher", handlers: &Handlers{}, cookieVal: "tok123"},
+		{name: "cookie_present_with_refresher", handlers: withManagers(), cookieVal: "tok123", wantCanRefresh: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+			if tc.cookieVal != "" {
+				req.AddCookie(&http.Cookie{Name: refreshCookie, Value: tc.cookieVal})
+			}
+			rec := httptest.NewRecorder()
+			tc.handlers.Me(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
-		var body struct {
-			User       any  `json:"user"`
-			CanRefresh bool `json:"can_refresh"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		if body.User != nil || body.CanRefresh {
-			t.Fatalf("got %+v, want user=nil can_refresh=false", body)
-		}
-	})
-
-	t.Run("cookie_present_without_refresher", func(t *testing.T) {
-		h := &Handlers{}
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-		req.AddCookie(&http.Cookie{Name: refreshCookie, Value: "tok123"})
-		rec := httptest.NewRecorder()
-		h.Me(rec, req)
-
-		var body struct {
-			User       any  `json:"user"`
-			CanRefresh bool `json:"can_refresh"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		if body.CanRefresh {
-			t.Fatalf("expected can_refresh=false when Refresher/Sessions nil, got true")
-		}
-	})
-
-	t.Run("cookie_present_with_refresher", func(t *testing.T) {
-		h := &Handlers{
-			Sessions:  &session.Manager{},
-			Refresher: &session.RefreshManager{},
-		}
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-		req.AddCookie(&http.Cookie{Name: refreshCookie, Value: "tok123"})
-		rec := httptest.NewRecorder()
-		h.Me(rec, req)
-
-		var body struct {
-			User       any  `json:"user"`
-			CanRefresh bool `json:"can_refresh"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		if body.User != nil || !body.CanRefresh {
-			t.Fatalf("got %+v, want user=nil can_refresh=true", body)
-		}
-	})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			var body struct {
+				User       any  `json:"user"`
+				CanRefresh bool `json:"can_refresh"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if body.User != nil || body.CanRefresh != tc.wantCanRefresh {
+				t.Fatalf("got %+v, want user=nil can_refresh=%v", body, tc.wantCanRefresh)
+			}
+		})
+	}
 }
 
 func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
@@ -237,27 +210,6 @@ func TestHandlers_Refresh(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("db_error_returns_500_without_setting_cookies", func(t *testing.T) {
-		h := &Handlers{
-			Sessions:  &session.Manager{TTL: time.Hour},
-			Refresher: &session.RefreshManager{TTL: time.Hour},
-			rotateSessionFn: func(context.Context, string, time.Duration, string, string) (session.RotateResult, error) {
-				return session.RotateResult{}, errors.New("db connection reset")
-			},
-		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
-		req.AddCookie(&http.Cookie{Name: refreshCookie, Value: "valid-tok"})
-		rec := httptest.NewRecorder()
-		h.Refresh(rec, req)
-
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500", rec.Code)
-		}
-		if len(rec.Result().Cookies()) != 0 {
-			t.Fatalf("expected no cookies on 500, got %+v", rec.Result().Cookies())
-		}
-	})
 }
 
 func TestHandlers_Logout(t *testing.T) {

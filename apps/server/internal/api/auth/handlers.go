@@ -113,27 +113,11 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     session.CookieName,
-		Value:    cookieVal,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  time.Now().Add(h.Sessions.TTL),
-	})
+	setAuthCookie(w, r, session.CookieName, "/", cookieVal, time.Now().Add(h.Sessions.TTL))
 
 	if h.Refresher != nil {
 		if refreshTok, err := h.Refresher.Issue(r.Context(), sess.ID); err == nil {
-			http.SetCookie(w, &http.Cookie{
-				Name:     refreshCookie,
-				Value:    refreshTok,
-				Path:     "/api/v1/auth/",
-				HttpOnly: true,
-				Secure:   r.TLS != nil,
-				SameSite: http.SameSiteLaxMode,
-				Expires:  time.Now().Add(h.Refresher.TTL),
-			})
+			setAuthCookie(w, r, refreshCookie, "/api/v1/auth/", refreshTok, time.Now().Add(h.Refresher.TTL))
 		} else {
 			slog.Warn("auth: failed to issue refresh token on callback", "session_id", sess.ID, "err", err)
 		}
@@ -181,13 +165,13 @@ func (h *Handlers) hasRefreshCookie(r *http.Request) bool {
 // token and updates the underlying session token in place.
 func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 	if h.Refresher == nil || h.Sessions == nil {
-		expireRefreshCookie(w, r)
+		expireCookie(w, r, refreshCookie, "/api/v1/auth/")
 		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 		return
 	}
 	c, err := r.Cookie(refreshCookie)
 	if err != nil || c.Value == "" {
-		expireRefreshCookie(w, r)
+		expireCookie(w, r, refreshCookie, "/api/v1/auth/")
 		apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 		return
 	}
@@ -199,8 +183,8 @@ func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, session.ErrNotFound) || errors.Is(err, session.ErrReuseDetected) {
-			expireSessionCookie(w, r)
-			expireRefreshCookie(w, r)
+			expireCookie(w, r, session.CookieName, "/")
+			expireCookie(w, r, refreshCookie, "/api/v1/auth/")
 			apiroot.WriteError(w, r, apiroot.ErrSessionExpired)
 			return
 		}
@@ -208,24 +192,8 @@ func (h *Handlers) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     session.CookieName,
-		Value:    res.SessionToken,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  time.Now().Add(h.Sessions.TTL),
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     refreshCookie,
-		Value:    res.RefreshToken,
-		Path:     "/api/v1/auth/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  time.Now().Add(h.Refresher.TTL),
-	})
+	setAuthCookie(w, r, session.CookieName, "/", res.SessionToken, time.Now().Add(h.Sessions.TTL))
+	setAuthCookie(w, r, refreshCookie, "/api/v1/auth/", res.RefreshToken, time.Now().Add(h.Refresher.TTL))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -244,23 +212,23 @@ func (h *Handlers) rotateSession(
 	return h.Refresher.Rotate(ctx, tok, sessionTTL, ip, userAgent)
 }
 
-func expireSessionCookie(w http.ResponseWriter, r *http.Request) {
+func setAuthCookie(w http.ResponseWriter, r *http.Request, name, path, value string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     session.CookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
+		Name:     name,
+		Value:    value,
+		Path:     path,
 		HttpOnly: true,
 		Secure:   r.TLS != nil,
 		SameSite: http.SameSiteLaxMode,
+		Expires:  expires,
 	})
 }
 
-func expireRefreshCookie(w http.ResponseWriter, r *http.Request) {
+func expireCookie(w http.ResponseWriter, r *http.Request, name, path string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     refreshCookie,
+		Name:     name,
 		Value:    "",
-		Path:     "/api/v1/auth/",
+		Path:     path,
 		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   r.TLS != nil,
@@ -288,10 +256,10 @@ func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if sessErr == nil {
-		expireSessionCookie(w, r)
+		expireCookie(w, r, session.CookieName, "/")
 	}
 	if refErr == nil {
-		expireRefreshCookie(w, r)
+		expireCookie(w, r, refreshCookie, "/api/v1/auth/")
 	}
 	if revokeErr := errors.Join(sessErr, refErr); revokeErr != nil {
 		slog.Default().Warn("logout revocation failed", slog.String("error", revokeErr.Error()))

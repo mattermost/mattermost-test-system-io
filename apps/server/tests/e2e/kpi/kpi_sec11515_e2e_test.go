@@ -11,7 +11,6 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -290,17 +289,6 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 
 	prsRedBody := getRaw(t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
 	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/prs/red", prsRedBody, sentinels)
-
-	// 5. Assert zero leakage across ALL SSR HTML pages (/kpi, /kpi/prs, /kpi/failures/{id}).
-	for _, ssrPath := range []string{
-		"/kpi",
-		"/kpi/prs",
-		"/kpi/failures/" + sigOld.String(),
-		"/kpi/failures/" + sigCanon.String(),
-	} {
-		htmlBody := getRaw(t, env.ServerURL+ssrPath)
-		assertNoSecretOrContextLeak(t, "SSR "+ssrPath, htmlBody, sentinels)
-	}
 }
 
 // TestSEC11515_TwoPlatformMobileCase verifies simultaneously across /api/v1/kpi/summary,
@@ -409,145 +397,6 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 	andFlakyIOSState := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tAndroidFlaky.String()+"/state?app=mobile&platform=ios")
 	if andFlakyIOSState.IsFlaky || andFlakyIOSState.FlakyCommitCount14d != 0 || andFlakyIOSState.State != kpi.TestStateKnown {
 		t.Fatalf("tAndroidFlaky on ios state = %+v, want state=known is_flaky=false flaky_14d=0", andFlakyIOSState)
-	}
-
-	// 4. SSR GET /kpi?app=mobile&window=14d
-	mobileHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&window=14d")
-	for _, want := range []string{`>1<`, `View flaky tests`, `Last 14d`} {
-		if !strings.Contains(mobileHTML, want) {
-			t.Fatalf("SSR /kpi?app=mobile&window=14d missing %q", want)
-		}
-	}
-	iosHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&platform=ios&window=14d")
-	if strings.Contains(iosHTML, `View flaky tests`) || !strings.Contains(iosHTML, `>0<`) {
-		t.Fatalf("SSR /kpi?app=mobile&platform=ios&window=14d must show 0 flaky tests without View flaky tests link")
-	}
-}
-
-// TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL verifies DB-backed URL resolution for
-// FlakyTestRow.LastRunURL (picking only the lane that flaked on the last flaky commit and ignoring
-// out-of-window runs) and FailureDetailResponse.LatestRunURL / View latest run SSR link.
-func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
-	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithReaperDisabled())
-	ctx := t.Context()
-
-	now := time.Now().UTC().Truncate(time.Second)
-	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	day5 := todayMidnight.AddDate(0, 0, -5).Add(12 * time.Hour)
-	day2 := todayMidnight.AddDate(0, 0, -2).Add(12 * time.Hour)
-	outOfWindowNewer := todayMidnight.AddDate(0, 0, 2).Add(12 * time.Hour)
-
-	tFlaky := insertTest(t, ctx, env.Pool, secMMRepo, "playwright", "h:flaky-lane-pick", "Flaky > lane precision")
-
-	// Future out-of-window run that is NEWER than day2 in lane-b-flaky: without the window upper-bound
-	// filter on populateFlakyLastRunURLs, DISTINCT ON ... created_at DESC would wrongly link run 900.
-	insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
-		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "900", Attempt: "1",
-		Stage: "main", CreatedAt: outOfWindowNewer,
-	})
-
-	// Commit 1 (day5): mixed in lane-b-flaky, plus failure signature attached for LatestRunURL baseline.
-	gidC1 := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
-		Repo: secMMRepo, Branch: "main", Commit: "cafe00001111", RunID: "901", Attempt: "1",
-		Stage: "main", CreatedAt: day5,
-	})
-	var sigID uuid.UUID
-	if err := env.Pool.QueryRow(ctx, `
-		INSERT INTO failure_signatures (
-			fingerprint, algo_version, error_class, normalized_message, first_seen_at, first_seen_report_group_id
-		) VALUES ('fp:latest-run-url-check', 2, 'TimeoutError', 'waiting for latest button', $1, $2)
-		RETURNING id
-	`, day5, gidC1).Scan(&sigID); err != nil {
-		t.Fatalf("insert failure signature: %v", err)
-	}
-	rC1 := insertReport(t, ctx, env.Pool, gidC1, "shard-1", "")
-	sC1 := insertSuite(t, ctx, env.Pool, rC1, "Suite")
-	insertCaseWithSig(t, ctx, env.Pool, sC1, tFlaky, sigID, "lane precision", "failed", 0, 0)
-	insertCase(t, ctx, env.Pool, sC1, tFlaky, "lane precision", "passed", 1, "", 1)
-	mustRefresh(t, ctx, env.Pool, gidC1)
-
-	// Commit 2 (day2): ran in BOTH lane-a-pass (alphabetically first, cleanly passed) and lane-b-flaky (mixed).
-	// Also records signature on lane-b-flaky as the latest failing run (run_id=903).
-	gidPassA := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "playwright", Name: "lane-a-pass", Status: "completed",
-		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "902", Attempt: "1",
-		Stage: "main", CreatedAt: day2.Add(-time.Hour),
-	})
-	rPassA := insertReport(t, ctx, env.Pool, gidPassA, "shard-1", "")
-	sPassA := insertSuite(t, ctx, env.Pool, rPassA, "Suite")
-	insertCase(t, ctx, env.Pool, sPassA, tFlaky, "lane precision", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gidPassA)
-
-	gidFlakyB := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
-		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "903", Attempt: "1",
-		Stage: "main", CreatedAt: day2,
-	})
-	rFlakyB := insertReport(t, ctx, env.Pool, gidFlakyB, "shard-1", "")
-	sFlakyB := insertSuite(t, ctx, env.Pool, rFlakyB, "Suite")
-	insertCaseWithSig(t, ctx, env.Pool, sFlakyB, tFlaky, sigID, "lane precision", "failed", 0, 0)
-	insertCase(t, ctx, env.Pool, sFlakyB, tFlaky, "lane precision", "passed", 1, "", 1)
-	mustRefresh(t, ctx, env.Pool, gidFlakyB)
-
-	flakyHTML := getRaw(t, env.ServerURL+"/kpi/flaky?repo="+url.QueryEscape(secMMRepo)+"&window=14d")
-	if !strings.Contains(flakyHTML, `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/flaky must link the flaky lane (lane-b-flaky, run 903), got HTML without expected URL")
-	}
-	if strings.Contains(flakyHTML, `gh_run_id=902`) || strings.Contains(flakyHTML, `gh_run_id=900`) {
-		t.Fatalf("/kpi/flaky must NOT link clean lane-a-pass (902) or out-of-window run (900)")
-	}
-
-	detailHTML := getRaw(t, env.ServerURL+"/kpi/failures/"+sigID.String())
-	if !strings.Contains(detailHTML, `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/failures/{id} View latest run must link run 903")
-	}
-	if !strings.Contains(detailHTML, `/reports/mattermost/main/cafe000/lane-b-flaky?gh_run_id=901&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/failures/{id} View first run must link run 901")
-	}
-
-	// Same (repository, commit_sha, name) across two separate report_groups with different platforms:
-	// populateFlakyLastRunURLs must pick the android run (904) for the android flaky row rather than the newer ios run (905).
-	tPlat := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:flaky-plat-pick", "Mobile > platform run precision")
-	gidPlatOld := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
-		Repo: secMobRepo, Branch: "main", Commit: "feed00001111", RunID: "903b", Attempt: "1",
-		Stage: "main", CreatedAt: day5,
-	})
-	rPlatOld := insertReport(t, ctx, env.Pool, gidPlatOld, "detox-android", "android")
-	sPlatOld := insertSuite(t, ctx, env.Pool, rPlatOld, "Mob")
-	insertCase(t, ctx, env.Pool, sPlatOld, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
-	insertCase(t, ctx, env.Pool, sPlatOld, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
-	mustRefresh(t, ctx, env.Pool, gidPlatOld)
-
-	gidPlatAnd := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
-		Repo: secMobRepo, Branch: "main", Commit: "feedface1111", RunID: "904", Attempt: "1",
-		Stage: "main", CreatedAt: day2.Add(-time.Hour),
-	})
-	rPlatAnd := insertReport(t, ctx, env.Pool, gidPlatAnd, "detox-android", "android")
-	sPlatAnd := insertSuite(t, ctx, env.Pool, rPlatAnd, "Mob")
-	insertCase(t, ctx, env.Pool, sPlatAnd, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
-	insertCase(t, ctx, env.Pool, sPlatAnd, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
-	mustRefresh(t, ctx, env.Pool, gidPlatAnd)
-
-	gidPlatIOS := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
-		Repo: secMobRepo, Branch: "main", Commit: "feedface1111", RunID: "905", Attempt: "1",
-		Stage: "main", CreatedAt: day2,
-	})
-	rPlatIOS := insertReport(t, ctx, env.Pool, gidPlatIOS, "detox-ios", "ios")
-	sPlatIOS := insertSuite(t, ctx, env.Pool, rPlatIOS, "Mob")
-	insertCase(t, ctx, env.Pool, sPlatIOS, tPlat, "platform run precision", "passed", 0, "detox-e2e", 0)
-	mustRefresh(t, ctx, env.Pool, gidPlatIOS)
-
-	platFlakyHTML := getRaw(t, env.ServerURL+"/kpi/flaky?app=mobile&platform=android&window=14d")
-	if !strings.Contains(platFlakyHTML, `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&amp;gh_run_attempt=1`) {
-		t.Fatalf("/kpi/flaky android must link android run 904, got HTML without expected URL")
-	}
-	if strings.Contains(platFlakyHTML, `gh_run_id=905`) {
-		t.Fatalf("/kpi/flaky android must NOT link newer ios run 905 on same commit+lane")
 	}
 }
 
@@ -1109,25 +958,6 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	}
 	if byPR[408].Reason != kpi.ReasonOther || !byPR[408].StillRed {
 		t.Fatalf("PR #408 (timed_out) unexpected: %+v", byPR[408])
-	}
-
-	// SSR GET /kpi/prs
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	for _, want := range []string{
-		`12.5%`,
-		`Flaky rerun`,
-		`Shared / main issue`,
-		`E2E red`,
-		`Failing on main`,
-		`Failing on 3 other PRs`,
-		`#408`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("SSR /kpi/prs missing %q", want)
-		}
-	}
-	if strings.Contains(prsHTML, `kpi-status-e2e-red">Blocked`) || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("SSR /kpi/prs violated copy guardrails ('Blocked' on E2E red status or 'Fixed')")
 	}
 }
 
@@ -1733,119 +1563,6 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	if stKnown.State != kpi.TestStateKnown || stKnown.IsFlaky {
 		t.Fatalf("tMobileSplit state = %+v, want known (not flaky)", stKnown)
 	}
-
-	// ---- Verify ALL 3 SSR HTML routes + guardrails + URL-persisted filters ----
-	ovHTML := getRaw(t, env.ServerURL+"/kpi")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi", ovHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`Repository Health Scorecard`,
-		`Web &amp; Server`,
-		`Mobile`,
-		`Desktop`,
-		`33.3%`,
-		`4m 10s`,
-		`6m 10s`,
-		`10m`,
-		`Active (2)`,
-		`All (4)`,
-		`Active`,
-		`Resurfaced`,
-	} {
-		if !strings.Contains(ovHTML, want) {
-			t.Fatalf("unified SSR /kpi missing %q", want)
-		}
-	}
-	if strings.Contains(ovHTML, `Not enough runs`) || strings.Contains(ovHTML, `Quiet (`) {
-		t.Fatal("unified SSR /kpi default Active view must hide Quiet and Dormant/Not enough runs rows")
-	}
-	if strings.Contains(ovHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi violated copy guardrails")
-	}
-
-	ovAllHTML := getRaw(t, env.ServerURL+"/kpi?show=all")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?show=all", ovAllHTML, []string{unifiedSecret})
-	for _, want := range []string{`Quiet (`, `Dormant`} {
-		if !strings.Contains(ovAllHTML, want) {
-			t.Fatalf("unified SSR /kpi?show=all missing %q", want)
-		}
-	}
-
-	ovWebHTML := getRaw(t, env.ServerURL+"/kpi?repo=mattermost/mattermost")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?repo=mattermost/mattermost", ovWebHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`Main pass rate`,
-		`4m 10s`,
-		`6m 10s`,
-		`Lanes in Web &amp; Server`,
-	} {
-		if !strings.Contains(ovWebHTML, want) {
-			t.Fatalf("unified SSR /kpi?repo=mattermost/mattermost missing %q", want)
-		}
-	}
-
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`33.3%`,
-		`Flaky rerun`,
-		`Shared / main issue`,
-		`E2E red`,
-		`#104`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("unified SSR /kpi/prs missing %q", want)
-		}
-	}
-	if strings.Contains(prsHTML, `kpi-status-e2e-red">Blocked`) || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi/prs violated copy guardrails")
-	}
-
-	detailHTML := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String())
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/failures/{id}", detailHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`TimeoutError`,
-		`waiting for #login-btn`,
-		`13.3 / 1k`,
-		`kpi-heatmap-strip`,
-		`flaky-infra`,
-		`Unified fixture verdict summary`,
-		`Active`,
-	} {
-		if !strings.Contains(detailHTML, want) {
-			t.Fatalf("unified SSR /kpi/failures/{id} missing %q", want)
-		}
-	}
-	if strings.Contains(strings.ToLower(detailHTML), "blocked") || strings.Contains(detailHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi/failures/{id} violated copy guardrails")
-	}
-
-	// Verify URL-persisted filters across all 3 SSR routes.
-	ovFiltered := getRaw(t, env.ServerURL+"/kpi?app=mattermost&window=14d&sort=rate_desc")
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="rate_desc" selected>`,
-		`href="/kpi/prs?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(ovFiltered, want) {
-			t.Fatalf("filtered SSR /kpi missing %q", want)
-		}
-	}
-	prsFiltered := getRaw(t, env.ServerURL+"/kpi/prs?app=mattermost&window=14d&sort=age_desc")
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="age_desc" selected>`,
-		`href="/kpi?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(prsFiltered, want) {
-			t.Fatalf("filtered SSR /kpi/prs missing %q", want)
-		}
-	}
-	detailFiltered := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String()+"?app=mattermost&window=14d")
-	if !strings.Contains(detailFiltered, `href="/kpi?app=mattermost&amp;window=14d"`) {
-		t.Fatalf("filtered SSR /kpi/failures/{id} missing back-link filter preservation")
-	}
 }
 
 func postJSONStatus(t *testing.T, url, bearer string, body any) (int, []byte) {
@@ -1907,11 +1624,7 @@ func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []s
 // TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts verifies:
 //   - A terminal orchestration run with 0 dispatch units and uploaded reports delegates to SPA fallback
 //     instead of rendering "No spec files dispatched", while an in_progress run with 0 units still renders SSR.
-//   - PR AI triage verdicts (`cleared` unblocked + `kept_red` blocked) render counts, reasons, AI analysis,
-//     and ?triage=unblocked / ?triage=blocked filters on /kpi and /kpi/prs without leaking error_context.
 func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
-	const triageSecret = "TRIAGE_SECRET_DO_NOT_LEAK_9911"
-
 	env := testenv.Start(
 		t,
 		testenv.WithHTMLView(),
@@ -1972,18 +1685,12 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatal("in_progress orchestration run with 0 dispatch units should keep SSR dispatch view")
 	}
 
-	// 3. AI triage verdicts (cleared unblocked + kept_red blocked) on PR #40217 across upgrade lanes.
 	shaTri := "8ef4397d64000000000000000000000000000000"
 	pr40217 := 40217
 	gidClear := insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.0", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
 		PRNum: &pr40217, Stage: "pr", CreatedAt: day3,
-	})
-	gidKeep := insertGroup(t, ctx, env.Pool, groupSeed{
-		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.1", Status: "completed",
-		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
-		PRNum: &pr40217, Stage: "pr", CreatedAt: day3.Add(time.Minute),
 	})
 	rClear := insertReport(t, ctx, env.Pool, gidClear, "pw-upgrade-12.0", "")
 	sClear := insertSuite(t, ctx, env.Pool, rClear, "Upgrade")
@@ -1998,64 +1705,8 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("insert triage failure sig: %v", err)
 	}
 	insertCaseWithSig(t, ctx, env.Pool, sClear, tTri, sigTri, "api check", "failed", 0, 0)
-	rKeep := insertReport(t, ctx, env.Pool, gidKeep, "pw-upgrade-12.1", "")
-	sKeep := insertSuite(t, ctx, env.Pool, rKeep, "Upgrade")
-	insertCaseWithSig(t, ctx, env.Pool, sKeep, tTri, sigTri, "api check", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gidClear)
-	mustRefresh(t, ctx, env.Pool, gidKeep)
 
-	if _, err := env.Pool.Exec(ctx, `
-		INSERT INTO verdicts (
-			report_group_id, repository, test_id, signature_id, label, decided_by, rule,
-			confidence, summary, model, triage_url, error_context
-		) VALUES
-		($1, $3, $4, $5, 'cleared', 'rules+ai', 'R-04', 0.92, 'Cleared by known upgrade infra rule R-04.', 'claude-sonnet', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text)),
-		($2, $3, $4, $5, 'kept_red', 'ai', NULL, 0.87, 'Kept red due to matching PR API regression. Ping oncall@example.com password=s3cretverdict', 'claude-opus', 'https://github.com/mattermost/mattermost/actions/runs/46067058066', jsonb_build_object('token', $6::text))
-	`, gidClear, gidKeep, secMMRepo, tTri, sigTri, triageSecret); err != nil {
-		t.Fatalf("insert PR verdicts: %v", err)
-	}
-
-	ovHTML := getRaw(t, env.ServerURL+"/kpi")
-	assertNoSecretLeak(t, "triage SSR /kpi", ovHTML, []string{triageSecret})
-	for _, want := range []string{`AI triage verdicts`, `1 PR triaged · 2 verdicts`, `1 verdict`, `R-04 (1)`, `ai (1)`} {
-		if !strings.Contains(ovHTML, want) {
-			t.Fatalf("SSR /kpi missing %q", want)
-		}
-	}
-
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo))
-	assertNoSecretLeak(t, "triage SSR /kpi/prs", prsHTML, []string{triageSecret, "s3cretverdict", "oncall@example.com"})
-	for _, want := range []string{
-		`Unblocked`,
-		`Blocked`,
-		`1 verdict`,
-		`Cleared by known upgrade infra rule R-04.`,
-		`Kept red due to matching PR API regression.`,
-		`View triage summary &rarr;`,
-		`/kpi/triage/` + gidClear.String(),
-		`R-04`,
-		`92%`,
-		`Model: claude-sonnet`,
-		`Model: claude-opus`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("SSR /kpi/prs missing %q", want)
-		}
-	}
-	if strings.Contains(prsHTML, `<span class="kpi-badge kpi-badge-neutral">ai</span>`) {
-		t.Fatal("SSR /kpi/prs must not duplicate ai decided_by as a neutral rule badge")
-	}
-
-	unblockedHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage=unblocked")
-	if !strings.Contains(unblockedHTML, `Cleared by known upgrade infra rule R-04.`) || strings.Contains(unblockedHTML, `Kept red due to matching PR API regression.`) {
-		t.Fatal("/kpi/prs?triage=unblocked must filter strictly to cleared verdicts")
-	}
-	blockedHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage=blocked")
-	if !strings.Contains(blockedHTML, `Kept red due to matching PR API regression.`) || strings.Contains(blockedHTML, `Cleared by known upgrade infra rule R-04.`) {
-		t.Fatal("/kpi/prs?triage=blocked must filter strictly to kept_red verdicts")
-	}
-
-	// 4. Native triage summary page (/kpi/triage/{id}): with stored redacted Markdown AND fallback without Markdown.
 	const summarySecret = "ghp_Sec11515TriageSummaryPAT1234567890"
 	gidSummary := insertGroup(t, ctx, env.Pool, groupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-11.7-esr", Status: "completed",
@@ -2097,68 +1748,5 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	}
 	if !strings.Contains(storedSummary, "## E2E Triage Summary") || strings.Contains(storedSummary, summarySecret) {
 		t.Fatalf("stored triage_summary invalid/unredacted: %q", storedSummary)
-	}
-
-	triageSummaryHTML := getRaw(t, env.ServerURL+"/kpi/triage/"+gidSummary.String())
-	assertNoSecretLeak(t, "SSR /kpi/triage/{gidSummary}", triageSummaryHTML, []string{summarySecret})
-	for _, want := range []string{
-		`Workflow Triage Summary`,
-		`<h4>E2E Triage Summary</h4>`,
-		`<table class="kpi-table kpi-triage-md-table">`,
-		`<strong>flaky</strong>`,
-		`Real prod label flaky triaged during CI.`,
-		`<span class="kpi-chip mono">flaky</span>`,
-	} {
-		if !strings.Contains(triageSummaryHTML, want) {
-			t.Fatalf("SSR /kpi/triage/{gidSummary} missing %q", want)
-		}
-	}
-
-	triageFallbackHTML := getRaw(t, env.ServerURL+"/kpi/triage/"+gidKeep.String())
-	assertNoSecretLeak(t, "SSR /kpi/triage/{gidKeep}", triageFallbackHTML, []string{triageSecret})
-	for _, want := range []string{
-		`No Markdown workflow summary stored for this run`,
-		`Kept red due to matching PR API regression.`,
-	} {
-		if !strings.Contains(triageFallbackHTML, want) {
-			t.Fatalf("SSR /kpi/triage/{gidKeep} missing %q", want)
-		}
-	}
-
-	// 5. DB-backed AI triage verdict pagination + out-of-range SSR handling.
-	triageParams, err := kpi.ParsePRsRedParams(url.Values{"repo": {secMMRepo}, "window": {"30d"}}, now)
-	if err != nil {
-		t.Fatalf("ParsePRsRedParams triage: %v", err)
-	}
-	store := &kpi.Store{Pool: env.Pool}
-	triP1, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 1, 1)
-	if err != nil {
-		t.Fatalf("QueryPRTriageVerdictsPage p1: %v", err)
-	}
-	triP2, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 2, 1)
-	if err != nil {
-		t.Fatalf("QueryPRTriageVerdictsPage p2: %v", err)
-	}
-	triP99, err := store.QueryPRTriageVerdictsPage(ctx, triageParams, "", 99, 1)
-	if err != nil {
-		t.Fatalf("QueryPRTriageVerdictsPage p99: %v", err)
-	}
-	if len(triP1.Verdicts) != 1 || len(triP2.Verdicts) != 1 || triP1.Verdicts[0].ReportGroupID == triP2.Verdicts[0].ReportGroupID {
-		t.Fatalf("expected distinct single-row pages, got p1=%+v p2=%+v", triP1.Verdicts, triP2.Verdicts)
-	}
-	if triP1.Pagination.Total != 3 || triP1.Pagination.TotalPages != 3 || len(triP99.Verdicts) != 0 || triP99.Pagination.Total != 3 {
-		t.Fatalf("unexpected triage DB pagination metadata: p1=%+v p99=%+v len99=%d", triP1.Pagination, triP99.Pagination, len(triP99.Verdicts))
-	}
-
-	outOfRangeHTML := getRaw(t, env.ServerURL+"/kpi/prs?repo="+url.QueryEscape(secMMRepo)+"&triage_page=2")
-	for _, want := range []string{
-		`No verdicts on page 2 (1 page total).`,
-		`Page 2 of 1 (3 verdicts)`,
-		`data-kpi-anchor="ai-triage"`,
-		`>Previous</a>`,
-	} {
-		if !strings.Contains(outOfRangeHTML, want) {
-			t.Fatalf("SSR /kpi/prs?triage_page=2 missing %q", want)
-		}
 	}
 }

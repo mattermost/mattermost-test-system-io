@@ -4,68 +4,57 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 // QueryFlaky computes GET /api/v1/kpi/flaky strictly from pre-aggregated rollup tables.
 func (s *Store) QueryFlaky(ctx context.Context, f FilterParams) (FlakyResponse, error) {
-	return s.queryFlakyWithOptions(ctx, f, "flaky", false)
-}
-
-// QueryFlakyWithRunURLs computes flaky metrics plus best-effort SSR LastRunURL enrichment.
-func (s *Store) QueryFlakyWithRunURLs(ctx context.Context, f FilterParams) (FlakyResponse, error) {
-	return s.queryFlakyWithOptions(ctx, f, "flaky-html", true)
-}
-
-func (s *Store) queryFlakyWithOptions(ctx context.Context, f FilterParams, cachePrefix string, includeRunURLs bool) (FlakyResponse, error) {
 	if s == nil || s.Pool == nil {
 		return FlakyResponse{}, errors.New("kpi store pool is nil")
 	}
 	if err := validatePaginationParams(f); err != nil {
 		return FlakyResponse{}, err
 	}
-	return cachedQueryConditional(ctx, s, filterCacheKey(cachePrefix, f, ""), func(ctx context.Context) (FlakyResponse, bool, error) {
-		return s.queryFlakyUncached(ctx, f, includeRunURLs)
+	return cachedQuery(ctx, s, filterCacheKey("flaky", f, ""), func(ctx context.Context) (FlakyResponse, error) {
+		return s.queryFlakyUncached(ctx, f)
 	})
 }
 
-func (s *Store) queryFlakyUncached(ctx context.Context, f FilterParams, includeRunURLs bool) (FlakyResponse, bool, error) {
+func (s *Store) queryFlakyUncached(ctx context.Context, f FilterParams) (FlakyResponse, error) {
 
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	})
 	if err != nil {
-		return FlakyResponse{}, false, fmt.Errorf("begin flaky read tx: %w", err)
+		return FlakyResponse{}, fmt.Errorf("begin flaky read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	cov, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
 	if err != nil {
-		return FlakyResponse{}, false, err
+		return FlakyResponse{}, err
 	}
 
 	curTotal, curByApp, err := s.queryFlakyCountsByAppQ(ctx, tx, f, f.CurFromDate, f.CurToDate)
 	if err != nil {
-		return FlakyResponse{}, false, err
+		return FlakyResponse{}, err
 	}
 	priorHasData, _, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByAppQ(ctx, tx, f, f.PriorFromDate, f.PriorToDate)
 	if err != nil {
-		return FlakyResponse{}, false, err
+		return FlakyResponse{}, err
 	}
 
 	byApp := buildAppFlakyCounts(curByApp, priorByApp, priorHasData, priorHasDataByApp)
 
-	tests, shouldCache, err := s.queryFlakyTestRows(ctx, tx, f, includeRunURLs)
+	tests, err := s.queryFlakyTestRows(ctx, tx, f)
 	if err != nil {
-		return FlakyResponse{}, false, err
+		return FlakyResponse{}, err
 	}
 
 	totalPages := 0
@@ -87,7 +76,7 @@ func (s *Store) queryFlakyUncached(ctx context.Context, f FilterParams, includeR
 			TotalPages: totalPages,
 		},
 		Tests: tests,
-	}, shouldCache, nil
+	}, nil
 }
 
 func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) string {
@@ -248,10 +237,10 @@ func (s *Store) queryPriorFlakyCountsByAppQ(
 	return true, total, byApp, priorHasDataByApp, nil
 }
 
-func (s *Store) queryFlakyTestRows(ctx context.Context, q dbQuerier, f FilterParams, includeRunURLs bool) ([]FlakyTestRow, bool, error) {
+func (s *Store) queryFlakyTestRows(ctx context.Context, q dbQuerier, f FilterParams) ([]FlakyTestRow, error) {
 	offset, ok := safePageOffset(f.Page, f.Limit)
 	if !ok {
-		return []FlakyTestRow{}, true, nil
+		return []FlakyTestRow{}, nil
 	}
 
 	b := &sqlFilterBuilder{}
@@ -262,7 +251,7 @@ func (s *Store) queryFlakyTestRows(ctx context.Context, q dbQuerier, f FilterPar
 	where.WriteString(appendCommitFilters(b, "c", f))
 
 	if err := validatePaginationParams(f); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	orderBy := flakyOrderByClause(f.Sort)
 	limitPH := b.add(f.Limit)
@@ -280,8 +269,7 @@ func (s *Store) queryFlakyTestRows(ctx context.Context, q dbQuerier, f FilterPar
 				MAX(c.last_seen_at) AS last_seen_at,
 				SUM(c.run_count)::integer AS commit_runs,
 				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed,
-				ARRAY_AGG(DISTINCT c.lane) AS commit_lanes,
-				COALESCE(ARRAY_AGG(DISTINCT c.lane) FILTER (WHERE c.fail_count > 0), '{}'::text[]) AS fail_lanes
+				ARRAY_AGG(DISTINCT c.lane) AS commit_lanes
 			  FROM kpi_test_commit_outcomes c
 			 WHERE `+where.String()+`
 			 GROUP BY c.repository, c.commit_sha, c.test_id, c.project, c.platform
@@ -347,20 +335,6 @@ func (s *Store) queryFlakyTestRows(ctx context.Context, q dbQuerier, f FilterPar
 			    ON p.test_id = ca.test_id AND p.project = ca.project AND p.platform = ca.platform
 			 CROSS JOIN LATERAL UNNEST(ca.commit_lanes) AS l(lane)
 			 GROUP BY ca.test_id, ca.project, ca.platform
-		),
-		last_fail_lanes AS (
-			SELECT
-				ca2.test_id,
-				ca2.project,
-				ca2.platform,
-				COALESCE(ARRAY_AGG(DISTINCT fl ORDER BY fl), '{}'::text[]) AS fail_lanes
-			  FROM commit_agg ca2
-			  JOIN paged p
-			    ON p.test_id = ca2.test_id AND p.project = ca2.project AND p.platform = ca2.platform
-			   AND ca2.repository = p.repository AND ca2.commit_sha = p.last_commit_sha
-			 CROSS JOIN LATERAL UNNEST(ca2.fail_lanes) AS fl
-			 WHERE ca2.is_mixed
-			 GROUP BY ca2.test_id, ca2.project, ca2.platform
 		)
 		SELECT
 			p.test_id::text,
@@ -379,233 +353,33 @@ func (s *Store) queryFlakyTestRows(ctx context.Context, q dbQuerier, f FilterPar
 			p.flake_rate,
 			p.last_flaky_at,
 			p.last_commit_sha,
-			COALESCE(tl.lanes, '{}'::text[]),
-			COALESCE(lfl.fail_lanes, '{}'::text[])
+			COALESCE(tl.lanes, '{}'::text[])
 		  FROM paged p
 		  LEFT JOIN test_lanes tl
 		    ON tl.test_id = p.test_id AND tl.project = p.project AND tl.platform = p.platform
-		  LEFT JOIN last_fail_lanes lfl
-		    ON lfl.test_id = p.test_id AND lfl.project = p.project AND lfl.platform = p.platform
 		 ORDER BY p.rn ASC`,
 		b.args...,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("query flaky test rows: %w", err)
+		return nil, fmt.Errorf("query flaky test rows: %w", err)
 	}
 	defer rows.Close()
 
 	out := []FlakyTestRow{}
-	lastFlakyLanes := [][]string{}
 	for rows.Next() {
 		var r FlakyTestRow
-		var lastLanes []string
 		if err := rows.Scan(
 			&r.TestID, &r.TestKey, &r.ZephyrKey, &r.File, &r.FullTitle,
 			&r.Repository, &r.App, &r.Framework, &r.Project, &r.Platform,
 			&r.FlakyCommitCount, &r.TotalCommitCount, &r.TotalRuns,
-			&r.FlakeRate, &r.LastFlakyAt, &r.LastCommitSHA, &r.Lanes, &lastLanes,
+			&r.FlakeRate, &r.LastFlakyAt, &r.LastCommitSHA, &r.Lanes,
 		); err != nil {
-			return nil, false, fmt.Errorf("scan flaky test row: %w", err)
+			return nil, fmt.Errorf("scan flaky test row: %w", err)
 		}
 		r.Lanes = ensureNonNilSlice(r.Lanes)
 		out = append(out, r)
-		lastFlakyLanes = append(lastFlakyLanes, ensureNonNilSlice(lastLanes))
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	shouldCache := true
-	if includeRunURLs {
-		if err := s.populateFlakyLastRunURLs(ctx, q, f, out, lastFlakyLanes); err != nil {
-			shouldCache = false
-			slog.Default().Warn("kpi flaky last run url enrichment failed", slog.String("error", err.Error()))
-		}
-	}
-	return out, shouldCache, nil
-}
-
-func (s *Store) populateFlakyLastRunURLs(
-	ctx context.Context,
-	q dbQuerier,
-	f FilterParams,
-	rows []FlakyTestRow,
-	lastFlakyLanes [][]string,
-) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	type flakyURLKey struct {
-		testID, project, platform, repo, sha string
-	}
-	seen := make(map[flakyURLKey]struct{}, len(rows))
-	repos := make([]string, 0, len(rows))
-	shas := make([]string, 0, len(rows))
-	testIDs := make([]uuid.UUID, 0, len(rows))
-	projects := make([]string, 0, len(rows))
-	platforms := make([]string, 0, len(rows))
-	for _, r := range rows {
-		if r.Repository == "" || r.LastCommitSHA == "" || r.TestID == "" {
-			continue
-		}
-		tid, err := uuid.Parse(r.TestID)
-		if err != nil {
-			continue
-		}
-		proj, plat := "", ""
-		if r.Project != nil {
-			proj = *r.Project
-		}
-		if r.Platform != nil {
-			plat = *r.Platform
-		}
-		k := flakyURLKey{testID: tid.String(), project: proj, platform: plat, repo: r.Repository, sha: r.LastCommitSHA}
-		if _, ok := seen[k]; ok {
-			continue
-		}
-		seen[k] = struct{}{}
-		repos = append(repos, r.Repository)
-		shas = append(shas, r.LastCommitSHA)
-		testIDs = append(testIDs, tid)
-		projects = append(projects, proj)
-		platforms = append(platforms, plat)
-	}
-	if len(repos) == 0 {
-		return nil
-	}
-
-	b := &sqlFilterBuilder{}
-	reposPH := b.add(repos)
-	shasPH := b.add(shas)
-	testIDsPH := b.add(testIDs)
-	projectsPH := b.add(projects)
-	platformsPH := b.add(platforms)
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-	stageFilter := ""
-	if f.Stage != "" {
-		stageFilter = " AND rg.stage = " + b.add(f.Stage)
-	}
-	// Restrict to groups where this exact (test_id, project, platform) failed or flaked
-	// so later passing reruns on the same commit/lane never overwrite LastRunURL.
-	dbRows, err := q.Query(ctx, `
-		SELECT DISTINCT ON (u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name)
-		       u.test_id::text, u.project, u.platform,
-		       rg.id::text, rg.repository, rg.commit_sha, COALESCE(rg.branch, ''), rg.name,
-		       COALESCE(rg.run_group, ''), COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, ''),
-		       rg.created_at
-		  FROM UNNEST(`+reposPH+`::text[], `+shasPH+`::text[], `+testIDsPH+`::uuid[], `+projectsPH+`::text[], `+platformsPH+`::text[])
-		    AS u(repo, sha, test_id, project, platform)
-		  JOIN report_groups rg
-		    ON rg.repository = u.repo AND rg.commit_sha = u.sha
-		  JOIN kpi_group_rollups gr
-		    ON gr.report_group_id = rg.id
-		   AND gr.is_all_platforms = false
-		   AND gr.platform = u.platform
-		 WHERE (rg.created_at AT TIME ZONE 'UTC')::date >= `+fromPH+`
-		   AND (rg.created_at AT TIME ZONE 'UTC')::date <= `+toPH+stageFilter+`
-		   AND (gr.tests_failed > 0 OR gr.tests_flaky > 0)
-		   AND gr.test_counts ? u.test_id::text
-		   AND (
-		         COALESCE((gr.test_counts -> u.test_id::text ->> 'fail')::int, 0) > 0
-		      OR COALESCE((gr.test_counts -> u.test_id::text ->> 'flaky')::int, 0) > 0
-		   )
-		   AND EXISTS (
-		         SELECT 1
-		           FROM reports rp
-		           JOIN suites s ON s.report_id = rp.id
-		           JOIN test_cases tc ON tc.suite_id = s.id
-		          WHERE rp.report_group_id = rg.id
-		            AND COALESCE(NULLIF(rp.platform, ''), NULLIF(rg.platform, ''), '') = u.platform
-		            AND tc.test_id = u.test_id
-		            AND COALESCE(tc.project, '') = u.project
-		            AND COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending', '')
-		   )
-		 ORDER BY u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name,
-		          rg.created_at DESC
-	`, b.args...)
-	if err != nil {
-		return fmt.Errorf("query flaky last run urls: %w", err)
-	}
-	defer dbRows.Close()
-
-	byKey := map[flakyURLKey][]flakyRunEntry{}
-	for dbRows.Next() {
-		var testID, project, platform, groupID, repo, sha, branch, name, runGroup, ghRunID, ghRunAttempt string
-		var createdAt time.Time
-		if err := dbRows.Scan(&testID, &project, &platform, &groupID, &repo, &sha, &branch, &name, &runGroup, &ghRunID, &ghRunAttempt, &createdAt); err != nil {
-			return fmt.Errorf("scan flaky last run url: %w", err)
-		}
-		u := appendGroupIDParam(buildRunURL(repo, branch, sha, name, runGroup, ghRunID, ghRunAttempt), groupID)
-		if u != "/" {
-			k := flakyURLKey{testID: testID, project: project, platform: platform, repo: repo, sha: sha}
-			byKey[k] = append(byKey[k], flakyRunEntry{lane: name, url: u, createdAt: createdAt})
-		}
-	}
-	if err := dbRows.Err(); err != nil {
-		return fmt.Errorf("iterate flaky last run urls: %w", err)
-	}
-
-	for i := range rows {
-		proj, plat := derefOrEmpty(rows[i].Project), derefOrEmpty(rows[i].Platform)
-		entries := byKey[flakyURLKey{
-			testID:   rows[i].TestID,
-			project:  proj,
-			platform: plat,
-			repo:     rows[i].Repository,
-			sha:      rows[i].LastCommitSHA,
-		}]
-		if len(entries) == 0 {
-			continue
-		}
-		if i < len(lastFlakyLanes) && len(lastFlakyLanes[i]) > 0 {
-			rows[i].LastRunURL = pickNewestFlakyRunURL(entries, lastFlakyLanes[i])
-		}
-		if rows[i].LastRunURL == "" {
-			rows[i].LastRunURL = pickNewestFlakyRunURL(entries, rows[i].Lanes)
-		}
-		if rows[i].LastRunURL == "" {
-			rows[i].LastRunURL = pickNewestFlakyRunURL(entries, nil)
-		}
-	}
-	return nil
-}
-
-type flakyRunEntry struct {
-	lane      string
-	url       string
-	createdAt time.Time
-}
-
-func derefOrEmpty(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
-func pickNewestFlakyRunURL(entries []flakyRunEntry, matchLanes []string) string {
-	var laneSet map[string]struct{}
-	if len(matchLanes) > 0 {
-		laneSet = make(map[string]struct{}, len(matchLanes))
-		for _, ln := range matchLanes {
-			laneSet[ln] = struct{}{}
-		}
-	}
-	var best *flakyRunEntry
-	for i := range entries {
-		if laneSet != nil {
-			if _, ok := laneSet[entries[i].lane]; !ok {
-				continue
-			}
-		}
-		if best == nil || entries[i].createdAt.After(best.createdAt) {
-			best = &entries[i]
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	return best.url
+	return out, rows.Err()
 }
 
 func safePageOffset(page, limit int) (int, bool) {

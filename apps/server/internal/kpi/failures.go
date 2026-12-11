@@ -44,16 +44,12 @@ func (s *Store) QueryFailures(ctx context.Context, f FilterParams) (FailuresResp
 	if err := validatePaginationParams(f); err != nil {
 		return FailuresResponse{}, err
 	}
-	extra := "all"
-	if activeOnly {
-		extra = "active"
-	}
-	return cachedQuery(ctx, s, filterCacheKey("failures", f, extra), func(ctx context.Context) (FailuresResponse, error) {
-		return s.queryFailuresFilteredUncached(ctx, f, activeOnly)
+	return cachedQuery(ctx, s, filterCacheKey("failures", f, "all"), func(ctx context.Context) (FailuresResponse, error) {
+		return s.queryFailuresUncached(ctx, f)
 	})
 }
 
-func (s *Store) queryFailuresFilteredUncached(ctx context.Context, f FilterParams, activeOnly bool) (FailuresResponse, error) {
+func (s *Store) queryFailuresUncached(ctx context.Context, f FilterParams) (FailuresResponse, error) {
 
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,

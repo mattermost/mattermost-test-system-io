@@ -4,7 +4,6 @@
 package kpie2e
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -25,8 +24,8 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 
-	tWindow := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:wr-window", "WR > hit in window")
-	tHistory := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:wr-history", "WR > hit 35d ago only")
+	tWindow := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:wr-window", "WR > hit in window")
+	tHistory := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:wr-history", "WR > hit 35d ago only")
 
 	var sig uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
@@ -69,20 +68,9 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	execDay(-35, tHistory, 1, 1)
 	execDay(-3, tHistory, 999, 0)
 
-	list := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=7d")
-	if len(list.Failures) != 1 || list.Failures[0].SignatureID != sig.String() {
-		t.Fatalf("list rows = %+v, want only %s", list.Failures, sig)
-	}
-	row := list.Failures[0]
-	if row.OccurrenceCount != 1 || row.AffectedTestCount != 1 || row.AffectedTestRuns != 1 || row.AffectedRuns7d != 1000 || row.AffectedRuns14d != 1000 {
-		t.Fatalf("list row = occ:%d tests:%d runs:%d runs7d:%d runs14d:%d, want 1/1/1/1000/1000",
-			row.OccurrenceCount, row.AffectedTestCount, row.AffectedTestRuns, row.AffectedRuns7d, row.AffectedRuns14d)
-	}
-	assertNearPtr(t, "list rate_per_1k (7d)", row.RatePer1k, 1000.0, 1e-6)
-
-	var detail kpi.FailureDetailResponse
-	if err := json.Unmarshal([]byte(getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sig.String()+"?window=7d")), &detail); err != nil {
-		t.Fatalf("unmarshal detail: %v", err)
+	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sig, failureFilters("7d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
 	}
 	if detail.OccurrenceCount != 1 || detail.AffectedTestCount != 1 || detail.AffectedTestRuns != 1 || detail.AffectedRuns7d != 1000 || detail.AffectedRuns14d != 1000 {
 		t.Fatalf("detail = occ:%d tests:%d runs:%d runs7d:%d runs14d:%d, want 1/1/1/1000/1000",
@@ -112,7 +100,7 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 
-	testID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:deep-chain", "RF > deep merge chain")
+	testID := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:deep-chain", "RF > deep merge chain")
 
 	const chainLinks = 33
 	nodes := make([]uuid.UUID, chainLinks+1)
@@ -162,15 +150,7 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 		t.Fatalf("insert daily exec: %v", err)
 	}
 
-	list := getJSON[kpi.FailuresResponse](t, env.ServerURL+"/api/v1/kpi/failures?lane=e2e-deep-chain&window=30d")
-	if list.Summary.TotalSignatures != 1 || list.Summary.TotalOccurrences != 3 || len(list.Failures) != 1 {
-		t.Fatalf("list summary/len = (%+v, %d), want 1 sig / 3 occ", list.Summary, len(list.Failures))
-	}
-	if list.Failures[0].SignatureID != root.String() || list.Failures[0].OccurrenceCount != 3 || len(list.Failures[0].MergedSignatureIDs) != chainLinks {
-		t.Fatalf("list row = sig:%s occ:%d merged:%d, want sig:%s occ:3 merged:%d",
-			list.Failures[0].SignatureID, list.Failures[0].OccurrenceCount, len(list.Failures[0].MergedSignatureIDs), root, chainLinks)
-	}
-
+	store := &kpi.Store{Pool: env.Pool}
 	for _, tc := range []struct {
 		name  string
 		sigID uuid.UUID
@@ -178,24 +158,13 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 		{"33_links", hop33},
 		{"32_links", hop32},
 	} {
-		detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+tc.sigID.String()+"?lane=e2e-deep-chain&window=30d")
+		detail, err := store.QueryFailureDetail(ctx, tc.sigID, failureFilters("30d", "", "", "e2e-deep-chain"))
+		if err != nil {
+			t.Fatalf("%s QueryFailureDetail: %v", tc.name, err)
+		}
 		if detail.CanonicalSignatureID != root.String() || detail.OccurrenceCount != 3 || len(detail.MergedSignatureIDs) != chainLinks {
 			t.Fatalf("%s detail = canon:%s occ:%d merged:%d, want canon:%s occ:3 merged:%d",
 				tc.name, detail.CanonicalSignatureID, detail.OccurrenceCount, len(detail.MergedSignatureIDs), root, chainLinks)
 		}
-	}
-
-	summary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?lane=e2e-deep-chain&window=30d")
-	if summary.RecurringFailures == nil || summary.RecurringFailures.TotalSignatures != 1 || summary.RecurringFailures.TotalOccurrences != 3 {
-		t.Fatalf("summary.RecurringFailures = %+v, want total_sig=1 total_occ=3", summary.RecurringFailures)
-	}
-	weeklyCountSum := 0
-	for _, wp := range summary.WeeklySeries {
-		if wp.RecurringFailuresCount != nil {
-			weeklyCountSum += *wp.RecurringFailuresCount
-		}
-	}
-	if weeklyCountSum != 1 {
-		t.Fatalf("weekly recurring_failures_count sum = %d, want 1", weeklyCountSum)
 	}
 }

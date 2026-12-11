@@ -3,376 +3,176 @@ package kpi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestKPICache_SingleflightCollapsesConcurrentCalls(t *testing.T) {
-	s := &Store{CacheTTL: 5 * time.Second, CacheMaxEntries: 16}
-
-	var calls atomic.Int32
-	gate := make(chan struct{})
-	leaderStarted := make(chan struct{})
-	const workers = 50
-	var wg sync.WaitGroup
-	errs := make(chan error, workers)
-
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			val, err := cachedQuery(t.Context(), s, "same-key", func(context.Context) (int, error) {
-				if calls.Add(1) == 1 {
-					close(leaderStarted)
+func TestKPICache_SingleflightSharesOneCompute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newKPICache(time.Minute, time.Second, 16)
+		var calls atomic.Int32
+		gate := make(chan struct{})
+		const workers = 20
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				val, err := c.get(t.Context(), "k", func(context.Context) (any, bool, error) {
+					calls.Add(1)
 					<-gate
+					return 42, false, nil
+				})
+				if err != nil || val != 42 {
+					t.Errorf("get = %v, %v; want 42, nil", val, err)
 				}
-				return 42, nil
 			})
-			if err != nil {
-				errs <- err
-				return
-			}
-			if val != 42 {
-				errs <- fmt.Errorf("got %d, want 42", val)
-			}
-		}()
-	}
-
-	<-leaderStarted
-	c := s.getCache()
-	joined := false
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		c.mu.Lock()
-		e := c.entries["same-key"]
-		c.mu.Unlock()
-		if e != nil && e.waiters.Load() == workers-1 {
-			joined = true
-			break
 		}
-		time.Sleep(time.Millisecond)
-	}
-	close(gate)
-	wg.Wait()
-	close(errs)
-	if !joined {
-		t.Fatal("timed out waiting for concurrent workers to join singleflight entry")
-	}
-
-	for err := range errs {
-		t.Fatal(err)
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("compute calls = %d, want 1", got)
-	}
-}
-
-func TestKPICache_BoundedEvictionAndErrorNonCaching(t *testing.T) {
-	s := &Store{CacheTTL: 5 * time.Second, CacheMaxEntries: 8}
-
-	// Failed compute must not populate cache.
-	boom := errors.New("db down")
-	var attempts atomic.Int32
-	for range 2 {
-		v, err := cachedQuery(t.Context(), s, "err-key", func(context.Context) (int, error) {
-			if attempts.Add(1) == 1 {
-				return 0, boom
-			}
-			return 7, nil
-		})
-		if attempts.Load() == 1 && !errors.Is(err, boom) {
-			t.Fatalf("first call err = %v, want boom", err)
-		}
-		if attempts.Load() == 2 && (err != nil || v != 7) {
-			t.Fatalf("retry call = (%d, %v), want (7, nil)", v, err)
-		}
-	}
-	if attempts.Load() != 2 {
-		t.Fatalf("attempts = %d, want 2 (errors must not be cached)", attempts.Load())
-	}
-
-	// Inserting maxEntries + 20 keys must bound map size.
-	for i := range 28 {
-		key := fmt.Sprintf("key-%d", i)
-		v, err := cachedQuery(t.Context(), s, key, func(context.Context) (int, error) { return i, nil })
-		if err != nil || v != i {
-			t.Fatalf("cachedQuery(%s) = (%d, %v)", key, v, err)
-		}
-	}
-	c := s.getCache()
-	c.mu.Lock()
-	n := len(c.entries)
-	c.mu.Unlock()
-	if n > 8 {
-		t.Fatalf("cache entries = %d, want <= 8", n)
-	}
-}
-
-func TestKPIBulkhead_CapsConcurrencyAndRejectsTimeout(t *testing.T) {
-	s := &Store{MaxConcurrentQueries: 2}
-
-	var active, peak atomic.Int32
-	release := make(chan struct{})
-	var closeOnce sync.Once
-	releaseAll := func() { closeOnce.Do(func() { close(release) }) }
-	var wg sync.WaitGroup
-	t.Cleanup(func() {
-		releaseAll()
+		synctest.Wait()
+		close(gate)
 		wg.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("compute calls = %d, want 1", got)
+		}
 	})
-
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := s.withBulkhead(t.Context(), func(context.Context) (any, error) {
-				cur := active.Add(1)
-				for {
-					prev := peak.Load()
-					if cur <= prev || peak.CompareAndSwap(prev, cur) {
-						break
-					}
-				}
-				<-release
-				active.Add(-1)
-				return nil, nil
-			})
-			if err != nil {
-				t.Errorf("holder err = %v", err)
-			}
-		}()
-	}
-
-	// Wait until both bulkhead slots are occupied.
-	deadline := time.Now().Add(time.Second)
-	for active.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if active.Load() != 2 {
-		t.Fatalf("active = %d, want 2", active.Load())
-	}
-
-	// Third caller with short deadline must fail with ErrOverloaded.
-	shortCtx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
-	defer cancel()
-	_, err := s.withBulkhead(shortCtx, func(context.Context) (any, error) {
-		t.Fatal("third caller entered full bulkhead")
-		return nil, nil
-	})
-	if !errors.Is(err, ErrOverloaded) {
-		t.Fatalf("blocked caller err = %v, want ErrOverloaded", err)
-	}
-
-	releaseAll()
-	wg.Wait()
-	if peak.Load() != 2 {
-		t.Fatalf("peak concurrency = %d, want 2", peak.Load())
-	}
 }
 
-func TestKPICache_FailedFlightSharedWithWaitersAndBoundsInFlight(t *testing.T) {
-	s := &Store{CacheTTL: 5 * time.Second, CacheMaxEntries: 3}
-
-	// Concurrent waiters on a failing flight must receive the same error without retry storms.
-	boom := errors.New("transient db failure")
-	gate := make(chan struct{})
-	var calls atomic.Int32
-	var wg sync.WaitGroup
-	const waiters = 12
-	errs := make(chan error, waiters)
-	leaderStarted := make(chan struct{})
-	for range waiters {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := cachedQuery(t.Context(), s, "fail-shared", func(context.Context) (int, error) {
-				if calls.Add(1) == 1 {
-					close(leaderStarted)
-					<-gate
-				}
-				return 0, boom
-			})
-			errs <- err
-		}()
-	}
-	<-leaderStarted
-	cFail := s.getCache()
-	waitDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(waitDeadline) {
-		cFail.mu.Lock()
-		e := cFail.entries["fail-shared"]
-		cFail.mu.Unlock()
-		if e != nil && e.waiters.Load() == waiters-1 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	close(gate)
-	wg.Wait()
-	close(errs)
-
-	for err := range errs {
-		if !errors.Is(err, boom) {
-			t.Fatalf("waiter got err = %v, want boom", err)
-		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("failed flight compute calls = %d, want 1 (no waiter retry storm)", got)
-	}
-	// A subsequent call after the flight finishes retries cleanly.
-	v, err := cachedQuery(t.Context(), s, "fail-shared", func(context.Context) (int, error) {
-		calls.Add(1)
-		return 99, nil
-	})
-	if err != nil || v != 99 || calls.Load() != 2 {
-		t.Fatalf("subsequent retry got (%d, %v), calls=%d", v, err, calls.Load())
-	}
-
-	// All slots occupied in-flight must bypass cache rather than exceeding CacheMaxEntries.
-	release := make(chan struct{})
-	var inFlight atomic.Int32
-	var wgSat sync.WaitGroup
-	for i := range 7 {
-		wgSat.Add(1)
-		go func(idx int) {
-			defer wgSat.Done()
-			_, err := cachedQuery(t.Context(), s, fmt.Sprintf("sat-%d", idx), func(context.Context) (int, error) {
-				inFlight.Add(1)
-				<-release
-				return idx, nil
-			})
-			if err != nil {
-				t.Errorf("sat-%d err: %v", idx, err)
-			}
-		}(i)
-	}
-	deadline := time.Now().Add(time.Second)
-	for inFlight.Load() < 7 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	enteredAll := inFlight.Load() == 7
-	c := s.getCache()
-	c.mu.Lock()
-	n := len(c.entries)
-	c.mu.Unlock()
-	close(release)
-	wgSat.Wait()
-	if !enteredAll {
-		t.Fatalf("saturation inFlight = %d, want 7 (must bypass rather than block)", inFlight.Load())
-	}
-	if n > 3 {
-		t.Fatalf("cache entries during saturation = %d, want <= 3", n)
-	}
-
-	// Evicting completed entries stops their timers.
-	func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		for _, e := range c.entries {
-			if e.timer == nil {
-				t.Fatal("expected cached entry to have active expiry timer")
-			}
-		}
-		for k, e := range c.entries {
-			c.deleteEntryLocked(k, e)
-			if e.timer != nil {
-				t.Fatal("deleteEntryLocked must stop and clear entry timer")
-			}
-		}
-	}()
-}
-
-func TestKPICache_LeaderCancelDoesNotPoisonWaiters(t *testing.T) {
-	s := &Store{CacheTTL: time.Minute, CacheMaxEntries: 4}
-	leaderStarted := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
-
-	ctxA, cancelA := context.WithCancel(t.Context())
-	defer cancelA()
-
-	errA := make(chan error, 1)
-	go func() {
-		_, err := cachedQuery(ctxA, s, "cancel-shared", func(fctx context.Context) (int, error) {
+func TestKPICache_TTLAndErrorNonCaching(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newKPICache(time.Second, time.Second, 16)
+		var calls atomic.Int32
+		fail := true
+		compute := func(context.Context) (any, bool, error) {
 			calls.Add(1)
-			close(leaderStarted)
-			<-release
-			if fctx.Err() != nil {
-				return 0, fctx.Err()
+			if fail {
+				return nil, true, errors.New("boom")
 			}
-			return 77, nil
-		})
-		errA <- err
-	}()
-	<-leaderStarted
-
-	type resB struct {
-		val int
-		err error
-	}
-	chB := make(chan resB, 1)
-	go func() {
-		v, err := cachedQuery(t.Context(), s, "cancel-shared", func(context.Context) (int, error) {
-			calls.Add(1)
-			return 999, nil
-		})
-		chB <- resB{val: v, err: err}
-	}()
-
-	c := s.getCache()
-	bJoined := false
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		c.mu.Lock()
-		e := c.entries["cancel-shared"]
-		c.mu.Unlock()
-		if e != nil && e.waiters.Load() == 1 {
-			bJoined = true
-			break
+			return "v", true, nil
 		}
-		time.Sleep(time.Millisecond)
-	}
-	if !bJoined {
-		close(release)
-		t.Fatal("timed out waiting for caller B to join active flight")
-	}
-
-	// Canceling caller A must unblock caller A immediately without waiting for release
-	// and without aborting the shared flight for waiter B.
-	cancelA()
-	select {
-	case err := <-errA:
-		if !errors.Is(err, context.Canceled) {
-			close(release)
-			t.Fatalf("canceled leader err = %v, want context.Canceled", err)
+		if _, err := c.get(t.Context(), "k", compute); err == nil {
+			t.Fatal("want compute error")
 		}
-	case <-time.After(time.Second):
-		close(release)
-		t.Fatal("canceled first caller blocked waiting on slow shared flight")
-	}
-
-	close(release)
-
-	b := <-chB
-	if b.err != nil || b.val != 77 {
-		t.Fatalf("waiter B = (%d, %v), want (77, nil)", b.val, b.err)
-	}
-	v3, err3 := cachedQuery(t.Context(), s, "cancel-shared", func(context.Context) (int, error) {
-		calls.Add(1)
-		return 888, nil
+		fail = false
+		for range 2 {
+			if v, err := c.get(t.Context(), "k", compute); err != nil || v != "v" {
+				t.Fatalf("get = %v, %v", v, err)
+			}
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls after error + 2 gets = %d, want 2 (errors not cached, value cached)", got)
+		}
+		time.Sleep(time.Second)
+		if _, err := c.get(t.Context(), "k", compute); err != nil {
+			t.Fatal(err)
+		}
+		if got := calls.Load(); got != 3 {
+			t.Fatalf("calls after TTL expiry = %d, want 3", got)
+		}
 	})
-	if err3 != nil || v3 != 77 || calls.Load() != 1 {
-		t.Fatalf("cached follow-up = (%d, %v) calls=%d, want (77, nil) calls=1", v3, err3, calls.Load())
+}
+
+func TestKPICache_BoundedEntries(t *testing.T) {
+	c := newKPICache(time.Minute, time.Second, 2)
+	for _, k := range []string{"a", "b", "c"} {
+		if _, err := c.get(t.Context(), k, func(context.Context) (any, bool, error) { return k, true, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(c.entries); n != 2 {
+		t.Fatalf("entries = %d, want 2", n)
 	}
 }
 
-// occupyBulkheadSlot holds one bulkhead slot until the returned func is called.
+func TestKPICache_InvalidateDuringFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute}
+		c := s.getCache()
+		var calls atomic.Int32
+		gate := make(chan struct{})
+		compute := func(context.Context) (any, bool, error) {
+			if calls.Add(1) == 1 {
+				<-gate
+				return "stale", true, nil
+			}
+			return "fresh", true, nil
+		}
+		var stale any
+		var wg sync.WaitGroup
+		wg.Go(func() { stale, _ = c.get(t.Context(), "k", compute) })
+		synctest.Wait()
+		s.InvalidateCache()
+		if v, err := c.get(t.Context(), "k", compute); err != nil || v != "fresh" {
+			t.Fatalf("post-invalidate get joined stale flight: %v, %v", v, err)
+		}
+		close(gate)
+		wg.Wait()
+		if stale != "stale" {
+			t.Fatalf("in-flight caller got %v, want stale", stale)
+		}
+		if v, _ := c.get(t.Context(), "k", compute); v != "fresh" {
+			t.Fatalf("stale flight repopulated the cache: %v", v)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("compute calls = %d, want 2", got)
+		}
+	})
+}
+
+func TestKPICache_LeaderCancelDoesNotFailFollowers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newKPICache(time.Minute, time.Second, 16)
+		gate := make(chan struct{})
+		compute := func(ctx context.Context) (any, bool, error) {
+			<-gate
+			return "v", true, ctx.Err()
+		}
+		leaderCtx, cancel := context.WithCancel(t.Context())
+		var leaderErr error
+		var followerVal any
+		var followerErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { _, leaderErr = c.get(leaderCtx, "k", compute) })
+		synctest.Wait()
+		wg.Go(func() { followerVal, followerErr = c.get(t.Context(), "k", compute) })
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		close(gate)
+		wg.Wait()
+		if !errors.Is(leaderErr, context.Canceled) {
+			t.Fatalf("leader err = %v, want Canceled", leaderErr)
+		}
+		if followerErr != nil || followerVal != "v" {
+			t.Fatalf("follower = %v, %v; want v, nil", followerVal, followerErr)
+		}
+	})
+}
+
+func TestKPICache_FlightBoundedByTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newKPICache(time.Minute, 50*time.Millisecond, 16)
+		_, err := c.get(t.Context(), "k", func(ctx context.Context) (any, bool, error) {
+			<-ctx.Done()
+			return nil, false, ctx.Err()
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestKPICache_ComputePanicBecomesError(t *testing.T) {
+	c := newKPICache(time.Minute, time.Second, 16)
+	_, err := c.get(t.Context(), "k", func(context.Context) (any, bool, error) { panic("bad") })
+	if err == nil {
+		t.Fatal("want panic converted to error")
+	}
+}
+
 func occupyBulkheadSlot(t *testing.T, s *Store) (release func()) {
 	t.Helper()
 	busy := make(chan struct{})
@@ -393,104 +193,33 @@ func occupyBulkheadSlot(t *testing.T, s *Store) (release func()) {
 	}
 }
 
-func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
-	s := &Store{
-		CacheTTL:             time.Minute,
-		CacheMaxEntries:      4,
-		MaxConcurrentQueries: 1,
-	}
-
-	// Occupy the single bulkhead slot so the queued cache-miss flight stays waiting for admission.
-	releaseSlot := occupyBulkheadSlot(t, s)
-
-	var computeEntered atomic.Int32
-	ctx1, cancel1 := context.WithCancel(t.Context())
-	defer cancel1()
-
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := cachedQuery(ctx1, s, "abandoned-key", func(context.Context) (int, error) {
-			computeEntered.Add(1)
-			return 1, nil
-		})
-		errCh <- err
-	}()
-
-	// Wait until the singleflight entry is registered before canceling its lone caller.
-	c := s.getCache()
-	deadline := time.Now().Add(time.Second)
-	registered := false
-	for time.Now().Before(deadline) {
-		c.mu.Lock()
-		_, registered = c.entries["abandoned-key"]
-		c.mu.Unlock()
-		if registered {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if !registered {
-		releaseSlot()
-		t.Fatal("timed out waiting for flight registration")
-	}
-
-	cancel1()
-	select {
-	case err := <-errCh:
-		if !errors.Is(err, context.Canceled) {
-			releaseSlot()
-			t.Fatalf("caller err = %v, want context.Canceled", err)
-		}
-	case <-time.After(time.Second):
-		releaseSlot()
-		t.Fatal("abandoned caller did not unblock promptly")
-	}
-
-	// Retired entry must already be removed from cache and canceled before bulkhead opens.
-	c.mu.Lock()
-	_, stillPresent := c.entries["abandoned-key"]
-	c.mu.Unlock()
-	if stillPresent {
-		releaseSlot()
-		t.Fatal("abandoned flight entry still present after last caller left")
-	}
-
-	releaseSlot()
-	time.Sleep(20 * time.Millisecond)
-	if got := computeEntered.Load(); got != 0 {
-		t.Fatalf("abandoned compute ran %d times after caller cancellation, want 0", got)
-	}
-
-	// Next request for the same key runs a fresh flight cleanly.
-	val, err := cachedQuery(t.Context(), s, "abandoned-key", func(context.Context) (int, error) {
-		return 123, nil
+func TestKPIBulkhead_CapsConcurrencyAndRejectsTimeout(t *testing.T) {
+	s := &Store{MaxConcurrentQueries: 2}
+	r1 := occupyBulkheadSlot(t, s)
+	r2 := occupyBulkheadSlot(t, s)
+	shortCtx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	_, err := s.withBulkhead(shortCtx, func(context.Context) (any, error) {
+		t.Error("third caller entered full bulkhead")
+		return nil, nil
 	})
-	if err != nil || val != 123 {
-		t.Fatalf("fresh flight after abandonment = (%d, %v), want (123, nil)", val, err)
+	if !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("blocked caller err = %v, want ErrOverloaded", err)
+	}
+	r1()
+	r2()
+	if _, err := s.withBulkhead(t.Context(), func(context.Context) (any, error) { return nil, nil }); err != nil {
+		t.Fatalf("freed bulkhead err = %v", err)
 	}
 }
 
-func TestKPICache_FlightRespectsQueryTimeoutIndependentOfTTL(t *testing.T) {
-	s := &Store{
-		CacheTTL:        time.Minute,
-		QueryTimeout:    40 * time.Millisecond,
-		CacheMaxEntries: 4,
-	}
-
-	start := time.Now()
-	_, err := cachedQuery(t.Context(), s, "slow-query", func(fctx context.Context) (int, error) {
-		select {
-		case <-fctx.Done():
-			return 0, fctx.Err()
-		case <-time.After(2 * time.Second):
-			return 1, nil
-		}
+func TestKPIBulkhead_ReentrantCallDoesNotDeadlock(t *testing.T) {
+	s := &Store{MaxConcurrentQueries: 1}
+	_, err := s.withBulkhead(t.Context(), func(ctx context.Context) (any, error) {
+		return s.withBulkhead(ctx, func(context.Context) (any, error) { return nil, nil })
 	})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("slow flight err = %v, want context.DeadlineExceeded", err)
-	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("slow flight took %v, expected ~40ms QueryTimeout (not 1m CacheTTL)", elapsed)
+	if err != nil {
+		t.Fatalf("nested withBulkhead err = %v", err)
 	}
 }
 

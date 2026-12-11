@@ -20,10 +20,6 @@ type Store struct {
 	E2ELanes []string
 	// CacheTTL enables singleflight + bounded TTL caching for KPI read queries when > 0.
 	CacheTTL time.Duration
-	// CacheMaxEntries caps cached KPI entries (default 512 when CacheTTL > 0).
-	CacheMaxEntries int
-	// QueryTimeout bounds shared singleflight SQL execution (default 10s when <= 0).
-	QueryTimeout time.Duration
 	// MaxConcurrentQueries caps uncached concurrent DB flights on the shared pool when > 0.
 	MaxConcurrentQueries int
 

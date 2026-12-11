@@ -104,46 +104,11 @@ func doJSON(t *testing.T, method, url, bearer, apiKey string, body any) (int, []
 	return code, raw
 }
 
-func seedGroup(t *testing.T, env *testenv.Env, repo, runID string) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	err := env.Pool.QueryRow(context.Background(), `
-		INSERT INTO report_groups (framework, name, repository, branch, commit_sha, gh_run_id, gh_run_attempt)
-		VALUES ('playwright', 'default', $1, 'main', $2, $3, '1')
-		RETURNING id
-	`, repo, commitSHA, runID).Scan(&id)
-	if err != nil {
-		t.Fatalf("seed report_group: %v", err)
+func verdictGroup(repo, runID string) testenv.GroupSeed {
+	return testenv.GroupSeed{
+		Framework: "playwright", Name: "default", Status: "in_progress", Repo: repo, Branch: "main",
+		Commit: commitSHA, RunID: runID, Attempt: "1", Stage: "other", CreatedAt: time.Now(),
 	}
-	return id
-}
-
-func seedTest(t *testing.T, env *testenv.Env, repo, key string) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	err := env.Pool.QueryRow(context.Background(), `
-		INSERT INTO tests (repository, framework, test_key, file, full_title)
-		VALUES ($1, 'playwright', $2, 'e2e/login.spec.ts', 'Login test')
-		RETURNING id
-	`, repo, key).Scan(&id)
-	if err != nil {
-		t.Fatalf("seed test: %v", err)
-	}
-	return id
-}
-
-func seedSignature(t *testing.T, env *testenv.Env, fp string, algo int16, mergedInto *uuid.UUID) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	err := env.Pool.QueryRow(context.Background(), `
-		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at, merged_into_id)
-		VALUES ($1, $2, 'norm msg', now(), $3)
-		RETURNING id
-	`, fp, algo, mergedInto).Scan(&id)
-	if err != nil {
-		t.Fatalf("seed signature: %v", err)
-	}
-	return id
 }
 
 func TestMigration000037_Indexes(t *testing.T) {
@@ -165,10 +130,10 @@ func TestMigration000037_Indexes(t *testing.T) {
 
 func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 	env := startEnforced(t)
-	rgA := seedGroup(t, env, repoA, "run-authz-a")
-	rgB := seedGroup(t, env, repoB, "run-authz-b")
-	testB := seedTest(t, env, repoB, "h:test-b")
-	sigID := seedSignature(t, env, strings.Repeat("a", 64), errorsig.AlgoVersion, nil)
+	rgA := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-authz-a"))
+	rgB := testenv.InsertGroup(t, env.Pool, verdictGroup(repoB, "run-authz-b"))
+	testB := testenv.InsertTest(t, env.Pool, repoB, "playwright", "h:test-b", "Login test")
+	sigID := testenv.InsertSignature(t, env.Pool, strings.Repeat("a", 64), errorsig.AlgoVersion, nil)
 
 	uploaderA := oidcToken(t, env, repoA, wfUploader)
 	uploaderB := oidcToken(t, env, repoB, wfUploader)
@@ -270,7 +235,7 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 		verdictBID := createResp.Verdicts[0].ID
 
 		// Cross-repo reused_from_id from repoA must fail with 403.
-		rgA2 := seedGroup(t, env, repoA, "run-authz-a-reuse-cross")
+		rgA2 := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-authz-a-reuse-cross"))
 		code, crossBody := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", uploaderA, "", map[string]any{
 			"repository":      repoA,
 			"report_group_id": rgA2.String(),
@@ -296,7 +261,7 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 			t.Fatalf("decode repoA verdict: err=%v body=%s", err, bodyA)
 		}
 		verdictAID := createResp.Verdicts[0].ID
-		rgA3 := seedGroup(t, env, repoA, "run-authz-a-reuse-same")
+		rgA3 := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-authz-a-reuse-same"))
 		code, sameBody := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", uploaderA, "", map[string]any{
 			"repository":      "Mattermost/Repo-A.git",
 			"report_group_id": rgA3.String(),
@@ -315,10 +280,10 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 	env := startEnforced(t)
 	ctx := t.Context()
-	rg := seedGroup(t, env, repoA, "run-idem")
-	testID := seedTest(t, env, repoA, "h:idem-test")
+	rg := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-idem"))
+	testID := testenv.InsertTest(t, env.Pool, repoA, "playwright", "h:idem-test", "Login test")
 	fp := strings.Repeat("b", 64)
-	sigID := seedSignature(t, env, fp, errorsig.AlgoVersion, nil)
+	sigID := testenv.InsertSignature(t, env.Pool, fp, errorsig.AlgoVersion, nil)
 	tok := oidcToken(t, env, repoA, wfUploader)
 
 	reqBody := map[string]any{
@@ -452,7 +417,7 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 	}
 
 	// 5. Concurrent upserts with -race
-	rgConc := seedGroup(t, env, repoA, "run-conc")
+	rgConc := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-conc"))
 	const workers = 8
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
@@ -499,10 +464,10 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 func TestVerdicts_ReportGroupNullAndOnDeleteSetNull(t *testing.T) {
 	env := startEnforced(t)
 	ctx := t.Context()
-	rg1 := seedGroup(t, env, repoA, "run-del-1")
-	rg2 := seedGroup(t, env, repoA, "run-del-2")
-	testID := seedTest(t, env, repoA, "h:del-test")
-	sigID := seedSignature(t, env, strings.Repeat("c", 64), errorsig.AlgoVersion, nil)
+	rg1 := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-del-1"))
+	rg2 := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-del-2"))
+	testID := testenv.InsertTest(t, env.Pool, repoA, "playwright", "h:del-test", "Login test")
+	sigID := testenv.InsertSignature(t, env.Pool, strings.Repeat("c", 64), errorsig.AlgoVersion, nil)
 	tok := oidcToken(t, env, repoA, wfUploader)
 
 	for _, rg := range []uuid.UUID{rg1, rg2} {
@@ -588,9 +553,9 @@ func TestVerdicts_ReportGroupNullAndOnDeleteSetNull(t *testing.T) {
 func TestVerdicts_ErrorContextRedactionAndNonLeakage(t *testing.T) {
 	env := startEnforced(t)
 	ctx := t.Context()
-	rg := seedGroup(t, env, repoA, "run-redact")
+	rg := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-redact"))
 	fp := strings.Repeat("d", 64)
-	sigID := seedSignature(t, env, fp, errorsig.AlgoVersion, nil)
+	sigID := testenv.InsertSignature(t, env.Pool, fp, errorsig.AlgoVersion, nil)
 	tok := oidcToken(t, env, repoA, wfUploader)
 	secrets := []string{
 		"ghp_1234567890abcdef1234567890abcdef",
@@ -675,14 +640,14 @@ func TestVerdicts_LookupMergedLineageWindowAndReuse(t *testing.T) {
 	fp2 := strings.Repeat("2", 64)
 	fp3 := strings.Repeat("3", 64)
 	fp4 := strings.Repeat("4", 64)
-	s3 := seedSignature(t, env, fp3, errorsig.AlgoVersion, nil)
-	s2 := seedSignature(t, env, fp2, 1, &s3)
-	s1 := seedSignature(t, env, fp1, 1, &s2)
-	s4 := seedSignature(t, env, fp4, 1, &s3)
+	s3 := testenv.InsertSignature(t, env.Pool, fp3, errorsig.AlgoVersion, nil)
+	s2 := testenv.InsertSignature(t, env.Pool, fp2, 1, &s3)
+	s1 := testenv.InsertSignature(t, env.Pool, fp1, 1, &s2)
+	s4 := testenv.InsertSignature(t, env.Pool, fp4, 1, &s3)
 	_, _ = s1, s4
 
 	// Case A: verdict recorded on canonical s3, queried via old fp1 and sibling fp4.
-	rg1 := seedGroup(t, env, repoA, "run-lineage-1")
+	rg1 := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-lineage-1"))
 	code, postRaw := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", map[string]any{
 		"repository":      repoA,
 		"report_group_id": rg1.String(),
@@ -725,7 +690,7 @@ func TestVerdicts_LookupMergedLineageWindowAndReuse(t *testing.T) {
 	}
 
 	// Case B: reused_from_id round-trip on old s1, queried from canonical fp3.
-	rg2 := seedGroup(t, env, repoA, "run-lineage-2")
+	rg2 := testenv.InsertGroup(t, env.Pool, verdictGroup(repoA, "run-lineage-2"))
 	reusedStr := firstVerdictID.String()
 	code, reuseRaw := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", map[string]any{
 		"repository":      repoA,
@@ -796,8 +761,8 @@ func TestVerdicts_LookupMergedLineageWindowAndReuse(t *testing.T) {
 	// Cycle safety: introduce cycle between cycA <-> cycB and verify lookup terminates cleanly.
 	fpCycA := strings.Repeat("f", 64)
 	fpCycB := strings.Repeat("9", 64)
-	cycA := seedSignature(t, env, fpCycA, errorsig.AlgoVersion, nil)
-	cycB := seedSignature(t, env, fpCycB, errorsig.AlgoVersion, &cycA)
+	cycA := testenv.InsertSignature(t, env.Pool, fpCycA, errorsig.AlgoVersion, nil)
+	cycB := testenv.InsertSignature(t, env.Pool, fpCycB, errorsig.AlgoVersion, &cycA)
 	if _, err := env.Pool.Exec(ctx, `UPDATE failure_signatures SET merged_into_id = $1 WHERE id = $2`, cycB, cycA); err != nil {
 		t.Fatalf("create signature cycle: %v", err)
 	}

@@ -304,13 +304,37 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	summaries := make([]reportSummary, 0)
-	orchLookup := newOrchestrationLookup()
+	var groups []groupDTO
 	for rows.Next() {
 		g, err := scanGroup(rows)
 		if err != nil {
 			api.WriteError(w, r, err)
 			return
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		api.WriteError(w, r, err)
+		return
+	}
+	rows.Close()
+
+	projected, err := fetchProjectedSummaries(r.Context(), h.Pool, groups)
+	if err != nil {
+		api.WriteError(w, r, err)
+		return
+	}
+
+	summaries := make([]reportSummary, 0, len(groups))
+	orchLookup := newOrchestrationLookup()
+	for _, g := range groups {
+		// Finished groups come from the stored summary; live ones stay exact.
+		if p, ok := projected[g.ID]; ok && p.Stats != nil && !isLiveGroup(g.Status, p.Orch) {
+			summary := toReportSummary(g, groupStats{})
+			summary.TestStats = p.Stats
+			summary.Orchestration = p.Orch
+			summaries = append(summaries, summary)
+			continue
 		}
 		stats, err := aggregateGroupStats(r.Context(), h.Pool, g.ID)
 		if err != nil {
@@ -332,6 +356,51 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 		"limit":   limit,
 		"offset":  offset,
 	})
+}
+
+type projectedSummary struct {
+	Stats *testStats
+	Orch  *orchestrationSummary
+}
+
+// fetchProjectedSummaries loads the stored stats and orchestration summary
+// for the given groups in one query.
+func fetchProjectedSummaries(ctx context.Context, pool *pgxpool.Pool, groups []groupDTO) (map[uuid.UUID]projectedSummary, error) {
+	out := make(map[uuid.UUID]projectedSummary, len(groups))
+	if len(groups) == 0 {
+		return out, nil
+	}
+	ids := make([]uuid.UUID, len(groups))
+	for i, g := range groups {
+		ids[i] = g.ID
+	}
+	rows, err := pool.Query(ctx,
+		`SELECT id, test_stats_json, orchestration_json FROM report_groups WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var statsRaw, orchRaw []byte
+		if err := rows.Scan(&id, &statsRaw, &orchRaw); err != nil {
+			return nil, err
+		}
+		out[id] = projectedSummary{
+			Stats: parseProjectedTestStats(statsRaw),
+			Orch:  parseProjectedOrchestration(orchRaw),
+		}
+	}
+	return out, rows.Err()
+}
+
+// isLiveGroup reports whether a group is still running and so may be ahead
+// of its stored summary.
+func isLiveGroup(status string, orch *orchestrationSummary) bool {
+	if orch != nil && orch.Status == "in_progress" {
+		return true
+	}
+	return status == "in_progress" || status == ""
 }
 
 // Detail serves GET /api/v1/reports/{id}. The {id} may be either a

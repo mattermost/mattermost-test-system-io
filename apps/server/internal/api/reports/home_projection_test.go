@@ -132,3 +132,23 @@ func TestToHomeStaticRun(t *testing.T) {
 		t.Fatalf("pass rate=%v want %d", row.PassRate, rate)
 	}
 }
+
+func TestIsLiveGroup(t *testing.T) {
+	cases := []struct {
+		status string
+		orch   *orchestrationSummary
+		want   bool
+	}{
+		{"complete", nil, false},
+		{"failed", &orchestrationSummary{Status: "completed"}, false},
+		{"incomplete", nil, false},
+		{"in_progress", nil, true},
+		{"", nil, true},
+		{"complete", &orchestrationSummary{Status: "in_progress"}, true},
+	}
+	for _, c := range cases {
+		if got := isLiveGroup(c.status, c.orch); got != c.want {
+			t.Errorf("isLiveGroup(%q, %v) = %v, want %v", c.status, c.orch, got, c.want)
+		}
+	}
+}

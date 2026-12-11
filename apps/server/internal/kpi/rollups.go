@@ -1354,18 +1354,3 @@ func oldRollupSets(oldRows []oldGroupRollup) (map[bucketKey]struct{}, map[commit
 	}
 	return bucketSet, commitSet, deltas, oldAll, nil
 }
-
-func ensureNonNilSlice[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
-}
-
-func sortStringsDedup(s []string) []string {
-	if len(s) == 0 {
-		return []string{}
-	}
-	slices.Sort(s)
-	return slices.Compact(s)
-}

@@ -460,10 +460,10 @@ func TestValidatorRejectsMalformedRawQueryBeforeDefaults(t *testing.T) {
 		path string
 		want int
 	}{
-		{"/api/v1/kpi/summary?lane=%ZZ", http.StatusBadRequest},
-		{"/api/v1/kpi/flaky?lane=%ZZ", http.StatusBadRequest},
-		{"/api/v1/kpi/summary?lane=desktop-pr", http.StatusNoContent},
-		{"/api/v1/kpi/flaky?lane=desktop-pr", http.StatusNoContent},
+		{"/api/v1/reports?repository=%ZZ", http.StatusBadRequest},
+		{"/api/v1/reports/grouped?repository=%ZZ", http.StatusBadRequest},
+		{"/api/v1/reports?repository=mattermost/desktop", http.StatusNoContent},
+		{"/api/v1/reports/grouped?repository=mattermost/desktop", http.StatusNoContent},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testHost+tc.path, nil))

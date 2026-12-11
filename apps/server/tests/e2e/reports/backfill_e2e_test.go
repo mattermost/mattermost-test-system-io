@@ -419,8 +419,9 @@ func TestBackfill_PartialS3FallbackAndConcurrentWritesWin(t *testing.T) {
 	env, s := startBackfillEnv(t,
 		[4]string{"playwright", "bf-multi", "results.json", bfTwoProjects},
 		[4]string{"playwright", "bf-race", "results.json", bfPlaywright},
+		[4]string{"playwright", "bf-empty", "results.json", bfTwoProjects},
 	)
-	multi, race := s[0], s[1]
+	multi, race, empty := s[0], s[1], s[2]
 	ctx := context.Background()
 
 	// The report keeps its firefox file but loses its chromium one.
@@ -430,6 +431,17 @@ func TestBackfill_PartialS3FallbackAndConcurrentWritesWin(t *testing.T) {
 	}
 	bfExec(t, env, `INSERT INTO report_json_files (report_id, object_key, size_bytes, sha256)
 		VALUES ($1, 'bf/chromium-missing.json', 1, 'gone')`, multi.uploadID)
+
+	// Same split, but the chromium file exists and parses to no suites.
+	if err := env.Store.Put(ctx, bfJSONKey(t, env, empty.uploadID), strings.NewReader(bfFirefoxOnly),
+		"application/json", int64(len(bfFirefoxOnly))); err != nil {
+		t.Fatalf("rewrite firefox json: %v", err)
+	}
+	if err := env.Store.Put(ctx, "bf/chromium-empty.json", strings.NewReader("{}"), "application/json", 2); err != nil {
+		t.Fatalf("put empty json: %v", err)
+	}
+	bfExec(t, env, `INSERT INTO report_json_files (report_id, object_key, size_bytes, sha256)
+		VALUES ($1, 'bf/chromium-empty.json', 2, 'empty')`, empty.uploadID)
 
 	raceCase := bfCases(t, env, race.uploadID)["MM-T101 logs in"].id
 	var liveTestID, liveSigID uuid.UUID
@@ -455,15 +467,17 @@ func TestBackfill_PartialS3FallbackAndConcurrentWritesWin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if sum.S3FilesMissing != 1 || sum.ReportsUpdated != 2 {
+	if sum.S3FilesMissing != 2 || sum.ReportsUpdated != 3 {
 		t.Fatalf("summary = %+v", sum)
 	}
 
 	// Whole report fell back to DB fields: firefox data never lands on the chromium row.
-	if n := bfInt(t, env, `SELECT count(*) FROM test_cases tc JOIN suites s ON s.id = tc.suite_id
-		WHERE s.report_id = $1 AND (tc.project IS NOT NULL OR tc.error_stack IS NOT NULL OR tc.test_id IS NULL)`,
-		multi.uploadID); n != 0 {
-		t.Fatalf("%d multi-project rows were cross-enriched or left without test_id", n)
+	for _, sh := range []shard{multi, empty} {
+		if n := bfInt(t, env, `SELECT count(*) FROM test_cases tc JOIN suites s ON s.id = tc.suite_id
+			WHERE s.report_id = $1 AND (tc.project IS NOT NULL OR tc.error_stack IS NOT NULL OR tc.test_id IS NULL)`,
+			sh.uploadID); n != 0 {
+			t.Fatalf("%d multi-project rows were cross-enriched or left without test_id", n)
+		}
 	}
 
 	// Values committed after the snapshot win; untouched blanks are still enriched.

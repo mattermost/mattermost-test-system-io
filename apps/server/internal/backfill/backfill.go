@@ -378,8 +378,8 @@ func (r *runner) loadCases(ctx context.Context, reportID uuid.UUID) ([]dbCase, e
 	return cases, nil
 }
 
-// loadExtracted re-parses the report's S3 JSON files. If any object is missing
-// (or oversized) the whole report falls back to DB-only fields, so surviving
+// loadExtracted re-parses the report's S3 JSON files. If any object is missing,
+// oversized or parses to no suites, the whole report falls back to DB-only fields, so surviving
 // files (e.g. firefox) are never matched onto rows from the lost one (e.g.
 // chromium). Any other store error aborts the run so a transient outage never
 // advances the checkpoint past unread reports.
@@ -409,14 +409,17 @@ func (r *runner) loadExtracted(ctx context.Context, rep reportRow) ([]extCase, e
 		if err != nil {
 			return nil, fmt.Errorf("read s3 %s: %w", key, err)
 		}
-		r.sum.S3FilesParsed++
 		s, _, _ := ingest.Extract(rep.Framework, body, &seq)
 		if len(s) == 0 {
 			s, _, _ = ingest.Extract("", body, &seq)
 		}
 		if len(s) == 0 {
-			r.opts.Logger.Warn("s3 json yielded no suites", "report_id", rep.ID, "object_key", key)
+			r.sum.S3FilesMissing++
+			r.opts.Logger.Warn("s3 json yielded no suites; using DB fields only for this report",
+				"report_id", rep.ID, "object_key", key)
+			return nil, nil
 		}
+		r.sum.S3FilesParsed++
 		suites = append(suites, s...)
 	}
 	var out []extCase

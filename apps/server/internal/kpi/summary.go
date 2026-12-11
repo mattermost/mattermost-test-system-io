@@ -378,16 +378,25 @@ func (s *Store) querySummaryFlaky(ctx context.Context, q dbQuerier, f FilterPara
 	if err != nil {
 		return FlakySummary{}, err
 	}
-	priorHasData, priorTotal, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByAppQ(ctx, q, f, priorFrom, priorTo)
+	priorHasData, _, priorByApp, priorHasDataByApp, err := s.queryPriorFlakyCountsByAppQ(ctx, q, f, priorFrom, priorTo)
 	if err != nil {
 		return FlakySummary{}, err
 	}
 
 	var priorTotalPtr, deltaPtr *int
 	if priorHasData {
-		priorTotalPtr = &priorTotal
-		d := curTotal - priorTotal
-		deltaPtr = &d
+		var compCur, compPrior int
+		hasComparable := false
+		for app := range priorHasDataByApp {
+			hasComparable = true
+			compCur += curByApp[app]
+			compPrior += priorByApp[app]
+		}
+		if hasComparable {
+			priorTotalPtr = &compPrior
+			d := compCur - compPrior
+			deltaPtr = &d
+		}
 	}
 
 	byApp := buildAppFlakyCounts(curByApp, priorByApp, priorHasData, priorHasDataByApp)

@@ -3098,6 +3098,8 @@ components:
         - delta_pp
         - settled_red_lanes
         - settled_false_red_lanes
+        - prior_settled_red_lanes
+        - prior_settled_false_red_lanes
         - unsettled_red_lanes
         - reason_mix
         - by_lane
@@ -3111,6 +3113,8 @@ components:
         delta_pp: { type: number, nullable: true }
         settled_red_lanes: { type: integer }
         settled_false_red_lanes: { type: integer }
+        prior_settled_red_lanes: { type: integer }
+        prior_settled_false_red_lanes: { type: integer }
         unsettled_red_lanes: { type: integer }
         reason_mix: { $ref: '#/components/schemas/KPIPRFalseRedReasonMix' }
         by_lane:
@@ -3193,6 +3197,8 @@ components:
         - delta_pp
         - settled_red_lanes
         - settled_false_red_lanes
+        - prior_settled_red_lanes
+        - prior_settled_false_red_lanes
         - unsettled_red_lanes
         - still_red_lanes
         - reason_mix
@@ -3211,6 +3217,8 @@ components:
         delta_pp: { type: number, nullable: true }
         settled_red_lanes: { type: integer }
         settled_false_red_lanes: { type: integer }
+        prior_settled_red_lanes: { type: integer }
+        prior_settled_false_red_lanes: { type: integer }
         unsettled_red_lanes: { type: integer }
         still_red_lanes: { type: integer }
         reason_mix: { $ref: '#/components/schemas/KPIPRFalseRedReasonMix' }

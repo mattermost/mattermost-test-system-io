@@ -456,26 +456,19 @@ func TestValidatorRejectsMalformedRawQueryBeforeDefaults(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	for _, bad := range []string{
-		"/api/v1/kpi/summary?lane=%ZZ",
-		"/api/v1/kpi/flaky?lane=%ZZ",
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/kpi/summary?lane=%ZZ", http.StatusBadRequest},
+		{"/api/v1/kpi/flaky?lane=%ZZ", http.StatusBadRequest},
+		{"/api/v1/kpi/summary?lane=desktop-pr", http.StatusNoContent},
+		{"/api/v1/kpi/flaky?lane=desktop-pr", http.StatusNoContent},
 	} {
-		req := httptest.NewRequest(http.MethodGet, testHost+bad, nil)
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("%s status = %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
-		}
-	}
-	for _, good := range []string{
-		"/api/v1/kpi/summary?lane=desktop-pr",
-		"/api/v1/kpi/flaky?lane=desktop-pr",
-	} {
-		req := httptest.NewRequest(http.MethodGet, testHost+good, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("%s status = %d, want 204 (body=%s)", good, rec.Code, rec.Body.String())
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testHost+tc.path, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("%s status = %d, want %d (body=%s)", tc.path, rec.Code, tc.want, rec.Body.String())
 		}
 	}
 }

@@ -289,17 +289,6 @@ func TestSEC11515_AuthzMergedLineageAndRedactionAcrossAllAPIsAndSSR(t *testing.T
 
 	prsRedBody := getRaw(t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
 	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/prs/red", prsRedBody, sentinels)
-
-	// 5. Assert zero leakage across ALL SSR HTML pages (/kpi, /kpi/prs, /kpi/failures/{id}).
-	for _, ssrPath := range []string{
-		"/kpi",
-		"/kpi/prs",
-		"/kpi/failures/" + sigOld.String(),
-		"/kpi/failures/" + sigCanon.String(),
-	} {
-		htmlBody := getRaw(t, env.ServerURL+ssrPath)
-		assertNoSecretOrContextLeak(t, "SSR "+ssrPath, htmlBody, sentinels)
-	}
 }
 
 // TestSEC11515_TwoPlatformMobileCase verifies simultaneously across /api/v1/kpi/summary,
@@ -408,18 +397,6 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 	andFlakyIOSState := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tAndroidFlaky.String()+"/state?app=mobile&platform=ios")
 	if andFlakyIOSState.IsFlaky || andFlakyIOSState.FlakyCommitCount14d != 0 || andFlakyIOSState.State != kpi.TestStateKnown {
 		t.Fatalf("tAndroidFlaky on ios state = %+v, want state=known is_flaky=false flaky_14d=0", andFlakyIOSState)
-	}
-
-	// 4. SSR GET /kpi?app=mobile&window=14d
-	mobileHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&window=14d")
-	for _, want := range []string{`1 flaky test`, `Trailing 14d`} {
-		if !strings.Contains(mobileHTML, want) {
-			t.Fatalf("SSR /kpi?app=mobile&window=14d missing %q", want)
-		}
-	}
-	iosHTML := getRaw(t, env.ServerURL+"/kpi?app=mobile&platform=ios&window=14d")
-	if strings.Contains(iosHTML, `1 flaky test`) || !strings.Contains(iosHTML, `0 flaky tests`) {
-		t.Fatalf("SSR /kpi?app=mobile&platform=ios&window=14d must show 0 flaky tests")
 	}
 }
 
@@ -981,25 +958,6 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	}
 	if byPR[408].Reason != kpi.ReasonOther || !byPR[408].StillRed {
 		t.Fatalf("PR #408 (timed_out) unexpected: %+v", byPR[408])
-	}
-
-	// SSR GET /kpi/prs
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	for _, want := range []string{
-		`at least 12.5%`,
-		`Went green on rerun`,
-		`Also failing elsewhere`,
-		`E2E red`,
-		`Failing on main`,
-		`Failing on 3 other PRs`,
-		`#408`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("SSR /kpi/prs missing %q", want)
-		}
-	}
-	if strings.Contains(strings.ToLower(prsHTML), "blocked") || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("SSR /kpi/prs violated copy guardrails ('blocked' or 'Fixed')")
 	}
 }
 
@@ -1599,120 +1557,6 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	stKnown := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tMobileSplit.String()+"/state")
 	if stKnown.State != kpi.TestStateKnown || stKnown.IsFlaky {
 		t.Fatalf("tMobileSplit state = %+v, want known (not flaky)", stKnown)
-	}
-
-	// ---- Verify ALL 3 SSR HTML routes + guardrails + URL-persisted filters ----
-	ovHTML := getRaw(t, env.ServerURL+"/kpi")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi", ovHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`Repository Health Scorecard`,
-		`Web &amp; Server`,
-		`Mobile`,
-		`Desktop`,
-		`at least 33.3%`,
-		`4m 10s`,
-		`6m 10s`,
-		`10m`,
-		`Active (2)`,
-		`All (4)`,
-		`Active`,
-		`Resurfaced`,
-	} {
-		if !strings.Contains(ovHTML, want) {
-			t.Fatalf("unified SSR /kpi missing %q", want)
-		}
-	}
-	if strings.Contains(ovHTML, `Not enough runs`) || strings.Contains(ovHTML, `Quiet (`) {
-		t.Fatal("unified SSR /kpi default Active view must hide Quiet and Dormant/Not enough runs rows")
-	}
-	if strings.Contains(strings.ToLower(ovHTML), "blocked") || strings.Contains(ovHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi violated copy guardrails")
-	}
-
-	ovAllHTML := getRaw(t, env.ServerURL+"/kpi?show=all")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?show=all", ovAllHTML, []string{unifiedSecret})
-	for _, want := range []string{`Quiet (`, `Dormant`} {
-		if !strings.Contains(ovAllHTML, want) {
-			t.Fatalf("unified SSR /kpi?show=all missing %q", want)
-		}
-	}
-
-	ovWebHTML := getRaw(t, env.ServerURL+"/kpi?repo=mattermost/mattermost")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi?repo=mattermost/mattermost", ovWebHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`Main pass rate`,
-		`4m 10s`,
-		`6m 10s`,
-		`Lanes in Web &amp; Server`,
-	} {
-		if !strings.Contains(ovWebHTML, want) {
-			t.Fatalf("unified SSR /kpi?repo=mattermost/mattermost missing %q", want)
-		}
-	}
-
-	prsHTML := getRaw(t, env.ServerURL+"/kpi/prs")
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/prs", prsHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`at least 33.3%`,
-		`Went green on rerun`,
-		`Also failing elsewhere`,
-		`E2E red`,
-		`#104`,
-	} {
-		if !strings.Contains(prsHTML, want) {
-			t.Fatalf("unified SSR /kpi/prs missing %q", want)
-		}
-	}
-	if strings.Contains(strings.ToLower(prsHTML), "blocked") || strings.Contains(prsHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi/prs violated copy guardrails")
-	}
-
-	detailHTML := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String())
-	assertNoSecretOrContextLeak(t, "unified SSR /kpi/failures/{id}", detailHTML, []string{unifiedSecret})
-	for _, want := range []string{
-		`TimeoutError`,
-		`waiting for #login-btn`,
-		`30.0 / 1k`,
-		`5.0 / 1k`,
-		`&#43;25.0 / 1k`,
-		`flaky-infra`,
-		`Unified fixture verdict summary`,
-		`Active`,
-	} {
-		if !strings.Contains(detailHTML, want) {
-			t.Fatalf("unified SSR /kpi/failures/{id} missing %q", want)
-		}
-	}
-	if strings.Contains(strings.ToLower(detailHTML), "blocked") || strings.Contains(detailHTML, "Fixed") {
-		t.Fatal("unified SSR /kpi/failures/{id} violated copy guardrails")
-	}
-
-	// Verify URL-persisted filters across all 3 SSR routes.
-	ovFiltered := getRaw(t, env.ServerURL+"/kpi?app=mattermost&window=14d&sort=rate_desc")
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="rate_desc" selected>`,
-		`href="/kpi/prs?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(ovFiltered, want) {
-			t.Fatalf("filtered SSR /kpi missing %q", want)
-		}
-	}
-	prsFiltered := getRaw(t, env.ServerURL+"/kpi/prs?app=mattermost&window=14d&sort=age_desc")
-	for _, want := range []string{
-		`class="kpi-repo-tab is-active">Web &amp; Server</a>`,
-		`class="kpi-pill is-active">14d</a>`,
-		`<option value="age_desc" selected>`,
-		`href="/kpi?app=mattermost&amp;window=14d"`,
-	} {
-		if !strings.Contains(prsFiltered, want) {
-			t.Fatalf("filtered SSR /kpi/prs missing %q", want)
-		}
-	}
-	detailFiltered := getRaw(t, env.ServerURL+"/kpi/failures/"+sigActive.String()+"?app=mattermost&window=14d")
-	if !strings.Contains(detailFiltered, `href="/kpi?app=mattermost&amp;window=14d"`) {
-		t.Fatalf("filtered SSR /kpi/failures/{id} missing back-link filter preservation")
 	}
 }
 

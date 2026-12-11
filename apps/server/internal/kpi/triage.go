@@ -26,7 +26,6 @@ type timedOutSplit struct {
 	completed  int
 	incomplete int
 	inProgress int
-	byRepo     map[string]int
 }
 
 func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*TriageSummary, error) {
@@ -89,33 +88,6 @@ func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterPa
 	if err != nil {
 		return nil, fmt.Errorf("query timed out runs split: %w", err)
 	}
-
-	toSplit.byRepo = map[string]int{}
-	repoRows, err := q.Query(ctx, `
-		SELECT gr.repository, COUNT(*)::integer
-		  FROM kpi_group_rollups gr
-		 WHERE `+tWhere.String()+`
-		 GROUP BY gr.repository
-	`, bt.args...)
-	if err != nil {
-		return nil, fmt.Errorf("query timed out runs by repo: %w", err)
-	}
-	for repoRows.Next() {
-		var repo string
-		var cnt int
-		if err := repoRows.Scan(&repo, &cnt); err != nil {
-			repoRows.Close()
-			return nil, fmt.Errorf("scan timed out runs by repo: %w", err)
-		}
-		if repo != "" && cnt > 0 {
-			toSplit.byRepo[repo] = cnt
-		}
-	}
-	if err := repoRows.Err(); err != nil {
-		repoRows.Close()
-		return nil, err
-	}
-	repoRows.Close()
 
 	labelCounts, err := queryVerdictLabelMix(ctx, q, where.String(), b.args)
 	if err != nil {
@@ -200,7 +172,6 @@ func buildTriageSummary(agg dailyTriageAgg, toSplit timedOutSplit, rawLabels map
 			IncompleteRuns: incomplete,
 			InProgressRuns: inProgress,
 			TimedOutRuns:   toSplit.total,
-			TimedOutByRepo: toSplit.byRepo,
 			CompletionRate: pctPtr(completed, denom),
 		},
 	}

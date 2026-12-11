@@ -54,7 +54,7 @@ type HomeRunRow struct {
 	FilterBranch      string
 }
 
-func mapLiveRun(r reports.HomeLiveRun) HomeRunRow {
+func mapLiveRun(r reports.HomeLiveRun, rule teststatus.Rule) HomeRunRow {
 	row := HomeRunRow{
 		GroupID:        r.GroupID,
 		Href:           r.Href,
@@ -75,13 +75,13 @@ func mapLiveRun(r reports.HomeLiveRun) HomeRunRow {
 	}
 	if r.Orch != nil {
 		fillSpecProgress(&row, r.Orch)
-		fillStatsFromOrchView(&row, r.Orch)
+		fillStatsFromOrchView(&row, r.Orch, rule)
 		fillDurationFromOrch(&row, r.Orch, nil, nil)
 	}
 	return row
 }
 
-func mapStaticRun(r reports.HomeStaticRun) HomeRunRow {
+func mapStaticRun(r reports.HomeStaticRun, rule teststatus.Rule) HomeRunRow {
 	row := HomeRunRow{
 		Href:           r.Href,
 		Name:           r.Name,
@@ -106,7 +106,7 @@ func mapStaticRun(r reports.HomeStaticRun) HomeRunRow {
 		row.Flaky = r.Flaky
 		row.Skipped = r.Skipped
 		row.Total = r.Total
-		if rate := passRateDisplay(r.Passed, r.Failed, r.Flaky); rate != "" {
+		if rate := passRateDisplayForTotals(r.Total, r.Passed, r.Failed, r.Flaky, r.Skipped, rule); rate != "" {
 			row.PassRate = rate
 			row.PassRateClass = passRateColorClass(rate)
 		}
@@ -150,7 +150,7 @@ func fillSpecProgress(row *HomeRunRow, orch *reports.HomeOrchView) {
 	}
 }
 
-func fillStatsFromOrchView(row *HomeRunRow, orch *reports.HomeOrchView) {
+func fillStatsFromOrchView(row *HomeRunRow, orch *reports.HomeOrchView, rule teststatus.Rule) {
 	if orch == nil || orch.Tests == nil || orch.Tests.Total <= 0 {
 		return
 	}
@@ -162,7 +162,7 @@ func fillStatsFromOrchView(row *HomeRunRow, orch *reports.HomeOrchView) {
 	row.Skipped = t.Skipped
 	row.Total = t.Total
 	row.HasFailed = t.Failed > 0
-	if rate := passRateDisplay(t.Passed, t.Failed, t.Flaky); rate != "" {
+	if rate := passRateDisplayForTotals(t.Total, t.Passed, t.Failed, t.Flaky, t.Skipped, rule); rate != "" {
 		row.PassRate = rate
 		row.PassRateClass = passRateColorClass(rate)
 	}
@@ -238,6 +238,16 @@ func statusIconForRun(groupStatus string, orch *reports.HomeOrchView, total int,
 		return statusFailed
 	}
 	return statusPassed
+}
+
+func passRateDisplayForTotals(total, passed, failed, flaky, skipped int, rule teststatus.Rule) string {
+	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+		// Fail closed: any unclassified remainder outside known buckets counts as failed.
+		if rem := total - (passed + failed + flaky + skipped); rem > 0 {
+			failed += rem
+		}
+	}
+	return passRateDisplay(passed, failed, flaky)
 }
 
 func passRateDisplay(passed, failed, flaky int) string {

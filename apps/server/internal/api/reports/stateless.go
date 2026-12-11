@@ -103,7 +103,7 @@ func (h *Handlers) Begin(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON body")
 		return
 	}
-	body.Repository = strings.TrimSpace(body.Repository)
+	body.Repository = authapi.NormalizeRepository(body.Repository)
 	if err := validateGroupKey(body.Repository, body.Commit, body.GHRunID, body.Framework, body.Name, body.Branch); err != nil {
 		api.WriteError(w, r, err)
 		return
@@ -180,7 +180,7 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON body")
 		return
 	}
-	body.Repository = strings.TrimSpace(body.Repository)
+	body.Repository = authapi.NormalizeRepository(body.Repository)
 	if err := validateGroupKey(body.Repository, body.Commit, body.GHRunID, body.Framework, body.Name, body.Branch); err != nil {
 		api.WriteError(w, r, err)
 		return
@@ -651,6 +651,38 @@ func upsertReportGroup(
 	runCtx.Normalize()
 	explicitStage := runCtx.Stage != ""
 	resolvedStage := ResolveRunStage(runCtx.Stage, runCtx.EventName, branch, prNumber)
+	// Reconcile pre-normalization `<repo>.git` / whitespace groups created before
+	// repository trimming so in-flight uploads keep landing on the original row
+	// instead of splitting the group.
+	targetRepo := repository
+	rows, lookupErr := tx.Query(ctx, `
+		SELECT repository
+		  FROM report_groups
+		 WHERE commit_sha = $1
+		   AND gh_run_id = $2
+		   AND name = $3
+		   AND gh_run_attempt = $4
+		 ORDER BY (repository = $5) DESC, created_at ASC
+		 FOR UPDATE
+	`, commit, runID, name, runAttempt, repository)
+	if lookupErr != nil {
+		return reportGroupUpsert{}, fmt.Errorf("lookup report_group: %w", lookupErr)
+	}
+	for rows.Next() {
+		var existingRepo string
+		if scanErr := rows.Scan(&existingRepo); scanErr != nil {
+			rows.Close()
+			return reportGroupUpsert{}, fmt.Errorf("scan report_group repository: %w", scanErr)
+		}
+		if existingRepo == repository || authapi.NormalizeRepository(existingRepo) == repository {
+			targetRepo = existingRepo
+			break
+		}
+	}
+	rows.Close()
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return reportGroupUpsert{}, fmt.Errorf("iterate report_group repositories: %w", rowsErr)
+	}
 	err := tx.QueryRow(ctx, `
 		INSERT INTO report_groups (
 			framework, name, run_group, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
@@ -693,7 +725,7 @@ func upsertReportGroup(
 		                edition = COALESCE(NULLIF(report_groups.edition, ''), EXCLUDED.edition)
 		RETURNING id, (xmax = 0) AS created, total_reports_expected, run_group,
 		          (old.status = 'completed' AND new.status = 'in_progress') IS TRUE AS reopened
-	`, framework, name, runGroupArg, repository, branch, commit, runID, runAttempt,
+	`, framework, name, runGroupArg, targetRepo, branch, commit, runID, runAttempt,
 		prNumber, totalReportsExpected, string(env),
 		resolvedStage, runCtx.EventName, runCtx.BaseRef, runCtx.HeadRef,
 		runCtx.Platform, runCtx.ServerVersion, runCtx.AppVersion, runCtx.Edition, explicitStage,

@@ -140,10 +140,18 @@ func TestPassRateDisplayRun(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	if got := passRateDisplay(8, 1, 1); got != "90" {
-		t.Fatalf("mixed with skipped = %q, want 90", got)
+		t.Fatalf("passRateDisplay(8,1,1) = %q, want 90", got)
+	}
+	// Live prod Row 1 regression: 1483 passed, 0 failed, 2 flaky, 65 skipped -> "100" / rate-perfect.
+	got := passRateDisplay(1483, 0, 2)
+	if got != "100" || passRateColorClass(got) != "rate-perfect" {
+		t.Fatalf("live prod Row 1 = (%q, %q), want (100, rate-perfect)", got, passRateColorClass(got))
 	}
 	if got := passRateDisplay(0, 0, 0); got != "" {
-		t.Fatalf("all skipped = %q, want empty", got)
+		t.Fatalf("all-skipped = %q, want empty", got)
+	}
+	if got := passRateDisplay(9, 1, 0); got != "90" {
+		t.Fatalf("passRateDisplay(9,1,0) = %q, want 90", got)
 	}
 }
 
@@ -215,7 +223,7 @@ func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
 		}
 	}
 
-	// Verify applyRunSummary pass rate switches between legacy and shared (both exclude skipped).
+	// Verify applyRunSummary pass rate excludes skipped under both legacy and shared rules.
 	skippedRaw, err := json.Marshal([]orchTestCase{
 		{FullTitle: "s > p", Title: "p", Status: "passed"},
 		{FullTitle: "s > f", Title: "f", Status: "failed"},

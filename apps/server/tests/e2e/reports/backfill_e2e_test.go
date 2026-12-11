@@ -87,10 +87,12 @@ type hookStore struct {
 	storage.ObjectStore
 	key    string
 	before func()
+	gets   int
 }
 
-func (h hookStore) Get(ctx context.Context, key string) (io.ReadCloser, storage.ObjectMeta, error) {
-	if key == h.key {
+func (h *hookStore) Get(ctx context.Context, key string) (io.ReadCloser, storage.ObjectMeta, error) {
+	h.gets++
+	if key == h.key && h.before != nil {
 		h.before()
 	}
 	return h.ObjectStore.Get(ctx, key)
@@ -318,20 +320,24 @@ func TestBackfill_StagesCasesDryRunAndIdempotency(t *testing.T) {
 		t.Fatalf("missing-S3 fallback = %+v", mf)
 	}
 
-	again, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{})
+	counting := &hookStore{ObjectStore: env.Store}
+	again, err := backfill.Run(ctx, env.Pool, counting, backfill.Options{})
 	if err != nil {
 		t.Fatalf("re-run: %v", err)
 	}
-	if again.ReportsUpdated != 0 || again.CasesUpdated != 0 || again.CasesEnrichedFromS3 != 0 ||
-		again.StageGroupsUpdated != 0 || again.ReportsSkipped != again.ReportsScanned {
+	// Converged reports (cypress) are filtered in SQL; reports whose S3-only fields are
+	// legitimately empty (playwright annotations, maestro stacks) are rescanned and skipped.
+	if again.ReportsScanned != 3 || again.ReportsSkipped != again.ReportsScanned || again.ReportsUpdated != 0 ||
+		again.CasesUpdated != 0 || again.CasesEnrichedFromS3 != 0 || again.StageGroupsUpdated != 0 {
 		t.Fatalf("re-run not idempotent: %+v", again)
 	}
-	cpAgain, err := backfill.Run(ctx, env.Pool, env.Store, backfill.Options{CheckpointFile: cpFile})
+	counting.gets = 0
+	cpAgain, err := backfill.Run(ctx, env.Pool, counting, backfill.Options{CheckpointFile: cpFile})
 	if err != nil {
 		t.Fatalf("checkpointed re-run: %v", err)
 	}
-	if cpAgain.ReportsScanned != 0 || cpAgain.CasesUpdated != 0 || cpAgain.StageGroupsUpdated != 0 {
-		t.Fatalf("checkpointed re-run scanned rows: %+v", cpAgain)
+	if cpAgain.ReportsScanned != 0 || cpAgain.CasesUpdated != 0 || cpAgain.StageGroupsUpdated != 0 || counting.gets != 0 {
+		t.Fatalf("checkpointed re-run scanned rows: %+v (gets=%d)", cpAgain, counting.gets)
 	}
 }
 
@@ -439,7 +445,7 @@ func TestBackfill_PartialS3FallbackAndConcurrentWritesWin(t *testing.T) {
 
 	raceCase := bfCases(t, env, race.uploadID)["MM-T101 logs in"].id
 	var liveTestID, liveSigID uuid.UUID
-	store := hookStore{ObjectStore: env.Store, key: bfJSONKey(t, env, race.uploadID), before: func() {
+	store := &hookStore{ObjectStore: env.Store, key: bfJSONKey(t, env, race.uploadID), before: func() {
 		if err := env.Pool.QueryRow(ctx, `
 			WITH t AS (
 				INSERT INTO tests (repository, framework, test_key, file, full_title)

@@ -26,7 +26,7 @@ const (
 	maxPlatformLen = 64
 	defaultLimit   = 50
 	maxLimit       = 100
-	maxPage        = 1_000_000
+	maxPage        = 1000
 )
 
 // ParseSummaryParams parses and validates query parameters for GET /api/v1/kpi/summary.

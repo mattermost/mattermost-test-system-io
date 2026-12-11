@@ -636,13 +636,7 @@ func groupExecRunsByTestDay(execRows []dailyExecRow) map[uuid.UUID]map[int64]int
 }
 
 func collectRunsForTests(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int) map[int64]int {
-	runsByDay := map[int64]int{}
-	for tid := range testIDs {
-		for dNum, cnt := range execByTestDay[tid] {
-			runsByDay[dNum] += cnt
-		}
-	}
-	return runsByDay
+	return collectRunsForTestsWindow(testIDs, execByTestDay, math.MinInt64, math.MaxInt64)
 }
 
 func collectRunsForTestsWindow(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int, fromDay, toDay int64) map[int64]int {

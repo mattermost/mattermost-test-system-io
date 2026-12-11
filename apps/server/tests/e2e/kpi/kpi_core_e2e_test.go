@@ -1264,6 +1264,7 @@ func TestKPI_TestStateHonoursWindow(t *testing.T) {
 		wantState string
 		wantFlaky int
 	}{
+		{"", kpi.TestStateFlaky, 2},
 		{"7d", kpi.TestStateKnown, 0},
 		{"14d", kpi.TestStateFlaky, 2},
 		{"30d", kpi.TestStateFlaky, 2},

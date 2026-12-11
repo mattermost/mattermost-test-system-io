@@ -25,7 +25,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/migrations"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
@@ -155,15 +154,9 @@ func TestMigration000037_UpDownAndIndexes(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upBytes, err := migrations.FS.ReadFile("000037_verdicts.up.sql")
-	if err != nil {
-		t.Fatalf("read up migration: %v", err)
-	}
-	downBytes, err := migrations.FS.ReadFile("000037_verdicts.down.sql")
-	if err != nil {
-		t.Fatalf("read down migration: %v", err)
-	}
-	if strings.Contains(strings.ToUpper(string(upBytes)), "CONCURRENTLY") {
+	upBytes := testenv.ReadMigration(t, "000037_verdicts.up.sql")
+	downBytes := testenv.ReadMigration(t, "000037_verdicts.down.sql")
+	if strings.Contains(strings.ToUpper(upBytes), "CONCURRENTLY") {
 		t.Fatalf("000037 up migration must not use CONCURRENTLY")
 	}
 
@@ -179,9 +172,7 @@ func TestMigration000037_UpDownAndIndexes(t *testing.T) {
 		t.Fatalf("missing expected indexes: verdicts_current_uq=%v failure_signatures_merged_into_idx=%v", uqName, mergedIdx)
 	}
 
-	if _, err := env.Pool.Exec(ctx, string(downBytes)); err != nil {
-		t.Fatalf("exec down migration: %v", err)
-	}
+	env.MustExec(t, downBytes)
 	var verdictsReg *string
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.verdicts')`).Scan(&verdictsReg); err != nil {
 		t.Fatalf("check dropped table: %v", err)
@@ -190,9 +181,7 @@ func TestMigration000037_UpDownAndIndexes(t *testing.T) {
 		t.Fatalf("expected verdicts table dropped, got %v", *verdictsReg)
 	}
 
-	if _, err := env.Pool.Exec(ctx, string(upBytes)); err != nil {
-		t.Fatalf("re-exec up migration: %v", err)
-	}
+	env.MustExec(t, upBytes)
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.verdicts')`).Scan(&verdictsReg); err != nil {
 		t.Fatalf("check recreated table: %v", err)
 	}

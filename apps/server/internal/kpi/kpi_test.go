@@ -353,77 +353,40 @@ func TestParseFailuresParams_DefaultsAndSorts(t *testing.T) {
 func TestComputeFailureState_AllFourStatesAndBoundaries(t *testing.T) {
 	today := utcDayNum(time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC))
 
-	t.Run("Active_seen_in_7d_no_prior_quiet_gap", func(t *testing.T) {
-		occ := map[int64]int{today - 2: 3}
-		runs := map[int64]int{today - 2: 100, today - 1: 100}
-		state, qd := computeFailureState(today, true, today-2, occ, runs)
-		if state != FailureStateActive || qd != nil {
-			t.Fatalf("got (%q, %v), want (%q, nil)", state, qd, FailureStateActive)
-		}
-	})
-
-	t.Run("Active_brand_new_signature_with_prior_test_history", func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hasOcc    bool
+		firstSeen int64
+		occ, runs map[int64]int
+		wantState string
+		wantQuiet int // 0 = nil quiet days
+	}{
+		{"Active_seen_in_7d_no_prior_quiet_gap", true, today - 2,
+			map[int64]int{today - 2: 3}, map[int64]int{today - 2: 100, today - 1: 100}, FailureStateActive, 0},
 		// Test ran 600 times before firstSeenDay, then signature appeared for the first time today.
-		occ := map[int64]int{today: 1}
-		runs := map[int64]int{today - 10: 600, today: 20}
-		state, qd := computeFailureState(today, true, today, occ, runs)
-		if state != FailureStateActive || qd != nil {
-			t.Fatalf("got (%q, %v), want (%q, nil)", state, qd, FailureStateActive)
-		}
-	})
-
-	t.Run("Active_prior_gap_under_500_runs_is_not_resurfaced", func(t *testing.T) {
-		occ := map[int64]int{today - 15: 1, today - 2: 1}
-		runs := map[int64]int{today - 12: 499, today - 2: 50}
-		state, qd := computeFailureState(today, true, today-15, occ, runs)
-		if state != FailureStateActive || qd != nil {
-			t.Fatalf("got (%q, %v), want (%q, nil)", state, qd, FailureStateActive)
-		}
-	})
-
-	t.Run("Quiet_exact_500_runs_in_7d", func(t *testing.T) {
-		occ := map[int64]int{today - 10: 2}
-		runs := map[int64]int{today - 6: 250, today - 1: 250}
-		state, qd := computeFailureState(today, true, today-10, occ, runs)
-		if state != FailureStateQuiet || qd == nil || *qd != 10 {
-			t.Fatalf("got (%q, %v), want (%q, 10)", state, qd, FailureStateQuiet)
-		}
-	})
-
-	t.Run("Not_enough_runs_499_runs_in_7d", func(t *testing.T) {
-		occ := map[int64]int{today - 8: 1}
-		runs := map[int64]int{today - 3: 499}
-		state, qd := computeFailureState(today, true, today-8, occ, runs)
-		if state != FailureStateNotEnoughRuns || qd == nil || *qd != 8 {
-			t.Fatalf("got (%q, %v), want (%q, 8)", state, qd, FailureStateNotEnoughRuns)
-		}
-	})
-
-	t.Run("Not_enough_runs_zero_occurrences_zero_runs", func(t *testing.T) {
-		state, qd := computeFailureState(today, false, today, map[int64]int{}, map[int64]int{})
-		if state != FailureStateNotEnoughRuns || qd != nil {
-			t.Fatalf("got (%q, %v), want (%q, nil)", state, qd, FailureStateNotEnoughRuns)
-		}
-	})
-
-	t.Run("Resurfaced_after_prior_7d_quiet_period", func(t *testing.T) {
-		occ := map[int64]int{today - 20: 1, today - 3: 2}
-		runs := map[int64]int{today - 18: 250, today - 15: 250, today - 3: 50}
-		state, qd := computeFailureState(today, true, today-20, occ, runs)
-		if state != FailureStateResurfaced || qd != nil {
-			t.Fatalf("got (%q, %v), want (%q, nil)", state, qd, FailureStateResurfaced)
-		}
-	})
-
-	t.Run("Resurfaced_when_quiet_window_overlaps_trailing_7d", func(t *testing.T) {
+		{"Active_brand_new_signature_with_prior_test_history", true, today,
+			map[int64]int{today: 1}, map[int64]int{today - 10: 600, today: 20}, FailureStateActive, 0},
+		{"Active_prior_gap_under_500_runs_is_not_resurfaced", true, today - 15,
+			map[int64]int{today - 15: 1, today - 2: 1}, map[int64]int{today - 12: 499, today - 2: 50}, FailureStateActive, 0},
+		{"Quiet_exact_500_runs_in_7d", true, today - 10,
+			map[int64]int{today - 10: 2}, map[int64]int{today - 6: 250, today - 1: 250}, FailureStateQuiet, 10},
+		{"Not_enough_runs_499_runs_in_7d", true, today - 8,
+			map[int64]int{today - 8: 1}, map[int64]int{today - 3: 499}, FailureStateNotEnoughRuns, 8},
+		{"Not_enough_runs_zero_occurrences_zero_runs", false, today,
+			map[int64]int{}, map[int64]int{}, FailureStateNotEnoughRuns, 0},
+		{"Resurfaced_after_prior_7d_quiet_period", true, today - 20,
+			map[int64]int{today - 20: 1, today - 3: 2}, map[int64]int{today - 18: 250, today - 15: 250, today - 3: 50}, FailureStateResurfaced, 0},
 		// Occurred -10d, quiet -9d..-3d (7 days, 500 runs), recurred -2d.
-		occ := map[int64]int{today - 10: 1, today - 2: 1}
-		runs := map[int64]int{today - 7: 300, today - 4: 200, today - 2: 20}
-		state, qd := computeFailureState(today, true, today-10, occ, runs)
-		if state != FailureStateResurfaced || qd != nil {
-			t.Fatalf("got (%q, %v), want (%q, nil)", state, qd, FailureStateResurfaced)
-		}
-	})
+		{"Resurfaced_when_quiet_window_overlaps_trailing_7d", true, today - 10,
+			map[int64]int{today - 10: 1, today - 2: 1}, map[int64]int{today - 7: 300, today - 4: 200, today - 2: 20}, FailureStateResurfaced, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, qd := computeFailureState(today, tc.hasOcc, tc.firstSeen, tc.occ, tc.runs)
+			if state != tc.wantState || (qd == nil) != (tc.wantQuiet == 0) || (qd != nil && *qd != tc.wantQuiet) {
+				t.Fatalf("got (%q, %v), want (%q, %d)", state, qd, tc.wantState, tc.wantQuiet)
+			}
+		})
+	}
 }
 
 func TestRatePer1kZeroDenominatorGuards(t *testing.T) {
@@ -730,28 +693,22 @@ func TestClassifyTestState(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays) // 2026-11-13 00:00:00 UTC
 
-	// Flaky takes precedence even if newly seen.
-	state, flaky := classifyTestState(2, 2, now.Add(-24*time.Hour), curFrom14d)
-	if state != TestStateFlaky || !flaky {
-		t.Fatalf("got (%q, %v), want (flaky, true)", state, flaky)
-	}
-
-	// New: within trailing 14d (exact boundary curFrom14d inclusive) even with >= 2 commits.
-	state, flaky = classifyTestState(1, 3, curFrom14d, curFrom14d)
-	if state != TestStateNew || flaky {
-		t.Fatalf("boundary inclusive got (%q, %v), want (new, false)", state, flaky)
-	}
-
-	// New: older than 14d, but <= 1 commit.
-	state, flaky = classifyTestState(0, 1, curFrom14d.Add(-24*time.Hour), curFrom14d)
-	if state != TestStateNew || flaky {
-		t.Fatalf("single commit got (%q, %v), want (new, false)", state, flaky)
-	}
-
-	// Known: older than 14d AND >= 2 commits AND < 2 flaky commits.
-	state, flaky = classifyTestState(1, 2, curFrom14d.Add(-time.Second), curFrom14d)
-	if state != TestStateKnown || flaky {
-		t.Fatalf("known got (%q, %v), want (known, false)", state, flaky)
+	for _, tc := range []struct {
+		name                  string
+		flakyCommits, commits int
+		firstSeen             time.Time
+		wantState             string
+		wantFlaky             bool
+	}{
+		{"flaky takes precedence even if newly seen", 2, 2, now.Add(-24 * time.Hour), TestStateFlaky, true},
+		{"new within trailing 14d (boundary inclusive) even with >= 2 commits", 1, 3, curFrom14d, TestStateNew, false},
+		{"new when older than 14d but <= 1 commit", 0, 1, curFrom14d.Add(-24 * time.Hour), TestStateNew, false},
+		{"known when older than 14d, >= 2 commits, < 2 flaky commits", 1, 2, curFrom14d.Add(-time.Second), TestStateKnown, false},
+	} {
+		state, flaky := classifyTestState(tc.flakyCommits, tc.commits, tc.firstSeen, curFrom14d)
+		if state != tc.wantState || flaky != tc.wantFlaky {
+			t.Fatalf("%s: got (%q, %v), want (%q, %v)", tc.name, state, flaky, tc.wantState, tc.wantFlaky)
+		}
 	}
 }
 

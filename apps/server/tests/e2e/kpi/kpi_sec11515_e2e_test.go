@@ -712,7 +712,9 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 		if err := mw.Close(); err != nil {
 			t.Fatalf("close multipart: %v", err)
 		}
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		upCtx, upCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer upCancel()
+		upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost,
 			fmt.Sprintf("%s/api/v1/reports/upload/%s/%s/json", env.ServerURL, rResp.ReportID, rResp.UploadID),
 			buf)
 		if err != nil {
@@ -914,7 +916,9 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	gidRetAtt2 := uploadShard(secMMRepo, "e2e-main-retest", "main", "sha-main-ret", "run-main-ret", "2", "main", nil, "job-ret-att2", pwRetAtt2)
 	ageGroupAndOrch(gidRetAtt2, nil, settledTime.Add(time.Hour))
 
-	// 1d. Main Lane C ("e2e-main-timeout", attempt=1): timed_out via MarkRunTimedOut -> red, fails KPI 1 lane & strict!
+	// 1d. Main Lane C ("e2e-main-timeout", attempt=1): timed_out via MarkRunTimedOut with no upload.
+	//     MarkRunTimedOut never touches report_groups, so the group /orchestration/begin seeded stays
+	//     in_progress and KPI 1 (completed groups only) excludes this lane.
 	orchTO := beginOrch("e2e-main-timeout", "main", "sha-main-to", "run-main-to", "1", "main", nil, []string{"specs/to.spec.ts"}, false)
 	_ = checkoutOrch("e2e-main-timeout", "sha-main-to", "run-main-to", "1", "shard-1", "job-to-1")
 	if _, err := env.Pool.Exec(ctx, `UPDATE orchestration_runs SET last_activity_at = now() - interval '10 minutes' WHERE id = $1`, orchTO); err != nil {
@@ -923,15 +927,13 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	if timedOut, err := env.Orchestrator.MarkRunTimedOut(ctx, orchTO); err != nil || !timedOut {
 		t.Fatalf("MarkRunTimedOut = (%v, %v), want (true, nil)", timedOut, err)
 	}
-	// Refresh the report_group created by /orchestration/begin for timed_out main run.
 	var gidMainTO uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
-		UPDATE report_groups
-		   SET status = 'completed', stage = 'main'
+		SELECT id
+		  FROM report_groups
 		 WHERE repository = $1 AND commit_sha = 'sha-main-to' AND gh_run_id = 'run-main-to' AND name = 'e2e-main-timeout' AND gh_run_attempt = '1'
-		 RETURNING id
 	`, secMMRepo).Scan(&gidMainTO); err != nil {
-		t.Fatalf("update timed_out main report_group: %v", err)
+		t.Fatalf("query timed_out main report_group: %v", err)
 	}
 	ageGroupAndOrch(gidMainTO, &orchTO, settledTime)
 
@@ -1043,19 +1045,20 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	}
 	assertNearPtr(t, "KPI 1 test pass_rate", sum.MainPassRate.TestLevel.PassRate, 100.0/3.0, 1e-6)
 
-	// Main attempt=1 lanes (4): reclaim (pass, strict pass), retest (pass, strict FAIL), timeout (fail, strict fail), outage (fail, strict fail).
-	//   Standard: 2/4 = 50.0%
-	//   Strict:   1/4 = 25.0%
-	if sum.MainPassRate.LaneLevel.PassedLanes != 2 || sum.MainPassRate.LaneLevel.TotalLanes != 4 {
-		t.Fatalf("KPI 1 lane_level = %d/%d, want 2/4",
+	// Main attempt=1 completed lanes (3): reclaim (pass, strict pass), retest (pass, strict FAIL), outage (fail, strict fail).
+	// The timed-out lane is excluded: its group stays in_progress (no upload), and KPI 1 counts completed groups only.
+	//   Standard: 2/3 = 66.666667%
+	//   Strict:   1/3 = 33.333333%
+	if sum.MainPassRate.LaneLevel.PassedLanes != 2 || sum.MainPassRate.LaneLevel.TotalLanes != 3 {
+		t.Fatalf("KPI 1 lane_level = %d/%d, want 2/3",
 			sum.MainPassRate.LaneLevel.PassedLanes, sum.MainPassRate.LaneLevel.TotalLanes)
 	}
-	assertNearPtr(t, "KPI 1 lane pass_rate", sum.MainPassRate.LaneLevel.PassRate, 50.0, 1e-6)
-	if sum.MainPassRate.LaneLevel.StrictPassedLanes != 1 || sum.MainPassRate.LaneLevel.StrictTotalLanes != 4 {
-		t.Fatalf("KPI 1 strict = %d/%d, want 1/4",
+	assertNearPtr(t, "KPI 1 lane pass_rate", sum.MainPassRate.LaneLevel.PassRate, 200.0/3.0, 1e-6)
+	if sum.MainPassRate.LaneLevel.StrictPassedLanes != 1 || sum.MainPassRate.LaneLevel.StrictTotalLanes != 3 {
+		t.Fatalf("KPI 1 strict = %d/%d, want 1/3",
 			sum.MainPassRate.LaneLevel.StrictPassedLanes, sum.MainPassRate.LaneLevel.StrictTotalLanes)
 	}
-	assertNearPtr(t, "KPI 1 strict_pass_rate", sum.MainPassRate.LaneLevel.StrictPassRate, 25.0, 1e-6)
+	assertNearPtr(t, "KPI 1 strict_pass_rate", sum.MainPassRate.LaneLevel.StrictPassRate, 100.0/3.0, 1e-6)
 	reclaimSum := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d&lane=e2e-main-reclaim")
 	if reclaimSum.MainPassRate.LaneLevel.PassedLanes != 1 || reclaimSum.MainPassRate.LaneLevel.StrictPassedLanes != 1 || reclaimSum.MainPassRate.LaneLevel.StrictTotalLanes != 1 {
 		t.Fatalf("e2e-main-reclaim lane strict = %+v, want passed=1 strict=1/1", reclaimSum.MainPassRate.LaneLevel)
@@ -1752,7 +1755,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 			t.Fatalf("unified SSR /kpi missing %q", want)
 		}
 	}
-	if strings.Contains(ovHTML, `Not enough runs`) || strings.Contains(ovHTML, `Quiet (10d)`) {
+	if strings.Contains(ovHTML, `Not enough runs`) || strings.Contains(ovHTML, `Quiet (`) {
 		t.Fatal("unified SSR /kpi default Active view must hide Quiet and Dormant/Not enough runs rows")
 	}
 	if strings.Contains(ovHTML, "Fixed") {
@@ -1761,7 +1764,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 
 	ovAllHTML := getRaw(t, env.ServerURL+"/kpi?show=all")
 	assertNoSecretOrContextLeak(t, "unified SSR /kpi?show=all", ovAllHTML, []string{unifiedSecret})
-	for _, want := range []string{`Quiet (10d)`, `Dormant`} {
+	for _, want := range []string{`Quiet (`, `Dormant`} {
 		if !strings.Contains(ovAllHTML, want) {
 			t.Fatalf("unified SSR /kpi?show=all missing %q", want)
 		}

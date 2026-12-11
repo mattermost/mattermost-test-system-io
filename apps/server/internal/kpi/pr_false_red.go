@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -192,29 +193,40 @@ func (s *Store) queryPRsRedUncached(ctx context.Context, f FilterParams) (prRedC
 		notes = append(notes, fmt.Sprintf("stage=%q filter ignored for KPI 2: pr_false_red always evaluates PR lanes (gh_pr_number > 0)", f.Stage))
 	}
 
-	cov, err := s.queryPRLaneCoverage(ctx, s.Pool, f, notes)
-	if err != nil {
-		return prRedCacheEntry{}, err
-	}
-
 	configuredLanes, err := s.queryConfiguredE2ELanes(ctx, f)
 	if err != nil {
 		return prRedCacheEntry{}, err
 	}
 
-	curAgg, err := s.queryPRRedTotals(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
+	// One repeatable-read snapshot for every rollup read, so a refresh committing mid-request
+	// cannot make the headline counts and the lane list disagree.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return prRedCacheEntry{}, fmt.Errorf("begin prs-red read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	cov, err := s.queryPRLaneCoverage(ctx, tx, f, notes)
 	if err != nil {
 		return prRedCacheEntry{}, err
 	}
 
-	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, s.Pool, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	curAgg, err := s.queryPRRedTotals(ctx, tx, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
 		return prRedCacheEntry{}, err
 	}
 
-	lanes, err := s.queryRedPRLaneRows(ctx, f, refNow, settledCutoff)
+	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, tx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
 		return prRedCacheEntry{}, err
+	}
+
+	lanes, err := s.queryRedPRLaneRows(ctx, tx, f, refNow, settledCutoff)
+	if err != nil {
+		return prRedCacheEntry{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return prRedCacheEntry{}, fmt.Errorf("commit prs-red read tx: %w", err)
 	}
 
 	curRate := pctPtr(curAgg.settledFalseRed, curAgg.settledRed)
@@ -382,6 +394,7 @@ type prRedTotals struct {
 
 func (s *Store) queryPRRedTotals(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 	fromDate, toDate, settledCutoff time.Time,
 ) (prRedTotals, error) {
@@ -398,7 +411,7 @@ func (s *Store) queryPRRedTotals(
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
 	var t prRedTotals
-	err := s.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		WITH red_lanes AS (
 			SELECT
 				gr.group_created_at,
@@ -470,6 +483,7 @@ func (s *Store) queryPRFalseRedRateForDates(
 
 func (s *Store) queryRedPRLaneRows(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 	refNow, settledCutoff time.Time,
 ) ([]RedPRLaneRow, error) {
@@ -514,7 +528,7 @@ func (s *Store) queryRedPRLaneRows(
 		outerOrderLimit = "ORDER BY " + orderBy
 	}
 
-	rows, err := s.Pool.Query(ctx, ctePrefix+`base AS (
+	rows, err := q.Query(ctx, ctePrefix+`base AS (
 			SELECT
 				gr.report_group_id,
 				gr.repository,
@@ -1229,31 +1243,42 @@ func (s *Store) queryFalseRedUncached(
 	if f.Stage != "" && f.Stage != "pr" {
 		notes = append(notes, fmt.Sprintf("stage=%q filter ignored for KPI 2: pr_false_red always evaluates PR lanes (gh_pr_number > 0)", f.Stage))
 	}
-	cov, err := s.queryPRLaneCoverage(ctx, s.Pool, f, notes)
+	// One repeatable-read snapshot for every rollup read, so a refresh committing mid-request
+	// cannot make the hero and the list disagree.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return FalseRedResponse{}, fmt.Errorf("begin false-red read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	cov, err := s.queryPRLaneCoverage(ctx, tx, f, notes)
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
-	curAgg, err := s.queryPRRedTotals(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
+	curAgg, err := s.queryPRRedTotals(ctx, tx, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
-	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, s.Pool, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	priorFalseRed, priorSettledRed, err := s.queryPRFalseRedRateForDates(ctx, tx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
-	byRepo, err := s.queryFalseRedByRepo(ctx, f, settledCutoff)
+	byRepo, err := s.queryFalseRedByRepo(ctx, tx, f, settledCutoff)
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
 
-	falseRedsPage, err := s.queryFalseRedKeysetRows(ctx, f, causeFilter, cur, hasCur, refNow, settledCutoff)
+	falseRedsPage, err := s.queryFalseRedKeysetRows(ctx, tx, f, causeFilter, cur, hasCur, refNow, settledCutoff)
 	if err != nil {
 		return FalseRedResponse{}, err
 	}
 
-	testsBehind, err := s.queryTestsBehindFalseReds(ctx, f, settledCutoff)
+	testsBehind, err := s.queryTestsBehindFalseReds(ctx, tx, f, settledCutoff)
 	if err != nil {
 		return FalseRedResponse{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return FalseRedResponse{}, fmt.Errorf("commit false-red read tx: %w", err)
 	}
 
 	curRate := pctPtr(curAgg.settledFalseRed, curAgg.settledRed)
@@ -1339,6 +1364,7 @@ func (s *Store) queryFalseRedUncached(
 
 func (s *Store) queryFalseRedByRepo(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 	settledCutoff time.Time,
 ) ([]FalseRedRepoRow, error) {
@@ -1356,7 +1382,7 @@ func (s *Store) queryFalseRedByRepo(
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH red_lanes AS (
 			SELECT
 				gr.repository,
@@ -1430,6 +1456,7 @@ func (s *Store) queryFalseRedByRepo(
 
 func (s *Store) queryFalseRedKeysetRows(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 	causeFilter string,
 	cur falseRedCursor,
@@ -1455,7 +1482,7 @@ func (s *Store) queryFalseRedKeysetRows(
 
 	var totalCount int
 	baseArgsLen := len(b.args)
-	if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*)::integer FROM kpi_group_rollups gr WHERE `+baseWhere.String(), b.args...).Scan(&totalCount); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COUNT(*)::integer FROM kpi_group_rollups gr WHERE `+baseWhere.String(), b.args...).Scan(&totalCount); err != nil {
 		return CursorPage[RedPRLaneRow]{}, fmt.Errorf("count false-red keyset rows: %w", err)
 	}
 
@@ -1494,7 +1521,7 @@ func (s *Store) queryFalseRedKeysetRows(
 		)`
 	}
 
-	rows, err := s.Pool.Query(ctx, pagedCTE+`
+	rows, err := q.Query(ctx, pagedCTE+`
 		SELECT
 			gr.report_group_id::text,
 			gr.repository,
@@ -1642,7 +1669,7 @@ func (s *Store) queryFalseRedKeysetRows(
 			nextArgs := append(append([]any{}, b.args[:baseArgsLen]...), last.CreatedAt, last.ReportGroupID)
 			n1 := fmt.Sprintf("$%d", baseArgsLen+1)
 			n2 := fmt.Sprintf("$%d", baseArgsLen+2)
-			if err := s.Pool.QueryRow(ctx,
+			if err := q.QueryRow(ctx,
 				`SELECT EXISTS (SELECT 1 FROM kpi_group_rollups gr WHERE `+baseWhere.String()+
 					` AND (gr.group_created_at < `+n1+` OR (gr.group_created_at = `+n1+` AND gr.report_group_id < `+n2+`::uuid)))`,
 				nextArgs...,
@@ -1660,7 +1687,7 @@ func (s *Store) queryFalseRedKeysetRows(
 			prevArgs := append(append([]any{}, b.args[:baseArgsLen]...), first.CreatedAt, first.ReportGroupID)
 			p1 := fmt.Sprintf("$%d", baseArgsLen+1)
 			p2 := fmt.Sprintf("$%d", baseArgsLen+2)
-			if err := s.Pool.QueryRow(ctx,
+			if err := q.QueryRow(ctx,
 				`SELECT EXISTS (SELECT 1 FROM kpi_group_rollups gr WHERE `+baseWhere.String()+
 					` AND (gr.group_created_at > `+p1+` OR (gr.group_created_at = `+p1+` AND gr.report_group_id > `+p2+`::uuid)))`,
 				prevArgs...,
@@ -1671,7 +1698,7 @@ func (s *Store) queryFalseRedKeysetRows(
 	}
 
 	if len(items) > 0 {
-		if err := s.enrichFalseRedGroupTests(ctx, items); err != nil {
+		if err := s.enrichFalseRedGroupTests(ctx, q, items); err != nil {
 			return CursorPage[RedPRLaneRow]{}, fmt.Errorf("enrich false red group tests: %w", err)
 		}
 	}
@@ -1701,7 +1728,7 @@ func (s *Store) queryFalseRedKeysetRows(
 	}, nil
 }
 
-func (s *Store) enrichFalseRedGroupTests(ctx context.Context, items []RedPRLaneRow) error {
+func (s *Store) enrichFalseRedGroupTests(ctx context.Context, q dbQuerier, items []RedPRLaneRow) error {
 	groupIDs := make([]uuid.UUID, 0, len(items))
 	platforms := make([]string, 0, len(items))
 	for _, item := range items {
@@ -1718,7 +1745,7 @@ func (s *Store) enrichFalseRedGroupTests(ctx context.Context, items []RedPRLaneR
 		return nil
 	}
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH req AS (
 			SELECT DISTINCT group_id, platform
 			  FROM UNNEST($1::uuid[], $2::text[]) AS r(group_id, platform)
@@ -1770,6 +1797,7 @@ func (s *Store) enrichFalseRedGroupTests(ctx context.Context, items []RedPRLaneR
 
 func (s *Store) queryTestsBehindFalseReds(
 	ctx context.Context,
+	q dbQuerier,
 	f FilterParams,
 	settledCutoff time.Time,
 ) ([]FalseRedTestSummary, error) {
@@ -1785,7 +1813,7 @@ func (s *Store) queryTestsBehindFalseReds(
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
 
-	rows, err := s.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		WITH false_red_groups AS (
 			SELECT gr.report_group_id, gr.repository, gr.is_all_platforms, gr.platform
 			  FROM kpi_group_rollups gr

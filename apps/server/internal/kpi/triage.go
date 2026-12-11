@@ -20,8 +20,20 @@ import (
 
 var reTriageSummaryAICost = regexp.MustCompile(`(?i)ai calls:\s*(\d+)\s*\(\$([0-9]+(?:\.[0-9]+)?)\)`)
 
-// parseTriageSummaryCost extracts AI call count and USD cost from triage workflow summaries
-// such as "AI calls: 2 ($0.0143)".
+// maxTriageAICostUSD bounds a parsed cost so rounding and sums stay finite and JSON-encodable.
+const maxTriageAICostUSD = 1e9
+
+// roundTriageCostUSD rounds to four decimals; ok is false for a negative, non-finite or
+// implausibly large amount.
+func roundTriageCostUSD(v float64) (float64, bool) {
+	if math.IsNaN(v) || v < 0 || v > maxTriageAICostUSD {
+		return 0, false
+	}
+	return math.Round(v*10000) / 10000, true
+}
+
+// parseTriageSummaryCost extracts AI call count and USD cost (rounded to four decimals) from
+// triage workflow summaries such as "AI calls: 2 ($0.0143)". An invalid amount reports ok=false.
 func parseTriageSummaryCost(summary string) (calls int, costUSD float64, ok bool) {
 	m := reTriageSummaryAICost.FindStringSubmatch(summary)
 	if len(m) != 3 {
@@ -32,7 +44,11 @@ func parseTriageSummaryCost(summary string) (calls int, costUSD float64, ok bool
 	if err1 != nil || err2 != nil {
 		return 0, 0, false
 	}
-	return c, v, true
+	rounded, valid := roundTriageCostUSD(v)
+	if !valid {
+		return 0, 0, false
+	}
+	return c, rounded, true
 }
 
 type dailyTriageAgg struct {
@@ -541,8 +557,7 @@ func (s *Store) queryTriageSummaryByGroupUncached(ctx context.Context, groupID u
 		d.CreatedAt = d.Verdicts[0].CreatedAt
 	}
 	if calls, cost, ok := parseTriageSummaryCost(d.TriageSummary); ok {
-		rounded := math.Round(cost*10000) / 10000
-		d.AICostUSD = &rounded
+		d.AICostUSD = &cost
 		d.AICallsCount = calls
 	}
 	d.ComputedAt = s.now()
@@ -930,8 +945,7 @@ func aggregateTriageIndexRows(allRows []PRTriageVerdictRow, metas []WeeklyBucket
 			conflictGroups[ck] = grp
 		}
 	}
-	if hasCost {
-		rounded := math.Round(totalCostSum*10000) / 10000
+	if rounded, ok := roundTriageCostUSD(totalCostSum); hasCost && ok {
 		res.totalAICostUSD = &rounded
 	}
 
@@ -1121,8 +1135,7 @@ func scanPRTriageVerdictRowExtra(rows pgx.Rows, extra ...any) (PRTriageVerdictRo
 	r.ErrorMessage = verdicts.RedactString(StripLastLogLines(r.ErrorMessage))
 	r.HasWorkflowSummary = triageSummary != ""
 	if calls, cost, ok := parseTriageSummaryCost(triageSummary); ok {
-		rounded := math.Round(cost*10000) / 10000
-		r.AICostUSD = &rounded
+		r.AICostUSD = &cost
 		r.aiCallsCount = calls
 	}
 	r.RunURL = buildRunURL(r.Repository, branch, r.CommitSHA, r.Lane, runGroup, ghRunID, ghRunAttempt)

@@ -443,7 +443,7 @@ func (s *Store) queryE2EDuration(ctx context.Context, q dbQuerier, f FilterParam
 				PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val),
 				COUNT(d.val)::integer
 			  FROM kpi_daily_lane_metrics m
-			 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+			 JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val) ON d.val > 0
 			 WHERE `+where.String(),
 			b.args...,
 		).Scan(&p50, &p90, &count)
@@ -500,7 +500,7 @@ func (s *Store) queryE2EDurationByRepo(ctx context.Context, q dbQuerier, f Filte
 		       PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val) AS p90_ms,
 		       COUNT(d.val)::integer AS sample_count
 		  FROM kpi_daily_lane_metrics m
-		 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+		 JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val) ON d.val > 0
 		 WHERE `+where.String()+`
 		 GROUP BY m.repository
 	`, b.args...)
@@ -551,7 +551,7 @@ func (s *Store) queryE2EDurationByLane(ctx context.Context, q dbQuerier, f Filte
 			       PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val) AS p90_ms,
 			       COUNT(d.val)::integer AS sample_count
 			  FROM kpi_daily_lane_metrics m
-			 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+			 JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val) ON d.val > 0
 			 WHERE `+where.String()+`
 			 GROUP BY m.repository, m.lane
 		)
@@ -747,7 +747,7 @@ func (s *Store) queryWeeklyE2EDurationQ(ctx context.Context, q dbQuerier, f Filt
 			PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY d.val),
 			COUNT(d.val)::integer
 		  FROM kpi_daily_lane_metrics m
-		 CROSS JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val)
+		 JOIN LATERAL UNNEST(m.duration_samples_ms) AS d(val) ON d.val > 0
 		 WHERE `+where.String()+`
 		 GROUP BY 1
 	`, b.args...)

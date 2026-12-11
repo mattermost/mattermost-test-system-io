@@ -720,28 +720,22 @@ func TestClassifyTestState(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays) // 2026-11-13 00:00:00 UTC
 
-	// Flaky takes precedence even if newly seen.
-	state, flaky := classifyTestState(2, 2, now.Add(-24*time.Hour), curFrom14d)
-	if state != TestStateFlaky || !flaky {
-		t.Fatalf("got (%q, %v), want (flaky, true)", state, flaky)
-	}
-
-	// New: within trailing 14d (exact boundary curFrom14d inclusive) even with >= 2 commits.
-	state, flaky = classifyTestState(1, 3, curFrom14d, curFrom14d)
-	if state != TestStateNew || flaky {
-		t.Fatalf("boundary inclusive got (%q, %v), want (new, false)", state, flaky)
-	}
-
-	// New: older than 14d, but <= 1 commit.
-	state, flaky = classifyTestState(0, 1, curFrom14d.Add(-24*time.Hour), curFrom14d)
-	if state != TestStateNew || flaky {
-		t.Fatalf("single commit got (%q, %v), want (new, false)", state, flaky)
-	}
-
-	// Known: older than 14d AND >= 2 commits AND < 2 flaky commits.
-	state, flaky = classifyTestState(1, 2, curFrom14d.Add(-time.Second), curFrom14d)
-	if state != TestStateKnown || flaky {
-		t.Fatalf("known got (%q, %v), want (known, false)", state, flaky)
+	for _, tc := range []struct {
+		name                  string
+		flakyCommits, commits int
+		firstSeen             time.Time
+		wantState             string
+		wantFlaky             bool
+	}{
+		{"flaky takes precedence even if newly seen", 2, 2, now.Add(-24 * time.Hour), TestStateFlaky, true},
+		{"new within trailing 14d (boundary inclusive) even with >= 2 commits", 1, 3, curFrom14d, TestStateNew, false},
+		{"new when older than 14d but <= 1 commit", 0, 1, curFrom14d.Add(-24 * time.Hour), TestStateNew, false},
+		{"known when older than 14d, >= 2 commits, < 2 flaky commits", 1, 2, curFrom14d.Add(-time.Second), TestStateKnown, false},
+	} {
+		state, flaky := classifyTestState(tc.flakyCommits, tc.commits, tc.firstSeen, curFrom14d)
+		if state != tc.wantState || flaky != tc.wantFlaky {
+			t.Fatalf("%s: got (%q, %v), want (%q, %v)", tc.name, state, flaky, tc.wantState, tc.wantFlaky)
+		}
 	}
 }
 

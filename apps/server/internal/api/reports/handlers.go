@@ -329,7 +329,7 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 	orchLookup := newOrchestrationLookup()
 	for _, g := range groups {
 		// Finished groups come from the stored summary; live ones stay exact.
-		if p, ok := projected[g.ID]; ok && p.Stats != nil && !isLiveGroup(g.Status, p.Orch) {
+		if p, ok := projected[g.ID]; ok && p.usable(g) {
 			summary := toReportSummary(g, groupStats{})
 			summary.TestStats = p.Stats
 			summary.Orchestration = p.Orch
@@ -341,12 +341,12 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 			api.WriteError(w, r, err)
 			return
 		}
-		summary := toReportSummary(g, stats)
 		orch, err := orchLookup.getForGroup(r.Context(), h.Pool, g)
 		if err != nil {
 			api.WriteError(w, r, err)
 			return
 		}
+		summary := toReportSummary(g, mergeOrchestrationTestsIntoStats(stats, orch))
 		summary.Orchestration = orch
 		summaries = append(summaries, summary)
 	}
@@ -359,8 +359,9 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectedSummary struct {
-	Stats *testStats
-	Orch  *orchestrationSummary
+	Stats         *testStats
+	Orch          *orchestrationSummary
+	LastSummaryAt *time.Time
 }
 
 // fetchProjectedSummaries loads the stored stats and orchestration summary
@@ -375,7 +376,7 @@ func fetchProjectedSummaries(ctx context.Context, pool *pgxpool.Pool, groups []g
 		ids[i] = g.ID
 	}
 	rows, err := pool.Query(ctx,
-		`SELECT id, test_stats_json, orchestration_json FROM report_groups WHERE id = ANY($1)`, ids)
+		`SELECT id, test_stats_json, orchestration_json, last_summary_at FROM report_groups WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -383,15 +384,26 @@ func fetchProjectedSummaries(ctx context.Context, pool *pgxpool.Pool, groups []g
 	for rows.Next() {
 		var id uuid.UUID
 		var statsRaw, orchRaw []byte
-		if err := rows.Scan(&id, &statsRaw, &orchRaw); err != nil {
+		var summaryAt *time.Time
+		if err := rows.Scan(&id, &statsRaw, &orchRaw, &summaryAt); err != nil {
 			return nil, err
 		}
 		out[id] = projectedSummary{
-			Stats: parseProjectedTestStats(statsRaw),
-			Orch:  parseProjectedOrchestration(orchRaw),
+			Stats:         parseProjectedTestStats(statsRaw),
+			Orch:          parseProjectedOrchestration(orchRaw),
+			LastSummaryAt: summaryAt,
 		}
 	}
 	return out, rows.Err()
+}
+
+// usable reports whether the stored summary is final and current for g: not
+// live, and written after the group's last change.
+func (p projectedSummary) usable(g groupDTO) bool {
+	if p.Stats == nil || p.LastSummaryAt == nil || isLiveGroup(g.Status, p.Orch) {
+		return false
+	}
+	return !p.LastSummaryAt.Before(g.UpdatedAt) && !p.LastSummaryAt.Before(g.LastUploadAt)
 }
 
 // isLiveGroup reports whether a group is still running and so may be ahead

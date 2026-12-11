@@ -38,13 +38,13 @@ var (
 
 // WriteError serializes err as application/json with the appropriate status.
 // Server errors are logged with the request logger, since the response body
-// hides the detail. An error on a request whose client already went away is a
-// 499, not a 500.
+// hides the detail. A cancellation error on a request whose client already went
+// away is a 499, not a 500.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	code, message, status := mapError(err)
 	if status >= http.StatusInternalServerError && r != nil {
 		logger := telemetry.LoggerFromContext(r.Context())
-		if errors.Is(r.Context().Err(), context.Canceled) {
+		if errors.Is(r.Context().Err(), context.Canceled) && errors.Is(err, context.Canceled) {
 			code, message, status = "CLIENT_CLOSED_REQUEST", "client closed request", statusClientClosedRequest
 			logger.Info("request canceled by client", "error", err)
 		} else {

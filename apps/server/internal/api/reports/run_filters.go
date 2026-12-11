@@ -56,8 +56,11 @@ func ParseRunFilterParamsWithNotices(q url.Values) (RunFilterParams, []string) {
 	if rawCause != "" && cause == "" {
 		kpi.AppendNoticeUnique(&notices, fmt.Sprintf("invalid cause %q; cleared", rawCause))
 	}
-	lane := normalizeLaneFilter(q.Get("lane"), &notices)
-	platform := normalizePlatformFilter(q.Get("platform"), &notices)
+	lane := normalizeTextFilter(q.Get("lane"), "lane", maxRunLaneLen, &notices)
+	platform := strings.ToLower(normalizeTextFilter(q.Get("platform"), "platform", maxRunPlatformLen, &notices))
+	if platform == "all" {
+		platform = ""
+	}
 	rawWindow := strings.TrimSpace(q.Get("window"))
 	window := normalizeWindowFilter(rawWindow)
 	if rawWindow != "" && window == "" {
@@ -124,40 +127,22 @@ func normalizeCauseFilter(raw string) string {
 	}
 }
 
-func normalizeLaneFilter(raw string, notices *[]string) string {
+// normalizeTextFilter trims raw and clears it with a notice when it is not valid UTF-8,
+// contains ASCII control characters, or is longer than maxLen runes.
+func normalizeTextFilter(raw, name string, maxLen int, notices *[]string) string {
 	val := strings.TrimSpace(raw)
 	if val == "" {
 		return ""
 	}
 	if !utf8.ValidString(val) || kpi.HasASCIIControlChar(val) {
-		kpi.AppendNoticeUnique(notices, "invalid lane parameter; cleared")
+		kpi.AppendNoticeUnique(notices, "invalid "+name+" parameter; cleared")
 		return ""
 	}
-	if utf8.RuneCountInString(val) > maxRunLaneLen {
-		kpi.AppendNoticeUnique(notices, fmt.Sprintf("lane exceeds %d characters; cleared", maxRunLaneLen))
+	if utf8.RuneCountInString(val) > maxLen {
+		kpi.AppendNoticeUnique(notices, fmt.Sprintf("%s exceeds %d characters; cleared", name, maxLen))
 		return ""
 	}
 	return val
-}
-
-func normalizePlatformFilter(raw string, notices *[]string) string {
-	val := strings.TrimSpace(raw)
-	if val == "" {
-		return ""
-	}
-	if !utf8.ValidString(val) || kpi.HasASCIIControlChar(val) {
-		kpi.AppendNoticeUnique(notices, "invalid platform parameter; cleared")
-		return ""
-	}
-	if utf8.RuneCountInString(val) > maxRunPlatformLen {
-		kpi.AppendNoticeUnique(notices, fmt.Sprintf("platform exceeds %d characters; cleared", maxRunPlatformLen))
-		return ""
-	}
-	low := strings.ToLower(val)
-	if low == "all" {
-		return ""
-	}
-	return low
 }
 
 func normalizeWindowFilter(raw string) string {
@@ -442,6 +427,24 @@ func (f RunFilterParams) causeSettledSQLExpr(args *[]any, col func(string) strin
 	)`, col("id"), platformScope, extra.String())
 }
 
+// windowSQLExpr appends the window's UTC date bounds to args and returns the created_at
+// range predicate, or "" when no valid window is set.
+func (f RunFilterParams) windowSQLExpr(args *[]any, col func(string) string) string {
+	if f.Window == "" {
+		return ""
+	}
+	days, ok := kpi.WindowDays(f.Window)
+	if !ok {
+		return ""
+	}
+	curFrom, curTo, _, _ := kpi.WindowBounds(time.Now().UTC(), days)
+	fromPH := fmt.Sprintf("$%d", len(*args)+1)
+	toPH := fmt.Sprintf("$%d", len(*args)+2)
+	*args = append(*args, curFrom, curTo)
+	return fmt.Sprintf("(%s AT TIME ZONE 'UTC')::date >= %s AND (%s AT TIME ZONE 'UTC')::date <= %s",
+		col("created_at"), fromPH, col("created_at"), toPH)
+}
+
 // AppendSQL appends parameterized SQL predicates for event, status, cause, lane, and platform on report_groups.
 func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string) {
 	col := sqlColAccessor(alias)
@@ -479,15 +482,8 @@ func (f RunFilterParams) AppendSQL(b *strings.Builder, args *[]any, alias string
 		fmt.Fprintf(b, " AND NOT %s AND NOT %s", inProgressExpr, failedExpr)
 	}
 
-	if f.Window != "" {
-		if days, ok := kpi.WindowDays(f.Window); ok {
-			curFrom, curTo, _, _ := kpi.WindowBounds(time.Now().UTC(), days)
-			fromPH := fmt.Sprintf("$%d", len(*args)+1)
-			toPH := fmt.Sprintf("$%d", len(*args)+2)
-			*args = append(*args, curFrom, curTo)
-			fmt.Fprintf(b, " AND (%s AT TIME ZONE 'UTC')::date >= %s AND (%s AT TIME ZONE 'UTC')::date <= %s",
-				col("created_at"), fromPH, col("created_at"), toPH)
-		}
+	if w := f.windowSQLExpr(args, col); w != "" {
+		b.WriteString(" AND " + w)
 	}
 
 	if f.Settled || f.Cause != "" {
@@ -539,15 +535,8 @@ func (f RunFilterParams) AppendHavingSQL(b *strings.Builder, args *[]any, alias 
 			inProgressExpr, failedExpr))
 	}
 
-	if f.Window != "" {
-		if days, ok := kpi.WindowDays(f.Window); ok {
-			curFrom, curTo, _, _ := kpi.WindowBounds(time.Now().UTC(), days)
-			fromPH := fmt.Sprintf("$%d", len(*args)+1)
-			toPH := fmt.Sprintf("$%d", len(*args)+2)
-			*args = append(*args, curFrom, curTo)
-			conds = append(conds, fmt.Sprintf("BOOL_OR((%s AT TIME ZONE 'UTC')::date >= %s AND (%s AT TIME ZONE 'UTC')::date <= %s)",
-				col("created_at"), fromPH, col("created_at"), toPH))
-		}
+	if w := f.windowSQLExpr(args, col); w != "" {
+		conds = append(conds, "BOOL_OR("+w+")")
 	}
 
 	if f.Settled || f.Cause != "" {

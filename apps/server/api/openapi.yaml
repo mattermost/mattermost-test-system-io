@@ -3393,23 +3393,6 @@ components:
           type: array
           items: { type: string }
 
-    KPIFlakyResponse:
-      type: object
-      required: [filters, window_days, min_flaky_commits, total_flaky_tests, by_app, lane_coverage, pagination, tests]
-      properties:
-        filters: { $ref: '#/components/schemas/KPIFilters' }
-        window_days: { type: integer }
-        min_flaky_commits: { type: integer }
-        total_flaky_tests: { type: integer }
-        by_app:
-          type: array
-          items: { $ref: '#/components/schemas/KPIAppFlakyCount' }
-        lane_coverage: { $ref: '#/components/schemas/KPILaneCoverage' }
-        pagination: { $ref: '#/components/schemas/KPIPagination' }
-        tests:
-          type: array
-          items: { $ref: '#/components/schemas/KPIFlakyTestRow' }
-
     KPIPRFalseRedReasonMix:
       type: object
       required: [went_green_on_rerun, failing_elsewhere, other, total]
@@ -3705,19 +3688,6 @@ components:
           type: array
           items: { type: integer }
         latest_verdict_label: { type: string, nullable: true }
-
-    KPIFailuresResponse:
-      type: object
-      required: [filters, window_days, summary, lane_coverage, pagination, failures]
-      properties:
-        filters: { $ref: '#/components/schemas/KPIFilters' }
-        window_days: { type: integer }
-        summary: { $ref: '#/components/schemas/KPIRecurringFailuresSummary' }
-        lane_coverage: { $ref: '#/components/schemas/KPILaneCoverage' }
-        pagination: { $ref: '#/components/schemas/KPIPagination' }
-        failures:
-          type: array
-          items: { $ref: '#/components/schemas/KPIRecurringFailureRow' }
 
     KPIFailureVerdict:
       type: object

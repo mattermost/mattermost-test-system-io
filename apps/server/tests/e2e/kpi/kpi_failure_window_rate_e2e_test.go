@@ -198,3 +198,138 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 		t.Fatalf("weekly recurring_failures_count sum = %d, want 1", weeklyCountSum)
 	}
 }
+
+func TestKPI_AffectedRunPctCountsGroupTestPairOncePerMergedSignatures(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+	day := today.AddDate(0, 0, -2)
+
+	testID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pct-merge", "PCT > merged signatures")
+
+	var canon, merged uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at)
+		VALUES ($1, $2, 'TimeoutError', 'pct merge timeout', 'e2e/spec.ts:1', 'TimeoutError: pct merge timeout', $3)
+		RETURNING id
+	`, strings.Repeat("8", 64), errorsig.AlgoVersion, today.AddDate(0, 0, -10)).Scan(&canon); err != nil {
+		t.Fatalf("insert canonical signature: %v", err)
+	}
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at, merged_into_id)
+		VALUES ($1, $2, 'TimeoutError', 'pct merge timeout variant', 'e2e/spec.ts:1', 'TimeoutError: pct merge timeout variant', $3, $4)
+		RETURNING id
+	`, strings.Repeat("9", 64), errorsig.AlgoVersion, today.AddDate(0, 0, -10), canon).Scan(&merged); err != nil {
+		t.Fatalf("insert merged signature: %v", err)
+	}
+
+	var groupID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO report_groups (framework, name, repository, branch, commit_sha, gh_run_id, gh_run_attempt)
+		VALUES ('playwright', 'e2e-pct', 'mattermost/mattermost', 'main', $1, 'pct-run', '1')
+		RETURNING id
+	`, strings.Repeat("a", 40)).Scan(&groupID); err != nil {
+		t.Fatalf("insert report group: %v", err)
+	}
+
+	for _, sig := range []uuid.UUID{canon, merged} {
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_signature_metrics (
+				metric_date, repository, app, stage, lane, platform, signature_id,
+				occurrence_count, raw_attempt_count, group_count, affected_test_ids, pr_numbers, last_seen_at
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', 'pr', 'e2e-pct', '', $2, 1, 1, 1, $3, '{}', $4)
+		`, day, sig, []uuid.UUID{testID}, day.Add(time.Hour)); err != nil {
+			t.Fatalf("insert daily sig metric: %v", err)
+		}
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_group_signature_rollups (
+				report_group_id, platform, signature_id, metric_date, repository, app, stage, lane,
+				occurrence_count, raw_attempt_count, affected_test_ids, affected_test_projects, last_seen_at
+			) VALUES ($1, '', $2, $3, 'mattermost/mattermost', 'mattermost', 'pr', 'e2e-pct', 1, 1, $4, $5, $6)
+		`, groupID, sig, day, []uuid.UUID{testID}, []string{testID.String() + ":"}, day.Add(time.Hour)); err != nil {
+			t.Fatalf("insert group signature rollup: %v", err)
+		}
+	}
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO kpi_daily_test_executions (
+			metric_date, repository, app, stage, lane, platform, test_id,
+			run_count, pass_count, fail_count, flaky_count, skip_count
+		) VALUES ($1, 'mattermost/mattermost', 'mattermost', 'pr', 'e2e-pct', '', $2, 4, 2, 2, 0, 0)
+	`, day, testID); err != nil {
+		t.Fatalf("insert daily exec: %v", err)
+	}
+
+	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&lane=e2e-pct&window=7d")
+	if len(list.Page.Items) != 1 || list.Page.Items[0].SignatureID != canon.String() {
+		t.Fatalf("list rows = %+v, want only %s", list.Page.Items, canon)
+	}
+	row := list.Page.Items[0]
+	if row.OccurrenceCount != 2 || row.AffectedTestRuns != 4 {
+		t.Fatalf("list row = occ:%d runs:%d, want 2/4", row.OccurrenceCount, row.AffectedTestRuns)
+	}
+	assertNearPtr(t, "list affected_run_pct", row.AffectedRunPct, 25.0, 1e-6)
+
+	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+canon.String()+"?lane=e2e-pct&window=7d")
+	if detail.OccurrenceCount != 2 || detail.AffectedTestRuns != 4 {
+		t.Fatalf("detail = occ:%d runs:%d, want 2/4", detail.OccurrenceCount, detail.AffectedTestRuns)
+	}
+	assertNearPtr(t, "detail affected_run_pct", detail.AffectedRunPct, 25.0, 1e-6)
+	if len(detail.AffectedRepos) != 1 {
+		t.Fatalf("affected_repos = %+v, want 1", detail.AffectedRepos)
+	}
+	assertNearPtr(t, "per-repo affected_run_pct", detail.AffectedRepos[0].AffectedRunPct, 25.0, 1e-6)
+}
+
+// One execution is one (group, test, project, platform) row: a test failing in two
+// Playwright projects of one group is two executions, both hit by the signature.
+func TestKPI_AffectedRunPctCountsEachProjectExecution(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	createdAt := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC).AddDate(0, 0, -2)
+
+	testID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pct-projects", "PCT > two projects")
+	var sig uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at)
+		VALUES ($1, $2, 'TimeoutError', 'pct projects timeout', 'e2e/spec.ts:1', 'TimeoutError: pct projects timeout', $3)
+		RETURNING id
+	`, strings.Repeat("6", 64), errorsig.AlgoVersion, createdAt).Scan(&sig); err != nil {
+		t.Fatalf("insert signature: %v", err)
+	}
+	groupID := insertGroup(t, ctx, env.Pool, groupSeed{
+		Framework: "playwright", Name: "e2e-pct-projects", Status: "completed", Repo: "mattermost/mattermost",
+		Branch: "main", Commit: strings.Repeat("b", 40), RunID: "pct-projects", Attempt: "1", Stage: "pr", CreatedAt: createdAt,
+	})
+	suiteID := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, groupID, "e2e-pct-projects", ""), "S")
+	for i, project := range []string{"chrome", "firefox"} {
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO test_cases (suite_id, title, full_title, status, retry_count, project, ordinal, test_id, signature_id)
+			VALUES ($1, 't', 'Suite > t', 'failed', 0, $2, $3, $4, $5)
+		`, suiteID, project, i, testID, sig); err != nil {
+			t.Fatalf("insert test_case %s: %v", project, err)
+		}
+	}
+	mustRefresh(t, ctx, env.Pool, groupID)
+
+	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&lane=e2e-pct-projects&window=7d")
+	if len(list.Page.Items) != 1 || list.Page.Items[0].SignatureID != sig.String() {
+		t.Fatalf("list rows = %+v, want only %s", list.Page.Items, sig)
+	}
+	row := list.Page.Items[0]
+	if row.OccurrenceCount != 2 || row.AffectedTestRuns != 2 {
+		t.Fatalf("list row = occ:%d runs:%d, want 2/2", row.OccurrenceCount, row.AffectedTestRuns)
+	}
+	assertNearPtr(t, "list affected_run_pct", row.AffectedRunPct, 100.0, 1e-6)
+
+	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sig.String()+"?lane=e2e-pct-projects&window=7d")
+	if detail.OccurrenceCount != 2 || detail.AffectedTestRuns != 2 {
+		t.Fatalf("detail = occ:%d runs:%d, want 2/2", detail.OccurrenceCount, detail.AffectedTestRuns)
+	}
+	assertNearPtr(t, "detail affected_run_pct", detail.AffectedRunPct, 100.0, 1e-6)
+	if len(detail.AffectedRepos) != 1 {
+		t.Fatalf("affected_repos = %+v, want 1", detail.AffectedRepos)
+	}
+	assertNearPtr(t, "per-repo affected_run_pct", detail.AffectedRepos[0].AffectedRunPct, 100.0, 1e-6)
+}

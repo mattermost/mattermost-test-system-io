@@ -53,13 +53,6 @@ func NewIPRateLimiter(limitPerMin, burst int) *IPRateLimiter {
 	}
 }
 
-func (l *IPRateLimiter) capacity() int {
-	if l.maxBuckets > 0 {
-		return l.maxBuckets
-	}
-	return rateLimitMaxBuckets
-}
-
 // Middleware enforces the token bucket per client IP, returning 429 on overflow.
 func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 	if l == nil || l.limitPerMin <= 0 {
@@ -89,17 +82,11 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfter time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.order == nil {
-		l.order = list.New()
-	}
-	if l.buckets == nil {
-		l.buckets = make(map[string]*ipBucket)
-	}
 	now := l.now()
 
 	b, ok := l.buckets[ip]
 	if !ok {
-		if len(l.buckets) >= l.capacity() {
+		if len(l.buckets) >= l.maxBuckets {
 			l.evictStaleLocked(now)
 		}
 		b = &ipBucket{ip: ip, tokens: l.burst, lastSeen: now}
@@ -111,11 +98,7 @@ func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfte
 			b.tokens = min(l.burst, b.tokens+elapsed*l.ratePerSec)
 		}
 		b.lastSeen = now
-		if b.elem != nil {
-			l.order.MoveToBack(b.elem)
-		} else {
-			b.elem = l.order.PushBack(b)
-		}
+		l.order.MoveToBack(b.elem)
 	}
 
 	if b.tokens >= 1.0 {
@@ -128,7 +111,7 @@ func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfte
 
 func (l *IPRateLimiter) evictStaleLocked(now time.Time) {
 	cutoff := now.Add(-5 * time.Minute)
-	capN := l.capacity()
+	capN := l.maxBuckets
 
 	scanned := 0
 	for elem := l.order.Front(); elem != nil && scanned < rateLimitMaxEvictScan; {

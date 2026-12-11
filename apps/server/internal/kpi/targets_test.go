@@ -2,7 +2,6 @@ package kpi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -51,105 +50,6 @@ func TestDefaultTargets_Section23Values(t *testing.T) {
 	if _, ok := DefaultTargets()[MetricMainPassRate]; !ok {
 		t.Fatal("mutating returned DefaultTargets map affected subsequent call")
 	}
-}
-
-func TestTargetSpec_JSONEffectiveFromDateFormat(t *testing.T) {
-	spec := DefaultTargets()[MetricMainPassRate]
-	raw, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatalf("json.Marshal(TargetSpec): %v", err)
-	}
-	var decodedMap map[string]any
-	if err := json.Unmarshal(raw, &decodedMap); err != nil {
-		t.Fatalf("json.Unmarshal map: %v", err)
-	}
-	if decodedMap["effective_from"] != "2026-01-01" {
-		t.Fatalf("effective_from JSON = %v, want %q", decodedMap["effective_from"], "2026-01-01")
-	}
-
-	var roundTrip TargetSpec
-	if err := json.Unmarshal(raw, &roundTrip); err != nil {
-		t.Fatalf("json.Unmarshal TargetSpec: %v", err)
-	}
-	if !roundTrip.EffectiveFrom.Equal(spec.EffectiveFrom) {
-		t.Fatalf("roundTrip.EffectiveFrom = %v, want %v", roundTrip.EffectiveFrom, spec.EffectiveFrom)
-	}
-}
-
-func TestTargetSpec_JSONNonUTCLocationZeroAndInvalid(t *testing.T) {
-	ist := time.FixedZone("IST", 5*3600+30*60)
-	est := time.FixedZone("EST", -5*3600)
-
-	cases := []struct {
-		name string
-		eff  time.Time
-		want string
-	}{
-		{
-			name: "positive offset shifts UTC date backward",
-			eff:  time.Date(2026, 6, 1, 0, 0, 0, 0, ist), // 2026-05-31T18:30:00Z
-			want: "2026-05-31",
-		},
-		{
-			name: "negative offset shifts UTC date forward",
-			eff:  time.Date(2026, 6, 1, 20, 0, 0, 0, est), // 2026-06-02T01:00:00Z
-			want: "2026-06-02",
-		},
-		{
-			name: "zero time marshals to empty string",
-			eff:  time.Time{},
-			want: "",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(TargetSpec{
-				Metric:        MetricMainPassRate,
-				EffectiveFrom: tc.eff,
-			})
-			if err != nil {
-				t.Fatalf("json.Marshal: %v", err)
-			}
-			var decoded map[string]any
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatalf("json.Unmarshal map: %v", err)
-			}
-			if decoded["effective_from"] != tc.want {
-				t.Fatalf("effective_from = %v, want %q", decoded["effective_from"], tc.want)
-			}
-		})
-	}
-
-	t.Run("unmarshal RFC3339 offset normalizes to UTC midnight", func(t *testing.T) {
-		var got TargetSpec
-		if err := json.Unmarshal([]byte(`{"metric":"main_pass_rate","effective_from":"2026-06-01T01:00:00+05:30"}`), &got); err != nil {
-			t.Fatalf("json.Unmarshal RFC3339: %v", err)
-		}
-		want := time.Date(2026, 5, 31, 0, 0, 0, 0, time.UTC)
-		if !got.EffectiveFrom.Equal(want) || got.EffectiveFrom.Location() != time.UTC {
-			t.Fatalf("EffectiveFrom = %v (%v), want %v (UTC)", got.EffectiveFrom, got.EffectiveFrom.Location(), want)
-		}
-	})
-
-	t.Run("unmarshal empty string yields zero time", func(t *testing.T) {
-		var got TargetSpec
-		if err := json.Unmarshal([]byte(`{"metric":"main_pass_rate","effective_from":"   "}`), &got); err != nil {
-			t.Fatalf("json.Unmarshal empty: %v", err)
-		}
-		if !got.EffectiveFrom.IsZero() {
-			t.Fatalf("EffectiveFrom = %v, want zero time", got.EffectiveFrom)
-		}
-	})
-
-	t.Run("unmarshal invalid date returns error", func(t *testing.T) {
-		for _, bad := range []string{"not-a-date", "2026-13-45"} {
-			var got TargetSpec
-			if err := json.Unmarshal([]byte(`{"metric":"main_pass_rate","effective_from":"`+bad+`"}`), &got); err == nil {
-				t.Fatalf("expected error for invalid effective_from %q, got nil", bad)
-			}
-		}
-	})
 }
 
 type stubRow struct {

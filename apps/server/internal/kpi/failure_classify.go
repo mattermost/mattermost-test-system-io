@@ -2,7 +2,6 @@ package kpi
 
 import (
 	"encoding/json"
-	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -29,7 +28,6 @@ var (
 	rePWSelector      = regexp.MustCompile(`Timed out waiting for selector\s+[“"']([^”"']+)[”"']`)
 	rePWLocator       = regexp.MustCompile(`(?i)(?:TimeoutError:\s*)?([A-Za-z0-9_.]+):\s*Timeout\s+(?:<dur>|\d+(?:\.\d+)?m?s)\s+exceeded\.?`)
 	rePWClosed        = regexp.MustCompile(`([A-Za-z0-9_.]+):\s*Target page, context or browser has been closed`)
-	reTrailingLineCol = regexp.MustCompile(`:\d+(?::\d+)?$`)
 	reLastLogLines    = regexp.MustCompile(`(?is)\s*(?:last\s+log\s+lines\s*:.*$)`)
 	reDomainToken     = regexp.MustCompile(`(?:[#.][A-Za-z][A-Za-z0-9_-]{2,}|\b[A-Za-z][A-Za-z0-9_]*(?:[._][A-Za-z0-9_]+)+\b|\b(?:[a-z][A-Za-z0-9]*[A-Z]|[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*[A-Z])[A-Za-z0-9]*\b|\b[A-Z]{2,}[0-9_][A-Z0-9_]+\b)`)
 )
@@ -176,27 +174,6 @@ func SummarizeFailureMessage(raw string) string {
 	s = strings.ReplaceAll(s, " not reachable within <dur>", " not reachable (timed out)")
 	s = strings.ReplaceAll(s, " within <dur>", "")
 	return s
-}
-
-// ShortFrameLocation extracts the filename from a stack frame string without line/col numbers.
-func ShortFrameLocation(topFrame string) string {
-	s := strings.TrimSpace(topFrame)
-	s = strings.TrimSpace(strings.TrimPrefix(s, "at "))
-	if s == "" {
-		return ""
-	}
-	if start := strings.LastIndex(s, "("); start >= 0 {
-		if end := strings.LastIndex(s, ")"); end > start {
-			s = s[start+1 : end]
-		}
-	}
-	s = strings.TrimRight(strings.TrimSpace(s), ")")
-	s = reTrailingLineCol.ReplaceAllString(s, "")
-	base := path.Base(strings.ReplaceAll(s, "\\", "/"))
-	if base == "." || base == "/" {
-		return ""
-	}
-	return strings.TrimRight(base, ")")
 }
 
 // ExtractDomainTokens extracts normalized identifier-like domain tokens (such as "interactive_dialog",

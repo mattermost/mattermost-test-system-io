@@ -24,7 +24,12 @@ type kpiCache struct {
 	ttl          time.Duration
 	queryTimeout time.Duration
 	maxEntries   int
-	store        *Store
+	maxRetries   int
+	// name prefixes compute-panic errors ("<name> cache compute panic: ...").
+	name string
+	// recheckTTL makes a woken caller retry when its finished entry has already expired.
+	recheckTTL bool
+	store      *Store
 
 	mu      sync.Mutex
 	gen     uint64
@@ -56,8 +61,32 @@ func newKPICache(ttl, queryTimeout time.Duration, maxEntries int) *kpiCache {
 		ttl:          ttl,
 		queryTimeout: queryTimeout,
 		maxEntries:   maxEntries,
+		maxRetries:   maxInvalidationRetries,
+		name:         "kpi",
 		entries:      make(map[string]*kpiCacheEntry),
 	}
+}
+
+// FlightCache exposes the KPI singleflight cache (TTL, error non-caching, bounded
+// eviction and retries, flight canceled only when every caller leaves) to other
+// packages. It never uses the KPI bulkhead or InvalidateCache.
+type FlightCache struct{ c *kpiCache }
+
+// NewFlightCache returns a FlightCache whose compute panics are labeled with name and
+// whose callers retry up to maxRetries times on a canceled flight or an entry that
+// expired before they woke.
+func NewFlightCache(name string, ttl, queryTimeout time.Duration, maxEntries, maxRetries int) *FlightCache {
+	c := newKPICache(ttl, queryTimeout, maxEntries)
+	c.name, c.maxRetries, c.recheckTTL = name, maxRetries, true
+	return &FlightCache{c: c}
+}
+
+// Get returns the fresh cached value for key or runs compute once for all concurrent callers.
+func (f *FlightCache) Get(ctx context.Context, key string, compute func(context.Context) (any, error)) (any, error) {
+	return f.c.getConditional(ctx, key, func(ctx context.Context) (any, bool, error) {
+		val, err := compute(ctx)
+		return val, true, err
+	})
 }
 
 func (c *kpiCache) invalidate() {
@@ -93,7 +122,7 @@ func (c *kpiCache) getConditional(
 				e.active++
 				e.waiters.Add(1)
 				c.mu.Unlock()
-				val, retry, err := c.waitEntry(ctx, key, e, true, invalidationRetries < maxInvalidationRetries)
+				val, retry, err := c.waitEntry(ctx, key, e, true, invalidationRetries < c.maxRetries)
 				if retry {
 					invalidationRetries++
 					continue
@@ -142,7 +171,7 @@ func (c *kpiCache) getConditional(
 				if r := recover(); r != nil {
 					c.mu.Lock()
 					e.completed = true
-					e.err = fmt.Errorf("kpi cache compute panic: %v", r)
+					e.err = fmt.Errorf("%s cache compute panic: %v", c.name, r)
 					if c.entries[key] == e {
 						c.deleteEntryLocked(key, e)
 					}
@@ -176,7 +205,7 @@ func (c *kpiCache) getConditional(
 			c.mu.Unlock()
 		}()
 
-		val, retry, err := c.waitEntry(ctx, key, e, false, invalidationRetries < maxInvalidationRetries)
+		val, retry, err := c.waitEntry(ctx, key, e, false, invalidationRetries < c.maxRetries)
 		if retry {
 			invalidationRetries++
 			continue
@@ -229,6 +258,15 @@ func (c *kpiCache) waitEntry(
 			return nil, false, err
 		}
 		val := e.val
+		if c.recheckTTL && c.ttl > 0 && !time.Now().Before(e.expiresAt) {
+			if cur, ok := c.entries[key]; ok && cur == e {
+				c.deleteEntryLocked(key, e)
+			}
+			if allowInvalidationRetry {
+				c.mu.Unlock()
+				return nil, true, nil
+			}
+		}
 		c.mu.Unlock()
 		return val, false, nil
 	case <-ctx.Done():
@@ -387,33 +425,6 @@ func cachedQuery[T any](
 		val, err := compute(ctx)
 		return val, err == nil, err
 	})
-}
-
-// cachedQueryNoBulkhead caches compute via singleflight + TTL without acquiring a
-// bulkhead slot, for internal helpers already executing inside an outer bulkhead flight.
-func cachedQueryNoBulkhead[T any](
-	ctx context.Context,
-	s *Store,
-	key string,
-	compute func(context.Context) (T, error),
-) (T, error) {
-	cache := s.getCache()
-	if cache == nil {
-		if err := ctx.Err(); err != nil {
-			var zero T
-			return zero, fmt.Errorf("%w: %w", ErrOverloaded, err)
-		}
-		return compute(ctx)
-	}
-	raw, err := cache.getConditional(ctx, key, func(ctx context.Context) (any, bool, error) {
-		val, err := compute(ctx)
-		return val, err == nil, err
-	})
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	return raw.(T), nil
 }
 
 func cachedQueryConditional[T any](

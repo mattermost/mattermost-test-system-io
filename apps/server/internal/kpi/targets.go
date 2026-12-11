@@ -2,7 +2,6 @@ package kpi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -39,17 +38,6 @@ const DefaultTargetLabel = "Proposed target"
 
 // TargetSpec defines a threshold target for a single KPI metric, optionally scoped to a repository.
 type TargetSpec struct {
-	Metric        string    `json:"metric"`
-	Repository    string    `json:"repository"`
-	Direction     string    `json:"direction"`
-	Threshold     float64   `json:"threshold"`
-	Unit          string    `json:"unit"`
-	MinSampleSize int       `json:"min_sample_size"`
-	Label         string    `json:"label"`
-	EffectiveFrom time.Time `json:"effective_from"`
-}
-
-type targetSpecWire struct {
 	Metric        string  `json:"metric"`
 	Repository    string  `json:"repository"`
 	Direction     string  `json:"direction"`
@@ -57,58 +45,10 @@ type targetSpecWire struct {
 	Unit          string  `json:"unit"`
 	MinSampleSize int     `json:"min_sample_size"`
 	Label         string  `json:"label"`
-	EffectiveFrom string  `json:"effective_from"`
+	EffectiveFrom string  `json:"effective_from"` // YYYY-MM-DD
 }
 
-// MarshalJSON formats EffectiveFrom as a YYYY-MM-DD UTC date string.
-func (t TargetSpec) MarshalJSON() ([]byte, error) {
-	eff := ""
-	if !t.EffectiveFrom.IsZero() {
-		eff = t.EffectiveFrom.UTC().Format("2006-01-02")
-	}
-	return json.Marshal(targetSpecWire{
-		Metric:        t.Metric,
-		Repository:    t.Repository,
-		Direction:     t.Direction,
-		Threshold:     t.Threshold,
-		Unit:          t.Unit,
-		MinSampleSize: t.MinSampleSize,
-		Label:         t.Label,
-		EffectiveFrom: eff,
-	})
-}
-
-// UnmarshalJSON parses EffectiveFrom from YYYY-MM-DD (or RFC3339 fallback).
-func (t *TargetSpec) UnmarshalJSON(data []byte) error {
-	var w targetSpecWire
-	if err := json.Unmarshal(data, &w); err != nil {
-		return err
-	}
-	var eff time.Time
-	if raw := strings.TrimSpace(w.EffectiveFrom); raw != "" {
-		parsed, err := time.Parse("2006-01-02", raw)
-		if err != nil {
-			parsed, err = time.Parse(time.RFC3339, raw)
-			if err != nil {
-				return fmt.Errorf("parse effective_from %q: %w", w.EffectiveFrom, err)
-			}
-		}
-		eff = utcDate(parsed)
-	}
-	*t = TargetSpec{
-		Metric:        w.Metric,
-		Repository:    w.Repository,
-		Direction:     w.Direction,
-		Threshold:     w.Threshold,
-		Unit:          w.Unit,
-		MinSampleSize: w.MinSampleSize,
-		Label:         w.Label,
-		EffectiveFrom: eff,
-	}
-	return nil
-}
-
-var defaultTargetEffectiveFrom = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+const defaultTargetEffectiveFrom = "2026-01-01"
 
 // DefaultTargets returns a fresh copy of the Section 2.3 proposed KPI targets.
 func DefaultTargets() map[string]TargetSpec {

@@ -8,26 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
 )
-
-func TestErrorsigAndFrameLocation_StripsStrayClosingParen(t *testing.T) {
-	sig := errorsig.Compute(errorsig.Input{
-		ErrorMessage: "Error: boom\n    at interactive_dialog_plugin_helper.ts:224:78)",
-	})
-	if strings.HasSuffix(sig.TopFrame, ")") {
-		t.Fatalf("sig.TopFrame = %q should not end with ')'", sig.TopFrame)
-	}
-	for _, frame := range []string{
-		"Helper.open (/repo/e2e/interactive_dialog_plugin_helper.ts:224:78)",
-		"at interactive_dialog_plugin_helper.ts:224:78)",
-	} {
-		short := ShortFrameLocation(frame)
-		if short != "interactive_dialog_plugin_helper.ts" {
-			t.Fatalf("ShortFrameLocation(%q) = %q, want interactive_dialog_plugin_helper.ts", frame, short)
-		}
-	}
-}
 
 func TestStripLastLogLinesAndCoreSignatureKey(t *testing.T) {
 	a := "Timed out waiting for .react-select__option\nLast log lines:\n2026-12-01 worker-1 line 99"

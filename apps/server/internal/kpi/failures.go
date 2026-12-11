@@ -136,6 +136,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		gs = newFailureGroupStats()
 	}
 	acc.windowGroups = len(gs.window)
+	acc.windowExecs = len(gs.execs)
 	acc.group7d = distinctGroups7d(gs.byDay, curFromDay, curToDay)
 	for d, set := range gs.byDay {
 		acc.groupByDay[d] = len(set)
@@ -143,6 +144,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 	for repo, set := range gs.byRepo {
 		if ra := repoAccums[repo]; ra != nil {
 			ra.groups = len(set)
+			ra.execs = gs.execsByRepo[repo]
 		}
 	}
 	testGroupCount := make(map[uuid.UUID]int, len(gs.testWindow))
@@ -233,7 +235,7 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		AffectedTestCount:      len(acc.windowTestIDs),
 		AffectedTestRuns:       rates.affectedRunsWin,
 		RatePer1k:              rates.rateWin,
-		AffectedRunPct:         affectedRunPctPtr(acc.windowOcc, rates.affectedRunsWin),
+		AffectedRunPct:         affectedRunPctPtr(acc.windowExecs, rates.affectedRunsWin),
 		Occurrences14d:         acc.occ14d,
 		AffectedRuns14d:        rates.affectedRuns14d,
 		RatePer1k14d:           rates.rate14d,
@@ -410,6 +412,7 @@ type sigAccum struct {
 	windowOcc      int
 	windowRaw      int
 	windowGroups   int
+	windowExecs    int
 	occ14d         int
 	priorOcc14d    int
 	occ7d          int
@@ -588,6 +591,7 @@ func (s *Store) computeRecurringFailures(ctx context.Context, q dbQuerier, f Fil
 		for cid, gs := range groupStats {
 			if acc := accums[cid]; acc != nil {
 				acc.windowGroups = len(gs.window)
+				acc.windowExecs = len(gs.execs)
 				acc.group7d = distinctGroups7d(gs.byDay, curFromDay, curToDay)
 			}
 		}
@@ -744,7 +748,7 @@ func buildRecurringFailureRow(
 		AffectedTestCount:    len(acc.windowTestIDs),
 		AffectedTestRuns:     rates.affectedRunsWin,
 		RatePer1k:            rates.rateWin,
-		AffectedRunPct:       affectedRunPctPtr(acc.windowOcc, rates.affectedRunsWin),
+		AffectedRunPct:       affectedRunPctPtr(acc.windowExecs, rates.affectedRunsWin),
 		Occurrences14d:       acc.occ14d,
 		AffectedRuns14d:      rates.affectedRuns14d,
 		RatePer1k14d:         rates.rate14d,
@@ -808,6 +812,7 @@ type repoAccum struct {
 	app       string
 	occ       int
 	groups    int
+	execs     int
 	lanes     map[string]struct{}
 	testIDSet map[uuid.UUID]struct{}
 }
@@ -900,7 +905,7 @@ func buildAffectedRepos(
 			GroupCount:      ra.groups,
 			AffectedRuns:    runs,
 			RatePer1k:       ratePer1kPtr(ra.occ, runs),
-			AffectedRunPct:  affectedRunPctPtr(ra.occ, runs),
+			AffectedRunPct:  affectedRunPctPtr(ra.execs, runs),
 			Lanes:           sortedSetStrings(ra.lanes),
 		})
 	}
@@ -1377,6 +1382,8 @@ type failureGroupStats struct {
 	byRepo       map[string]map[uuid.UUID]struct{}
 	testWindow   map[uuid.UUID]map[uuid.UUID]struct{}
 	testLastSeen map[uuid.UUID]time.Time
+	execs        map[[3]string]struct{} // distinct window executions: (group, platform, "test_id:project")
+	execsByRepo  map[string]int
 }
 
 func newFailureGroupStats() *failureGroupStats {
@@ -1386,6 +1393,8 @@ func newFailureGroupStats() *failureGroupStats {
 		byRepo:       map[string]map[uuid.UUID]struct{}{},
 		testWindow:   map[uuid.UUID]map[uuid.UUID]struct{}{},
 		testLastSeen: map[uuid.UUID]time.Time{},
+		execs:        map[[3]string]struct{}{},
+		execsByRepo:  map[string]int{},
 	}
 }
 
@@ -1438,7 +1447,8 @@ func (s *Store) loadFailureGroupStats(
 		sigPH, fromPH, toPH, b.appendSignatureExecFilters("g", f))
 
 	rows, err := q.Query(ctx, `
-		SELECT g.report_group_id, g.signature_id, g.repository, g.metric_date, g.last_seen_at, g.affected_test_ids
+		SELECT g.report_group_id, g.signature_id, g.repository, g.platform, g.metric_date, g.last_seen_at,
+		       g.affected_test_ids, g.affected_test_projects
 		  FROM kpi_group_signature_rollups g
 		 WHERE `+where, b.args...)
 	if err != nil {
@@ -1449,10 +1459,11 @@ func (s *Store) loadFailureGroupStats(
 	curFromDay, curToDay := utcDayNum(f.CurFromDate), utcDayNum(f.CurToDate)
 	for rows.Next() {
 		var gid, sigID uuid.UUID
-		var repo string
+		var repo, platform string
 		var date, lastSeen time.Time
 		var testIDs []uuid.UUID
-		if err := rows.Scan(&gid, &sigID, &repo, &date, &lastSeen, &testIDs); err != nil {
+		var testProjects []string
+		if err := rows.Scan(&gid, &sigID, &repo, &platform, &date, &lastSeen, &testIDs, &testProjects); err != nil {
 			return nil, fmt.Errorf("scan failure group stat: %w", err)
 		}
 		cid, ok := memberToCanon[sigID]
@@ -1476,6 +1487,14 @@ func (s *Store) loadFailureGroupStats(
 			addToSet(gs.byRepo, repo, gid)
 			for _, tid := range testIDs {
 				addToSet(gs.testWindow, tid, gid)
+			}
+			// Merged member signatures can hit the same execution; count it once.
+			for _, tp := range testProjects {
+				k := [3]string{gid.String(), platform, tp}
+				if _, dup := gs.execs[k]; !dup {
+					gs.execs[k] = struct{}{}
+					gs.execsByRepo[repo]++ // a group belongs to one repository
+				}
 			}
 		}
 	}
@@ -1866,11 +1885,11 @@ func ratePer1kPtr(occurrences, affectedRuns int) *float64 {
 	return &v
 }
 
-func affectedRunPctPtr(occurrences, affectedRuns int) *float64 {
+func affectedRunPctPtr(hitExecs, affectedRuns int) *float64 {
 	if affectedRuns <= 0 {
 		return nil
 	}
-	v := math.Round(float64(occurrences)*1000.0/float64(affectedRuns)) / 10.0
+	v := math.Round(float64(hitExecs)*1000.0/float64(affectedRuns)) / 10.0
 	if v > 100.0 {
 		v = 100.0
 	}

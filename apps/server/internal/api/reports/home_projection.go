@@ -164,30 +164,32 @@ func buildHomeStaticRunsQueries(limit, offset int, repository, branchFilter stri
 	countArgs = []any{}
 	repoFilter.appendSQL(&staticWhere, &countArgs, "repository")
 	branchF.appendSQL(&staticWhere, &countArgs)
+	return pagedRunsQueries(staticWhere.String(), countArgs, runFilters, groupProjectionSelectCols, limit, offset)
+}
 
-	var matchedRunsSelect string
+// pagedRunsQueries pages over whole runs: it picks the run_keys of report_groups matching
+// where (filtered by a run-level HAVING when runFilters is active, so mixed runs are never
+// split), then loads every group of the paged runs so merged totals include all siblings.
+func pagedRunsQueries(where string, args []any, runFilters RunFilterParams, selectCols string, limit, offset int) (countSQL, listSQL string, countArgs, listArgs []any) {
+	matchedRunsSelect := `
+			SELECT run_key, max(created_at) AS run_at
+			  FROM base_runs
+			 GROUP BY run_key`
 	if runFilters.Active() {
 		var havingSQL strings.Builder
-		runFilters.AppendHavingSQL(&havingSQL, &countArgs, "rg")
+		runFilters.AppendHavingSQL(&havingSQL, &args, "rg")
 		matchedRunsSelect = `
 			SELECT br.run_key, max(br.created_at) AS run_at
 			  FROM base_runs br
 			  JOIN report_groups rg ON rg.id = br.id
 			 GROUP BY br.run_key` + havingSQL.String()
-	} else {
-		matchedRunsSelect = `
-			SELECT run_key, max(created_at) AS run_at
-			  FROM base_runs
-			 GROUP BY run_key`
 	}
 
-	// Page over whole runs, selecting matching run_keys first and then loading
-	// every static group in those runs so merged totals include all sibling groups.
 	runsCTE := `
 		WITH base_runs AS (
 			SELECT id, created_at, ` + runKeySQL + ` AS run_key
 			  FROM report_groups
-			 WHERE ` + staticWhere.String() + `
+			 WHERE ` + where + `
 		),
 		matched_runs AS (` + matchedRunsSelect + `
 		)`
@@ -196,10 +198,10 @@ func buildHomeStaticRunsQueries(limit, offset int, repository, branchFilter stri
 		SELECT count(*) FROM matched_runs
 	`
 
-	listArgs = append([]any{}, countArgs...)
+	listArgs = append([]any{}, args...)
 	listArgs = append(listArgs, limit, offset)
-	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
-	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
+	limitPH := fmt.Sprintf("$%d", len(args)+1)
+	offsetPH := fmt.Sprintf("$%d", len(args)+2)
 
 	listSQL = runsCTE + `,
 		paged AS (
@@ -208,7 +210,7 @@ func buildHomeStaticRunsQueries(limit, offset int, repository, branchFilter stri
 			 ORDER BY run_at DESC, run_key DESC
 			 LIMIT ` + limitPH + ` OFFSET ` + offsetPH + `
 		)
-		SELECT ` + groupProjectionSelectCols + `
+		SELECT ` + selectCols + `
 		  FROM report_groups
 		 WHERE id IN (
 			SELECT br.id
@@ -217,7 +219,7 @@ func buildHomeStaticRunsQueries(limit, offset int, repository, branchFilter stri
 		)
 		 ORDER BY created_at DESC, id DESC
 	`
-	return countSQL, listSQL, countArgs, listArgs
+	return countSQL, listSQL, args, listArgs
 }
 
 // LoadHomeLiveRunsWithRuleFiltered loads live home rows using rule and run filters.

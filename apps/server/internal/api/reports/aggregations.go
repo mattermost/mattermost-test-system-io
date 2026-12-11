@@ -593,51 +593,7 @@ func buildGroupedRunsQueries(limit, offset int, repoFilter RepositoryFilter, bra
 		`
 		return countSQL, listSQL, countArgs, listArgs
 	}
-
-	var havingSQL strings.Builder
-	runFilters.AppendHavingSQL(&havingSQL, &countArgs, "rg")
-
-	// Filter whole runs via GROUP BY run_key HAVING ... before loading every
-	// sibling group for those runs so mergeGroupedRunEntries never splits a mixed run.
-	runsCTE := `
-		WITH base_runs AS (
-			SELECT id, created_at, ` + runKeySQL + ` AS run_key
-			  FROM report_groups
-			 WHERE ` + where.String() + `
-		),
-		matched_runs AS (
-			SELECT br.run_key, max(br.created_at) AS run_at
-			  FROM base_runs br
-			  JOIN report_groups rg ON rg.id = br.id
-			 GROUP BY br.run_key` + havingSQL.String() + `
-		)`
-
-	countSQL = runsCTE + `
-		SELECT count(*) FROM matched_runs
-	`
-
-	listArgs = append([]any{}, countArgs...)
-	listArgs = append(listArgs, limit, offset)
-	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
-	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
-
-	listSQL = runsCTE + `,
-		paged AS (
-			SELECT run_key
-			  FROM matched_runs
-			 ORDER BY run_at DESC, run_key DESC
-			 LIMIT ` + limitPH + ` OFFSET ` + offsetPH + `
-		)
-		SELECT ` + reportGroupSelectCols + `
-		  FROM report_groups
-		 WHERE id IN (
-			SELECT br.id
-			  FROM base_runs br
-			  JOIN paged p ON p.run_key = br.run_key
-		 )
-		 ORDER BY created_at DESC, id DESC
-	`
-	return countSQL, listSQL, countArgs, listArgs
+	return pagedRunsQueries(where.String(), countArgs, runFilters, reportGroupSelectCols, limit, offset)
 }
 
 type groupedResponse struct {

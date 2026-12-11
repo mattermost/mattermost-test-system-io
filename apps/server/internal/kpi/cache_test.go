@@ -633,7 +633,7 @@ func TestKPICache_ShortTTLNoStackOverflow(t *testing.T) {
 	}
 }
 
-func TestKPIBulkhead_ReentrantContextGuardAndNoBulkheadHelper(t *testing.T) {
+func TestKPIBulkhead_ReentrantContextGuard(t *testing.T) {
 	for _, cacheDisabled := range []bool{false, true} {
 		name := "cached"
 		if cacheDisabled {
@@ -648,25 +648,17 @@ func TestKPIBulkhead_ReentrantContextGuardAndNoBulkheadHelper(t *testing.T) {
 			}
 
 			// Simulate outer cachedQueryConditional holding the sole bulkhead slot while nested
-			// RunPanel calls both cachedQuery (via re-entrant ctx guard) and cachedQueryNoBulkhead.
+			// RunPanel calls cachedQuery (via re-entrant ctx guard).
 			res, err := cachedQueryConditional(t.Context(), s, "outer-key", func(outerCtx context.Context) (int, bool, error) {
 				p1 := RunPanel(outerCtx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
 					return cachedQuery(pCtx, s, "inner-targets-key", func(context.Context) (int, error) {
-						return 10, nil
+						return 42, nil
 					})
 				})
 				if p1.Error != nil || p1.Data == nil {
 					return 0, false, fmt.Errorf("nested cachedQuery failed: %+v", p1.Error)
 				}
-				p2 := RunPanel(outerCtx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
-					return cachedQueryNoBulkhead(pCtx, s, "inner-targets-nb-key", func(context.Context) (int, error) {
-						return 32, nil
-					})
-				})
-				if p2.Error != nil || p2.Data == nil {
-					return 0, false, fmt.Errorf("nested cachedQueryNoBulkhead failed: %+v", p2.Error)
-				}
-				return *p1.Data + *p2.Data, true, nil
+				return *p1.Data, true, nil
 			})
 			if err != nil {
 				t.Fatalf("outer cachedQueryConditional err = %v", err)
@@ -915,7 +907,7 @@ func TestKPIBulkhead_RetainsSlotUntilDetachedNestedSQLFinishes(t *testing.T) {
 		req1Err := make(chan error, 1)
 		go func() {
 			_, err := s.withBulkhead(ctx1, func(bCtx context.Context) (any, error) {
-				return cachedQueryNoBulkhead(bCtx, s, "targets:shared", func(context.Context) (int, error) {
+				return cachedQuery(bCtx, s, "targets:shared", func(context.Context) (int, error) {
 					if sqlCalls.Add(1) == 1 {
 						close(sqlStarted)
 						<-releaseSQL
@@ -942,7 +934,7 @@ func TestKPIBulkhead_RetainsSlotUntilDetachedNestedSQLFinishes(t *testing.T) {
 		req2Ch := make(chan res2, 1)
 		go func() {
 			raw, err := s.withBulkhead(t.Context(), func(bCtx context.Context) (any, error) {
-				return cachedQueryNoBulkhead(bCtx, s, "targets:shared", func(context.Context) (int, error) {
+				return cachedQuery(bCtx, s, "targets:shared", func(context.Context) (int, error) {
 					sqlCalls.Add(1)
 					return 999, nil
 				})
@@ -1016,7 +1008,7 @@ func TestKPIBulkhead_RetainsSlotUntilDetachedNestedSQLFinishes(t *testing.T) {
 			MaxConcurrentQueries: 1,
 		}
 		raw, err := s.withBulkhead(t.Context(), func(bCtx context.Context) (any, error) {
-			return cachedQueryNoBulkhead(bCtx, s, "targets:cap1", func(context.Context) (int, error) {
+			return cachedQuery(bCtx, s, "targets:cap1", func(context.Context) (int, error) {
 				return 123, nil
 			})
 		})

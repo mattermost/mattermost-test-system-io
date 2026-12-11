@@ -1100,6 +1100,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow, 
 				COUNT(DISTINCT (tc.test_id, COALESCE(tc.project, '')))::integer AS occurrence_count,
 				COUNT(*)::integer AS raw_attempt_count,
 				ARRAY_AGG(DISTINCT tc.test_id) AS affected_test_ids,
+				ARRAY_AGG(DISTINCT tc.test_id::text || ':' || COALESCE(tc.project, '')) AS affected_test_projects,
 				MAX(COALESCE(s.start_time, r.start_time, r.created_at, g.created_at)) AS last_seen_at
 			FROM test_cases tc
 			JOIN suites s ON s.id = tc.suite_id
@@ -1113,7 +1114,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow, 
 		INSERT INTO kpi_group_signature_rollups (
 			report_group_id, platform, signature_id,
 			metric_date, repository, app, stage, lane, gh_pr_number,
-			occurrence_count, raw_attempt_count, affected_test_ids, has_failed_test, last_seen_at
+			occurrence_count, raw_attempt_count, affected_test_ids, affected_test_projects, has_failed_test, last_seen_at
 		)
 		SELECT
 			$1,
@@ -1123,6 +1124,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow, 
 			sigs.occurrence_count,
 			sigs.raw_attempt_count,
 			sigs.affected_test_ids,
+			sigs.affected_test_projects,
 			EXISTS (
 				SELECT 1
 				FROM UNNEST($9::text[], $10::uuid[]) AS fs(platform, signature_id)

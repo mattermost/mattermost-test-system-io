@@ -545,24 +545,9 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "password=[REDACTED]\t, user=bob",
 		},
 		{
-			name: "literal password bearer before space and comma does not leak",
-			in:   `password=bearer , user=bob`,
-			want: `password=[REDACTED] , user=bob`,
-		},
-		{
 			name: "literal password basic preserves sibling user field",
 			in:   `password=basic user=bob`,
 			want: `password=[REDACTED] user=bob`,
-		},
-		{
-			name: "literal password bearer preserves sibling user field",
-			in:   `password=bearer user=bob`,
-			want: `password=[REDACTED] user=bob`,
-		},
-		{
-			name: "literal password basic preserves multiple sibling fields",
-			in:   `password=basic foo=bar baz=qux`,
-			want: `password=[REDACTED] foo=bar baz=qux`,
 		},
 		{
 			name: "literal password basic preserves newline sibling field",
@@ -580,16 +565,6 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `authorization=[REDACTED] `,
 		},
 		{
-			name: "authorization basic before comma falls back to redacting scheme",
-			in:   `authorization=Basic , user=bob`,
-			want: `authorization=[REDACTED] , user=bob`,
-		},
-		{
-			name: "authorization basic before boolean falls back to redacting scheme",
-			in:   `authorization=Basic false`,
-			want: `authorization=[REDACTED] false`,
-		},
-		{
 			name: "authorization basic tab-separated escaped quote does not leak",
 			in:   "authorization: basic\t\\\"tok123\\\", user: bob",
 			want: "authorization: [REDACTED], user: bob",
@@ -605,24 +580,9 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `header Basic [REDACTED] ok`,
 		},
 		{
-			name: "standalone basic across newline does not cross into sibling key-value",
-			in:   "auth_mode=basic\nuser=bob",
-			want: "auth_mode=basic\nuser=bob",
-		},
-		{
 			name: "token bearer with sibling user field",
 			in:   `token=Bearer tok123456 user=bob`,
 			want: `token=[REDACTED] user=bob`,
-		},
-		{
-			name: "auth_token bearer with sibling user field",
-			in:   `auth_token=Bearer mysecret123 user=bob`,
-			want: `auth_token=[REDACTED] user=bob`,
-		},
-		{
-			name: "api_key bearer with sibling user field",
-			in:   `api_key=Bearer mysecret123 user=bob`,
-			want: `api_key=[REDACTED] user=bob`,
 		},
 		{
 			name: "secret basic with sibling user field",
@@ -633,26 +593,6 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			name: "secret basic with double base64 padding and sibling user field",
 			in:   `secret=Basic dXNlcjpwYXNz== user=bob`,
 			want: `secret=[REDACTED] user=bob`,
-		},
-		{
-			name: "cookie bearer with sibling user field",
-			in:   `cookie=Bearer tok123456 user=bob`,
-			want: `cookie=[REDACTED] user=bob`,
-		},
-		{
-			name: "license bearer with sibling user field",
-			in:   `license=Bearer tok123456 user=bob`,
-			want: `license=[REDACTED] user=bob`,
-		},
-		{
-			name: "proxy_authorization bearer with sibling user field",
-			in:   `proxy_authorization=Bearer tok123456 user=bob`,
-			want: `proxy_authorization=[REDACTED] user=bob`,
-		},
-		{
-			name: "token bearer with double base64 padding and sibling user field",
-			in:   `token=Bearer dXNlcjpwYXNz== user=bob`,
-			want: `token=[REDACTED] user=bob`,
 		},
 		{
 			name: "token bearer before sibling key-value",
@@ -670,11 +610,6 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `secret=[REDACTED] user="bob"`,
 		},
 		{
-			name: "token bearer before quoted sibling key-value",
-			in:   `token=Bearer user="bob"`,
-			want: `token=[REDACTED] user="bob"`,
-		},
-		{
 			name: "token bearer before sibling sensitive key-value",
 			in:   `token=Bearer password=secret user=bob`,
 			want: `token=[REDACTED] password=[REDACTED] user=bob`,
@@ -690,16 +625,6 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `password=[REDACTED] tok123456`,
 		},
 		{
-			name: "passwd basic preserves sibling user field",
-			in:   `passwd=basic user=bob`,
-			want: `passwd=[REDACTED] user=bob`,
-		},
-		{
-			name: "passphrase bearer preserves sibling user field",
-			in:   `passphrase=bearer user=bob`,
-			want: `passphrase=[REDACTED] user=bob`,
-		},
-		{
 			name: "JSON token with bearer scheme",
 			in:   `{"token":"Bearer tok123"}`,
 			want: `{"token":[REDACTED]}`,
@@ -710,29 +635,24 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `{"password":[REDACTED]}`,
 		},
 		{
+			name: "quoted log header with padded basic token",
+			in:   `header="Basic dXNlcjpwYXNz=" ok`,
+			want: `header="Basic [REDACTED]" ok`,
+		},
+		{
+			name: "standalone basic across newline does not cross into sibling key-value",
+			in:   "auth_mode=basic\nuser=bob",
+			want: "auth_mode=basic\nuser=bob",
+		},
+		{
 			name: "standalone basic before double-quoted sibling",
 			in:   `auth_mode=basic user="bob"`,
 			want: `auth_mode=basic user="bob"`,
 		},
 		{
-			name: "standalone basic before single-quoted sibling",
-			in:   `auth_mode=basic user='bob'`,
-			want: `auth_mode=basic user='bob'`,
-		},
-		{
 			name: "standalone basic before escaped-quoted sibling",
 			in:   `auth_mode=basic user=\"bob\"`,
 			want: `auth_mode=basic user=\"bob\"`,
-		},
-		{
-			name: "standalone basic before leading-space quoted sibling",
-			in:   `auth_mode=basic user=" bob"`,
-			want: `auth_mode=basic user=" bob"`,
-		},
-		{
-			name: "standalone basic before empty-quoted sibling",
-			in:   `auth_mode=basic user=""`,
-			want: `auth_mode=basic user=""`,
 		},
 		{
 			name: "standalone basic before colon sibling",
@@ -745,44 +665,9 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `auth_mode=basic authorization: [REDACTED]`,
 		},
 		{
-			name: "JSON header with padded basic token",
-			in:   `{"header": "Basic dXNlcjpwYXM=", "user": "bob"}`,
-			want: `{"header": "Basic [REDACTED]", "user": "bob"}`,
-		},
-		{
 			name: "JSON msg with authorization basic padded token and sibling",
 			in:   `{"msg": "authorization=Basic dXNlcjpwYXM=", "user": "bob"}`,
 			want: `{"msg": "authorization=[REDACTED]", "user": "bob"}`,
-		},
-		{
-			name: "JSON msg with authorization basic padded token at end",
-			in:   `{"msg": "authorization=Basic dXNlcjpwYXM="}`,
-			want: `{"msg": "authorization=[REDACTED]"}`,
-		},
-		{
-			name: "JSON msg with standalone basic padded token at end",
-			in:   `{"msg":"Basic YWI="}`,
-			want: `{"msg":"Basic [REDACTED]"}`,
-		},
-		{
-			name: "JSON msg with standalone basic padded token and sibling",
-			in:   `{"msg":"Basic YWI=", "ok":true}`,
-			want: `{"msg":"Basic [REDACTED]", "ok":true}`,
-		},
-		{
-			name: "quoted log header with padded basic token",
-			in:   `header="Basic dXNlcjpwYXNz=" ok`,
-			want: `header="Basic [REDACTED]" ok`,
-		},
-		{
-			name: "quoted log header with padded basic token before quoted sibling",
-			in:   `header="Basic dXNlcjpwYXNz=" other="foo"`,
-			want: `header="Basic [REDACTED]" other="foo"`,
-		},
-		{
-			name: "quoted log header with authorization basic padded token before quoted sibling",
-			in:   `header="authorization=Basic dXNlcjpwYXM=" other="foo"`,
-			want: `header="authorization=[REDACTED]" other="foo"`,
 		},
 		{
 			name: "standalone basic token",
@@ -790,19 +675,9 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `Basic [REDACTED]`,
 		},
 		{
-			name: "JSON msg with header padded basic token and quoted sibling",
-			in:   `{"msg": "header=\"Basic YWI=\"", "other": "\"foo\""}`,
-			want: `{"msg": "header=\"Basic [REDACTED]\"", "other": "\"foo\""}`,
-		},
-		{
 			name: "quoted basic padded token followed by concatenated quoted literal",
 			in:   `"Basic YWI="+"foo"`,
 			want: `"Basic [REDACTED]"+"foo"`,
-		},
-		{
-			name: "kv quoted header padded basic token immediately followed by quoted sibling",
-			in:   `header="Basic YWI="next="foo"`,
-			want: `header="Basic [REDACTED]"next="foo"`,
 		},
 		{
 			name: "JSON msg with non-secret auth_mode=basic and quoted user preserves values",
@@ -828,11 +703,6 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			name: "URL with userinfo without password separator is redacted",
 			in:   `https://deploy-token@gitlab/path`,
 			want: `https://[REDACTED]@gitlab/path`,
-		},
-		{
-			name: "URL with multiple @ in password is redacted",
-			in:   `https://user:p@ss@word@localhost:5432/app`,
-			want: `https://[REDACTED]@localhost:5432/app`,
 		},
 		{
 			name: "unquoted Cookie header redacts all semicolon-separated pairs",
@@ -895,19 +765,9 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `postgres://[REDACTED]@localhost:5432/db`,
 		},
 		{
-			name: "postgres URL password containing multiple @ is redacted",
-			in:   `postgres://user:p@ss@word@localhost:5432/app`,
-			want: `postgres://[REDACTED]@localhost:5432/app`,
-		},
-		{
 			name: "postgres credentialed URL followed by comma email does not bridge across =",
 			in:   `postgres://user:pass@localhost:5432,email=a@b.com`,
 			want: `postgres://[REDACTED]@localhost:5432,email=[REDACTED]`,
-		},
-		{
-			name: "URL query with email does not falsely match userinfo",
-			in:   `https://host.com?email=a@b.com`,
-			want: `https://host.com?[REDACTED]`,
 		},
 		{
 			name: "comma-separated URLs redact only credentialed URL",

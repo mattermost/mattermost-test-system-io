@@ -1,13 +1,15 @@
 package kpi
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -196,22 +198,9 @@ func RefreshGroupRollups(ctx context.Context, pool *pgxpool.Pool, groupID uuid.U
 			return cleanupMissingGroupTx(ctx, tx, oldRows)
 		}
 
-		var oldAll *oldGroupRollup
-		bucketSet := map[bucketKey]struct{}{}
-		commitSet := map[commitKey]struct{}{}
-		deltas := map[testExecKey]testExecDelta{}
-
-		for i := range oldRows {
-			r := &oldRows[i]
-			bucketSet[bucketKey{MetricDate: r.MetricDate.UTC(), Repository: r.Repository, Stage: r.Stage, Lane: r.Lane}] = struct{}{}
-			commitSet[commitKey{Repository: r.Repository, CommitSHA: r.CommitSHA}] = struct{}{}
-			if r.IsAllPlatforms {
-				oldAll = r
-				continue
-			}
-			if err := addTestCountsJSON(deltas, r.MetricDate, r.Repository, "", r.Stage, r.Lane, r.Platform, r.TestCountsJSON, -1); err != nil {
-				return err
-			}
+		bucketSet, commitSet, deltas, oldAll, err := oldRollupSets(oldRows)
+		if err != nil {
+			return err
 		}
 
 		newBucket := bucketKey{MetricDate: g.MetricDate.UTC(), Repository: g.Repository, Stage: g.Stage, Lane: g.Lane}
@@ -252,16 +241,7 @@ func RefreshGroupRollups(ctx context.Context, pool *pgxpool.Pool, groupID uuid.U
 					Platform:   p,
 					TestID:     tid,
 				}
-				cur := deltas[k]
-				if g.App != "" {
-					cur.App = g.App
-				}
-				cur.Run += c.Run
-				cur.Pass += c.Pass
-				cur.Fail += c.Fail
-				cur.Flaky += c.Flaky
-				cur.Skip += c.Skip
-				deltas[k] = cur
+				addDelta(deltas, k, g.App, c, 1)
 			}
 		}
 
@@ -335,22 +315,12 @@ func DeleteGroupAndRecomputeRollups(ctx context.Context, pool *pgxpool.Pool, gro
 			return nil
 		}
 
-		bucketSet := map[bucketKey]struct{}{}
-		commitSet := map[commitKey]struct{}{}
-		deltas := map[testExecKey]testExecDelta{}
-
+		bucketSet, commitSet, deltas, _, err := oldRollupSets(oldRows)
+		if err != nil {
+			return err
+		}
 		if rgExists {
 			commitSet[commitKey{Repository: rgRepo, CommitSHA: rgCommit}] = struct{}{}
-		}
-		for i := range oldRows {
-			r := &oldRows[i]
-			bucketSet[bucketKey{MetricDate: r.MetricDate.UTC(), Repository: r.Repository, Stage: r.Stage, Lane: r.Lane}] = struct{}{}
-			commitSet[commitKey{Repository: r.Repository, CommitSHA: r.CommitSHA}] = struct{}{}
-			if !r.IsAllPlatforms {
-				if err := addTestCountsJSON(deltas, r.MetricDate, r.Repository, "", r.Stage, r.Lane, r.Platform, r.TestCountsJSON, -1); err != nil {
-					return err
-				}
-			}
 		}
 
 		if err := acquireDeterministicLocks(ctx, tx, commitSet, bucketSet); err != nil {
@@ -530,18 +500,9 @@ func cleanupMissingGroupTx(ctx context.Context, tx pgx.Tx, oldRows []oldGroupRol
 	if len(oldRows) == 0 {
 		return nil
 	}
-	bucketSet := map[bucketKey]struct{}{}
-	commitSet := map[commitKey]struct{}{}
-	deltas := map[testExecKey]testExecDelta{}
-	for i := range oldRows {
-		r := &oldRows[i]
-		bucketSet[bucketKey{MetricDate: r.MetricDate.UTC(), Repository: r.Repository, Stage: r.Stage, Lane: r.Lane}] = struct{}{}
-		commitSet[commitKey{Repository: r.Repository, CommitSHA: r.CommitSHA}] = struct{}{}
-		if !r.IsAllPlatforms {
-			if err := addTestCountsJSON(deltas, r.MetricDate, r.Repository, "", r.Stage, r.Lane, r.Platform, r.TestCountsJSON, -1); err != nil {
-				return err
-			}
-		}
+	bucketSet, commitSet, deltas, _, err := oldRollupSets(oldRows)
+	if err != nil {
+		return err
 	}
 	if err := acquireDeterministicLocks(ctx, tx, commitSet, bucketSet); err != nil {
 		return err
@@ -695,12 +656,7 @@ func loadGroupPlatforms(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, group
 	if len(set) == 0 {
 		set[strings.TrimSpace(groupPlatform)] = struct{}{}
 	}
-	platforms := make([]string, 0, len(set))
-	for p := range set {
-		platforms = append(platforms, p)
-	}
-	sort.Strings(platforms)
-	return platforms, nil
+	return slices.Sorted(maps.Keys(set)), nil
 }
 
 func loadGroupVerdicts(ctx context.Context, tx pgx.Tx, groupID uuid.UUID) ([]verdictRow, error) {
@@ -854,11 +810,8 @@ func acquireDeterministicLocks(
 	for c := range commitSet {
 		commits = append(commits, c)
 	}
-	sort.Slice(commits, func(i, j int) bool {
-		if commits[i].Repository != commits[j].Repository {
-			return commits[i].Repository < commits[j].Repository
-		}
-		return commits[i].CommitSHA < commits[j].CommitSHA
+	slices.SortFunc(commits, func(a, b commitKey) int {
+		return cmp.Or(strings.Compare(a.Repository, b.Repository), strings.Compare(a.CommitSHA, b.CommitSHA))
 	})
 	for _, c := range commits {
 		key := "kpi_commit:" + c.Repository + ":" + c.CommitSHA
@@ -871,19 +824,13 @@ func acquireDeterministicLocks(
 	for b := range bucketSet {
 		buckets = append(buckets, b)
 	}
-	sort.Slice(buckets, func(i, j int) bool {
-		di := buckets[i].MetricDate.UTC().Format("2006-01-02")
-		dj := buckets[j].MetricDate.UTC().Format("2006-01-02")
-		if di != dj {
-			return di < dj
-		}
-		if buckets[i].Repository != buckets[j].Repository {
-			return buckets[i].Repository < buckets[j].Repository
-		}
-		if buckets[i].Stage != buckets[j].Stage {
-			return buckets[i].Stage < buckets[j].Stage
-		}
-		return buckets[i].Lane < buckets[j].Lane
+	slices.SortFunc(buckets, func(a, b bucketKey) int {
+		return cmp.Or(
+			strings.Compare(a.MetricDate.UTC().Format("2006-01-02"), b.MetricDate.UTC().Format("2006-01-02")),
+			strings.Compare(a.Repository, b.Repository),
+			strings.Compare(a.Stage, b.Stage),
+			strings.Compare(a.Lane, b.Lane),
+		)
 	})
 	for _, b := range buckets {
 		key := fmt.Sprintf("kpi_bucket:%s:%s:%s:%s", b.MetricDate.UTC().Format("2006-01-02"), b.Repository, b.Stage, b.Lane)
@@ -1154,25 +1101,15 @@ func applyTestExecDeltasTx(ctx context.Context, tx pgx.Tx, deltas map[testExecKe
 	if len(keys) == 0 {
 		return nil
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		di := keys[i].MetricDate.UTC().Format("2006-01-02")
-		dj := keys[j].MetricDate.UTC().Format("2006-01-02")
-		if di != dj {
-			return di < dj
-		}
-		if keys[i].Repository != keys[j].Repository {
-			return keys[i].Repository < keys[j].Repository
-		}
-		if keys[i].Stage != keys[j].Stage {
-			return keys[i].Stage < keys[j].Stage
-		}
-		if keys[i].Lane != keys[j].Lane {
-			return keys[i].Lane < keys[j].Lane
-		}
-		if keys[i].Platform != keys[j].Platform {
-			return keys[i].Platform < keys[j].Platform
-		}
-		return keys[i].TestID.String() < keys[j].TestID.String()
+	slices.SortFunc(keys, func(a, b testExecKey) int {
+		return cmp.Or(
+			strings.Compare(a.MetricDate.UTC().Format("2006-01-02"), b.MetricDate.UTC().Format("2006-01-02")),
+			strings.Compare(a.Repository, b.Repository),
+			strings.Compare(a.Stage, b.Stage),
+			strings.Compare(a.Lane, b.Lane),
+			strings.Compare(a.Platform, b.Platform),
+			bytes.Compare(a.TestID[:], b.TestID[:]),
+		)
 	})
 
 	batch := &pgx.Batch{}
@@ -1448,18 +1385,44 @@ func addTestCountsJSON(
 			Platform:   platform,
 			TestID:     tid,
 		}
-		cur := deltas[k]
-		if app != "" {
-			cur.App = app
-		}
-		cur.Run += sign * c.Run
-		cur.Pass += sign * c.Pass
-		cur.Fail += sign * c.Fail
-		cur.Flaky += sign * c.Flaky
-		cur.Skip += sign * c.Skip
-		deltas[k] = cur
+		addDelta(deltas, k, app, c, sign)
 	}
 	return nil
+}
+
+func addDelta(deltas map[testExecKey]testExecDelta, k testExecKey, app string, c testExecCounts, sign int) {
+	cur := deltas[k]
+	if app != "" {
+		cur.App = app
+	}
+	cur.Run += sign * c.Run
+	cur.Pass += sign * c.Pass
+	cur.Fail += sign * c.Fail
+	cur.Flaky += sign * c.Flaky
+	cur.Skip += sign * c.Skip
+	deltas[k] = cur
+}
+
+// oldRollupSets collects the buckets/commits touched by a group's previous rollup
+// rows, the negative per-test deltas that undo them, and the old all-platforms row.
+func oldRollupSets(oldRows []oldGroupRollup) (map[bucketKey]struct{}, map[commitKey]struct{}, map[testExecKey]testExecDelta, *oldGroupRollup, error) {
+	bucketSet := map[bucketKey]struct{}{}
+	commitSet := map[commitKey]struct{}{}
+	deltas := map[testExecKey]testExecDelta{}
+	var oldAll *oldGroupRollup
+	for i := range oldRows {
+		r := &oldRows[i]
+		bucketSet[bucketKey{MetricDate: r.MetricDate.UTC(), Repository: r.Repository, Stage: r.Stage, Lane: r.Lane}] = struct{}{}
+		commitSet[commitKey{Repository: r.Repository, CommitSHA: r.CommitSHA}] = struct{}{}
+		if r.IsAllPlatforms {
+			oldAll = r
+			continue
+		}
+		if err := addTestCountsJSON(deltas, r.MetricDate, r.Repository, "", r.Stage, r.Lane, r.Platform, r.TestCountsJSON, -1); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
+	return bucketSet, commitSet, deltas, oldAll, nil
 }
 
 func ensureNonNilSlice[T any](s []T) []T {

@@ -22,7 +22,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/migrations"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
@@ -30,16 +29,10 @@ func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upSQL, err := migrations.FS.ReadFile("000039_kpi_e2e_lanes.up.sql")
-	if err != nil {
-		t.Fatalf("read 000039 up: %v", err)
-	}
-	downSQL, err := migrations.FS.ReadFile("000039_kpi_e2e_lanes.down.sql")
-	if err != nil {
-		t.Fatalf("read 000039 down: %v", err)
-	}
-	if strings.Contains(strings.ToUpper(string(upSQL)), "CONCURRENTLY") ||
-		strings.Contains(strings.ToUpper(string(downSQL)), "CONCURRENTLY") {
+	upSQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.up.sql")
+	downSQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.down.sql")
+	if strings.Contains(strings.ToUpper(upSQL), "CONCURRENTLY") ||
+		strings.Contains(strings.ToUpper(downSQL), "CONCURRENTLY") {
 		t.Fatal("000039 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
@@ -103,15 +96,11 @@ func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 
 	assertObjects(true)
 
-	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("exec 000039 down: %v", err)
-	}
+	env.MustExec(t, downSQL)
 	assertObjects(false)
 	indexesBefore := snapshotTableIndexes()
 
-	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-exec 000039 up: %v", err)
-	}
+	env.MustExec(t, upSQL)
 	assertObjects(true)
 	indexesAfter := snapshotTableIndexes()
 	if !slices.Equal(indexesBefore, indexesAfter) {
@@ -130,6 +119,20 @@ func insertFailureSig(t *testing.T, ctx context.Context, env *testenv.Env, finge
 		t.Fatalf("insert failure_signature %s: %v", fingerprint, err)
 	}
 	return id
+}
+
+// seedRun inserts g with one report (named g.Name), suite "S" and case "t1"
+// (with sigID unless uuid.Nil), then refreshes its rollups.
+func seedRun(t *testing.T, ctx context.Context, env *testenv.Env, g groupSeed, testID, sigID uuid.UUID, status string) {
+	t.Helper()
+	id := insertGroup(t, ctx, env.Pool, g)
+	s := insertReportSuite(t, ctx, env.Pool, id, g.Name, "", "S")
+	if sigID == uuid.Nil {
+		insertCase(t, ctx, env.Pool, s, testID, "t1", status, 0, "", 0)
+	} else {
+		insertCaseWithSig(t, ctx, env.Pool, s, testID, sigID, "t1", status, 0, 0)
+	}
+	mustRefresh(t, ctx, env.Pool, id)
 }
 
 func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
@@ -203,102 +206,66 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// ---- Prior window (35d ago) ----
 	// 2 settled red lanes: 1 went green on rerun (50% prior_false_red_rate).
-	gPrior1 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-90", Commit: "sha-prior-1", RunID: "run-p1", Attempt: "1",
 		PRNum: prPtr(90), Stage: "pr", CreatedAt: tPrior35d,
-	})
-	rP1 := insertReport(t, ctx, env.Pool, gPrior1, "playwright-full", "")
-	sP1 := insertSuite(t, ctx, env.Pool, rP1, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sP1, t1, sigUnique, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gPrior1)
+	}, t1, sigUnique, "failed")
 
-	gPrior1Rerun := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-90", Commit: "sha-prior-1", RunID: "run-p1", Attempt: "2",
 		PRNum: prPtr(90), Stage: "pr", CreatedAt: tPrior35d.Add(time.Hour),
-	})
-	rP1R := insertReport(t, ctx, env.Pool, gPrior1Rerun, "playwright-full", "")
-	sP1R := insertSuite(t, ctx, env.Pool, rP1R, "S")
-	insertCase(t, ctx, env.Pool, sP1R, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gPrior1Rerun)
+	}, t1, uuid.Nil, "passed")
 
-	gPrior2 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-91", Commit: "sha-prior-2", RunID: "run-p2", Attempt: "1",
 		PRNum: prPtr(91), Stage: "pr", CreatedAt: tPrior35d,
-	})
-	rP2 := insertReport(t, ctx, env.Pool, gPrior2, "playwright-full", "")
-	sP2 := insertSuite(t, ctx, env.Pool, rP2, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sP2, t1, sigUnique, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gPrior2)
+	}, t1, sigUnique, "failed")
 
 	// ---- Main failures for 24h & >24h checks ----
 	// sigMain failed on main 45h ago (within 24h of t48h and t30h, wait: 48-45=3h, 45-30=15h -> within 24h of BOTH t48h and t30h!).
-	gMainRecent := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "main", Commit: "sha-main-1", RunID: "run-main-1", Attempt: "1",
 		PRNum: nil, Stage: "main", CreatedAt: fixedNow.Add(-45 * time.Hour),
-	})
-	rMain := insertReport(t, ctx, env.Pool, gMainRecent, "playwright-full", "")
-	sMain := insertSuite(t, ctx, env.Pool, rMain, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sMain, t1, sigMain, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gMainRecent)
+	}, t1, sigMain, "failed")
 
 	// sigOldMain failed on main 100h ago (outside ±24h of t30h).
-	gMainOld := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "main", Commit: "sha-main-old", RunID: "run-main-old", Attempt: "1",
 		PRNum: nil, Stage: "main", CreatedAt: fixedNow.Add(-100 * time.Hour),
-	})
-	rMainOld := insertReport(t, ctx, env.Pool, gMainOld, "playwright-full", "")
-	sMainOld := insertSuite(t, ctx, env.Pool, rMainOld, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sMainOld, t1, sigOldMain, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gMainOld)
+	}, t1, sigOldMain, "failed")
 
 	// ---- Excluded lanes (unconfigured + disabled) ----
-	gUnconfigured := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "unit-tests", Status: "completed",
 		Repo: mmRepo, Branch: "pr-500", Commit: "sha-unconf", RunID: "run-unconf", Attempt: "1",
 		PRNum: prPtr(500), Stage: "pr", CreatedAt: t30h,
-	})
-	rUnconf := insertReport(t, ctx, env.Pool, gUnconfigured, "unit-tests", "")
-	sUnconf := insertSuite(t, ctx, env.Pool, rUnconf, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sUnconf, t1, sigUnique500, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gUnconfigured)
+	}, t1, sigUnique500, "failed")
 
-	gDisabled := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "cypress", Name: "cypress-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-501", Commit: "sha-dis", RunID: "run-dis", Attempt: "1",
 		PRNum: prPtr(501), Stage: "pr", CreatedAt: t30h,
-	})
-	rDis := insertReport(t, ctx, env.Pool, gDisabled, "cypress-full", "")
-	sDis := insertSuite(t, ctx, env.Pool, rDis, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sDis, t1, sigUnique501, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gDisabled)
+	}, t1, sigUnique501, "failed")
 
 	// ---- Current window Settled Red PR E2E Lanes (10 settled total) ----
 
 	// [1] PR #101 (t48h): numeric attempt '2' red, later attempt '10' green, AND sigMain on main -> priority MUST pick went_green_on_rerun!
-	gPR101 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "refs/heads/feat/pr-101", Commit: "sha-101", RunID: "run-101", Attempt: "2",
 		PRNum: prPtr(101), Stage: "pr", CreatedAt: t48h,
-	})
-	r101 := insertReport(t, ctx, env.Pool, gPR101, "playwright-full", "")
-	s101 := insertSuite(t, ctx, env.Pool, r101, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s101, t1, sigMain, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gPR101)
+	}, t1, sigMain, "failed")
 
-	gPR101Rerun := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "refs/heads/feat/pr-101", Commit: "sha-101", RunID: "run-101", Attempt: "10",
 		PRNum: prPtr(101), Stage: "pr", CreatedAt: t47h,
-	})
-	r101R := insertReport(t, ctx, env.Pool, gPR101Rerun, "playwright-full", "")
-	s101R := insertSuite(t, ctx, env.Pool, r101R, "S")
-	insertCase(t, ctx, env.Pool, s101R, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gPR101Rerun)
+	}, t1, uuid.Nil, "passed")
 
 	// [2] PR #102 (t48h): orchestrated completed_fail_count > 0 with status='incomplete' (red!), no rerun, sigMain on main -> failing_elsewhere.
 	gPR102 := insertGroup(t, ctx, env.Pool, groupSeed{
@@ -317,37 +284,25 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// [3] PR #103 (t30h): sig3PRs failed on 3 other PRs (#104, #105, #106) within 24h (with reports.created_at = now()!).
 	// Also test new-commit fix exclusion: PR #103 later pushed sha-103-new which went green -> went_green_on_rerun MUST be false, still_red MUST be false!
-	gPR103 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-103", Commit: "sha-103-old", RunID: "run-103", Attempt: "1",
 		PRNum: prPtr(103), Stage: "pr", CreatedAt: t30h,
-	})
-	r103 := insertReport(t, ctx, env.Pool, gPR103, "playwright-full", "")
-	s103 := insertSuite(t, ctx, env.Pool, r103, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s103, t1, sig3PRs, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gPR103)
+	}, t1, sig3PRs, "failed")
 
-	gPR103NewCommit := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-103", Commit: "sha-103-new", RunID: "run-103-new", Attempt: "1",
 		PRNum: prPtr(103), Stage: "pr", CreatedAt: t25h,
-	})
-	r103New := insertReport(t, ctx, env.Pool, gPR103NewCommit, "playwright-full", "")
-	s103New := insertSuite(t, ctx, env.Pool, r103New, "S")
-	insertCase(t, ctx, env.Pool, s103New, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gPR103NewCommit)
+	}, t1, uuid.Nil, "passed")
 
 	// [4], [5], [6] PRs #104, #105, #106 (t30h): also have sig3PRs (reports.created_at defaults to now(), proving group_created_at 24h index works!).
 	for _, prNum := range []int{104, 105, 106} {
-		g := insertGroup(t, ctx, env.Pool, groupSeed{
+		seedRun(t, ctx, env, groupSeed{
 			Framework: "playwright", Name: "playwright-full", Status: "completed",
 			Repo: mmRepo, Branch: "pr-x", Commit: "sha-x-" + uuid.NewString()[:6], RunID: "run-x-" + uuid.NewString()[:6], Attempt: "1",
 			PRNum: prPtr(prNum), Stage: "pr", CreatedAt: t30h,
-		})
-		r := insertReport(t, ctx, env.Pool, g, "playwright-full", "")
-		s := insertSuite(t, ctx, env.Pool, r, "S")
-		insertCaseWithSig(t, ctx, env.Pool, s, t1, sig3PRs, "t1", "failed", 0, 0)
-		mustRefresh(t, ctx, env.Pool, g)
+		}, t1, sig3PRs, "failed")
 	}
 
 	// [7] PR #107 (t30h): orchestrated timed_out with 0 test_cases (0 signatures) -> MUST NOT vacuously match failing_elsewhere -> reason = "other"!
@@ -417,40 +372,28 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	mustRefresh(t, ctx, env.Pool, gDeskGreenIncomplete)
 
 	// [11] PR #112 (t30h): sigOldMain failed on main 100h ago (>24h) -> reason = "other".
-	gPR112 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-112", Commit: "sha-112", RunID: "run-112", Attempt: "1",
 		PRNum: prPtr(112), Stage: "pr", CreatedAt: t30h,
-	})
-	r112 := insertReport(t, ctx, env.Pool, gPR112, "playwright-full", "")
-	s112 := insertSuite(t, ctx, env.Pool, r112, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s112, t1, sigOldMain, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gPR112)
+	}, t1, sigOldMain, "failed")
 
 	// [12] PR #113 (t30h): sig2PRs failed on 2 other PRs (#114, #115) -> 2 < 3 -> reason = "other"!
 	for _, prNum := range []int{113, 114, 115} {
-		g := insertGroup(t, ctx, env.Pool, groupSeed{
+		seedRun(t, ctx, env, groupSeed{
 			Framework: "playwright", Name: "playwright-full", Status: "completed",
 			Repo: mmRepo, Branch: "pr-2p", Commit: "sha-2p-" + uuid.NewString()[:6], RunID: "run-2p-" + uuid.NewString()[:6], Attempt: "1",
 			PRNum: prPtr(prNum), Stage: "pr", CreatedAt: t30h,
-		})
-		r := insertReport(t, ctx, env.Pool, g, "playwright-full", "")
-		s := insertSuite(t, ctx, env.Pool, r, "S")
-		insertCaseWithSig(t, ctx, env.Pool, s, t1, sig2PRs, "t1", "failed", 0, 0)
-		mustRefresh(t, ctx, env.Pool, g)
+		}, t1, sig2PRs, "failed")
 	}
 
 	// ---- Unsettled Red PR E2E Lanes (<= 24h) ----
 	// [U1] PR #201 at exact boundary fixedNow - 24h -> MUST be unsettled (settled=false).
-	gU24 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-201", Commit: "sha-201", RunID: "run-201", Attempt: "1",
 		PRNum: prPtr(201), Stage: "pr", CreatedAt: t24hExact,
-	})
-	rU24 := insertReport(t, ctx, env.Pool, gU24, "playwright-full", "")
-	sU24 := insertSuite(t, ctx, env.Pool, rU24, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sU24, t1, sigUnique201, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gU24)
+	}, t1, sigUnique201, "failed")
 
 	// [U2] PR #202 at fixedNow - 23h -> unsettled multi-platform mobile-detox-pr (ios failed, android passed).
 	gMob := insertGroup(t, ctx, env.Pool, groupSeed{
@@ -926,88 +869,56 @@ func TestKPI_PRFalseRedCrossRunAttemptNotTreatedAsRerun(t *testing.T) {
 	t25h := fixedNow.Add(-25 * time.Hour)
 
 	// Older green run (run-old, attempt 2) must NOT mark a later red run (run-new, attempt 1) as went_green_on_rerun.
-	gOldGreen := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-401", Commit: "sha-401", RunID: "run-old-401", Attempt: "2",
 		PRNum: prPtr(401), Stage: "pr", CreatedAt: t48h,
-	})
-	rOldGreen := insertReport(t, ctx, env.Pool, gOldGreen, "playwright-full", "")
-	sOldGreen := insertSuite(t, ctx, env.Pool, rOldGreen, "S")
-	insertCase(t, ctx, env.Pool, sOldGreen, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gOldGreen)
+	}, t1, uuid.Nil, "passed")
 
-	gNewRed := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-401", Commit: "sha-401", RunID: "run-new-401", Attempt: "1",
 		PRNum: prPtr(401), Stage: "pr", CreatedAt: t30h,
-	})
-	rNewRed := insertReport(t, ctx, env.Pool, gNewRed, "playwright-full", "")
-	sNewRed := insertSuite(t, ctx, env.Pool, rNewRed, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sNewRed, t1, sig401, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gNewRed)
+	}, t1, sig401, "failed")
 
 	// Legacy records missing gh_run_id fall back chronologically: older green (attempt 2) ignored, later green matches.
-	gLegacyOldGreen := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-402", Commit: "sha-402", RunID: "", Attempt: "2",
 		PRNum: prPtr(402), Stage: "pr", CreatedAt: t48h,
-	})
-	rLegacyOldGreen := insertReport(t, ctx, env.Pool, gLegacyOldGreen, "playwright-full", "")
-	sLegacyOldGreen := insertSuite(t, ctx, env.Pool, rLegacyOldGreen, "S")
-	insertCase(t, ctx, env.Pool, sLegacyOldGreen, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gLegacyOldGreen)
+	}, t1, uuid.Nil, "passed")
 
-	gLegacyRed := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-402", Commit: "sha-402", RunID: "", Attempt: "1",
 		PRNum: prPtr(402), Stage: "pr", CreatedAt: t30h,
-	})
-	rLegacyRed := insertReport(t, ctx, env.Pool, gLegacyRed, "playwright-full", "")
-	sLegacyRed := insertSuite(t, ctx, env.Pool, rLegacyRed, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sLegacyRed, t1, sig402, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gLegacyRed)
+	}, t1, sig402, "failed")
 
 	// Separate PR #403 with legacy empty gh_run_id and a genuinely later green rerun.
-	gLegacy403Red := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-403", Commit: "sha-403", RunID: "", Attempt: "1",
 		PRNum: prPtr(403), Stage: "pr", CreatedAt: t30h,
-	})
-	rLegacy403Red := insertReport(t, ctx, env.Pool, gLegacy403Red, "playwright-full", "")
-	sLegacy403Red := insertSuite(t, ctx, env.Pool, rLegacy403Red, "S")
-	insertCaseWithSig(t, ctx, env.Pool, sLegacy403Red, t1, sig403, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, gLegacy403Red)
+	}, t1, sig403, "failed")
 
-	gLegacy403LaterGreen := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-403", Commit: "sha-403", RunID: "", Attempt: "2",
 		PRNum: prPtr(403), Stage: "pr", CreatedAt: t25h,
-	})
-	rLegacy403LaterGreen := insertReport(t, ctx, env.Pool, gLegacy403LaterGreen, "playwright-full", "")
-	sLegacy403LaterGreen := insertSuite(t, ctx, env.Pool, rLegacy403LaterGreen, "S")
-	insertCase(t, ctx, env.Pool, sLegacy403LaterGreen, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, gLegacy403LaterGreen)
+	}, t1, uuid.Nil, "passed")
 
 	// PR #404: later green workflow run (run-404-b, attempt 1) after earlier red run (run-404-a, attempt 2) -> chronological rerun match!
-	g404Red := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-404", Commit: "sha-404", RunID: "run-404-a", Attempt: "2",
 		PRNum: prPtr(404), Stage: "pr", CreatedAt: t30h,
-	})
-	r404Red := insertReport(t, ctx, env.Pool, g404Red, "playwright-full", "")
-	s404Red := insertSuite(t, ctx, env.Pool, r404Red, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s404Red, t1, sig404, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, g404Red)
+	}, t1, sig404, "failed")
 
-	g404LaterGreen := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-404", Commit: "sha-404", RunID: "run-404-b", Attempt: "1",
 		PRNum: prPtr(404), Stage: "pr", CreatedAt: t25h,
-	})
-	r404LaterGreen := insertReport(t, ctx, env.Pool, g404LaterGreen, "playwright-full", "")
-	s404LaterGreen := insertSuite(t, ctx, env.Pool, r404LaterGreen, "S")
-	insertCase(t, ctx, env.Pool, s404LaterGreen, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, g404LaterGreen)
+	}, t1, uuid.Nil, "passed")
 
 	params := testKPIFilters(nil, fixedNow, true)
 	res, err := store.QueryPRsRed(ctx, params)
@@ -1056,47 +967,31 @@ func TestKPI_PRFalseRedSamePRSkippedOnlyAndPaginationGuard(t *testing.T) {
 
 	// PR #405 fails on sha-shared, while a DIFFERENT PR #999 passes on the exact same commit/lane.
 	// PR #405 must NOT count as went_green_on_rerun or lose still_red.
-	g405 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-405", Commit: "sha-shared", RunID: "run-405", Attempt: "1",
 		PRNum: prPtr(405), Stage: "pr", CreatedAt: t30h,
-	})
-	r405 := insertReport(t, ctx, env.Pool, g405, "playwright-full", "")
-	s405 := insertSuite(t, ctx, env.Pool, r405, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s405, t1, sig405, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, g405)
+	}, t1, sig405, "failed")
 
-	g999 := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-999", Commit: "sha-shared", RunID: "run-999", Attempt: "1",
 		PRNum: prPtr(999), Stage: "pr", CreatedAt: t25h,
-	})
-	r999 := insertReport(t, ctx, env.Pool, g999, "playwright-full", "")
-	s999 := insertSuite(t, ctx, env.Pool, r999, "S")
-	insertCase(t, ctx, env.Pool, s999, t1, "t1", "passed", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, g999)
+	}, t1, uuid.Nil, "passed")
 
 	// PR #406 fails on attempt 1 and reruns attempt 2 with ONLY skipped tests (0 passed/flaky).
 	// Skipped-only rerun must NOT clear PR #406 or mark it false red.
-	g406Red := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-406", Commit: "sha-406", RunID: "run-406", Attempt: "1",
 		PRNum: prPtr(406), Stage: "pr", CreatedAt: t30h,
-	})
-	r406Red := insertReport(t, ctx, env.Pool, g406Red, "playwright-full", "")
-	s406Red := insertSuite(t, ctx, env.Pool, r406Red, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s406Red, t1, sig406, "t1", "failed", 0, 0)
-	mustRefresh(t, ctx, env.Pool, g406Red)
+	}, t1, sig406, "failed")
 
-	g406Skip := insertGroup(t, ctx, env.Pool, groupSeed{
+	seedRun(t, ctx, env, groupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: repo, Branch: "pr-406", Commit: "sha-406", RunID: "run-406", Attempt: "2",
 		PRNum: prPtr(406), Stage: "pr", CreatedAt: t25h,
-	})
-	r406Skip := insertReport(t, ctx, env.Pool, g406Skip, "playwright-full", "")
-	s406Skip := insertSuite(t, ctx, env.Pool, r406Skip, "S")
-	insertCase(t, ctx, env.Pool, s406Skip, t1, "t1", "skipped", 0, "", 0)
-	mustRefresh(t, ctx, env.Pool, g406Skip)
+	}, t1, uuid.Nil, "skipped")
 
 	params := testKPIFilters(nil, fixedNow, true)
 	res, err := store.QueryPRsRed(ctx, params)

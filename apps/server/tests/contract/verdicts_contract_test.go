@@ -80,27 +80,22 @@ func TestVerdictsContract(t *testing.T) {
 	// Unauthenticated -> 401
 	exchange(t, c, http.MethodPost, "/api/v1/verdicts", "application/json", postBody, nil, http.StatusUnauthorized, true)
 
+	oidcBearer := func(repo, workflow string) map[string]string {
+		return map[string]string{"Authorization": "Bearer " + env.Mock.IssueToken(t, oidcmock.Claims{
+			Subject:         "repo:" + repo + ":ref:refs/heads/main",
+			Audience:        "tsio",
+			Repository:      repo,
+			RepositoryOwner: "mattermost",
+			Workflow:        workflow,
+			Ref:             "refs/heads/main",
+		})}
+	}
+
 	// Viewer OIDC -> 403 conforming to OpenAPI
-	viewerTok := env.Mock.IssueToken(t, oidcmock.Claims{
-		Subject:         "repo:mattermost/mattermost:ref:refs/heads/main",
-		Audience:        "tsio",
-		Repository:      "mattermost/mattermost",
-		RepositoryOwner: "mattermost",
-		Workflow:        "viewer",
-		Ref:             "refs/heads/main",
-	})
-	exchange(t, c, http.MethodPost, "/api/v1/verdicts", "application/json", postBody, map[string]string{"Authorization": "Bearer " + viewerTok}, http.StatusForbidden, true)
+	exchange(t, c, http.MethodPost, "/api/v1/verdicts", "application/json", postBody, oidcBearer("mattermost/mattermost", "viewer"), http.StatusForbidden, true)
 
 	// Wrong-repo uploader OIDC -> 403 conforming to OpenAPI
-	wrongRepoTok := env.Mock.IssueToken(t, oidcmock.Claims{
-		Subject:         "repo:mattermost/other:ref:refs/heads/main",
-		Audience:        "tsio",
-		Repository:      "mattermost/other",
-		RepositoryOwner: "mattermost",
-		Workflow:        "ci",
-		Ref:             "refs/heads/main",
-	})
-	exchange(t, c, http.MethodPost, "/api/v1/verdicts", "application/json", postBody, map[string]string{"Authorization": "Bearer " + wrongRepoTok}, http.StatusForbidden, true)
+	exchange(t, c, http.MethodPost, "/api/v1/verdicts", "application/json", postBody, oidcBearer("mattermost/other", "ci"), http.StatusForbidden, true)
 
 	// Authorized API key -> 200 conforming to OpenAPI
 	exchange(t, c, http.MethodPost, "/api/v1/verdicts", "application/json", postBody, hdrs, http.StatusOK, true)

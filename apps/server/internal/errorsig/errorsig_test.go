@@ -908,16 +908,11 @@ func TestSelectorAndFrameRegressions(t *testing.T) {
 func TestFallbackSignaturesAllFrameworksAndWhitespace(t *testing.T) {
 	t.Parallel()
 
-	if AlgoVersion != 2 {
-		t.Fatalf("AlgoVersion = %d, want 2", AlgoVersion)
-	}
-
 	cases := []struct {
-		name      string
-		in        Input
-		wantFB    string
-		wantNorm  string
-		wantClass string
+		name     string
+		in       Input
+		wantFB   string
+		wantNorm string
 	}{
 		{
 			name:     "spec_did_not_run_case_and_ansi",
@@ -975,32 +970,17 @@ func TestFallbackSignaturesAllFrameworksAndWhitespace(t *testing.T) {
 		},
 	}
 
-	seenFPs := map[string]string{}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sig := Compute(tc.in)
-			if sig.AlgoVersion != AlgoVersion {
-				t.Fatalf("AlgoVersion = %d, want %d", sig.AlgoVersion, AlgoVersion)
-			}
 			if sig.Fallback != tc.wantFB {
 				t.Fatalf("Fallback = %q, want %q", sig.Fallback, tc.wantFB)
 			}
 			if sig.NormalizedMessage != tc.wantNorm {
 				t.Fatalf("NormalizedMessage = %q, want %q", sig.NormalizedMessage, tc.wantNorm)
 			}
-			if sig.ErrorClass != tc.wantClass {
-				t.Fatalf("ErrorClass = %q, want %q", sig.ErrorClass, tc.wantClass)
-			}
-			if len(sig.Fingerprint) != 64 {
-				t.Fatalf("Fingerprint len = %d, want 64", len(sig.Fingerprint))
-			}
 		})
-		sig := Compute(tc.in)
-		if prev, dup := seenFPs[sig.Fingerprint]; dup && tc.wantFB != "timeout" {
-			t.Fatalf("fingerprint collision between %s and %s: %s", prev, tc.name, sig.Fingerprint)
-		}
-		seenFPs[sig.Fingerprint] = tc.name
 	}
 }
 

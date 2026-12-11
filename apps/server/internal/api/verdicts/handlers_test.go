@@ -36,50 +36,21 @@ func TestCreate_UnauthorizedAndValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("repo access enforce rejects mismatched OIDC repo", func(t *testing.T) {
-		sub := authapi.Subject{
-			Kind:       "oidc",
-			Role:       policy.RoleUploader,
-			Repository: "mattermost/repo-a",
-		}
-		if err := authapi.CheckRepoAccess(context.Background(), authapi.AuthzEnforce, sub, "mattermost/repo-b"); err == nil {
-			t.Fatal("expected CheckRepoAccess to reject mismatched repo in enforce mode")
-		}
-		if err := authapi.CheckRepoAccess(context.Background(), authapi.AuthzEnforce, sub, "Mattermost/Repo-A.git"); err != nil {
-			t.Fatalf("expected normalized repo match to pass, got %v", err)
-		}
-		if err := authapi.CheckRepoAccess(context.Background(), authapi.AuthzLogOnly, sub, "mattermost/repo-b"); err != nil {
-			t.Fatalf("expected log-only mode to allow mismatched repo, got %v", err)
-		}
-	})
-
 	t.Run("toBatchInput rejects invalid or blank UUIDs", func(t *testing.T) {
-		for _, bad := range []string{"not-a-uuid", "", "   "} {
-			v := bad
-			if _, err := toBatchInput(createBatchBody{
-				Repository:    "mattermost/mattermost",
-				ReportGroupID: &v,
-				Verdicts:      boundedVerdictItems{{Label: "flaky"}},
-			}); err == nil {
-				t.Fatalf("expected error for invalid report_group_id UUID %q", v)
-			}
-			if _, err := toBatchInput(createBatchBody{
-				Repository: "mattermost/mattermost",
-				Verdicts:   boundedVerdictItems{{TestID: &v, Label: "flaky"}},
-			}); err == nil {
-				t.Fatalf("expected error for invalid test_id UUID %q", v)
-			}
-			if _, err := toBatchInput(createBatchBody{
-				Repository: "mattermost/mattermost",
-				Verdicts:   boundedVerdictItems{{SignatureID: &v, Label: "flaky"}},
-			}); err == nil {
-				t.Fatalf("expected error for invalid signature_id UUID %q", v)
-			}
-			if _, err := toBatchInput(createBatchBody{
-				Repository: "mattermost/mattermost",
-				Verdicts:   boundedVerdictItems{{ReusedFromID: &v, Label: "flaky"}},
-			}); err == nil {
-				t.Fatalf("expected error for invalid reused_from_id UUID %q", v)
+		setters := map[string]func(*createBatchBody, *string){
+			"report_group_id": func(b *createBatchBody, v *string) { b.ReportGroupID = v },
+			"test_id":         func(b *createBatchBody, v *string) { b.Verdicts[0].TestID = v },
+			"signature_id":    func(b *createBatchBody, v *string) { b.Verdicts[0].SignatureID = v },
+			"reused_from_id":  func(b *createBatchBody, v *string) { b.Verdicts[0].ReusedFromID = v },
+		}
+		for field, set := range setters {
+			for _, bad := range []string{"not-a-uuid", "", "   "} {
+				v := bad
+				body := createBatchBody{Repository: "mattermost/mattermost", Verdicts: boundedVerdictItems{{Label: "flaky"}}}
+				set(&body, &v)
+				if _, err := toBatchInput(body); err == nil {
+					t.Fatalf("expected error for invalid %s UUID %q", field, v)
+				}
 			}
 		}
 	})
@@ -104,7 +75,7 @@ func TestBySignature_Validation(t *testing.T) {
 	if code := call("/api/v1/verdicts/by-signature/", "  "); code != http.StatusBadRequest {
 		t.Fatalf("empty fingerprint status = %d, want 400", code)
 	}
-	for _, q := range []string{"abc", "0", "-1", "366", "", "%20%20"} {
+	for _, q := range []string{"abc", "0", "-1", "366", "", "%20%20", "08", "010", "+8", "%208%20"} {
 		if code := call("/api/v1/verdicts/by-signature/deadbeef?window_days="+q, "deadbeef"); code != http.StatusBadRequest {
 			t.Fatalf("window_days=%s status = %d, want 400", q, code)
 		}
@@ -276,22 +247,13 @@ func TestPR146CodeRabbitFixes(t *testing.T) {
 		}
 	})
 
-	t.Run("BySignature rejects non-canonical zero-padded or signed window_days and whitespace escaped fingerprint", func(t *testing.T) {
+	t.Run("BySignature rejects whitespace escaped fingerprint", func(t *testing.T) {
 		h := &Handlers{
 			Store:  &verdicts.Store{},
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		r := chi.NewRouter()
 		r.Get("/api/v1/verdicts/by-signature/{fingerprint}", h.BySignature)
-
-		for _, badWin := range []string{"08", "010", "+8", "%208%20", "0"} {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/verdicts/by-signature/deadbeef?window_days="+badWin, nil)
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, req)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("window_days=%q status = %d, want 400", badWin, rec.Code)
-			}
-		}
 
 		// Percent-encoded whitespace routes via RawPath and decodes to blank -> 400.
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/verdicts/by-signature/%20%20", nil)

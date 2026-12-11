@@ -210,13 +210,8 @@ func (h *Handlers) BySignature(w http.ResponseWriter, r *http.Request) {
 	windowDays := verdicts.DefaultWindowDays
 	if q.Has("window_days") {
 		rawWin := q.Get("window_days")
-		if !isCanonicalPositiveDecimal(rawWin) {
-			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
-				fmt.Sprintf("window_days must be an integer between %d and %d", verdicts.MinWindowDays, verdicts.MaxWindowDays))
-			return
-		}
 		n, err := strconv.Atoi(rawWin)
-		if err != nil || n < verdicts.MinWindowDays || n > verdicts.MaxWindowDays {
+		if !isCanonicalPositiveDecimal(rawWin) || err != nil || n < verdicts.MinWindowDays || n > verdicts.MaxWindowDays {
 			api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
 				fmt.Sprintf("window_days must be an integer between %d and %d", verdicts.MinWindowDays, verdicts.MaxWindowDays))
 			return
@@ -319,7 +314,6 @@ func isCanonicalPositiveDecimal(s string) bool {
 	}
 	return true
 }
-
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

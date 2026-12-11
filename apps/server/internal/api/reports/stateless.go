@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -469,13 +470,7 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 			return
 		}
 	}
-	slotTaken := true
-	releaseSlot := func() {
-		if slotTaken {
-			slotTaken = false
-			<-finalizeSlots
-		}
-	}
+	releaseSlot := sync.OnceFunc(func() { <-finalizeSlots })
 	defer releaseSlot()
 	unlock, ok := h.lockShard(ctx, reportID, wait)
 	if !ok {
@@ -484,13 +479,7 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 		}
 		return
 	}
-	shardLocked := true
-	releaseShard := func() {
-		if shardLocked {
-			shardLocked = false
-			unlock()
-		}
-	}
+	releaseShard := sync.OnceFunc(unlock)
 	defer releaseShard()
 
 	// Fire suites_available if anything parsed; ReportEntryUpdated("processing")

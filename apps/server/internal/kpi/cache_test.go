@@ -387,6 +387,27 @@ func TestKPICache_LeaderCancelDoesNotPoisonWaiters(t *testing.T) {
 	}
 }
 
+// occupyBulkheadSlot holds one bulkhead slot until the returned func is called.
+func occupyBulkheadSlot(t *testing.T, s *Store) (release func()) {
+	t.Helper()
+	busy := make(chan struct{})
+	unblock := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.withBulkhead(t.Context(), func(context.Context) (any, error) {
+			close(busy)
+			<-unblock
+			return nil, nil
+		})
+	}()
+	<-busy
+	return func() {
+		close(unblock)
+		<-done
+	}
+}
+
 func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
 	s := &Store{
 		CacheTTL:             time.Minute,
@@ -395,18 +416,7 @@ func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
 	}
 
 	// Occupy the single bulkhead slot so the queued cache-miss flight stays waiting for admission.
-	slotBusy := make(chan struct{})
-	releaseSlot := make(chan struct{})
-	slotDone := make(chan struct{})
-	go func() {
-		defer close(slotDone)
-		_, _ = s.withBulkhead(t.Context(), func(context.Context) (any, error) {
-			close(slotBusy)
-			<-releaseSlot
-			return nil, nil
-		})
-	}()
-	<-slotBusy
+	releaseSlot := occupyBulkheadSlot(t, s)
 
 	var computeEntered atomic.Int32
 	ctx1, cancel1 := context.WithCancel(t.Context())
@@ -435,8 +445,7 @@ func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	if !registered {
-		close(releaseSlot)
-		<-slotDone
+		releaseSlot()
 		t.Fatal("timed out waiting for flight registration")
 	}
 
@@ -444,13 +453,11 @@ func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, context.Canceled) {
-			close(releaseSlot)
-			<-slotDone
+			releaseSlot()
 			t.Fatalf("caller err = %v, want context.Canceled", err)
 		}
 	case <-time.After(time.Second):
-		close(releaseSlot)
-		<-slotDone
+		releaseSlot()
 		t.Fatal("abandoned caller did not unblock promptly")
 	}
 
@@ -459,13 +466,11 @@ func TestKPICache_CancelsAndRetiresFlightWhenLastCallerLeaves(t *testing.T) {
 	_, stillPresent := c.entries["abandoned-key"]
 	c.mu.Unlock()
 	if stillPresent {
-		close(releaseSlot)
-		<-slotDone
+		releaseSlot()
 		t.Fatal("abandoned flight entry still present after last caller left")
 	}
 
-	close(releaseSlot)
-	<-slotDone
+	releaseSlot()
 	time.Sleep(20 * time.Millisecond)
 	if got := computeEntered.Load(); got != 0 {
 		t.Fatalf("abandoned compute ran %d times after caller cancellation, want 0", got)
@@ -510,22 +515,8 @@ func TestKPIBulkhead_AppliesToTriageSummaryByGroup(t *testing.T) {
 		MaxConcurrentQueries: 1,
 	}
 
-	busy := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = s.withBulkhead(t.Context(), func(context.Context) (any, error) {
-			close(busy)
-			<-release
-			return nil, nil
-		})
-	}()
-	<-busy
-	defer func() {
-		close(release)
-		<-done
-	}()
+	release := occupyBulkheadSlot(t, s)
+	defer release()
 
 	shortCtx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
 	defer cancel()
@@ -1054,29 +1045,18 @@ func TestQueryPRsRedCached_InvalidatesAtSettlementAndUpdatesAge(t *testing.T) {
 	compute := func(context.Context) (prRedCacheEntry, error) {
 		calls++
 		settled := !now.Before(settlesAt)
-		return prRedCacheEntry{
-			nextSettlementAt: func() *time.Time {
-				if settled {
-					return nil
-				}
-				return &settlesAt
-			}(),
+		e := prRedCacheEntry{
+			nextSettlementAt: &settlesAt,
 			resp: PRRedResponse{
-				UnsettledRedLanes: func() int {
-					if settled {
-						return 0
-					}
-					return 1
-				}(),
-				SettledRedLanes: func() int {
-					if settled {
-						return 1
-					}
-					return 0
-				}(),
-				Lanes: []RedPRLaneRow{{CreatedAt: createdAt, Settled: settled}},
+				UnsettledRedLanes: 1,
+				Lanes:             []RedPRLaneRow{{CreatedAt: createdAt, Settled: settled}},
 			},
-		}, nil
+		}
+		if settled {
+			e.nextSettlementAt = nil
+			e.resp.UnsettledRedLanes, e.resp.SettledRedLanes = 0, 1
+		}
+		return e, nil
 	}
 
 	r1, err := s.queryPRsRedCached(t.Context(), f, compute)

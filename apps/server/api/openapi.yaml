@@ -2797,17 +2797,7 @@ components:
 
     KPILaneCoverage:
       type: object
-      required:
-        - total_lanes
-        - orchestrated_lanes
-        - upload_only_lanes
-        - strict_supported_lanes
-        - total_runs
-        - orchestrated_runs
-        - upload_only_runs
-        - covered_lanes
-        - upload_only_lane_names
-        - notes
+      required: [total_lanes, orchestrated_lanes, upload_only_lanes, strict_supported_lanes, total_runs, orchestrated_runs, upload_only_runs, covered_lanes, upload_only_lane_names, notes]
       properties:
         total_lanes: { type: integer }
         orchestrated_lanes: { type: integer }
@@ -2841,18 +2831,7 @@ components:
 
     KPILaneLevelPassRate:
       type: object
-      required:
-        - pass_rate
-        - prior_pass_rate
-        - delta_pp
-        - passed_lanes
-        - total_lanes
-        - strict_pass_rate
-        - strict_prior_pass_rate
-        - strict_delta_pp
-        - strict_passed_lanes
-        - strict_total_lanes
-        - upload_only_lanes_count
+      required: [pass_rate, prior_pass_rate, delta_pp, passed_lanes, total_lanes, strict_pass_rate, strict_prior_pass_rate, strict_delta_pp, strict_passed_lanes, strict_total_lanes, upload_only_lanes_count]
       properties:
         pass_rate: { type: number, nullable: true }
         prior_pass_rate: { type: number, nullable: true }
@@ -2868,21 +2847,7 @@ components:
 
     KPIMainLaneRow:
       type: object
-      required:
-        - app
-        - repository
-        - lane
-        - test_pass_rate
-        - first_attempt_passed
-        - tests_total
-        - lane_pass_rate
-        - strict_pass_rate
-        - lanes_passed
-        - lanes_total
-        - strict_lanes_passed
-        - strict_lanes_total
-        - orchestrated_runs
-        - upload_only_runs
+      required: [app, repository, lane, test_pass_rate, first_attempt_passed, tests_total, lane_pass_rate, strict_pass_rate, lanes_passed, lanes_total, strict_lanes_passed, strict_lanes_total, orchestrated_runs, upload_only_runs]
       properties:
         app: { type: string }
         repository: { type: string }
@@ -2965,20 +2930,7 @@ components:
 
     KPIWeeklyPoint:
       type: object
-      required:
-        - week_start
-        - main_test_pass_rate
-        - main_lane_pass_rate
-        - main_strict_lane_pass_rate
-        - main_tests_total
-        - main_lanes_total
-        - flaky_test_count
-        - e2e_p50_ms
-        - e2e_p90_ms
-        - e2e_sample_count
-        - pr_false_red_rate
-        - recurring_failures_count
-        - triage_coverage_rate
+      required: [week_start, main_test_pass_rate, main_lane_pass_rate, main_strict_lane_pass_rate, main_tests_total, main_lanes_total, flaky_test_count, e2e_p50_ms, e2e_p90_ms, e2e_sample_count, pr_false_red_rate, recurring_failures_count, triage_coverage_rate]
       properties:
         week_start: { type: string, format: date }
         main_test_pass_rate: { type: number, nullable: true }
@@ -3027,24 +2979,7 @@ components:
 
     KPIFlakyTestRow:
       type: object
-      required:
-        - test_id
-        - test_key
-        - zephyr_key
-        - file
-        - full_title
-        - repository
-        - app
-        - framework
-        - project
-        - platform
-        - flaky_commit_count
-        - total_commit_count
-        - total_runs
-        - flake_rate
-        - last_flaky_at
-        - last_commit_sha
-        - lanes
+      required: [test_id, test_key, zephyr_key, file, full_title, repository, app, framework, project, platform, flaky_commit_count, total_commit_count, total_runs, flake_rate, last_flaky_at, last_commit_sha, lanes]
       properties:
         test_id: { type: string, format: uuid }
         test_key: { type: string }

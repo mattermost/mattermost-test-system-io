@@ -3,12 +3,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/telemetry"
 )
+
+// statusClientClosedRequest is the de-facto status (nginx) for a request the
+// client abandoned before the response was written.
+const statusClientClosedRequest = 499
 
 // Error is the JSON error envelope returned by every /api/v1 route:
 // {"error": "<CODE>", "message": "<human-readable>"}.
@@ -31,8 +37,20 @@ var (
 )
 
 // WriteError serializes err as application/json with the appropriate status.
-func WriteError(w http.ResponseWriter, _ *http.Request, err error) {
+// Server errors are logged with the request logger, since the response body
+// hides the detail. An error on a request whose client already went away is a
+// 499, not a 500.
+func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	code, message, status := mapError(err)
+	if status >= http.StatusInternalServerError && r != nil {
+		logger := telemetry.LoggerFromContext(r.Context())
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			code, message, status = "CLIENT_CLOSED_REQUEST", "client closed request", statusClientClosedRequest
+			logger.Info("request canceled by client", "error", err)
+		} else {
+			logger.Error("request failed", "status", status, "error", err)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(Error{Code: code, Message: message})

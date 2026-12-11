@@ -40,7 +40,7 @@ func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterPa
 	if err != nil {
 		return nil, err
 	}
-	toSplit, timedOutByRepo, err := queryTimedOutSplit(ctx, q, f)
+	toSplit, err := queryTimedOutSplit(ctx, q, f)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +50,6 @@ func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterPa
 	}
 
 	summary := buildTriageSummary(agg, toSplit, labelCounts)
-	summary.RunCompletion.TimedOutByRepo = timedOutByRepo
 
 	switch f.Stage {
 	case "pr":
@@ -63,7 +62,7 @@ func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterPa
 		if err != nil {
 			return nil, err
 		}
-		prSplit, _, err := queryTimedOutSplit(ctx, q, prFilter)
+		prSplit, err := queryTimedOutSplit(ctx, q, prFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +110,7 @@ func queryDailyTriageAgg(ctx context.Context, q dbQuerier, f FilterParams) (dail
 	return agg, where.String(), b.args, nil
 }
 
-func queryTimedOutSplit(ctx context.Context, q dbQuerier, f FilterParams) (timedOutSplit, map[string]int, error) {
+func queryTimedOutSplit(ctx context.Context, q dbQuerier, f FilterParams) (timedOutSplit, error) {
 	// Query kpi_group_rollups only for the explicit orch_status='timed_out' split
 	// so timed-out runs are neither double-counted nor dropped from completion_rate.
 	bt := &sqlFilterBuilder{}
@@ -123,43 +122,20 @@ func queryTimedOutSplit(ctx context.Context, q dbQuerier, f FilterParams) (timed
 	tWhere.WriteString(appendPlatformScope(bt, "gr", f.Platform))
 
 	var toSplit timedOutSplit
-	timedOutByRepo := map[string]int{}
-	toRows, err := q.Query(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT
-			gr.repository,
 			COUNT(*)::integer,
 			COUNT(*) FILTER (WHERE gr.is_completed)::integer,
 			COUNT(*) FILTER (WHERE gr.group_status = 'incomplete')::integer,
 			COUNT(*) FILTER (WHERE gr.group_status = 'in_progress')::integer
 		  FROM kpi_group_rollups gr
-		 WHERE `+tWhere.String()+`
-		 GROUP BY gr.repository
-	`, bt.args...)
+		 WHERE `+tWhere.String(),
+		bt.args...,
+	).Scan(&toSplit.total, &toSplit.completed, &toSplit.incomplete, &toSplit.inProgress)
 	if err != nil {
-		return timedOutSplit{}, nil, fmt.Errorf("query timed out runs split: %w", err)
+		return timedOutSplit{}, fmt.Errorf("query timed out runs split: %w", err)
 	}
-	defer toRows.Close()
-
-	for toRows.Next() {
-		var (
-			repo                      string
-			tot, comp, incomp, inProg int
-		)
-		if err := toRows.Scan(&repo, &tot, &comp, &incomp, &inProg); err != nil {
-			return timedOutSplit{}, nil, fmt.Errorf("scan timed out runs split: %w", err)
-		}
-		toSplit.total += tot
-		toSplit.completed += comp
-		toSplit.incomplete += incomp
-		toSplit.inProgress += inProg
-		if repo != "" && tot > 0 {
-			timedOutByRepo[repo] += tot
-		}
-	}
-	if err := toRows.Err(); err != nil {
-		return timedOutSplit{}, nil, fmt.Errorf("iterate timed out runs split: %w", err)
-	}
-	return toSplit, timedOutByRepo, nil
+	return toSplit, nil
 }
 
 func queryVerdictLabelMix(ctx context.Context, q dbQuerier, where string, args []any) (map[string]int, error) {
@@ -284,12 +260,6 @@ func (s *Store) queryWeeklyTriageCoverageQ(ctx context.Context, q dbQuerier, f F
 	return out, rows.Err()
 }
 
-// TriageReasonCount aggregates how many verdicts used a given rule/source reason.
-type TriageReasonCount struct {
-	Reason string
-	Count  int
-}
-
 // PRTriageVerdictRow represents one non-superseded AI triage verdict on a PR E2E run.
 // verdicts.error_context is deliberately excluded and never queried.
 type PRTriageVerdictRow struct {
@@ -315,22 +285,6 @@ type PRTriageVerdictRow struct {
 	TriageURL          string
 	Reused             bool
 	CreatedAt          time.Time
-}
-
-// PRTriageVerdictsResponse holds SSR counts, unblock/block reasons, and recent verdict rows for PR runs.
-type PRTriageVerdictsResponse struct {
-	UnblockedPRCount      int
-	UnblockedVerdictCount int
-	BlockedPRCount        int
-	BlockedVerdictCount   int
-	OtherVerdictCount     int
-	TotalTriagedPRCount   int
-	TotalVerdicts         int
-	ReusedCount           int
-	UnblockReasons        []TriageReasonCount
-	BlockReasons          []TriageReasonCount
-	Verdicts              []PRTriageVerdictRow
-	Pagination            Pagination
 }
 
 // TriageGroupDetail holds one report group's metadata, optional stored Markdown workflow summary,
@@ -363,18 +317,7 @@ var (
 	triageBlockedLabels   = []string{"kept_red", triageOutcomeBlocked, "caused by PR", "app bug", "broken on branch", "machine failure"}
 	triageBlockedRules    = []string{"adjudicator_blame", "adjudicator_veto", "reproducible_regression", "OWNED_BY_PR"}
 	triageUnblockedLabels = []string{"cleared", triageOutcomeUnblocked, "flaky", "broken on main", "fixed on main", "test bug", "server compat"}
-
-	triageBlockedSQL   = "(v.label IN (" + sqlQuoteList(triageBlockedLabels) + ") OR COALESCE(v.rule, '') IN (" + sqlQuoteList(triageBlockedRules) + "))"
-	triageUnblockedSQL = "(NOT " + triageBlockedSQL + " AND v.label IN (" + sqlQuoteList(triageUnblockedLabels) + "))"
 )
-
-func sqlQuoteList(vals []string) string {
-	quoted := make([]string, len(vals))
-	for i, v := range vals {
-		quoted[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
-	}
-	return strings.Join(quoted, ", ")
-}
 
 func classifyTriageOutcome(label, rule string) string {
 	if slices.Contains(triageBlockedLabels, label) || slices.Contains(triageBlockedRules, rule) {
@@ -384,268 +327,6 @@ func classifyTriageOutcome(label, rule string) string {
 		return triageOutcomeUnblocked
 	}
 	return label
-}
-
-// QueryPRTriageVerdicts loads AI-triage verdict counts, unblock/block reasons, and optional rows
-// for PR report groups matching f. Note: intentionally includes all PR lanes (not restricted to
-// kpi_e2e_lanes) so upgrade/non-default PR runs with triage verdicts are always visible.
-func (s *Store) QueryPRTriageVerdicts(
-	ctx context.Context,
-	f FilterParams,
-	outcomeFilter string,
-	limit int,
-) (PRTriageVerdictsResponse, error) {
-	return s.QueryPRTriageVerdictsPage(ctx, f, outcomeFilter, 1, limit)
-}
-
-// QueryPRTriageVerdictsPage returns paginated AI-triage verdicts and aggregate counts for PR runs.
-func (s *Store) QueryPRTriageVerdictsPage(
-	ctx context.Context,
-	f FilterParams,
-	outcomeFilter string,
-	page, limit int,
-) (PRTriageVerdictsResponse, error) {
-	if s == nil || s.Pool == nil {
-		return PRTriageVerdictsResponse{}, errors.New("kpi store pool is nil")
-	}
-	if limit > 0 {
-		if page < 1 || page > maxPage {
-			return PRTriageVerdictsResponse{}, fmt.Errorf("%w: triage_page must be between 1 and %d", ErrValidation, maxPage)
-		}
-		if limit > maxLimit {
-			return PRTriageVerdictsResponse{}, fmt.Errorf("%w: limit must not exceed %d", ErrValidation, maxLimit)
-		}
-		pagFilter := f
-		pagFilter.Page = page
-		pagFilter.Limit = limit
-		if err := validatePaginationParams(pagFilter); err != nil {
-			return PRTriageVerdictsResponse{}, err
-		}
-	} else {
-		page = 1
-	}
-	return cachedQuery(ctx, s, filterCacheKey("pr-triage", f, fmt.Sprintf("%s:%d:%d", outcomeFilter, page, limit)), func(ctx context.Context) (PRTriageVerdictsResponse, error) {
-		return s.queryPRTriageVerdictsUncached(ctx, f, outcomeFilter, page, limit)
-	})
-}
-
-func (s *Store) queryPRTriageVerdictsUncached(
-	ctx context.Context,
-	f FilterParams,
-	outcomeFilter string,
-	page, limit int,
-) (PRTriageVerdictsResponse, error) {
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		return PRTriageVerdictsResponse{}, fmt.Errorf("begin pr triage tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-
-	var where strings.Builder
-	fmt.Fprintf(&where,
-		"v.superseded_at IS NULL AND gr.gh_pr_number IS NOT NULL AND gr.gh_pr_number > 0 AND gr.metric_date >= %s AND gr.metric_date <= %s",
-		fromPH, toPH,
-	)
-	where.WriteString(b.appendCommonFilters("gr", f, false))
-	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
-
-	var resp PRTriageVerdictsResponse
-	err = tx.QueryRow(ctx, `
-		WITH scoped AS (
-			SELECT
-				(gr.repository || '#' || gr.gh_pr_number) AS pr_key,
-				`+triageBlockedSQL+` AS is_blocked,
-				`+triageUnblockedSQL+` AS is_unblocked,
-				v.reused_from_id IS NOT NULL AS is_reused
-			  FROM verdicts v
-			  JOIN report_groups rg ON rg.id = v.report_group_id
-			  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
-			 WHERE `+where.String()+`
-		),
-		per_pr AS (
-			SELECT
-				pr_key,
-				BOOL_OR(is_blocked) AS any_blocked,
-				BOOL_OR(is_unblocked) AS any_unblocked
-			  FROM scoped
-			 GROUP BY pr_key
-		),
-		pr_counts AS (
-			SELECT
-				COUNT(*)::integer AS total_prs,
-				COUNT(*) FILTER (WHERE any_unblocked AND NOT any_blocked)::integer AS unblocked_prs,
-				COUNT(*) FILTER (WHERE any_blocked)::integer AS blocked_prs
-			  FROM per_pr
-		),
-		verdict_counts AS (
-			SELECT
-				COUNT(*) FILTER (WHERE is_unblocked)::integer AS unblocked_verdicts,
-				COUNT(*) FILTER (WHERE is_blocked)::integer AS blocked_verdicts,
-				COUNT(*) FILTER (WHERE NOT is_unblocked AND NOT is_blocked)::integer AS other_verdicts,
-				COUNT(*)::integer AS total_verdicts,
-				COUNT(*) FILTER (WHERE is_reused)::integer AS reused_verdicts
-			  FROM scoped
-		)
-		SELECT
-			p.total_prs,
-			p.unblocked_prs,
-			p.blocked_prs,
-			v.unblocked_verdicts,
-			v.blocked_verdicts,
-			v.other_verdicts,
-			v.total_verdicts,
-			v.reused_verdicts
-		  FROM pr_counts p CROSS JOIN verdict_counts v
-	`,
-		b.args...,
-	).Scan(
-		&resp.TotalTriagedPRCount,
-		&resp.UnblockedPRCount,
-		&resp.BlockedPRCount,
-		&resp.UnblockedVerdictCount,
-		&resp.BlockedVerdictCount,
-		&resp.OtherVerdictCount,
-		&resp.TotalVerdicts,
-		&resp.ReusedCount,
-	)
-	if err != nil {
-		return PRTriageVerdictsResponse{}, fmt.Errorf("query pr triage summary: %w", err)
-	}
-	if resp.TotalVerdicts == 0 {
-		resp.Verdicts = []PRTriageVerdictRow{}
-		return resp, nil
-	}
-
-	reasonRows, err := tx.Query(ctx, `
-		SELECT
-			CASE
-				WHEN `+triageBlockedSQL+` THEN 'blocked'
-				WHEN `+triageUnblockedSQL+` THEN 'unblocked'
-				ELSE ''
-			END AS outcome,
-			COALESCE(NULLIF(BTRIM(v.rule), ''), NULLIF(BTRIM(v.decided_by), ''), 'ai') AS reason,
-			COUNT(*)::integer
-		  FROM verdicts v
-		  JOIN report_groups rg ON rg.id = v.report_group_id
-		  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
-		 WHERE `+where.String()+`
-		   AND (`+triageUnblockedSQL+` OR `+triageBlockedSQL+`)
-		 GROUP BY outcome, reason
-		 ORDER BY COUNT(*) DESC, reason ASC
-	`, b.args...)
-	if err != nil {
-		return PRTriageVerdictsResponse{}, fmt.Errorf("query pr triage reasons: %w", err)
-	}
-	for reasonRows.Next() {
-		var outcome, reason string
-		var cnt int
-		if err := reasonRows.Scan(&outcome, &reason, &cnt); err != nil {
-			reasonRows.Close()
-			return PRTriageVerdictsResponse{}, fmt.Errorf("scan pr triage reason: %w", err)
-		}
-		switch outcome {
-		case triageOutcomeUnblocked:
-			resp.UnblockReasons = append(resp.UnblockReasons, TriageReasonCount{Reason: reason, Count: cnt})
-		case triageOutcomeBlocked:
-			resp.BlockReasons = append(resp.BlockReasons, TriageReasonCount{Reason: reason, Count: cnt})
-		}
-	}
-	if err := reasonRows.Err(); err != nil {
-		reasonRows.Close()
-		return PRTriageVerdictsResponse{}, fmt.Errorf("iterate pr triage reasons: %w", err)
-	}
-	reasonRows.Close()
-
-	resp.Verdicts = []PRTriageVerdictRow{}
-	if limit <= 0 {
-		return resp, nil
-	}
-
-	filteredTotal := resp.TotalVerdicts
-	switch outcomeFilter {
-	case triageOutcomeUnblocked:
-		filteredTotal = resp.UnblockedVerdictCount
-		where.WriteString(" AND " + triageUnblockedSQL)
-	case triageOutcomeBlocked:
-		filteredTotal = resp.BlockedVerdictCount
-		where.WriteString(" AND " + triageBlockedSQL)
-	}
-	totalPages := 0
-	if filteredTotal > 0 {
-		totalPages = (filteredTotal + limit - 1) / limit
-	}
-	resp.Pagination = Pagination{
-		Page:       page,
-		Limit:      limit,
-		Total:      filteredTotal,
-		TotalPages: totalPages,
-	}
-	offset := (page - 1) * limit
-	if offset >= filteredTotal {
-		return resp, nil
-	}
-	limitPH := b.add(limit)
-	offsetPH := b.add(offset)
-
-	rows, err := tx.Query(ctx, `
-		SELECT
-			v.id::text,
-			v.report_group_id::text,
-			(COALESCE(rg.triage_summary, '') <> '') AS has_summary,
-			gr.repository,
-			gr.gh_pr_number,
-			gr.lane,
-			gr.commit_sha,
-			COALESCE(rg.branch, ''),
-			COALESCE(rg.run_group, ''),
-			COALESCE(rg.gh_run_id, ''),
-			COALESCE(rg.gh_run_attempt, ''),
-			COALESCE(t.full_title, ''),
-			COALESCE(COALESCE(fs.merged_into_id, fs.id)::text, ''),
-			COALESCE(fs.error_class, ''),
-			COALESCE(fs.normalized_message, ''),
-			v.label,
-			COALESCE(v.decided_by, ''),
-			COALESCE(v.rule, ''),
-			v.confidence::double precision,
-			COALESCE(v.model, ''),
-			COALESCE(v.summary, ''),
-			COALESCE(v.triage_url, ''),
-			(v.reused_from_id IS NOT NULL),
-			v.created_at
-		  FROM verdicts v
-		  JOIN report_groups rg ON rg.id = v.report_group_id
-		  JOIN kpi_group_rollups gr ON gr.report_group_id = rg.id
-		  LEFT JOIN tests t ON t.id = v.test_id
-		  LEFT JOIN failure_signatures fs ON fs.id = v.signature_id
-		 WHERE `+where.String()+`
-		 ORDER BY v.created_at DESC, v.id DESC
-		 LIMIT `+limitPH+` OFFSET `+offsetPH,
-		b.args...,
-	)
-	if err != nil {
-		return PRTriageVerdictsResponse{}, fmt.Errorf("query pr triage verdicts: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		r, err := scanPRTriageVerdictRow(rows)
-		if err != nil {
-			return PRTriageVerdictsResponse{}, err
-		}
-		resp.Verdicts = append(resp.Verdicts, r)
-	}
-	if err := rows.Err(); err != nil {
-		return PRTriageVerdictsResponse{}, fmt.Errorf("iterate pr triage verdicts: %w", err)
-	}
-	return resp, nil
 }
 
 // QueryTriageSummaryByGroup loads report group metadata, stored workflow Markdown summary, and active verdicts.

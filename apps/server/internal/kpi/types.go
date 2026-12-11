@@ -238,25 +238,17 @@ type DurationLaneRow struct {
 	UploadOnlyRuns   int      `json:"upload_only_runs"`
 }
 
-// DurationRepoRow holds exact repository-level E2E duration percentiles for SSR scorecards.
-type DurationRepoRow struct {
-	P50Ms       *float64
-	P90Ms       *float64
-	SampleCount int
-}
-
 // E2EDurationSummary holds KPI 5 p50/p90 PR orchestrated duration metrics.
 type E2EDurationSummary struct {
-	P50Ms        *float64                   `json:"p50_ms"`
-	PriorP50Ms   *float64                   `json:"prior_p50_ms"`
-	DeltaP50Ms   *float64                   `json:"delta_p50_ms"`
-	P90Ms        *float64                   `json:"p90_ms"`
-	PriorP90Ms   *float64                   `json:"prior_p90_ms"`
-	DeltaP90Ms   *float64                   `json:"delta_p90_ms"`
-	SampleCount  int                        `json:"sample_count"`
-	ByLane       []DurationLaneRow          `json:"by_lane"`
-	ByRepo       map[string]DurationRepoRow `json:"-"`
-	LaneCoverage LaneCoverage               `json:"lane_coverage"`
+	P50Ms        *float64          `json:"p50_ms"`
+	PriorP50Ms   *float64          `json:"prior_p50_ms"`
+	DeltaP50Ms   *float64          `json:"delta_p50_ms"`
+	P90Ms        *float64          `json:"p90_ms"`
+	PriorP90Ms   *float64          `json:"prior_p90_ms"`
+	DeltaP90Ms   *float64          `json:"delta_p90_ms"`
+	SampleCount  int               `json:"sample_count"`
+	ByLane       []DurationLaneRow `json:"by_lane"`
+	LaneCoverage LaneCoverage      `json:"lane_coverage"`
 }
 
 // WeeklyPoint holds one ISO-week bucket in /kpi/summary's weekly_series.
@@ -302,13 +294,12 @@ type TriageLabelMix struct {
 // bucket so timed-out runs are neither double-counted nor dropped).
 // CompletionRate = CompletedRuns / (TotalRuns - InProgressRuns) * 100 (nil when denominator is 0).
 type RunCompletionSummary struct {
-	TotalRuns      int            `json:"total_runs"`
-	CompletedRuns  int            `json:"completed_runs"`
-	IncompleteRuns int            `json:"incomplete_runs"`
-	InProgressRuns int            `json:"in_progress_runs"`
-	TimedOutRuns   int            `json:"timed_out_runs"`
-	CompletionRate *float64       `json:"completion_rate"`
-	TimedOutByRepo map[string]int `json:"-"`
+	TotalRuns      int      `json:"total_runs"`
+	CompletedRuns  int      `json:"completed_runs"`
+	IncompleteRuns int      `json:"incomplete_runs"`
+	InProgressRuns int      `json:"in_progress_runs"`
+	TimedOutRuns   int      `json:"timed_out_runs"`
+	CompletionRate *float64 `json:"completion_rate"`
 }
 
 // TriageSummary holds SEC-11520 triage coverage, verdict reuse, label mix, and run completion metrics.
@@ -374,7 +365,6 @@ type FlakyTestRow struct {
 	FlakeRate        float64   `json:"flake_rate"`
 	LastFlakyAt      time.Time `json:"last_flaky_at"`
 	LastCommitSHA    string    `json:"last_commit_sha"`
-	LastRunURL       string    `json:"-"`
 	Lanes            []string  `json:"lanes"`
 }
 

@@ -38,28 +38,18 @@ END`
 
 // QueryFailures computes GET /api/v1/kpi/failures strictly from pre-aggregated rollup tables.
 func (s *Store) QueryFailures(ctx context.Context, f FilterParams) (FailuresResponse, error) {
-	return s.QueryFailuresFiltered(ctx, f, false)
-}
-
-// QueryFailuresFiltered computes recurring failures, optionally restricting paginated rows to
-// Active and Resurfaced patterns while keeping Summary counts unfiltered.
-func (s *Store) QueryFailuresFiltered(ctx context.Context, f FilterParams, activeOnly bool) (FailuresResponse, error) {
 	if s == nil || s.Pool == nil {
 		return FailuresResponse{}, errors.New("kpi store pool is nil")
 	}
 	if err := validatePaginationParams(f); err != nil {
 		return FailuresResponse{}, err
 	}
-	extra := "all"
-	if activeOnly {
-		extra = "active"
-	}
-	return cachedQuery(ctx, s, filterCacheKey("failures", f, extra), func(ctx context.Context) (FailuresResponse, error) {
-		return s.queryFailuresFilteredUncached(ctx, f, activeOnly)
+	return cachedQuery(ctx, s, filterCacheKey("failures", f, "all"), func(ctx context.Context) (FailuresResponse, error) {
+		return s.queryFailuresUncached(ctx, f)
 	})
 }
 
-func (s *Store) queryFailuresFilteredUncached(ctx context.Context, f FilterParams, activeOnly bool) (FailuresResponse, error) {
+func (s *Store) queryFailuresUncached(ctx context.Context, f FilterParams) (FailuresResponse, error) {
 
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
@@ -78,16 +68,6 @@ func (s *Store) queryFailuresFilteredUncached(ctx context.Context, f FilterParam
 	rows, summary, err := s.computeRecurringFailures(ctx, tx, f, true)
 	if err != nil {
 		return FailuresResponse{}, err
-	}
-
-	if activeOnly {
-		filtered := make([]RecurringFailureRow, 0, len(rows))
-		for _, r := range rows {
-			if r.State == FailureStateActive || r.State == FailureStateResurfaced {
-				filtered = append(filtered, r)
-			}
-		}
-		rows = filtered
 	}
 
 	sortRecurringFailures(rows, f.Sort)

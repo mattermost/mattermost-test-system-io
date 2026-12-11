@@ -325,7 +325,6 @@ func Build(d Deps) chi.Router {
 		htmlH := &htmlpage.Handler{
 			Pool: d.Pool,
 			Orch: d.OrchestrationStore,
-			KPI:  kpiStore,
 			Site: htmlpage.SiteInfo{
 				ServerVersion:      d.Version,
 				CommitSHA:          d.CommitSHA,
@@ -340,14 +339,6 @@ func Build(d Deps) chi.Router {
 		}
 		r.Get("/", htmlH.ServeHome)
 		r.Get("/reports", htmlH.ServeHome)
-		r.Group(func(r chi.Router) {
-			r.Use(kpiLimiter.Middleware)
-			r.Get("/kpi", htmlH.ServeKPIOverview)
-			r.Get("/kpi/prs", htmlH.ServeKPIPRs)
-			r.Get("/kpi/flaky", htmlH.ServeKPIFlaky)
-			r.Get("/kpi/failures/{id}", htmlH.ServeKPIFailureDetail)
-			r.Get("/kpi/triage/{id}", htmlH.ServeKPITriageDetail)
-		})
 		r.Get("/reports/fragment/home-live", htmlH.ServeHomeLiveFragment)
 		r.Get("/reports/fragment/run-dispatch-live", htmlH.ServeRunDispatchLiveFragment)
 		r.Get("/reports/{repo}/{branch}/{sha}/{name}", htmlH.ServeRun)

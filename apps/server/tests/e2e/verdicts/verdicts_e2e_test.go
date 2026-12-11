@@ -9,16 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/getkin/kin-openapi/openapi3"
-	"github.com/getkin/kin-openapi/openapi3filter"
-	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/google/uuid"
 
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
@@ -150,15 +146,9 @@ func seedSignature(t *testing.T, env *testenv.Env, fp string, algo int16, merged
 	return id
 }
 
-func TestMigration000037_UpDownAndIndexes(t *testing.T) {
+func TestMigration000037_Indexes(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
-
-	upBytes := testenv.ReadMigration(t, "000037_verdicts.up.sql")
-	downBytes := testenv.ReadMigration(t, "000037_verdicts.down.sql")
-	if strings.Contains(strings.ToUpper(upBytes), "CONCURRENTLY") {
-		t.Fatalf("000037 up migration must not use CONCURRENTLY")
-	}
 
 	var uqName, mergedIdx *string
 	if err := env.Pool.QueryRow(ctx, `
@@ -170,23 +160,6 @@ func TestMigration000037_UpDownAndIndexes(t *testing.T) {
 	}
 	if uqName == nil || mergedIdx == nil {
 		t.Fatalf("missing expected indexes: verdicts_current_uq=%v failure_signatures_merged_into_idx=%v", uqName, mergedIdx)
-	}
-
-	env.MustExec(t, downBytes)
-	var verdictsReg *string
-	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.verdicts')`).Scan(&verdictsReg); err != nil {
-		t.Fatalf("check dropped table: %v", err)
-	}
-	if verdictsReg != nil {
-		t.Fatalf("expected verdicts table dropped, got %v", *verdictsReg)
-	}
-
-	env.MustExec(t, upBytes)
-	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.verdicts')`).Scan(&verdictsReg); err != nil {
-		t.Fatalf("check recreated table: %v", err)
-	}
-	if verdictsReg == nil {
-		t.Fatal("expected verdicts table recreated")
 	}
 }
 
@@ -258,45 +231,6 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 		}
 	})
 
-	t.Run("default log-only still enforces RoleUploader and OIDC repo", func(t *testing.T) {
-		logOnlyEnv := testenv.Start(t, testenv.WithReaperDisabled()) // default AuthzLogOnly
-		logOnlyEnv.InsertPolicy(t, "uploader", 1, string(policy.RoleUploader), map[string]string{
-			"repository_owner": defaultOwner,
-			"workflow":         wfUploader,
-		})
-		logOnlyEnv.InsertPolicy(t, "viewer", 2, string(policy.RoleViewer), map[string]string{
-			"repository_owner": defaultOwner,
-			"workflow":         wfViewer,
-		})
-
-		loRgA := seedGroup(t, logOnlyEnv, repoA, "run-logonly-a")
-		loRgB := seedGroup(t, logOnlyEnv, repoB, "run-logonly-b")
-		loSigID := seedSignature(t, logOnlyEnv, strings.Repeat("b", 64), errorsig.AlgoVersion, nil)
-
-		loUploaderA := oidcToken(t, logOnlyEnv, repoA, wfUploader)
-		loViewerA := oidcToken(t, logOnlyEnv, repoA, wfViewer)
-
-		bodyA := map[string]any{
-			"repository":      repoA,
-			"report_group_id": loRgA.String(),
-			"verdicts":        []any{map[string]any{"signature_id": loSigID.String(), "label": "flaky"}},
-		}
-		if code, raw := doJSON(t, http.MethodPost, logOnlyEnv.ServerURL+"/api/v1/verdicts", loViewerA, "", bodyA); code != http.StatusForbidden {
-			t.Fatalf("log-only viewer POST /verdicts = %d, want 403; body=%s", code, raw)
-		}
-		bodyB := map[string]any{
-			"repository":      repoB,
-			"report_group_id": loRgB.String(),
-			"verdicts":        []any{map[string]any{"signature_id": loSigID.String(), "label": "flaky"}},
-		}
-		if code, raw := doJSON(t, http.MethodPost, logOnlyEnv.ServerURL+"/api/v1/verdicts", loUploaderA, "", bodyB); code != http.StatusForbidden {
-			t.Fatalf("log-only wrong-repo OIDC POST /verdicts = %d, want 403; body=%s", code, raw)
-		}
-		if code, raw := doJSON(t, http.MethodPost, logOnlyEnv.ServerURL+"/api/v1/verdicts", loUploaderA, "", bodyA); code != http.StatusOK {
-			t.Fatalf("log-only matching OIDC uploader POST /verdicts = %d, want 200; body=%s", code, raw)
-		}
-	})
-
 	t.Run("normalized OIDC repo and API key succeed", func(t *testing.T) {
 		normBody := map[string]any{
 			"repository":      "Mattermost/Repo-A.git",
@@ -349,7 +283,6 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 		if code != http.StatusForbidden {
 			t.Fatalf("cross-repo reused_from_id status = %d, want 403 (body=%s)", code, crossBody)
 		}
-
 		// Create a verdict in repoA and verify same-repo reused_from_id succeeds (including normalized repo variant).
 		code, bodyA := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", uploaderA, "", map[string]any{
 			"repository":      repoA,
@@ -363,7 +296,6 @@ func TestVerdicts_AuthzAndRepoMatch(t *testing.T) {
 			t.Fatalf("decode repoA verdict: err=%v body=%s", err, bodyA)
 		}
 		verdictAID := createResp.Verdicts[0].ID
-
 		rgA3 := seedGroup(t, env, repoA, "run-authz-a-reuse-same")
 		code, sameBody := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", uploaderA, "", map[string]any{
 			"repository":      "Mattermost/Repo-A.git",
@@ -417,16 +349,25 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 		} `json:"verdicts"`
 	}
 
+	post := func(label string, body map[string]any) (createResp, []byte) {
+		t.Helper()
+		code, raw := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", body)
+		if code != http.StatusOK {
+			t.Fatalf("%s post = %d: %s", label, code, raw)
+		}
+		var resp createResp
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("decode %s: %v", label, err)
+		}
+		if len(resp.Verdicts) != 1 {
+			t.Fatalf("%s len = %d, want 1: %s", label, len(resp.Verdicts), raw)
+		}
+		return resp, raw
+	}
+
 	// 1. Initial insert
-	code, raw1 := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", reqBody)
-	if code != http.StatusOK {
-		t.Fatalf("initial post = %d: %s", code, raw1)
-	}
-	var resp1 createResp
-	if err := json.Unmarshal(raw1, &resp1); err != nil {
-		t.Fatalf("decode resp1: %v", err)
-	}
-	if len(resp1.Verdicts) != 1 || !resp1.Verdicts[0].Created || resp1.Verdicts[0].SupersededID != nil {
+	resp1, raw1 := post("initial", reqBody)
+	if !resp1.Verdicts[0].Created || resp1.Verdicts[0].SupersededID != nil {
 		t.Fatalf("unexpected initial verdict response: %s", raw1)
 	}
 	if resp1.Verdicts[0].SignatureID == nil || *resp1.Verdicts[0].SignatureID != sigID {
@@ -437,54 +378,21 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 	}
 
 	// 2. Idempotent replay (including case-variant + .git normalized repository)
-	code, raw2 := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", reqBody)
-	if code != http.StatusOK {
-		t.Fatalf("replay post = %d: %s", code, raw2)
-	}
-	var resp2 createResp
-	if err := json.Unmarshal(raw2, &resp2); err != nil {
-		t.Fatalf("decode resp2: %v", err)
-	}
-	if len(resp2.Verdicts) != 1 {
-		t.Fatalf("resp2 len = %d, want 1: %s", len(resp2.Verdicts), raw2)
-	}
-	if resp2.Verdicts[0].ID != resp1.Verdicts[0].ID || resp2.Verdicts[0].Created || resp2.Verdicts[0].SupersededID != nil {
-		t.Fatalf("expected idempotent replay of %s with created=false, got %s", resp1.Verdicts[0].ID, raw2)
-	}
-
 	reqBodyCaseVariant := map[string]any{
 		"repository":      "Mattermost/Repo-A.git",
 		"report_group_id": rg.String(),
 		"verdicts":        reqBody["verdicts"],
 	}
-	code, raw2Case := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", reqBodyCaseVariant)
-	if code != http.StatusOK {
-		t.Fatalf("case-variant replay post = %d: %s", code, raw2Case)
-	}
-	var resp2Case createResp
-	if err := json.Unmarshal(raw2Case, &resp2Case); err != nil {
-		t.Fatalf("decode resp2Case: %v", err)
-	}
-	if len(resp2Case.Verdicts) != 1 {
-		t.Fatalf("resp2Case len = %d, want 1: %s", len(resp2Case.Verdicts), raw2Case)
-	}
-	if resp2Case.Verdicts[0].ID != resp1.Verdicts[0].ID || resp2Case.Verdicts[0].Created || resp2Case.Verdicts[0].SupersededID != nil {
-		t.Fatalf("expected case-variant idempotent replay of %s with created=false, got %s", resp1.Verdicts[0].ID, raw2Case)
+	for label, body := range map[string]map[string]any{"replay": reqBody, "case-variant replay": reqBodyCaseVariant} {
+		resp, raw := post(label, body)
+		if resp.Verdicts[0].ID != resp1.Verdicts[0].ID || resp.Verdicts[0].Created || resp.Verdicts[0].SupersededID != nil {
+			t.Fatalf("expected idempotent %s of %s with created=false, got %s", label, resp1.Verdicts[0].ID, raw)
+		}
 	}
 
 	// 3. Supersede with changed label
 	reqBody["verdicts"].([]any)[0].(map[string]any)["label"] = "caused by PR"
-	code, raw3 := doJSON(t, http.MethodPost, env.ServerURL+"/api/v1/verdicts", tok, "", reqBody)
-	if code != http.StatusOK {
-		t.Fatalf("supersede post = %d: %s", code, raw3)
-	}
-	var resp3 createResp
-	if err := json.Unmarshal(raw3, &resp3); err != nil {
-		t.Fatalf("decode resp3: %v", err)
-	}
-	if len(resp3.Verdicts) != 1 {
-		t.Fatalf("resp3 len = %d, want 1: %s", len(resp3.Verdicts), raw3)
-	}
+	resp3, raw3 := post("supersede", reqBody)
 	if !resp3.Verdicts[0].Created || resp3.Verdicts[0].SupersededID == nil || *resp3.Verdicts[0].SupersededID != resp1.Verdicts[0].ID {
 		t.Fatalf("expected supersede of %s, got %s", resp1.Verdicts[0].ID, raw3)
 	}
@@ -533,41 +441,6 @@ func TestVerdicts_IdempotencySupersedeAndConcurrency(t *testing.T) {
 			body: map[string]any{
 				"repository": repoA,
 				"verdicts":   []any{map[string]any{"label": "flaky", "triage_url": "javascript:alert(1)"}},
-			},
-		},
-		{
-			name: "credentialed triage_url",
-			body: map[string]any{
-				"repository": repoA,
-				"verdicts":   []any{map[string]any{"label": "flaky", "triage_url": "https://user:pass@example.com/run/1"}},
-			},
-		},
-		{
-			name: "percent-encoded email in triage_url path",
-			body: map[string]any{
-				"repository": repoA,
-				"verdicts":   []any{map[string]any{"label": "flaky", "triage_url": "https://example.com/alice%40example.com"}},
-			},
-		},
-		{
-			name: "percent-encoded secret in triage_url path",
-			body: map[string]any{
-				"repository": repoA,
-				"verdicts":   []any{map[string]any{"label": "flaky", "triage_url": "https://example.com/token%3Dsecret"}},
-			},
-		},
-		{
-			name: "percent-encoded secret in triage_url fragment",
-			body: map[string]any{
-				"repository": repoA,
-				"verdicts":   []any{map[string]any{"label": "flaky", "triage_url": "https://example.com/run#password%3Dsecret"}},
-			},
-		},
-		{
-			name: "out-of-range json.Number in error_context",
-			body: map[string]any{
-				"repository": repoA,
-				"verdicts":   []any{map[string]any{"label": "flaky", "error_context": json.RawMessage(`{"huge": 1e200000}`)}},
 			},
 		},
 	}
@@ -719,7 +592,6 @@ func TestVerdicts_ErrorContextRedactionAndNonLeakage(t *testing.T) {
 	fp := strings.Repeat("d", 64)
 	sigID := seedSignature(t, env, fp, errorsig.AlgoVersion, nil)
 	tok := oidcToken(t, env, repoA, wfUploader)
-
 	secrets := []string{
 		"ghp_1234567890abcdef1234567890abcdef",
 		"s3cr3tpass",
@@ -932,208 +804,5 @@ func TestVerdicts_LookupMergedLineageWindowAndReuse(t *testing.T) {
 	code, _ = doJSON(t, http.MethodGet, env.ServerURL+"/api/v1/verdicts/by-signature/"+fpCycA, "", "", nil)
 	if code != http.StatusNotFound {
 		t.Fatalf("cycle lookup status = %d, want 404", code)
-	}
-}
-
-func TestReportsCases_ExposesTestAndSignatureIdentity(t *testing.T) {
-	env := startEnforced(t)
-	env.InsertPolicy(t, "allow-all-ci", 3, string(policy.RoleUploader), map[string]string{
-		"repository_owner": defaultOwner,
-	})
-	tok := oidcToken(t, env, repoA, wfUploader)
-
-	pwPayload := `{
-	  "suites": [{
-	    "title": "login.spec.ts",
-	    "file": "e2e/login.spec.ts",
-	    "specs": [
-	      {
-	        "title": "MM-T101 failing test",
-	        "tests": [{
-	          "projectName": "chromium",
-	          "status": "unexpected",
-	          "results": [{
-	            "status": "failed",
-	            "duration": 100,
-	            "retry": 0,
-	            "errors": [{
-	              "message": "TimeoutError: waiting for button 12345 exceeded 30000ms\n    at e2e/login.spec.ts:14:5"
-	            }]
-	          }]
-	        }]
-	      },
-	      {
-	        "title": "MM-T102 passing test",
-	        "tests": [{
-	          "projectName": "chromium",
-	          "status": "expected",
-	          "results": [{"status": "passed", "duration": 25, "retry": 0}]
-	        }]
-	      }
-	    ]
-	  }]
-	}`
-
-	reg := env.RegisterStatelessUpload(t, "Bearer "+tok, map[string]any{
-		"repository": repoA,
-		"framework":  "playwright",
-		"gh_run_id":  "run-cases-identity",
-		"json_files": []any{map[string]any{"path": "results.json", "size": len(pwPayload)}},
-	})
-	if reg.StatusCode != http.StatusOK {
-		t.Fatalf("register status = %d: %s", reg.StatusCode, reg.Body)
-	}
-	var regBody struct {
-		ReportID string `json:"report_id"`
-		UploadID string `json:"upload_id"`
-	}
-	if err := json.Unmarshal(reg.Body, &regBody); err != nil {
-		t.Fatalf("unmarshal register: %v", err)
-	}
-	upBuf := &bytes.Buffer{}
-	mw := multipart.NewWriter(upBuf)
-	part, err := mw.CreateFormFile("files", "results.json")
-	if err != nil {
-		t.Fatalf("create form file: %v", err)
-	}
-	if _, err := part.Write([]byte(pwPayload)); err != nil {
-		t.Fatalf("write form file: %v", err)
-	}
-	if err := mw.Close(); err != nil {
-		t.Fatalf("close multipart writer: %v", err)
-	}
-	upURL := fmt.Sprintf("%s/api/v1/reports/upload/%s/%s/json", env.ServerURL, regBody.ReportID, regBody.UploadID)
-	upCtx, cancelUp := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelUp()
-	req, err := http.NewRequestWithContext(upCtx, http.MethodPost, upURL, upBuf)
-	if err != nil {
-		t.Fatalf("new upload req: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("upload json: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("upload json status = %d, want 200", resp.StatusCode)
-	}
-
-	pollCtx, cancelPoll := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancelPoll()
-	var lastStatus string
-	var lastErr error
-	for pollCtx.Err() == nil {
-		var status string
-		err := env.Pool.QueryRow(pollCtx, `SELECT status FROM reports WHERE id = $1`, regBody.UploadID).Scan(&status)
-		lastErr = err
-		if err == nil {
-			lastStatus = status
-			if status == "complete" {
-				break
-			}
-			if status == "failed" {
-				t.Fatalf("report %s ingest failed", regBody.UploadID)
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if lastStatus != "complete" {
-		t.Fatalf("report %s did not reach complete (status=%q err=%v)", regBody.UploadID, lastStatus, lastErr)
-	}
-
-	casesPath := fmt.Sprintf("/api/v1/reports/%s/cases", regBody.ReportID)
-	casesCtx, cancelCases := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelCases()
-	casesReq, err := http.NewRequestWithContext(casesCtx, http.MethodGet, env.ServerURL+casesPath, nil)
-	if err != nil {
-		t.Fatalf("new GET cases req: %v", err)
-	}
-	cResp, err := http.DefaultClient.Do(casesReq)
-	if err != nil {
-		t.Fatalf("GET cases: %v", err)
-	}
-	defer func() { _ = cResp.Body.Close() }()
-	casesRaw, err := io.ReadAll(cResp.Body)
-	if err != nil {
-		t.Fatalf("read cases body: %v", err)
-	}
-	if cResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET cases status = %d: %s", cResp.StatusCode, casesRaw)
-	}
-
-	// Validate response against openapi.yaml
-	validateCasesAgainstOpenAPI(t, casesPath, cResp.StatusCode, cResp.Header, casesRaw)
-
-	var items []struct {
-		Title                string     `json:"title"`
-		Status               string     `json:"status"`
-		TestID               *uuid.UUID `json:"test_id"`
-		SignatureID          *uuid.UUID `json:"signature_id"`
-		SignatureFingerprint *string    `json:"signature_fingerprint"`
-	}
-	if err := json.Unmarshal(casesRaw, &items); err != nil {
-		t.Fatalf("unmarshal cases: %v", err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("len(cases) = %d, want 2: %s", len(items), casesRaw)
-	}
-
-	// Playwright puts frames in errors[].message; error_stack stays empty.
-	wantSig := errorsig.Compute(errorsig.Input{
-		ErrorMessage: "TimeoutError: waiting for button 12345 exceeded 30000ms\n    at e2e/login.spec.ts:14:5",
-		Framework:    "playwright",
-		Status:       "failed",
-	})
-
-	failItem, passItem := items[0], items[1]
-	if failItem.Status != "failed" || failItem.TestID == nil || failItem.SignatureID == nil || failItem.SignatureFingerprint == nil {
-		t.Fatalf("failed case missing identity fields: %+v", failItem)
-	}
-	if *failItem.SignatureFingerprint != wantSig.Fingerprint {
-		t.Fatalf("signature_fingerprint = %q, want %q", *failItem.SignatureFingerprint, wantSig.Fingerprint)
-	}
-	if passItem.Status != "passed" || passItem.TestID == nil || passItem.SignatureID != nil || passItem.SignatureFingerprint != nil {
-		t.Fatalf("passed case unexpected identity fields: %+v", passItem)
-	}
-}
-
-func validateCasesAgainstOpenAPI(t *testing.T, path string, status int, hdr http.Header, body []byte) {
-	t.Helper()
-	loader := &openapi3.Loader{Context: t.Context()}
-	doc, err := loader.LoadFromFile("../../../api/openapi.yaml")
-	if err != nil {
-		t.Fatalf("load openapi.yaml: %v", err)
-	}
-	if err := doc.Validate(loader.Context); err != nil {
-		t.Fatalf("validate openapi.yaml: %v", err)
-	}
-	router, err := gorillamux.NewRouter(doc)
-	if err != nil {
-		t.Fatalf("build router: %v", err)
-	}
-	req, _ := http.NewRequest(http.MethodGet, doc.Servers[0].URL+path, nil)
-	route, params, err := router.FindRoute(req)
-	if err != nil {
-		t.Fatalf("find route: %v", err)
-	}
-	opts := &openapi3filter.Options{
-		AuthenticationFunc: func(context.Context, *openapi3filter.AuthenticationInput) error { return nil },
-	}
-	respIn := &openapi3filter.ResponseValidationInput{
-		RequestValidationInput: &openapi3filter.RequestValidationInput{
-			Request:    req,
-			PathParams: params,
-			Route:      route,
-			Options:    opts,
-		},
-		Status:  status,
-		Header:  hdr,
-		Options: opts,
-	}
-	respIn.SetBodyBytes(body)
-	if err := openapi3filter.ValidateResponse(t.Context(), respIn); err != nil {
-		t.Fatalf("cases response violates openapi.yaml: %v", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -130,5 +131,49 @@ func TestToHomeStaticRun(t *testing.T) {
 	}
 	if row.PassRate == nil || *row.PassRate != rate {
 		t.Fatalf("pass rate=%v want %d", row.PassRate, rate)
+	}
+}
+
+func TestIsLiveGroup(t *testing.T) {
+	cases := []struct {
+		status string
+		orch   *orchestrationSummary
+		want   bool
+	}{
+		{"completed", nil, false},
+		{"completed", &orchestrationSummary{Status: "completed"}, false},
+		{"incomplete", nil, false},
+		{"in_progress", nil, true},
+		{"", nil, true},
+		{"completed", &orchestrationSummary{Status: "in_progress"}, true},
+	}
+	for _, c := range cases {
+		if got := isLiveGroup(c.status, c.orch); got != c.want {
+			t.Errorf("isLiveGroup(%q, %v) = %v, want %v", c.status, c.orch, got, c.want)
+		}
+	}
+}
+
+func TestProjectedSummaryUsable(t *testing.T) {
+	now := time.Now()
+	g := groupDTO{Status: "completed", UpdatedAt: now, LastUploadAt: now.Add(-time.Minute)}
+	stats := &testStats{Total: 1}
+	fresh := now.Add(time.Second)
+	stale := now.Add(-time.Second)
+	cases := []struct {
+		name string
+		p    projectedSummary
+		want bool
+	}{
+		{"fresh", projectedSummary{Stats: stats, LastSummaryAt: &fresh}, true},
+		{"stale", projectedSummary{Stats: stats, LastSummaryAt: &stale}, false},
+		{"never summarized", projectedSummary{Stats: stats}, false},
+		{"no stats", projectedSummary{LastSummaryAt: &fresh}, false},
+		{"live", projectedSummary{Stats: stats, Orch: &orchestrationSummary{Status: "in_progress"}, LastSummaryAt: &fresh}, false},
+	}
+	for _, c := range cases {
+		if got := c.p.usable(g); got != c.want {
+			t.Errorf("%s: usable = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

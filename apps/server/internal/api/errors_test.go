@@ -1,11 +1,15 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
@@ -88,5 +92,69 @@ func TestWriteErrorCode(t *testing.T) {
 	}
 	if body.Code != "VALIDATION_FAILED" || body.Message != "field 'name' is required" {
 		t.Errorf("body = %+v", body)
+	}
+}
+
+func captureDefaultLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func TestWriteError_logsServerErrors(t *testing.T) {
+	buf := captureDefaultLog(t)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/thing", nil)
+
+	WriteError(w, r, errors.New("pool exhausted"))
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "pool exhausted") {
+		t.Errorf("log = %q, want an ERROR line carrying the cause", out)
+	}
+	if strings.Contains(w.Body.String(), "pool exhausted") {
+		t.Errorf("response body leaks the cause: %s", w.Body.String())
+	}
+}
+
+func TestWriteError_clientErrorsNotLogged(t *testing.T) {
+	buf := captureDefaultLog(t)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/thing", nil)
+
+	WriteError(w, r, ErrNotFound)
+
+	if buf.Len() != 0 {
+		t.Errorf("log = %q, want nothing for a 404", buf.String())
+	}
+}
+
+func TestWriteError_clientAbortIs499(t *testing.T) {
+	buf := captureDefaultLog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/thing", nil).WithContext(ctx)
+
+	WriteError(w, r, context.Canceled)
+
+	if w.Code != statusClientClosedRequest {
+		t.Fatalf("status = %d, want %d", w.Code, statusClientClosedRequest)
+	}
+	var body Error
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	if body.Code != "CLIENT_CLOSED_REQUEST" {
+		t.Errorf("error = %q, want CLIENT_CLOSED_REQUEST", body.Code)
+	}
+	if strings.Contains(buf.String(), "level=ERROR") {
+		t.Errorf("client abort logged at ERROR: %q", buf.String())
 	}
 }

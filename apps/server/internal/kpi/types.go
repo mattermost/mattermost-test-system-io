@@ -58,9 +58,6 @@ const (
 // Supported sort literals for /kpi/prs/red.
 const (
 	SortCreatedDesc = "created_desc"
-	SortAgeDesc     = "age_desc"
-	SortPRDesc      = "pr_desc"
-	SortReasonAsc   = "reason_asc"
 )
 
 // Attribution reason literals for red PR E2E lanes (KPI 2).
@@ -186,44 +183,6 @@ type PRFalseRedReasonMix struct {
 	Total            int `json:"total"`
 }
 
-// PRFalseRedLaneRow breaks down KPI 2 by configured PR E2E lane.
-type PRFalseRedLaneRow struct {
-	App                  string   `json:"app"`
-	Repository           string   `json:"repository"`
-	Lane                 string   `json:"lane"`
-	FalseRedRate         *float64 `json:"false_red_rate"`
-	SettledRedLanes      int      `json:"settled_red_lanes"`
-	SettledFalseRedLanes int      `json:"settled_false_red_lanes"`
-	UnsettledRedLanes    int      `json:"unsettled_red_lanes"`
-	WentGreenOnRerun     int      `json:"went_green_on_rerun"`
-	FailingElsewhere     int      `json:"failing_elsewhere"`
-	Other                int      `json:"other"`
-	OrchestratedRuns     int      `json:"orchestrated_runs"`
-	UploadOnlyRuns       int      `json:"upload_only_runs"`
-}
-
-// PRFalseRedSummary holds KPI 2 headline lower-bound ("at least") metrics for GET /api/v1/kpi/summary.
-type PRFalseRedSummary struct {
-	IsLowerBound         bool                `json:"is_lower_bound"`
-	RateQualifier        string              `json:"rate_qualifier"`
-	SettledAfterHours    int                 `json:"settled_after_hours"`
-	FalseRedRate         *float64            `json:"false_red_rate"`
-	PriorFalseRedRate    *float64            `json:"prior_false_red_rate"`
-	DeltaPP              *float64            `json:"delta_pp"`
-	SettledRedLanes      int                 `json:"settled_red_lanes"`
-	SettledFalseRedLanes int                 `json:"settled_false_red_lanes"`
-	UnsettledRedLanes    int                 `json:"unsettled_red_lanes"`
-	ReasonMix            PRFalseRedReasonMix `json:"reason_mix"`
-	ByLane               []PRFalseRedLaneRow `json:"by_lane"`
-	LaneCoverage         LaneCoverage        `json:"lane_coverage"`
-}
-
-// ConfiguredE2ELane identifies one configured PR E2E lane.
-type ConfiguredE2ELane struct {
-	Repository string `json:"repository"`
-	Lane       string `json:"lane"`
-}
-
 // RedPRLaneRow represents one red PR E2E lane execution returned by GET /api/v1/kpi/prs/red.
 // Author names are intentionally omitted.
 type RedPRLaneRow struct {
@@ -252,25 +211,4 @@ type RedPRLaneRow struct {
 	TestsFailed                   int       `json:"tests_failed"`
 	Reason                        string    `json:"reason"`
 	RunURL                        string    `json:"run_url"`
-}
-
-// PRRedResponse is the wire shape for GET /api/v1/kpi/prs/red.
-type PRRedResponse struct {
-	Filters              FilterParams        `json:"filters"`
-	WindowDays           int                 `json:"window_days"`
-	SettledAfterHours    int                 `json:"settled_after_hours"`
-	IsLowerBound         bool                `json:"is_lower_bound"`
-	RateQualifier        string              `json:"rate_qualifier"`
-	FalseRedRate         *float64            `json:"false_red_rate"`
-	PriorFalseRedRate    *float64            `json:"prior_false_red_rate"`
-	DeltaPP              *float64            `json:"delta_pp"`
-	SettledRedLanes      int                 `json:"settled_red_lanes"`
-	SettledFalseRedLanes int                 `json:"settled_false_red_lanes"`
-	UnsettledRedLanes    int                 `json:"unsettled_red_lanes"`
-	StillRedLanes        int                 `json:"still_red_lanes"`
-	ReasonMix            PRFalseRedReasonMix `json:"reason_mix"`
-	ConfiguredE2ELanes   []ConfiguredE2ELane `json:"configured_e2e_lanes"`
-	LaneCoverage         LaneCoverage        `json:"lane_coverage"`
-	Pagination           Pagination          `json:"pagination"`
-	Lanes                []RedPRLaneRow      `json:"lanes"`
 }

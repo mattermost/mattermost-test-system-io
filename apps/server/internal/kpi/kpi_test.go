@@ -69,25 +69,6 @@ func TestParseConfiguredE2ELanes(t *testing.T) {
 	}
 }
 
-func TestResolveRepoApp(t *testing.T) {
-	const mobileApp = "mobile"
-	exact := map[string]string{"mattermost/mattermost-mobile": mobileApp, "mattermost/desktop": "desktop"}
-	lower := map[string]string{"mattermost/mattermost-mobile": mobileApp, "mattermost/desktop": "desktop"}
-
-	if got := resolveRepoApp("mattermost/mattermost-mobile", exact, lower); got != mobileApp {
-		t.Fatalf("exact match = %q, want %s", got, mobileApp)
-	}
-	if got := resolveRepoApp("Mattermost/Mattermost-Mobile", exact, lower); got != mobileApp {
-		t.Fatalf("case-insensitive match = %q, want %s", got, mobileApp)
-	}
-	if got := resolveRepoApp("mattermost/mattermost", exact, lower); got != "mattermost" {
-		t.Fatalf("split_part fallback = %q, want mattermost", got)
-	}
-	if got := resolveRepoApp("custom-repo", exact, lower); got != "custom-repo" {
-		t.Fatalf("bare repo fallback = %q, want custom-repo", got)
-	}
-}
-
 func TestBuildRunURL(t *testing.T) {
 	got := buildRunURL(
 		"mattermost/mattermost",

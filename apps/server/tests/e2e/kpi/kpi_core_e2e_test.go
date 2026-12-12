@@ -548,6 +548,30 @@ func doReq(t *testing.T, ctx context.Context, method, url, apiKey string, body [
 	return resp.StatusCode
 }
 
+func getRaw(t *testing.T, url string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatalf("new GET %s: %v", url, err)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read GET %s body: %v", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status = %d (body=%s)", url, resp.StatusCode, string(body))
+	}
+	return string(body)
+}
+
 func failureFilters(window, repo, stage, lane string) kpi.FilterParams {
 	days, _ := kpi.WindowDays(window)
 	now := time.Now().UTC()

@@ -13,6 +13,8 @@ type Store struct {
 	Pool *pgxpool.Pool
 	// Now overrides time.Now in tests when non-nil.
 	Now func() time.Time
+	// E2ELanes optionally overrides kpi_e2e_lanes ("owner/repo:lane" or "lane" entries).
+	E2ELanes []string
 }
 
 // NowTime returns the current UTC time (honoring Store.Now when set).
@@ -51,6 +53,18 @@ const (
 	SortTotalRunsDesc    = "total_runs_desc"
 	SortLastFlakyDesc    = "last_flaky_desc"
 	SortNameAsc          = "name_asc"
+)
+
+// Supported sort literals for /kpi/prs/red.
+const (
+	SortCreatedDesc = "created_desc"
+)
+
+// Attribution reason literals for red PR E2E lanes (KPI 2).
+const (
+	ReasonWentGreenOnRerun = "went_green_on_rerun"
+	ReasonFailingElsewhere = "failing_elsewhere"
+	ReasonOther            = "other"
 )
 
 // FilterParams holds validated query filters shared across KPI endpoints.
@@ -159,4 +173,42 @@ type FlakyTestRow struct {
 	LastFlakyAt      time.Time `json:"last_flaky_at"`
 	LastCommitSHA    string    `json:"last_commit_sha"`
 	Lanes            []string  `json:"lanes"`
+}
+
+// PRFalseRedReasonMix breaks down settled (>24h) red PR E2E lanes by primary attribution reason.
+type PRFalseRedReasonMix struct {
+	WentGreenOnRerun int `json:"went_green_on_rerun"`
+	FailingElsewhere int `json:"failing_elsewhere"`
+	Other            int `json:"other"`
+	Total            int `json:"total"`
+}
+
+// RedPRLaneRow represents one red PR E2E lane execution returned by GET /api/v1/kpi/prs/red.
+// Author names are intentionally omitted.
+type RedPRLaneRow struct {
+	ReportGroupID                 string    `json:"report_group_id"`
+	Repository                    string    `json:"repository"`
+	App                           string    `json:"app"`
+	Lane                          string    `json:"lane"`
+	Branch                        string    `json:"branch"`
+	GHPRNumber                    int       `json:"gh_pr_number"`
+	CommitSHA                     string    `json:"commit_sha"`
+	GHRunID                       string    `json:"gh_run_id"`
+	GHRunAttempt                  string    `json:"gh_run_attempt"`
+	Platform                      *string   `json:"platform"`
+	Framework                     string    `json:"framework"`
+	HasOrchestration              bool      `json:"has_orchestration"`
+	OrchStatus                    *string   `json:"orch_status"`
+	CreatedAt                     time.Time `json:"created_at"`
+	AgeSeconds                    int64     `json:"age_seconds"`
+	Settled                       bool      `json:"settled"`
+	StillRed                      bool      `json:"still_red"`
+	WentGreenOnRerun              bool      `json:"went_green_on_rerun"`
+	FailingOnMain                 bool      `json:"failing_on_main"`
+	OtherPRsCount                 int       `json:"other_prs_count"`
+	AllSignaturesFailingElsewhere bool      `json:"all_signatures_failing_elsewhere"`
+	FailedSignatureCount          int       `json:"failed_signature_count"`
+	TestsFailed                   int       `json:"tests_failed"`
+	Reason                        string    `json:"reason"`
+	RunURL                        string    `json:"run_url"`
 }

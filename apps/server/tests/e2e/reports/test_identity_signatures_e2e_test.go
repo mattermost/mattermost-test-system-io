@@ -47,6 +47,8 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	}
 	rows.Close()
 
+	down39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.down.sql")
+	up39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.up.sql")
 	down38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.down.sql")
 	up38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.up.sql")
 	down37SQL := testenv.ReadMigration(t, "000037_verdicts.down.sql")
@@ -56,6 +58,7 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	downSQL := testenv.ReadMigration(t, "000035_tests_and_failure_signatures.down.sql")
 	upSQL := testenv.ReadMigration(t, "000035_tests_and_failure_signatures.up.sql")
 
+	env.MustExec(t, down39SQL)
 	env.MustExec(t, down38SQL)
 	env.MustExec(t, down37SQL)
 	env.MustExec(t, down36SQL)
@@ -73,6 +76,7 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	env.MustExec(t, up36SQL)
 	env.MustExec(t, up37SQL)
 	env.MustExec(t, up38SQL)
+	env.MustExec(t, up39SQL)
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.tests'), to_regclass('public.failure_signatures')`).Scan(&testsReg, &sigsReg); err != nil {
 		t.Fatalf("check recreated tables: %v", err)
 	}

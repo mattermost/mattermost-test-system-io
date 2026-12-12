@@ -7,6 +7,100 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestParseConfiguredE2ELanes(t *testing.T) {
+	if got := parseConfiguredE2ELanes(nil); got != nil {
+		t.Fatalf("expected nil for empty input, got %+v", got)
+	}
+	if got := parseConfiguredE2ELanes([]string{"  ", ""}); got != nil {
+		t.Fatalf("expected nil for blank entries, got %+v", got)
+	}
+	got := parseConfiguredE2ELanes([]string{
+		" mattermost/mattermost : playwright-full ",
+		"Mattermost/Mattermost:playwright-full",
+		"desktop-pr",
+		"bad:",
+	})
+	if len(got) != 2 {
+		t.Fatalf("len = %d, want 2 (%+v)", len(got), got)
+	}
+	if got[0].repo != "mattermost/mattermost" || got[0].lane != "playwright-full" {
+		t.Fatalf("entry[0] = %+v", got[0])
+	}
+	if got[1].repo != "" || got[1].lane != "desktop-pr" {
+		t.Fatalf("entry[1] = %+v", got[1])
+	}
+
+	// Overlapping repo-scoped + wildcard entries must prune the subsumed repo-scoped entries regardless of order.
+	for _, tc := range []struct {
+		name string
+		raw  []string
+	}{
+		{
+			name: "repo_before_wildcard",
+			raw:  []string{"mattermost/mattermost:playwright-full", "playwright-full", "mattermost/desktop:desktop-pr"},
+		},
+		{
+			name: "wildcard_before_repo",
+			raw:  []string{"playwright-full", "mattermost/mattermost:playwright-full", "mattermost/desktop:desktop-pr"},
+		},
+		{
+			name: "star_prefix_wildcard",
+			raw:  []string{"mattermost/mattermost:playwright-full", "*:playwright-full", "mattermost/desktop:desktop-pr"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deduped := parseConfiguredE2ELanes(tc.raw)
+			if len(deduped) != 2 {
+				t.Fatalf("len = %d, want 2 (%+v)", len(deduped), deduped)
+			}
+			hasWildcardPW, hasDesktop := false, false
+			for _, e := range deduped {
+				if e.repo == "" && e.lane == "playwright-full" {
+					hasWildcardPW = true
+				}
+				if e.repo == "mattermost/desktop" && e.lane == "desktop-pr" {
+					hasDesktop = true
+				}
+			}
+			if !hasWildcardPW || !hasDesktop {
+				t.Fatalf("unexpected deduped entries: %+v", deduped)
+			}
+		})
+	}
+}
+
+func TestBuildRunURL(t *testing.T) {
+	got := buildRunURL(
+		"mattermost/mattermost",
+		"refs/heads/feat/my-pr",
+		"abcdef1234567890",
+		"playwright-full",
+		"",
+		"987654",
+		"2",
+	)
+	want := "/reports/mattermost/feat~my-pr/abcdef1/playwright-full?gh_run_id=987654&gh_run_attempt=2"
+	if got != want {
+		t.Fatalf("buildRunURL = %q, want %q", got, want)
+	}
+	if empty := buildRunURL("mattermost/mattermost", "", "abc", "lane", "", "1", "1"); empty != "/" {
+		t.Fatalf("expected '/' fallback for empty branch, got %q", empty)
+	}
+}
+
+func TestComputeGroupFlags_SinglePlatformStatsFallback(t *testing.T) {
+	flags := computeGroupFlags(
+		orchState{HasOrchestration: false},
+		testStatsJSONPayload{Total: 10, Failed: 2},
+		sliceCounts{},
+		1,
+		false, true, true,
+	)
+	if !flags.IsRed {
+		t.Fatal("expected single-platform test_stats_json-only fallback to set IsRed=true")
+	}
+}
+
 func TestAggregateGroupSlices_Attempt1AndPlatforms(t *testing.T) {
 	t1 := uuid.New()
 	t2 := uuid.New()

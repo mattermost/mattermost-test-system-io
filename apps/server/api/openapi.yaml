@@ -18,7 +18,6 @@ servers:
 tags:
   - name: auth
   - name: reports
-  - name: report-groups
   - name: orchestration
     description: |
       Test shard orchestration. CI controllers register a run with an ordered
@@ -32,7 +31,7 @@ tags:
       their GitHub Actions environment; no server-issued run_id is shared
       between the controller and worker jobs.
   - name: artifacts
-  - name: admin
+  - name: verdicts
   - name: health
   - name: system
 
@@ -200,6 +199,7 @@ paths:
         - in: header
           name: X-Admin-Key
           required: true
+          description: Admin bootstrap key. Missing or wrong returns 401.
           schema: { type: string }
       requestBody:
         required: true
@@ -230,6 +230,7 @@ paths:
                   role: { type: string }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports:
     get:
@@ -268,85 +269,149 @@ paths:
 
     post:
       tags: [reports]
-      summary: Upload a test report bundle
-      parameters:
-        - in: header
-          name: X-Report-Idempotency-Key
-          schema: { type: string, minLength: 16, maxLength: 128 }
-          required: false
-        - in: header
-          name: X-Report-Source
-          schema: { type: string }
-          required: false
-        - in: header
-          name: X-Report-Framework
-          schema: { type: string, enum: [playwright, cypress, detox, maestro] }
-          required: false
-        - in: header
-          name: X-Report-Repository
-          schema: { type: string }
-          required: false
-          description: "GitHub 'owner/repo' slug."
-        - in: header
-          name: X-Report-Branch
-          schema: { type: string }
-          required: false
-        - in: header
-          name: X-Report-Commit
-          schema: { type: string }
-          required: false
-        - in: header
-          name: X-Report-GH-Run-ID
-          schema: { type: string }
-          required: false
-        - in: header
-          name: X-Report-GH-Run-Number
-          schema: { type: string }
-          required: false
-        - in: header
-          name: X-Report-GH-Run-Attempt
-          schema: { type: string }
-          required: false
-          description: "Default '1' if omitted."
-        - in: header
-          name: X-Report-GH-PR-Number
-          schema: { type: integer }
-          required: false
-        - in: header
-          name: X-Report-GH-Job-ID
-          schema: { type: string }
-          required: false
-        - in: header
-          name: X-Report-GH-Job-Name
-          schema: { type: string }
-          required: false
+      summary: Retired single-shot bundle upload
+      deprecated: true
+      description: |
+        Returns 410 `ENDPOINT_RETIRED` once the caller is authenticated
+        (401 otherwise). Use the stateless flow:
+        `POST /reports/begin`, `POST /reports/register`, then
+        `POST /reports/upload/{rid}/{uid}/json` and `.../screenshots`.
+        The request body is intentionally not described or validated.
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '410':
+          description: Endpoint retired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/v1/reports/begin:
+    post:
+      tags: [reports]
+      summary: Upsert a report group (idempotent)
+      description: |
+        Upserts the report group for the composite key. Returns 200 whether the
+        group already existed or was just created. The first non-null
+        `total_reports_expected` supplied by Begin or Register sets the shard
+        count. A group previously completed without a count reopens if it
+        still needs more shards. A later different count returns 409
+        `EXPECTED_REPORTS_MISMATCH`. A different `run_group` returns 409
+        `RUN_GROUP_MISMATCH`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportBeginRequest' }
+      responses:
+        '200':
+          description: Group upserted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report_id]
+                properties:
+                  report_id:
+                    type: string
+                    format: uuid
+                    description: Report group ID; the `{rid}` of the upload routes.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: "`EXPECTED_REPORTS_MISMATCH` or `RUN_GROUP_MISMATCH`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+
+  /api/v1/reports/register:
+    post:
+      tags: [reports]
+      summary: Register one shard's report under its group
+      description: |
+        Upserts the report group, then creates (or re-opens) the report row for
+        `gh_job_id`. An optional `total_reports_expected` follows the same
+        first non-null rule as Begin. The response lists file paths accepted
+        or rejected by the path and size checks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportRegisterRequest' }
+      responses:
+        '200':
+          description: Report registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportRegisterResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: "`EXPECTED_REPORTS_MISMATCH` or `RUN_GROUP_MISMATCH`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+
+  /api/v1/reports/upload/{rid}/{uid}/json:
+    parameters:
+      - $ref: '#/components/parameters/ReportGroupID'
+      - $ref: '#/components/parameters/UploadID'
+    post:
+      tags: [reports]
+      summary: Stream Playwright/Cypress/Detox/Maestro result files
+      description: |
+        Send files in multipart parts named `files`. The handler stores each
+        accepted part under its relative filename regardless of the field name.
+        Parts with missing or invalid filenames are skipped. `files_total`
+        counts all parts and `files_uploaded` counts stored parts.
       requestBody:
         required: true
         content:
           multipart/form-data:
-            schema:
-              type: object
-              required: [bundle]
-              properties:
-                bundle:
-                  type: string
-                  format: binary
-                metadata:
-                  type: string
+            schema: { $ref: '#/components/schemas/ReportFilesUpload' }
       responses:
-        '201':
-          description: Report created
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Report' }
         '200':
-          description: Idempotent replay — existing report returned
+          description: Files stored; result extraction continues in the background
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Report' }
+              schema: { $ref: '#/components/schemas/ReportFilesUploadResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+
+  /api/v1/reports/upload/{rid}/{uid}/screenshots:
+    parameters:
+      - $ref: '#/components/parameters/ReportGroupID'
+      - $ref: '#/components/parameters/UploadID'
+    post:
+      tags: [reports]
+      summary: Stream screenshots and other attachments
+      description: |
+        Send files in multipart parts named `files`. The handler stores each
+        accepted part under its relative filename regardless of the field name.
+        Parts with missing or invalid filenames are skipped. `files_total`
+        counts all parts and `files_uploaded` counts stored parts.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/ReportFilesUpload' }
+      responses:
+        '200':
+          description: Screenshots stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportFilesUploadResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/repositories:
@@ -498,9 +563,11 @@ paths:
               schema: { $ref: '#/components/schemas/ReportDetail' }
         '404': { $ref: '#/components/responses/NotFound' }
     delete:
-      tags: [admin]
+      tags: [reports]
       responses:
         '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/reports/{id}/suites:
@@ -695,6 +762,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/TestHistoryObservation' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 
   /api/v1/reports/{id}/search:
     parameters:
@@ -797,6 +865,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/checkout:
@@ -866,6 +935,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/complete:
@@ -881,16 +951,20 @@ paths:
         a duplicate report against the same worker's already-completed lease
         for the run is a no-op and returns 200 (first answer wins).
 
-        Late reports (received after the lease deadline) are accepted and
-        recorded as additional attempts on the corresponding specs. They do
-        NOT change unit state if the unit has already finalized via another
-        worker's subsequent lease.
+        Late reports (received after the lease deadline or after the lease was
+        already released) are accepted and recorded on the corresponding attempts.
+        Whether or not a report arrived late, `/complete` skips any unit no
+        longer leased to the reporting lease (for example, reset to `pending`
+        after expiry, re-leased to another worker, or already finalized); unit
+        state is preserved and those unit IDs are returned in
+        `superseded_unit_ids`.
 
         Reports from a worker that never had a lease issued for this run
         (no matching (run, gh_job_id) row in `leases`) are rejected with 404.
 
         The report MUST cover ALL specs in the leased unit set, atomically.
-        Partial reports are rejected with 400.
+        Partial reports are rejected with 400. Requests over the configured
+        completion body limit (default 64 MiB) return 413.
       security:
         - apiKey: []
         - bearer: []
@@ -911,6 +985,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/no-work:
@@ -973,6 +1048,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/orchestration/screenshots:
@@ -1115,6 +1191,7 @@ paths:
       tags: [orchestration]
       summary: List runs matching a display identity
       operationId: orchestrationListRuns
+      security: []
       description: |
         Lists every orchestration run matching the dashboard URL's display
         identity: repository (full slug or trailing segment), commit_sha (full
@@ -1174,38 +1251,9 @@ paths:
       tags: [artifacts]
       responses:
         '302': { description: Redirect to presigned S3 URL }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-
-  /api/v1/report-groups:
-    get:
-      tags: [report-groups]
-      responses:
-        '200':
-          description: Report groups list
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/ReportGroup' }
-    post:
-      tags: [report-groups]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [slug, display_name]
-              properties:
-                slug: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$' }
-                display_name: { type: string }
-                description: { type: string, nullable: true }
-      responses:
-        '201':
-          description: Created report group
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ReportGroup' }
 
   /api/v1/ws:
     get:
@@ -1219,119 +1267,58 @@ paths:
       responses:
         '101': { description: Switching Protocols (WebSocket) }
 
-  /api/v1/admin/api-keys:
+  /api/v1/verdicts:
+    post:
+      tags: [verdicts]
+      summary: Persist or supersede a batch of AI triage verdicts
+      description: |
+        Persist a batch of AI triage verdicts. When `report_group_id` is supplied,
+        active verdicts for the same `(report_group_id, test_id, signature_id)` target
+        are replayed idempotently if identical or superseded otherwise. When
+        `report_group_id` is omitted or `null`, each item inserts a new verdict.
+        The total serialized request body is capped at 4 MiB (returns `413` if exceeded).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VerdictsBatchRequest' }
+      responses:
+        '200':
+          description: Verdicts persisted, superseded, or replayed idempotently (when report_group_id is supplied)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerdictsBatchResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+
+  /api/v1/verdicts/by-signature/{fingerprint}:
+    parameters:
+      - in: path
+        name: fingerprint
+        required: true
+        schema: { type: string, minLength: 1 }
+      - in: query
+        name: window_days
+        required: false
+        schema: { type: integer, minimum: 1, maximum: 365, default: 90 }
+      - in: query
+        name: repository
+        required: false
+        schema: { type: string, minLength: 1 }
     get:
-      tags: [admin]
+      tags: [verdicts]
+      summary: Look up latest non-superseded verdict for a failure signature fingerprint
+      security: []
       responses:
         '200':
-          description: API keys list
+          description: Latest non-superseded verdict in the lookup window
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/APIKeySummary' }
-    post:
-      tags: [admin]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: { type: string }
-      responses:
-        '201':
-          description: Issued; plaintext shown once
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [api_key, plaintext]
-                properties:
-                  api_key: { $ref: '#/components/schemas/APIKeySummary' }
-                  plaintext: { type: string }
-
-  /api/v1/admin/api-keys/{id}/rotate:
-    parameters:
-      - in: path
-        name: id
-        schema: { type: string, format: uuid }
-        required: true
-    post:
-      tags: [admin]
-      responses:
-        '200':
-          description: Rotated; new plaintext shown once
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [api_key, plaintext]
-                properties:
-                  api_key: { $ref: '#/components/schemas/APIKeySummary' }
-                  plaintext: { type: string }
-
-  /api/v1/admin/api-keys/{id}:
-    parameters:
-      - in: path
-        name: id
-        schema: { type: string, format: uuid }
-        required: true
-    delete:
-      tags: [admin]
-      responses:
-        '204': { description: Revoked }
-
-  /api/v1/admin/oidc-policies:
-    get:
-      tags: [admin]
-      responses:
-        '200':
-          description: OIDC policies list
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/OIDCPolicy' }
-    post:
-      tags: [admin]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/OIDCPolicyInput' }
-      responses:
-        '201':
-          description: Created OIDC policy
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/OIDCPolicy' }
-
-  /api/v1/admin/oidc-policies/{id}:
-    parameters:
-      - in: path
-        name: id
-        schema: { type: string, format: uuid }
-        required: true
-    put:
-      tags: [admin]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/OIDCPolicyInput' }
-      responses:
-        '200':
-          description: Updated OIDC policy
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/OIDCPolicy' }
-    delete:
-      tags: [admin]
-      responses:
-        '204': { description: Deleted }
+              schema: { $ref: '#/components/schemas/Verdict' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
 components:
   securitySchemes:
@@ -1350,6 +1337,20 @@ components:
       in: cookie
       name: tsio_session
       description: Opaque server-side session for human users.
+
+  parameters:
+    ReportGroupID:
+      in: path
+      name: rid
+      required: true
+      schema: { type: string, format: uuid }
+      description: Report group ID returned by `/reports/begin` or `/reports/register`.
+    UploadID:
+      in: path
+      name: uid
+      required: true
+      schema: { type: string, format: uuid }
+      description: Report ID (`upload_id`) returned by `/reports/register`.
 
   schemas:
     HealthStatus:
@@ -1451,23 +1452,25 @@ components:
             total: { type: integer }
 
     ReportSummary:
-      type: object
-      required: [id, short_id, name, status, framework, repository, branch, commit, gh_run_id, gh_run_attempt, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        short_id: { type: string }
-        name: { type: string }
-        status: { type: string, enum: [in_progress, completed] }
-        framework: { type: string, enum: [playwright, cypress, detox, maestro] }
-        test_stats: { $ref: '#/components/schemas/TestStats' }
-        orchestration: { $ref: '#/components/schemas/OrchestrationSummary' }
-        repository: { type: string }
-        branch: { type: string }
-        commit: { type: string }
-        gh_run_id: { type: string }
-        gh_pr_number: { type: integer }
-        gh_run_attempt: { type: string }
-        created_at: { type: string, format: date-time }
+      allOf:
+        - $ref: '#/components/schemas/RunContext'
+        - type: object
+          required: [id, short_id, name, status, framework, repository, branch, commit, gh_run_id, gh_run_attempt, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            short_id: { type: string }
+            name: { type: string }
+            status: { type: string, enum: [in_progress, completed] }
+            framework: { type: string, enum: [playwright, cypress, detox, maestro] }
+            test_stats: { $ref: '#/components/schemas/TestStats' }
+            orchestration: { $ref: '#/components/schemas/OrchestrationSummary' }
+            repository: { type: string }
+            branch: { type: string }
+            commit: { type: string }
+            gh_run_id: { type: string }
+            gh_pr_number: { type: integer }
+            gh_run_attempt: { type: string }
+            created_at: { type: string, format: date-time }
 
     ReportEntry:
       type: object
@@ -1477,6 +1480,7 @@ components:
         short_id: { type: string }
         gh_job_id: { type: string }
         gh_job_name: { type: string }
+        platform: { type: string, nullable: true }
         display_name: { type: string }
         status: { type: string, enum: [pending, processing, complete, failed] }
         created_at: { type: string, format: date-time }
@@ -1494,36 +1498,6 @@ components:
               items: { $ref: '#/components/schemas/ReportEntry' }
             error_message: { type: string }
 
-    Report:
-      type: object
-      description: Go-native report shape returned by the upload endpoint.
-      required: [id, report_group_id, source, framework, status, gh_run_attempt, total_cases, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        report_group_id: { type: string, format: uuid }
-        source: { type: string }
-        framework: { type: string, enum: [playwright, cypress, detox, maestro] }
-        repository: { type: string, nullable: true }
-        branch: { type: string, nullable: true }
-        commit_sha: { type: string, nullable: true }
-        gh_run_id: { type: string, nullable: true }
-        gh_run_number: { type: string, nullable: true }
-        gh_run_attempt: { type: string }
-        gh_pr_number: { type: integer, nullable: true }
-        gh_job_id: { type: string, nullable: true }
-        gh_job_name: { type: string, nullable: true }
-        status: { type: string, enum: [ingesting, ready, failed] }
-        total_suites: { type: integer }
-        total_cases: { type: integer }
-        passed_cases: { type: integer }
-        failed_cases: { type: integer }
-        skipped_cases: { type: integer }
-        flaky_cases: { type: integer }
-        duration_ms: { type: integer, nullable: true }
-        created_at: { type: string, format: date-time }
-        ingested_at: { type: string, format: date-time, nullable: true }
-        ingest_error: { type: string, nullable: true }
-
     ReportListResponse:
       type: object
       required: [reports, total, limit, offset]
@@ -1536,21 +1510,23 @@ components:
         offset: { type: integer }
 
     IndividualReportSummary:
-      type: object
-      required: [id, short_id, report_group_id, name, status, created_at]
-      properties:
-        id: { type: string }
-        short_id: { type: string }
-        report_group_id: { type: string }
-        name: { type: string }
-        status: { type: string }
-        repository: { type: string }
-        branch: { type: string }
-        commit: { type: string }
-        test_stats: { $ref: '#/components/schemas/TestStats' }
-        orchestration: { $ref: '#/components/schemas/OrchestrationSummary' }
-        duration_ms: { type: integer }
-        created_at: { type: string, format: date-time }
+      allOf:
+        - $ref: '#/components/schemas/RunContext'
+        - type: object
+          required: [id, short_id, report_group_id, name, status, created_at]
+          properties:
+            id: { type: string }
+            short_id: { type: string }
+            report_group_id: { type: string }
+            name: { type: string }
+            status: { type: string }
+            repository: { type: string }
+            branch: { type: string }
+            commit: { type: string }
+            test_stats: { $ref: '#/components/schemas/TestStats' }
+            orchestration: { $ref: '#/components/schemas/OrchestrationSummary' }
+            duration_ms: { type: integer }
+            created_at: { type: string, format: date-time }
 
     IndividualReportListResponse:
       type: object
@@ -1564,24 +1540,26 @@ components:
         offset: { type: integer }
 
     RunEntry:
-      type: object
-      required: [report_id, framework, name, status, branch, commit, short_sha, gh_run_attempt, created_at, url_path]
-      properties:
-        report_id: { type: string }
-        framework: { type: string }
-        name: { type: string }
-        status: { type: string }
-        branch: { type: string }
-        commit: { type: string }
-        short_sha: { type: string }
-        run_number: { type: string }
-        gh_run_attempt: { type: string }
-        gh_run_id: { type: string }
-        gh_pr_number: { type: integer }
-        test_stats: { $ref: '#/components/schemas/TestStats' }
-        orchestration: { $ref: '#/components/schemas/OrchestrationSummary' }
-        created_at: { type: string, format: date-time }
-        url_path: { type: string }
+      allOf:
+        - $ref: '#/components/schemas/RunContext'
+        - type: object
+          required: [report_id, framework, name, status, branch, commit, short_sha, gh_run_attempt, created_at, url_path]
+          properties:
+            report_id: { type: string }
+            framework: { type: string }
+            name: { type: string }
+            status: { type: string }
+            branch: { type: string }
+            commit: { type: string }
+            short_sha: { type: string }
+            run_number: { type: string }
+            gh_run_attempt: { type: string }
+            gh_run_id: { type: string }
+            gh_pr_number: { type: integer }
+            test_stats: { $ref: '#/components/schemas/TestStats' }
+            orchestration: { $ref: '#/components/schemas/OrchestrationSummary' }
+            created_at: { type: string, format: date-time }
+            url_path: { type: string }
 
     RepositoryGroup:
       type: object
@@ -1734,10 +1712,17 @@ components:
         duration_ms: { type: integer, nullable: true }
         error_message: { type: string, nullable: true }
         error_stack: { type: string, nullable: true }
+        project: { type: string, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
         annotations:
           type: array
           items: { type: object }
         ordinal: { type: integer }
+        test_id: { type: string, format: uuid, nullable: true }
+        signature_id: { type: string, format: uuid, nullable: true }
+        signature_fingerprint: { type: string, nullable: true }
 
     TestSpec:
       type: object
@@ -1815,56 +1800,117 @@ components:
           type: array
           items: { $ref: '#/components/schemas/SearchSuiteResult' }
 
-    ReportGroup:
+    RunContext:
       type: object
-      required: [id, slug, display_name]
       properties:
-        id: { type: string, format: uuid }
-        slug: { type: string }
-        display_name: { type: string }
-        description: { type: string, nullable: true }
-        created_at: { type: string, format: date-time }
+        stage:
+          type: string
+          enum: [pr, main, release, nightly, manual, other]
+          nullable: true
+        event_name: { type: string, nullable: true }
+        base_ref: { type: string, nullable: true }
+        head_ref: { type: string, nullable: true }
+        platform: { type: string, nullable: true }
+        server_version: { type: string, nullable: true }
+        app_version: { type: string, nullable: true }
+        edition: { type: string, nullable: true }
 
-    APIKeySummary:
+    RunContextRequest:
       type: object
-      required: [id, name, key_prefix, status, created_at]
       properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        key_prefix: { type: string }
-        status: { type: string, enum: [active, rotating, revoked] }
-        created_at: { type: string, format: date-time }
-        last_used_at: { type: string, format: date-time, nullable: true }
-        revoked_at: { type: string, format: date-time, nullable: true }
+        stage:
+          type: string
+          pattern: '^\s*(?:[Pp][Rr]|[Mm][Aa][Ii][Nn]|[Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Nn][Ii][Gg][Hh][Tt][Ll][Yy]|[Mm][Aa][Nn][Uu][Aa][Ll]|[Oo][Tt][Hh][Ee][Rr]|)\s*$'
+          nullable: true
+          description: "Run stage (case- and whitespace-insensitive; normalized by the handler to pr, main, release, nightly, manual, or other)."
+        event_name: { type: string, nullable: true }
+        base_ref: { type: string, nullable: true }
+        head_ref: { type: string, nullable: true }
+        platform: { type: string, nullable: true }
+        server_version: { type: string, nullable: true }
+        app_version: { type: string, nullable: true }
+        edition: { type: string, nullable: true }
 
-    OIDCPolicy:
-      type: object
-      required: [id, name, enabled, priority, grant_role]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        enabled: { type: boolean }
-        priority: { type: integer }
-        match_repository: { type: string, nullable: true }
-        match_repository_owner: { type: string, nullable: true }
-        match_workflow: { type: string, nullable: true }
-        match_ref: { type: string, nullable: true }
-        match_environment: { type: string, nullable: true }
-        grant_role: { type: string, enum: [uploader, viewer, editor, admin, denied] }
+    ReportGroupKey:
+      allOf:
+        - $ref: '#/components/schemas/RunContextRequest'
+        - type: object
+          required: [repository, commit, gh_run_id, framework, name]
+          properties:
+            repository: { type: string, minLength: 1, description: "GitHub 'owner/repo' slug." }
+            commit: { type: string, minLength: 1 }
+            gh_run_id: { type: string, minLength: 1 }
+            gh_run_attempt: { type: string, description: "Defaults to '1' when omitted." }
+            framework: { type: string, enum: [playwright, cypress, detox, maestro] }
+            name: { type: string, minLength: 1 }
+            run_group: { type: string }
+            branch: { type: string }
+            gh_pr_number: { type: integer, nullable: true }
 
-    OIDCPolicyInput:
+    ReportBeginRequest:
+      allOf:
+        - $ref: '#/components/schemas/ReportGroupKey'
+        - type: object
+          required: [total_reports_expected]
+          properties:
+            total_reports_expected: { type: integer, minimum: 1, description: "Shard count; the group auto-finalizes when this many reports complete." }
+
+    DeclaredFile:
       type: object
-      required: [name, grant_role]
       properties:
-        name: { type: string }
-        enabled: { type: boolean, default: true }
-        priority: { type: integer, default: 100 }
-        match_repository: { type: string, nullable: true }
-        match_repository_owner: { type: string, nullable: true }
-        match_workflow: { type: string, nullable: true }
-        match_ref: { type: string, nullable: true }
-        match_environment: { type: string, nullable: true }
-        grant_role: { type: string, enum: [uploader, viewer, editor, admin, denied] }
+        path: { type: string }
+        size: { type: integer, format: int64 }
+
+    ReportRegisterRequest:
+      allOf:
+        - $ref: '#/components/schemas/ReportGroupKey'
+        - type: object
+          properties:
+            total_reports_expected: { type: integer, minimum: 1, nullable: true }
+            gh_job_id: { type: string }
+            gh_job_name: { type: string }
+            json_files:
+              type: array
+              nullable: true
+              items: { $ref: '#/components/schemas/DeclaredFile' }
+            screenshots:
+              type: array
+              nullable: true
+              items: { $ref: '#/components/schemas/DeclaredFile' }
+            environment_metadata: { type: object, additionalProperties: true, nullable: true }
+
+    RejectedFile:
+      type: object
+      required: [path, reason]
+      properties:
+        path: { type: string }
+        reason: { type: string, enum: [UNSAFE_PATH, TOO_LARGE] }
+
+    ReportRegisterResponse:
+      type: object
+      required: [report_id, upload_id, reports_in_group, accepted_json_files, rejected_json_files, accepted_screenshots, rejected_screenshots]
+      properties:
+        report_id: { type: string, format: uuid, description: "Report group ID (`{rid}`)." }
+        upload_id: { type: string, format: uuid, description: "Report ID (`{uid}`)." }
+        reports_in_group: { type: integer }
+        accepted_json_files: { type: array, items: { type: string } }
+        rejected_json_files: { type: array, items: { $ref: '#/components/schemas/RejectedFile' } }
+        accepted_screenshots: { type: array, items: { type: string } }
+        rejected_screenshots: { type: array, items: { $ref: '#/components/schemas/RejectedFile' } }
+
+    ReportFilesUpload:
+      type: object
+      properties:
+        files:
+          type: array
+          items: { type: string, format: binary }
+
+    ReportFilesUploadResult:
+      type: object
+      required: [files_uploaded, files_total]
+      properties:
+        files_uploaded: { type: integer }
+        files_total: { type: integer }
 
     # ─── Test shard orchestration ──────────────────────────────────────────────
 
@@ -1930,6 +1976,7 @@ components:
     BeginRunRequest:
       allOf:
         - $ref: '#/components/schemas/CompositeIdentity'
+        - $ref: '#/components/schemas/RunContextRequest'
         - type: object
           required: [dispatch_units, total_reports_expected]
           properties:
@@ -1976,19 +2023,20 @@ components:
               type: integer
               minimum: 1
               description: |
-                Number of per-shard reports the run will produce (== the
-                worker matrix size). Frozen on first /reports/begin; the
-                report group auto-finalizes once that many child reports
-                reach `complete`. A subsequent /reports/begin with a
-                different value returns 409 EXPECTED_REPORTS_MISMATCH.
+                Number of per-shard reports the run will produce (the worker
+                matrix size). The report-group API keeps the first non-null
+                count and returns 409 `EXPECTED_REPORTS_MISMATCH` for a later
+                different count.
             dispatch_units:
               type: array
               minItems: 1
-              maxItems: 5000
               description: |
                 Ordered list. Each entry addresses exactly one spec file.
                 The orchestrator dispatches in this exact order (FIFO);
-                index 0 is dispatched first.
+                index 0 is dispatched first. The count is capped by the
+                server's `TSIO_ORCH_MAX_SPECS_PER_RUN` (default 5000), which
+                the handler enforces: a longer list returns 400
+                `TOO_MANY_SPECS`.
               items:
                 type: object
                 required: [spec_path]
@@ -2006,9 +2054,10 @@ components:
           properties:
             batch_size:
               type: integer
-              minimum: 1
-              maximum: 64
               default: 1
+              description: |
+                Units to lease in one checkout. The server uses 1 for
+                nonpositive values and 64 for values above 64.
 
     CheckoutResponse:
       type: object
@@ -2138,14 +2187,12 @@ components:
       properties:
         title:
           type: string
-          minLength: 1
-          maxLength: 1024
-          description: The test case's leaf title.
+          description: |
+            The test case's leaf title. May be empty: workers send "" for an
+            untitled test, and the server stores `test_cases` as-is.
         full_title:
           type: string
-          minLength: 1
-          maxLength: 4096
-          description: Ancestor-prefixed path (e.g. "Login > logs in with email").
+          description: Ancestor-prefixed path (e.g. "Login > logs in with email"). May be empty.
         status:
           $ref: '#/components/schemas/TestCaseStatus'
         retry_count:
@@ -2250,12 +2297,14 @@ components:
           type: boolean
         late_report:
           type: boolean
-          description: True if the report was received after the lease deadline.
+          description: True if the report was received after the lease deadline or after the lease was already released.
         unit_states_changed:
           type: array
           description: |
-            Empty when the report was late and unit state was already
-            terminal.
+            Units whose dispatch state was transitioned by this report.
+            Excludes units whose outcomes were skipped (for example because
+            ownership moved to another lease or the unit state was already
+            terminal).
           items:
             type: object
             required: [unit_id, new_state]
@@ -2264,6 +2313,13 @@ components:
               new_state:
                 type: string
                 enum: [completed_pass, completed_fail, completed_skipped]
+        superseded_unit_ids:
+          type: array
+          description: |
+            Dispatch unit IDs in this report whose active ownership had already
+            moved away from this lease (reclaimed, re-leased, or finalized).
+            Empty array when all units were still owned by this lease.
+          items: { type: string, format: uuid }
         counts:
           type: object
           description: |
@@ -2386,21 +2442,27 @@ components:
 
     CurrentLease:
       type: object
-      required: [id, gh_job_name, gh_job_id, issued_at, deadline]
+      required: [id, gh_job_name, gh_job_id, kind, issued_at, deadline]
       properties:
         id: { type: string, format: uuid }
         gh_job_name: { type: string }
         gh_job_id: { type: string }
+        kind:
+          type: string
+          enum: [fresh, reclaim, retest]
         issued_at: { type: string, format: date-time }
         deadline: { type: string, format: date-time }
 
     Attempt:
       type: object
-      required: [id, lease_id, spec_path, late_report, expired, created_at, gh_job_name, gh_job_id]
+      required: [id, lease_id, spec_path, kind, late_report, expired, created_at, gh_job_name, gh_job_id]
       properties:
         id: { type: string, format: uuid }
         lease_id: { type: string, format: uuid }
         spec_path: { type: string }
+        kind:
+          type: string
+          enum: [fresh, reclaim, retest]
         status:
           type: string
           nullable: true
@@ -2419,7 +2481,7 @@ components:
           nullable: true
         late_report:
           type: boolean
-          description: True if the worker reported after the lease deadline.
+          description: True if the worker reported after the lease deadline or after the lease was already released.
         expired:
           type: boolean
           description: True once the reaper marked the lease expired (persists through any later late report).
@@ -2436,6 +2498,88 @@ components:
             previously returned by /api/v1/orchestration/screenshots so the
             dashboard can render failure screenshots inline via /files/{key}.
           items: { $ref: '#/components/schemas/SpecResultTestCase' }
+
+    VerdictCreateItem:
+      type: object
+      required: [label]
+      properties:
+        test_id: { type: string, format: uuid, nullable: true }
+        signature_id: { type: string, format: uuid, nullable: true }
+        fingerprint: { type: string, minLength: 1, nullable: true }
+        label: { type: string, minLength: 1 }
+        decided_by: { type: string, nullable: true }
+        rule: { type: string, nullable: true }
+        confidence: { type: number, minimum: 0, maximum: 1, nullable: true }
+        summary: { type: string, nullable: true }
+        model: { type: string, nullable: true }
+        triage_url: { type: string, nullable: true, description: "Optional HTTP/HTTPS link to the triage run (without credentials, query parameters, or secrets)" }
+        error_context:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: Optional structured diagnostic context (serialized JSON must not exceed 65,536 bytes / 64 KiB; secrets are redacted server-side).
+        reused_from_id: { type: string, format: uuid, nullable: true }
+
+    VerdictsBatchRequest:
+      type: object
+      required: [repository, verdicts]
+      properties:
+        repository: { type: string, minLength: 1 }
+        report_group_id: { type: string, format: uuid, nullable: true, description: "Optional report group ID; enables idempotent replay/supersede per (report_group_id, test_id, signature_id)" }
+        verdicts:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { $ref: '#/components/schemas/VerdictCreateItem' }
+
+    CreatedVerdict:
+      type: object
+      required: [id, repository, label, created_at, created]
+      properties:
+        id: { type: string, format: uuid }
+        report_group_id: { type: string, format: uuid, nullable: true }
+        repository: { type: string }
+        test_id: { type: string, format: uuid, nullable: true }
+        signature_id: { type: string, format: uuid, nullable: true }
+        label: { type: string }
+        decided_by: { type: string, nullable: true }
+        rule: { type: string, nullable: true }
+        confidence: { type: number, nullable: true }
+        summary: { type: string, nullable: true }
+        model: { type: string, nullable: true }
+        triage_url: { type: string, nullable: true, description: "Optional HTTP/HTTPS link to the triage run" }
+        reused_from_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        created: { type: boolean }
+        superseded_id: { type: string, format: uuid, nullable: true }
+
+    VerdictsBatchResponse:
+      type: object
+      required: [verdicts]
+      properties:
+        verdicts:
+          type: array
+          items: { $ref: '#/components/schemas/CreatedVerdict' }
+
+    Verdict:
+      type: object
+      required: [id, repository, signature_id, fingerprint, label, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        report_group_id: { type: string, format: uuid, nullable: true }
+        repository: { type: string }
+        test_id: { type: string, format: uuid, nullable: true }
+        signature_id: { type: string, format: uuid }
+        fingerprint: { type: string }
+        label: { type: string }
+        decided_by: { type: string, nullable: true }
+        rule: { type: string, nullable: true }
+        confidence: { type: number, nullable: true }
+        summary: { type: string, nullable: true }
+        model: { type: string, nullable: true }
+        triage_url: { type: string, nullable: true, description: "Optional HTTP/HTTPS link to the triage run" }
+        reused_from_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
 
     Error:
       type: object

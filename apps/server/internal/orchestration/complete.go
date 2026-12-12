@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // CompleteOutcome summarizes the side-effects of a successful RecordCompletion
@@ -55,6 +57,7 @@ type CompleteOutcome struct {
 	LateReport        bool
 	Idempotent        bool // true when the lease was already released-completed (first answer wins)
 	UnitStatesChanged []UnitStateChange
+	SupersededUnitIDs []uuid.UUID
 	RunNowCompleted   bool
 	RunCounts         RunCounts
 }
@@ -72,93 +75,92 @@ func (s *Store) RecordCompletion(
 	worker WorkerIdentity,
 	results []SpecResult,
 ) (*CompleteOutcome, error) {
+	receivedAt := time.Now().UTC()
+
 	run, err := s.FindRunByIdentity(ctx, identity)
 	if err != nil {
 		return nil, err
 	}
 
-	lease, err := s.FindLeaseByWorker(ctx, run.ID, worker)
-	if err != nil {
-		return nil, err
-	}
-
-	// Idempotent path: if the lease is already released as 'completed', first
-	// answer wins (no DB mutation, no events).
-	if lease.ReleasedAt != nil && lease.ReleaseReason != nil && *lease.ReleaseReason == LeaseReleaseCompleted {
-		logEvent(ctx, s.Logger, "orchestration.complete.idempotent", "orchestration complete idempotent replay", run,
-			slog.String("gh_job_id", worker.GHJobID),
-			slog.String("lease_id", lease.ID.String()),
-		)
-		logMetric(ctx, s.Logger, "orchestration_completions_total", "late_idempotent", 1)
-		return &CompleteOutcome{
-			LeaseID:    lease.ID,
-			Idempotent: true,
-			LateReport: false,
-			RunCounts:  run.Counts,
-		}, nil
-	}
-
-	// All-or-nothing: results must cover every (lease, spec_path) attempt row.
-	specsInLease, err := s.specsForLease(ctx, lease.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateResultsCoverLease(results, specsInLease); err != nil {
-		return nil, err
-	}
-
-	now := time.Now().UTC()
-	lateReport := isLateReport(now, lease.Deadline)
-
 	var (
-		stateChanges    []UnitStateChange
-		runNowCompleted bool
-		updatedCounts   RunCounts
-		replayed        bool
+		lease             *Lease
+		idempotent        bool
+		lateReport        bool
+		stateChanges      []UnitStateChange
+		supersededUnitIDs = []uuid.UUID{}
+		supersededUnits   []supersededUnit
+		runNowCompleted   bool
+		updatedCounts     RunCounts
 	)
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
-		// Lock the lease first (lock order: lease, units, run) and re-check it:
-		// a retried /complete can race the original request still in flight.
-		var reason *string
-		if err := tx.QueryRow(ctx, `
-			SELECT release_reason FROM leases WHERE id = $1 FOR UPDATE
-		`, lease.ID).Scan(&reason); err != nil {
-			return fmt.Errorf("lock lease: %w", err)
-		}
-		if reason != nil && *reason == LeaseReleaseCompleted {
-			replayed = true
-			counts, _, err := readRunCountsTx(ctx, tx, run.ID)
-			updatedCounts = counts
+		// Lock the lease row first, matching expireOneLease's lock order
+		// (leases -> attempts -> dispatch_units -> orchestration_runs).
+		// Leases are keyed by (run, gh_job_name, gh_job_id) per OpenAPI contract; each GHA job has a distinct gh_job_id.
+		var err error
+		lease, err = findLeaseByWorkerForUpdateTx(ctx, tx, run.ID, worker)
+		if err != nil {
 			return err
 		}
 
+		// Idempotent path: if the lease is already released as 'completed',
+		// first answer wins (no DB mutation, no events).
+		if lease.ReleasedAt != nil && lease.ReleaseReason != nil && *lease.ReleaseReason == LeaseReleaseCompleted {
+			counts, _, err := readRunCountsAndStatusTx(ctx, tx, run.ID)
+			if err != nil {
+				return err
+			}
+			idempotent = true
+			updatedCounts = counts
+			return nil
+		}
+
+		// All-or-nothing: results must cover every (lease, spec_path) attempt row.
+		specsInLease, err := specsForLeaseTx(ctx, tx, lease.ID)
+		if err != nil {
+			return err
+		}
+		if err := validateResultsCoverLease(results, specsInLease); err != nil {
+			return err
+		}
+
+		now := time.Now().UTC()
+		lateReport = isLateReportOrReleased(receivedAt, lease.Deadline, lease.ReleasedAt)
 		// Update the per-spec attempts rows.
 		if err := updateAttemptsForCompletionTx(ctx, tx, lease.ID, results, lateReport, now); err != nil {
 			return err
 		}
 
-		// Group results by dispatch_unit so we can compute per-unit outcomes.
+		// Group results by dispatch_unit and lock each unit FOR UPDATE OF du.
 		unitOutcomes, err := groupResultsByUnitTx(ctx, tx, lease.ID, results)
 		if err != nil {
 			return err
 		}
 
-		retestCfg := runRetestConfig{
-			RetestOnFail: run.RetestOnFail,
-			RetestBudget: run.RetestBudget,
-		}
 		for _, uo := range unitOutcomes {
-			change, applied, err := finalizeUnitStateTx(ctx, tx, run.ID, lease.ID, uo, now, lateReport, retestCfg)
+			change, applied, err := finalizeUnitStateTx(ctx, tx, lease.ID, uo, now)
 			if err != nil {
 				return err
 			}
 			if applied {
 				stateChanges = append(stateChanges, change)
+			} else {
+				supersededUnitIDs = append(supersededUnitIDs, uo.UnitID)
+				kind, err := ownerLeaseKindTx(ctx, tx, uo.CurrentLeaseID)
+				if err != nil {
+					return err
+				}
+				supersededUnits = append(supersededUnits, supersededUnit{UnitID: uo.UnitID, State: uo.CurrentState, OwnerLeaseKind: kind})
 			}
 		}
 
-		// Release the lease (idempotent guard: only when still active).
+		if len(stateChanges) > 0 {
+			if err := recountRunCountersTx(ctx, tx, run.ID, false, true); err != nil {
+				return err
+			}
+		}
+
+		// Release the lease (preserve prior release_reason if already expired/timed out).
 		if _, err := tx.Exec(ctx, `
 			UPDATE leases
 			   SET released_at = COALESCE(released_at, $2),
@@ -169,36 +171,44 @@ func (s *Store) RecordCompletion(
 		}
 
 		// Re-read run counters and decide on completion transition.
-		counts, status, err := readRunCountsTx(ctx, tx, run.ID)
+		counts, status, err := readRunCountsAndStatusTx(ctx, tx, run.ID)
 		if err != nil {
 			return err
 		}
 		updatedCounts = counts
 
 		if status == RunStatusInProgress && counts.Pending == 0 && counts.Leased == 0 && counts.RetestEligible == 0 {
-			if _, err := tx.Exec(ctx, `
+			tag, err := tx.Exec(ctx, `
 				UPDATE orchestration_runs
 				   SET status = 'completed',
 				       terminal_at = $2,
-				       updated_at = now()
+				       updated_at = clock_timestamp()
 				 WHERE id = $1 AND status = 'in_progress'
-			`, run.ID, now); err != nil {
+			`, run.ID, now)
+			if err != nil {
 				return fmt.Errorf("transition run completed: %w", err)
 			}
-			runNowCompleted = true
+			runNowCompleted = tag.RowsAffected() > 0
 		}
 		return nil
 	})
 	if txErr != nil {
 		return nil, txErr
 	}
-	if replayed {
+
+	if idempotent {
 		logEvent(ctx, s.Logger, "orchestration.complete.idempotent", "orchestration complete idempotent replay", run,
 			slog.String("gh_job_id", worker.GHJobID),
 			slog.String("lease_id", lease.ID.String()),
 		)
 		logMetric(ctx, s.Logger, "orchestration_completions_total", "late_idempotent", 1)
-		return &CompleteOutcome{LeaseID: lease.ID, Idempotent: true, RunCounts: updatedCounts}, nil
+		return &CompleteOutcome{
+			LeaseID:           lease.ID,
+			Idempotent:        true,
+			LateReport:        false,
+			SupersededUnitIDs: []uuid.UUID{},
+			RunCounts:         updatedCounts,
+		}, nil
 	}
 
 	for _, change := range stateChanges {
@@ -212,6 +222,7 @@ func (s *Store) RecordCompletion(
 		)
 		logMetric(ctx, s.Logger, "orchestration_completions_total", attemptOutcomeFromUnitState(change.ToState), 1)
 	}
+	logSupersededUnits(ctx, s.Logger, run, worker.GHJobID, lease.ID, lateReport, supersededUnits)
 	if runNowCompleted {
 		durationMs := time.Since(run.StartedAt).Milliseconds()
 		logEvent(ctx, s.Logger, "orchestration.run.completed", "orchestration run completed", run,
@@ -227,15 +238,17 @@ func (s *Store) RecordCompletion(
 		LateReport:        lateReport,
 		Idempotent:        false,
 		UnitStatesChanged: stateChanges,
+		SupersededUnitIDs: supersededUnitIDs,
 		RunNowCompleted:   runNowCompleted,
 		RunCounts:         updatedCounts,
 	}, nil
 }
 
-// readRunCountsTx reads the run's materialized counters and status.
-func readRunCountsTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) (RunCounts, string, error) {
-	var c RunCounts
-	var status string
+func readRunCountsAndStatusTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) (RunCounts, string, error) {
+	var (
+		c      RunCounts
+		status string
+	)
 	err := tx.QueryRow(ctx, `
 		SELECT pending_count, leased_count, retest_eligible_count,
 		       completed_pass_count, completed_fail_count, completed_skipped_count,
@@ -267,11 +280,10 @@ func attemptOutcomeFromUnitState(state string) string {
 	return state
 }
 
-// specsForLease returns every (dispatch_unit_id, spec_path) pair attached to
-// the lease. Used both to validate the worker's payload and to drive the
-// per-unit outcome rollup.
-func (s *Store) specsForLease(ctx context.Context, leaseID uuid.UUID) (map[string]uuid.UUID, error) {
-	rows, err := s.Pool.Query(ctx, `
+// specsForLeaseTx returns every (dispatch_unit_id, spec_path) pair attached to
+// the lease inside the active transaction.
+func specsForLeaseTx(ctx context.Context, tx pgx.Tx, leaseID uuid.UUID) (map[string]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
 		SELECT spec_path, dispatch_unit_id
 		  FROM attempts
 		 WHERE lease_id = $1
@@ -359,7 +371,7 @@ func updateAttemptsForCompletionTx(
 			       test_cases = $7,
 			       reported_at = $8,
 			       late_report = $9
-			 WHERE lease_id = $1 AND spec_path = $2
+			 WHERE lease_id = $1 AND spec_path = $2 AND reported_at IS NULL
 		`, leaseID, r.SpecPath, r.Status, r.ActualDurationMs, r.ErrorMessage, r.ErrorStack, testCases, now, lateReport)
 	}
 	br := tx.SendBatch(ctx, batch)
@@ -373,23 +385,17 @@ func updateAttemptsForCompletionTx(
 }
 
 // unitOutcome groups every spec result reported on the lease that maps to one
-// dispatch_unit, plus the unit's current state read inside the same tx.
+// dispatch_unit, plus the unit's current state and owning lease read inside the same tx.
 type unitOutcome struct {
-	UnitID       uuid.UUID
-	CurrentState string
-	FailCount    int
-	SpecStatuses []string
-}
-
-// runRetestConfig is the subset of orchestration_runs used by complete to
-// decide whether a fail transition makes the unit retest-eligible.
-type runRetestConfig struct {
-	RetestOnFail bool
-	RetestBudget int
+	UnitID         uuid.UUID
+	CurrentState   string
+	CurrentLeaseID *uuid.UUID
+	FailCount      int
+	SpecStatuses   []string
 }
 
 // groupResultsByUnitTx joins the worker's payload to the lease's
-// dispatch_units, returning one unitOutcome per leased unit.
+// dispatch_units, locking each unit FOR UPDATE OF du in dispatch_seq order.
 func groupResultsByUnitTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -397,10 +403,12 @@ func groupResultsByUnitTx(
 	results []SpecResult,
 ) ([]unitOutcome, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT a.dispatch_unit_id, a.spec_path, du.state, du.fail_count
+		SELECT a.dispatch_unit_id, a.spec_path, du.state, du.current_lease_id, du.fail_count
 		  FROM attempts a
 		  JOIN dispatch_units du ON du.id = a.dispatch_unit_id
 		 WHERE a.lease_id = $1
+		 ORDER BY du.dispatch_seq
+		 FOR UPDATE OF du
 	`, leaseID)
 	if err != nil {
 		return nil, fmt.Errorf("group results by unit: %w", err)
@@ -416,17 +424,23 @@ func groupResultsByUnitTx(
 	order := []uuid.UUID{}
 	for rows.Next() {
 		var (
-			unitID    uuid.UUID
-			specPath  string
-			state     string
-			failCount int
+			unitID         uuid.UUID
+			specPath       string
+			state          string
+			currentLeaseID *uuid.UUID
+			failCount      int
 		)
-		if err := rows.Scan(&unitID, &specPath, &state, &failCount); err != nil {
+		if err := rows.Scan(&unitID, &specPath, &state, &currentLeaseID, &failCount); err != nil {
 			return nil, err
 		}
 		uo, ok := byUnit[unitID]
 		if !ok {
-			uo = &unitOutcome{UnitID: unitID, CurrentState: state, FailCount: failCount}
+			uo = &unitOutcome{
+				UnitID:         unitID,
+				CurrentState:   state,
+				CurrentLeaseID: currentLeaseID,
+				FailCount:      failCount,
+			}
 			byUnit[unitID] = uo
 			order = append(order, unitID)
 		}
@@ -442,104 +456,85 @@ func groupResultsByUnitTx(
 	return out, nil
 }
 
-// finalizeUnitStateTx applies a unit's outcome under the most-recent-non-expired
-// completion rule. The unit's current state must be 'leased' for any
-// transition to occur; both first-pass leases and retest leases land here
-// (retest dispatch has already flipped the unit's state from completed_fail
-// back to 'leased'). A completion for a unit that is no longer 'leased' is
-// necessarily a late report against an expired lease; attempt rows are still
-// updated by the caller, but the unit's outcome is preserved.
+// ownerLeaseKindTx returns the kind of the lease that now owns a unit, or ""
+// when the unit has no lease or the lease row is gone.
+func ownerLeaseKindTx(ctx context.Context, tx pgx.Tx, leaseID *uuid.UUID) (string, error) {
+	if leaseID == nil {
+		return "", nil
+	}
+	var kind string
+	err := tx.QueryRow(ctx, `SELECT kind FROM leases WHERE id = $1`, *leaseID).Scan(&kind)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read owner lease kind: %w", err)
+	}
+	return kind, nil
+}
+
+type supersededUnit struct {
+	UnitID         uuid.UUID
+	State          string
+	OwnerLeaseKind string
+}
+
+func logSupersededUnits(ctx context.Context, logger *slog.Logger, run *Run, ghJobID string, leaseID uuid.UUID, lateReport bool, units []supersededUnit) {
+	for _, su := range units {
+		logEvent(ctx, logger, "orchestration.complete.superseded", "orchestration complete superseded", run,
+			slog.String("gh_job_id", ghJobID),
+			slog.String("lease_id", leaseID.String()),
+			slog.String("unit_id", su.UnitID.String()),
+			slog.Bool("late_report", lateReport),
+			slog.String("unit_state", su.State),
+			slog.String("owner_lease_kind", su.OwnerLeaseKind),
+		)
+		logMetric(ctx, logger, "orchestration_completions_total", "superseded", 1)
+	}
+}
+
+// canFinalizeUnit reports whether the reporting lease still owns the unit.
+func canFinalizeUnit(currentState string, currentLeaseID *uuid.UUID, leaseID uuid.UUID) bool {
+	return currentState == UnitStateLeased && currentLeaseID != nil && *currentLeaseID == leaseID
+}
+
+// finalizeUnitStateTx applies a unit's outcome only when the reporting lease
+// still owns the unit (state == 'leased' and current_lease_id == leaseID).
 //
-// Counter math (single transaction, atomic with the unit-row update):
-//
-//	leased -> completed_pass / completed_skipped:
-//	  leased_count -= 1
-//	  <target>_count += 1
-//	leased -> completed_fail:
-//	  leased_count -= 1
-//	  completed_fail_count += 1
-//	  fail_count++ on the unit
-//	  when retest_on_fail AND new fail_count <= retest_budget:
-//	    retest_eligible_count += 1   (subset of completed_fail_count;
-//	                                  not added to the counters-sum invariant)
-//
-// Returns (change, applied, err): applied=false when the unit-state update is
-// a no-op (e.g. already terminal).
+// Returns (change, applied, err): applied=false when the unit was superseded
+// (reclaimed, re-leased, or already terminal); attempt rows are still saved
+// by the caller, while the unit's state and ownership remain intact.
 func finalizeUnitStateTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	runID uuid.UUID,
 	leaseID uuid.UUID,
 	uo unitOutcome,
 	now time.Time,
-	lateReport bool,
-	retestCfg runRetestConfig,
 ) (UnitStateChange, bool, error) {
-	if uo.CurrentState != UnitStateLeased {
-		// A non-'leased' unit means this is a late report (the lease
-		// timed out and the unit either reached terminal state via a
-		// later lease or is awaiting one). Attempt rows are still
-		// updated by the caller; the unit's outcome is preserved.
-		_ = lateReport
+	if !canFinalizeUnit(uo.CurrentState, uo.CurrentLeaseID, leaseID) {
 		return UnitStateChange{}, false, nil
 	}
 
 	target := mapStatusesToUnitState(uo.SpecStatuses)
-	failed := target == UnitStateCompletedFail
 	failIncrement := 0
-	if failed {
+	if target == UnitStateCompletedFail {
 		failIncrement = 1
 	}
 
-	// Update the unit row. Capture the post-update fail_count so we can
-	// decide retest-eligibility transactionally without a second read.
-	// Only while this lease still holds the unit: the state read above is
-	// unlocked, and an expiry or re-lease since then must not be counted twice.
-	var newFailCount int
-	err := tx.QueryRow(ctx, `
+	// Update the unit row only while still leased to this lease.
+	tag, err := tx.Exec(ctx, `
 		UPDATE dispatch_units
 		   SET state = $2,
 		       outcome_set_at = $3,
 		       current_lease_id = NULL,
 		       fail_count = fail_count + $4,
 		       updated_at = now()
-		 WHERE id = $1 AND state = 'leased' AND current_lease_id = $5
-		RETURNING fail_count
-	`, uo.UnitID, target, now, failIncrement, leaseID).Scan(&newFailCount)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return UnitStateChange{}, false, nil
-	}
+		 WHERE id = $1
+		   AND state = 'leased'
+		   AND current_lease_id = $5
+	`, uo.UnitID, target, now, failIncrement, leaseID)
 	if err != nil {
 		return UnitStateChange{}, false, fmt.Errorf("transition unit %s -> %s: %w", uo.UnitID, target, err)
 	}
-
-	// Update run counters: leased--, completed_*++.
-	counterCol := unitStateCounterColumn(target)
-	if counterCol == "" {
-		return UnitStateChange{}, false, fmt.Errorf("no counter column for state %q", target)
-	}
-
-	// When a unit transitions to completed_fail under retest-on-fail and the
-	// new fail_count is still within budget, the unit is retest-eligible.
-	// retest_eligible_count is a derived counter (subset of completed_fail_count)
-	// — it is NOT included in the run's counters-sum check constraint, so
-	// incrementing it here does not break the invariant.
-	retestEligibleDelta := 0
-	if failed && retestCfg.RetestOnFail && newFailCount <= retestCfg.RetestBudget {
-		retestEligibleDelta = 1
-	}
-
-	_, err = tx.Exec(ctx, fmt.Sprintf(`
-		UPDATE orchestration_runs
-		   SET leased_count = leased_count - 1,
-		       %s = %s + 1,
-		       retest_eligible_count = retest_eligible_count + $2,
-		       last_activity_at = now(),
-		       updated_at = now()
-		 WHERE id = $1
-	`, counterCol, counterCol), runID, retestEligibleDelta)
-	if err != nil {
-		return UnitStateChange{}, false, fmt.Errorf("update run counters for unit transition: %w", err)
+	if tag.RowsAffected() == 0 {
+		return UnitStateChange{}, false, nil
 	}
 
 	return UnitStateChange{
@@ -549,6 +544,12 @@ func finalizeUnitStateTx(
 		Outcome:   target,
 		At:        now,
 	}, true, nil
+}
+
+// isLateReportOrReleased returns true when the report arrived after the lease
+// deadline or after the lease was already released by the reaper.
+func isLateReportOrReleased(receivedAt, deadline time.Time, releasedAt *time.Time) bool {
+	return isLateReport(receivedAt, deadline) || (releasedAt != nil && receivedAt.After(*releasedAt))
 }
 
 // isLateReport returns true when the report time is strictly after the
@@ -562,37 +563,25 @@ func isLateReport(now, deadline time.Time) bool {
 // mapStatusesToUnitState collapses a unit's per-spec statuses into the
 // narrower per-unit state enum:
 //
-//	any failed/timedOut/interrupted -> completed_fail
-//	else any passed/flaky           -> completed_pass
-//	else (all skipped)              -> completed_skipped
+//	empty or any failing status -> completed_fail
+//	else any passing status     -> completed_pass
+//	else (all skipped/pending)  -> completed_skipped
 func mapStatusesToUnitState(statuses []string) string {
-	hasPassOrFlaky := false
+	if len(statuses) == 0 {
+		return UnitStateCompletedFail
+	}
+	hasPass := false
 	for _, s := range statuses {
-		switch s {
-		case AttemptStatusFailed, AttemptStatusTimedOut, AttemptStatusInterrupted:
+		switch teststatus.ClassifyAttempt(s) {
+		case teststatus.ClassFail:
 			return UnitStateCompletedFail
-		case AttemptStatusPassed, AttemptStatusFlaky:
-			hasPassOrFlaky = true
+		case teststatus.ClassPass:
+			hasPass = true
+		case teststatus.ClassSkip:
 		}
 	}
-	if hasPassOrFlaky {
+	if hasPass {
 		return UnitStateCompletedPass
 	}
 	return UnitStateCompletedSkipped
-}
-
-// unitStateCounterColumn maps a terminal unit state to the orchestration_runs
-// counter column it increments. Returns "" on an unknown state.
-func unitStateCounterColumn(state string) string {
-	switch state {
-	case UnitStateCompletedPass:
-		return "completed_pass_count"
-	case UnitStateCompletedFail:
-		return "completed_fail_count"
-	case UnitStateCompletedSkipped:
-		return "completed_skipped_count"
-	case UnitStateAbandoned:
-		return "abandoned_count"
-	}
-	return ""
 }

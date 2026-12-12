@@ -38,6 +38,10 @@ const (
 	defaultPlaywrightPrj = "default"
 )
 
+var noRedirectClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 // startEnv boots the test harness and installs an OIDC policy that grants the
 // uploader role to anything from defaultRepoOwner. It returns the env plus a
 // minted OIDC token usable as `Authorization: Bearer <tok>`. Accepts optional
@@ -46,6 +50,10 @@ const (
 func startEnv(t *testing.T, opts ...testenv.Option) (*testenv.Env, string) {
 	t.Helper()
 	env := testenv.Start(t, opts...)
+	t.Cleanup(func() {
+		http.DefaultClient.CloseIdleConnections()
+		noRedirectClient.CloseIdleConnections()
+	})
 	env.InsertPolicy(t, "allow-orch-e2e", 1, string(policy.RoleUploader), map[string]string{
 		"repository_owner": defaultRepoOwner,
 	})
@@ -138,11 +146,8 @@ func getJSON(t *testing.T, env *testenv.Env, token, path string) *http.Response 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	// The default client does not auto-follow redirects we want to inspect.
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
+	// Reuse the package client that does not auto-follow redirects we want to inspect.
+	resp, err := noRedirectClient.Do(req)
 	if err != nil {
 		t.Fatalf("do: %v", err)
 	}
@@ -170,6 +175,8 @@ func decodeJSON(t *testing.T, resp *http.Response) map[string]any {
 	if err := dec.Decode(&out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 	return out
 }
 
@@ -201,11 +208,15 @@ func expectStatus(t *testing.T, resp *http.Response, want int) map[string]any {
 		t.Fatalf("status = %d, want %d; body=%s", resp.StatusCode, want, readBodyString(resp))
 	}
 	if resp.ContentLength == 0 || resp.Header.Get("Content-Type") == "" {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
 		return map[string]any{}
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return decodeJSON(t, resp)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 	return map[string]any{}
 }
 

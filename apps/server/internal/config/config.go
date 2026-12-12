@@ -11,6 +11,9 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // Config is the fully-resolved runtime configuration.
@@ -70,13 +73,28 @@ type Config struct {
 	// HTTP admin endpoint instead. Example: "mattermost/*=uploader".
 	BootstrapOIDCPolicies string `env:"TSIO_BOOTSTRAP_OIDC_POLICIES"`
 
+	// Route-role and token-repository checks: off | log-only | enforce.
+	AuthzMode string `env:"TSIO_AUTHZ_MODE" envDefault:"log-only"`
+
+	// Read-time test status and pass-rate rule: legacy | shared. Applies to
+	// pass-rate denominators, orchestration attempt rollups, consolidated title
+	// rollups, and SSR/API views; write-time ingest always uses shared rules.
+	StatusRule string `env:"TSIO_STATUS_RULE" envDefault:"legacy"`
+
 	// Path the OpenAPI request validator loads at startup. Relative paths are
 	// resolved against the process cwd. Production images set this to an
 	// absolute path so the file is discoverable regardless of WORKDIR.
 	OpenAPISpecPath string `env:"TSIO_OPENAPI_SPEC_PATH" envDefault:"api/openapi.yaml"`
 
+	// Request validation rollout: log (warn on schema failures, still serve) | enforce.
+	OpenAPIValidation string `env:"TSIO_OPENAPI_VALIDATION" envDefault:"log"`
+
 	MaxUploadBytes   int64 `env:"TSIO_MAX_UPLOAD_BYTES" envDefault:"1073741824"`  // 1 GiB
 	MaxArtifactBytes int64 `env:"TSIO_MAX_ARTIFACT_BYTES" envDefault:"104857600"` // 100 MiB
+	// The validator reads JSON bodies whole. A lease completion has a larger
+	// budget because workers can include diagnostics for every test attempt.
+	MaxJSONBodyBytes                  int64 `env:"TSIO_MAX_JSON_BODY_BYTES" envDefault:"10485760"`                   // 10 MiB
+	MaxOrchestrationCompleteBodyBytes int64 `env:"TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES" envDefault:"67108864"` // 64 MiB
 
 	LogLevel  string `env:"TSIO_LOG_LEVEL" envDefault:"info"`
 	LogFormat string `env:"TSIO_LOG_FORMAT" envDefault:"json"` // json | text
@@ -122,6 +140,60 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// LoadDatabaseURL loads .env (best-effort) and resolves only the database
+// connection URL from TSIO_DATABASE_URL or split TSIO_DB_* variables without
+// requiring server-only settings like TSIO_S3_BUCKET or TSIO_SESSION_SECRET.
+func LoadDatabaseURL() (string, error) {
+	loadDotenv()
+
+	var dbCfg struct {
+		DatabaseURL string `env:"TSIO_DATABASE_URL"`
+		DBHost      string `env:"TSIO_DB_HOST"`
+		DBPort      string `env:"TSIO_DB_PORT" envDefault:"5432"`
+		DBUser      string `env:"TSIO_DB_USER"`
+		DBPassword  string `env:"TSIO_DB_PASSWORD,unset"`
+		DBName      string `env:"TSIO_DB_NAME"`
+		DBSSLMode   string `env:"TSIO_DB_SSLMODE" envDefault:"require"`
+	}
+	if err := env.Parse(&dbCfg); err != nil {
+		return "", fmt.Errorf("parse db env: %w", err)
+	}
+	if dbCfg.DatabaseURL != "" {
+		return dbCfg.DatabaseURL, nil
+	}
+	return assembleDatabaseURL(Config{
+		DBHost:     dbCfg.DBHost,
+		DBPort:     dbCfg.DBPort,
+		DBUser:     dbCfg.DBUser,
+		DBPassword: dbCfg.DBPassword,
+		DBName:     dbCfg.DBName,
+		DBSSLMode:  dbCfg.DBSSLMode,
+	})
+}
+
+// LoadStorageConfig loads .env (best-effort) and resolves only the TSIO_S3_*
+// object-store settings without requiring server-only settings like
+// TSIO_DATABASE_URL or TSIO_SESSION_SECRET. TSIO_S3_BUCKET is required.
+func LoadStorageConfig() (storage.Config, error) {
+	loadDotenv()
+
+	var s3Cfg struct {
+		Endpoint       string `env:"TSIO_S3_ENDPOINT"`
+		Region         string `env:"TSIO_S3_REGION" envDefault:"us-east-1"`
+		Bucket         string `env:"TSIO_S3_BUCKET"`
+		AccessKey      string `env:"TSIO_S3_ACCESS_KEY,unset"`
+		SecretKey      string `env:"TSIO_S3_SECRET_KEY,unset"`
+		ForcePathStyle bool   `env:"TSIO_S3_FORCE_PATH_STYLE" envDefault:"false"`
+	}
+	if err := env.Parse(&s3Cfg); err != nil {
+		return storage.Config{}, fmt.Errorf("parse s3 env: %w", err)
+	}
+	if s3Cfg.Bucket == "" {
+		return storage.Config{}, errors.New("TSIO_S3_BUCKET is not set")
+	}
+	return storage.Config(s3Cfg), nil
 }
 
 // assembleDatabaseURL builds a postgres:// DSN from the split TSIO_DB_* fields.
@@ -184,11 +256,30 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("invalid TSIO_LOG_FORMAT %q (want json|text)", c.LogFormat)
 	}
+	switch c.AuthzMode {
+	case "off", "log-only", "enforce":
+	default:
+		return fmt.Errorf("invalid TSIO_AUTHZ_MODE %q (want off|log-only|enforce)", c.AuthzMode)
+	}
+	if _, err := teststatus.ParseRule(c.StatusRule); err != nil {
+		return fmt.Errorf("invalid TSIO_STATUS_RULE %q (want legacy|shared)", c.StatusRule)
+	}
+	switch c.OpenAPIValidation {
+	case "log", "enforce":
+	default:
+		return fmt.Errorf("invalid TSIO_OPENAPI_VALIDATION %q (want log|enforce)", c.OpenAPIValidation)
+	}
 	if c.MaxUploadBytes <= 0 {
 		return errors.New("TSIO_MAX_UPLOAD_BYTES must be > 0")
 	}
 	if c.MaxArtifactBytes <= 0 {
 		return errors.New("TSIO_MAX_ARTIFACT_BYTES must be > 0")
+	}
+	if c.MaxJSONBodyBytes <= 0 {
+		return errors.New("TSIO_MAX_JSON_BODY_BYTES must be > 0")
+	}
+	if c.MaxOrchestrationCompleteBodyBytes <= 0 {
+		return errors.New("TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES must be > 0")
 	}
 	return nil
 }

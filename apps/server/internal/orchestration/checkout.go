@@ -12,6 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// ErrWorkerRecordedNoWork indicates the calling worker already finalized its
+// participation via /orchestration/no-work and must not lease or retry further.
+var ErrWorkerRecordedNoWork = errors.New("orchestration: worker already recorded no-work")
+
 // AtomicCheckout performs the work-queue dispatch: SELECT ... FOR UPDATE
 // SKIP LOCKED on dispatch_units WHERE state='pending', INSERT one leases row
 // for the calling worker, INSERT one attempts row per spec in each picked
@@ -84,6 +88,13 @@ func (s *Store) AtomicCheckout(
 		return nil, nil, false, ErrWorkerHasActiveLease
 	}
 	if run.Counts.Pending+reclaimed == 0 {
+		recordedNoWork, err := s.workerRecordedNoWork(ctx, run.ID, worker.GHJobID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if recordedNoWork {
+			return nil, nil, false, ErrWorkerRecordedNoWork
+		}
 		logEvent(ctx, s.Logger, "orchestration.checkout.empty", "orchestration checkout empty", run,
 			slog.String("gh_job_id", worker.GHJobID),
 			slog.String("gh_job_name", worker.GHJobName),
@@ -99,7 +110,7 @@ func (s *Store) AtomicCheckout(
 	)
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
-		l, err := insertLeaseTx(ctx, tx, run, worker)
+		l, err := insertLeaseTx(ctx, tx, run, worker, LeaseKindFresh)
 		if err != nil {
 			return err
 		}
@@ -121,38 +132,27 @@ func (s *Store) AtomicCheckout(
 			return nil
 		}
 
-		// Update the lease's unit_ids array now that we know what got picked.
+		// Update the lease's unit_ids array and kind now that we know what got picked.
 		unitIDs := make([]uuid.UUID, 0, len(dispatched))
 		for _, u := range dispatched {
 			unitIDs = append(unitIDs, u.ID)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE leases SET unit_ids = $1 WHERE id = $2`, unitIDs, l.ID); err != nil {
+		leaseKind := leaseKindForBatch(dispatched)
+		if _, err := tx.Exec(ctx, `UPDATE leases SET unit_ids = $1, kind = $2 WHERE id = $3`, unitIDs, leaseKind, l.ID); err != nil {
 			return fmt.Errorf("update lease unit_ids: %w", err)
 		}
 		l.UnitIDs = unitIDs
+		l.Kind = leaseKind
 
 		// Insert one attempts row per spec_path in each dispatched unit.
-		if err := insertInitialAttemptsTx(ctx, tx, run.ID, l.ID, dispatched); err != nil {
+		if err := insertInitialAttemptsTx(ctx, tx, run.ID, l.ID, dispatched, false); err != nil {
 			return err
 		}
 
-		// Update run counters: pending -= len, leased += len. Bump
-		// last_activity_at so the reaper's idle window starts from now.
-		// Only while the run is in progress: a run timeout that committed
-		// meanwhile already zeroed these counters, so roll the dispatch back.
-		tag, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs
-			   SET pending_count = pending_count - $2,
-			       leased_count = leased_count + $2,
-			       last_activity_at = now(),
-			       updated_at = now()
-			 WHERE id = $1 AND status = 'in_progress'
-		`, run.ID, len(dispatched))
-		if err != nil {
-			return fmt.Errorf("update run counters: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return ErrRunNotInProgress
+		// Recompute run counters from dispatch_units under FOR NO KEY UPDATE on the
+		// run row and bump last_activity_at so the reaper's idle window starts from now.
+		if err := recountInProgressRunActivityTx(ctx, tx, run.ID); err != nil {
+			return err
 		}
 
 		lease = l
@@ -160,6 +160,9 @@ func (s *Store) AtomicCheckout(
 		return nil
 	})
 	if txErr != nil {
+		if errors.Is(txErr, ErrWorkerRecordedNoWork) {
+			return nil, nil, false, ErrWorkerRecordedNoWork
+		}
 		// Map the partial-unique-index conflict to a clear sentinel.
 		var pgErr *pgconn.PgError
 		if errors.As(txErr, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "leases_active_worker_uq" {
@@ -232,13 +235,14 @@ func (s *Store) AtomicRetestCheckout(
 	// last fresh-pass spec — that's intentional: as soon as the fresh queue
 	// is dry, every surviving worker can pull from the retest pool, so the
 	// retests run in parallel rather than serialized on the slowest finisher.
-	if !run.RetestOnFail {
-		return nil, nil, false, nil
-	}
-	if run.Counts.Pending != 0 {
-		return nil, nil, false, nil
-	}
-	if run.Counts.RetestEligible <= 0 {
+	if !run.RetestOnFail || run.Counts.Pending != 0 || run.Counts.RetestEligible <= 0 {
+		recordedNoWork, err := s.workerRecordedNoWork(ctx, run.ID, worker.GHJobID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if recordedNoWork {
+			return nil, nil, false, ErrWorkerRecordedNoWork
+		}
 		return nil, nil, false, nil
 	}
 
@@ -248,7 +252,7 @@ func (s *Store) AtomicRetestCheckout(
 	)
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
-		l, err := insertLeaseTx(ctx, tx, run, worker)
+		l, err := insertLeaseTx(ctx, tx, run, worker, LeaseKindRetest)
 		if err != nil {
 			return err
 		}
@@ -279,34 +283,14 @@ func (s *Store) AtomicRetestCheckout(
 		l.UnitIDs = unitIDs
 
 		// Insert one attempts row per spec_path in each dispatched unit.
-		if err := insertInitialAttemptsTx(ctx, tx, run.ID, l.ID, dispatched); err != nil {
+		if err := insertInitialAttemptsTx(ctx, tx, run.ID, l.ID, dispatched, true); err != nil {
 			return err
 		}
 
-		// Counter math for the retest state transition (completed_fail -> leased):
-		//   completed_fail_count -= len(dispatched)   (units leaving the terminal-ish bucket)
-		//   leased_count        += len(dispatched)   (units entering the leased bucket)
-		//   retest_eligible_count -= len(dispatched) (no longer waiting for retest)
-		//
-		// The CHECK invariant counters-sum-to-total is preserved because
-		// retest_eligible_count is a derived subset of completed_fail_count and
-		// is NOT included in the sum.
-		// Only while the run is in progress: a run timeout that committed
-		// meanwhile already zeroed these counters, so roll the dispatch back.
-		tag, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs
-			   SET completed_fail_count = completed_fail_count - $2,
-			       leased_count = leased_count + $2,
-			       retest_eligible_count = retest_eligible_count - $2,
-			       last_activity_at = now(),
-			       updated_at = now()
-			 WHERE id = $1 AND status = 'in_progress'
-		`, run.ID, len(dispatched))
-		if err != nil {
-			return fmt.Errorf("update run counters on retest dispatch: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return ErrRunNotInProgress
+		// Recompute run counters from dispatch_units under FOR NO KEY UPDATE on the
+		// run row and bump last_activity_at.
+		if err := recountInProgressRunActivityTx(ctx, tx, run.ID); err != nil {
+			return err
 		}
 
 		lease = l
@@ -314,6 +298,9 @@ func (s *Store) AtomicRetestCheckout(
 		return nil
 	})
 	if txErr != nil {
+		if errors.Is(txErr, ErrWorkerRecordedNoWork) {
+			return nil, nil, false, ErrWorkerRecordedNoWork
+		}
 		var pgErr *pgconn.PgError
 		if errors.As(txErr, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "leases_active_worker_uq" {
 			return nil, nil, false, ErrWorkerHasActiveLease
@@ -365,6 +352,7 @@ func dispatchRetestUnitsTx(
 		      FROM dispatch_units du
 		      JOIN orchestration_runs r ON r.id = du.run_id
 		     WHERE du.run_id = $1
+		       AND r.status = 'in_progress'
 		       AND r.retest_on_fail = TRUE
 		       AND du.state = 'completed_fail'
 		       AND du.fail_count <= r.retest_budget
@@ -410,11 +398,11 @@ func dispatchRetestUnitsTx(
 // on the run with the units it still holds, or (nil, nil, false, nil) when it
 // has none. An overdue lease is about to be reclaimed, so it is never resumed. Lets
 // checkout hand a worker back a lease whose response it never received.
-// isRetest is inferred: a retest lease re-leases units that already failed.
+// isRetest is derived from the lease kind.
 func (s *Store) ActiveLeaseForWorker(ctx context.Context, runID uuid.UUID, ghJobID string) (*Lease, []*DispatchUnit, bool, error) {
 	lease, err := scanLeaseRow(s.Pool.QueryRow(ctx, `
 		SELECT id, run_id, gh_job_name, gh_job_id, unit_ids,
-		       issued_at, deadline, released_at, release_reason,
+		       kind, issued_at, deadline, released_at, release_reason,
 		       auth_oidc_subject, auth_api_key_id
 		  FROM leases
 		 WHERE run_id = $1 AND gh_job_id = $2 AND released_at IS NULL
@@ -437,14 +425,11 @@ func (s *Store) ActiveLeaseForWorker(ctx context.Context, runID uuid.UUID, ghJob
 	}
 	defer rows.Close()
 	var units []*DispatchUnit
-	isRetest := false
+	isRetest := lease.Kind == LeaseKindRetest
 	for rows.Next() {
 		u := &DispatchUnit{State: UnitStateLeased, CurrentLeaseID: &lease.ID}
 		if err := rows.Scan(&u.ID, &u.RunID, &u.DispatchSeq, &u.SpecPath, &u.LeaseCount, &u.FailCount); err != nil {
 			return nil, nil, false, fmt.Errorf("scan active lease unit: %w", err)
-		}
-		if u.FailCount > 0 {
-			isRetest = true
 		}
 		units = append(units, u)
 	}
@@ -487,6 +472,18 @@ func (s *Store) workerHasActiveLease(ctx context.Context, runID uuid.UUID, ghJob
 	return exists, nil
 }
 
+func (s *Store) workerRecordedNoWork(ctx context.Context, runID uuid.UUID, ghJobID string) (bool, error) {
+	var exists bool
+	err := s.Pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orchestration_no_work_workers WHERE run_id = $1 AND gh_job_id = $2)`,
+		runID, ghJobID,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check worker no-work: %w", err)
+	}
+	return exists, nil
+}
+
 // WorkerCounts is a run-scoped worker-presence snapshot, distinct from the
 // unit-level RunCounts. Active is workers currently holding an unreleased
 // lease. SeenTotal is every worker that has ever held one, active or
@@ -514,13 +511,13 @@ func (s *Store) CountWorkers(ctx context.Context, runID uuid.UUID) (WorkerCounts
 }
 
 // insertLeaseTx inserts a leases row for the given run + worker with deadline
-// = now() + run.lease_timeout_ms. unit_ids is initialized to the empty array
+// = clock_timestamp() + run.lease_timeout_ms (sampled after the worker lock). unit_ids is initialized to the empty array
 // here and overwritten once the dispatch CTE has chosen units.
 //
 // IMPORTANT: the leases_active_worker_uq partial UNIQUE constraint is
 // evaluated on this INSERT — a conflict here is what surfaces as
 // ErrWorkerHasActiveLease.
-func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdentity) (*Lease, error) {
+func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdentity, kind string) (*Lease, error) {
 	// Use an empty-but-valid array placeholder; the table CHECK is
 	// cardinality(unit_ids) >= 1 so we cannot actually leave it empty. We
 	// insert with a single zero UUID then immediately overwrite via UPDATE
@@ -530,6 +527,23 @@ func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdenti
 	// pre-generate a placeholder lease id of the lease itself (idempotent
 	// from cardinality's perspective; the column is rewritten with the
 	// real unit ids before commit).
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('orch_worker:' || $1 || ':' || $2, 0))`,
+		run.ID.String(), worker.GHJobID,
+	); err != nil {
+		return nil, fmt.Errorf("lock worker state: %w", err)
+	}
+	var recordedNoWork bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orchestration_no_work_workers WHERE run_id = $1 AND gh_job_id = $2)`,
+		run.ID, worker.GHJobID,
+	).Scan(&recordedNoWork); err != nil {
+		return nil, fmt.Errorf("check worker no-work: %w", err)
+	}
+	if recordedNoWork {
+		return nil, ErrWorkerRecordedNoWork
+	}
+
 	leaseID := uuid.Must(uuid.NewV7())
 	placeholder := []uuid.UUID{leaseID}
 
@@ -537,12 +551,16 @@ func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdenti
 		issuedAt time.Time
 		deadline time.Time
 	)
+	// Sample PostgreSQL's wall clock after acquiring the worker advisory lock so
+	// lock contention does not shrink the lease window and expiry stays on DB time.
 	err := tx.QueryRow(ctx, `
-		INSERT INTO leases (id, run_id, gh_job_name, gh_job_id, unit_ids, deadline)
-		VALUES ($1, $2, $3, $4, $5,
-		        now() + make_interval(secs => $6::double precision / 1000.0))
+		WITH ts AS (SELECT clock_timestamp() AS t)
+		INSERT INTO leases (id, run_id, gh_job_name, gh_job_id, unit_ids, kind, issued_at, deadline)
+		SELECT $1, $2, $3, $4, $5, $6, ts.t,
+		       ts.t + make_interval(secs => $7::double precision / 1000.0)
+		  FROM ts
 		RETURNING issued_at, deadline
-	`, leaseID, run.ID, worker.GHJobName, worker.GHJobID, placeholder, run.LeaseTimeoutMs).
+	`, leaseID, run.ID, worker.GHJobName, worker.GHJobID, placeholder, kind, run.LeaseTimeoutMs).
 		Scan(&issuedAt, &deadline)
 	if err != nil {
 		return nil, fmt.Errorf("insert lease: %w", err)
@@ -552,6 +570,7 @@ func insertLeaseTx(ctx context.Context, tx pgx.Tx, run *Run, worker WorkerIdenti
 		RunID:    run.ID,
 		Worker:   worker,
 		UnitIDs:  nil,
+		Kind:     kind,
 		IssuedAt: issuedAt,
 		Deadline: deadline,
 	}, nil
@@ -617,6 +636,7 @@ func insertInitialAttemptsTx(
 	tx pgx.Tx,
 	runID, leaseID uuid.UUID,
 	units []*DispatchUnit,
+	isRetest bool,
 ) error {
 	if len(units) == 0 {
 		return nil
@@ -624,9 +644,9 @@ func insertInitialAttemptsTx(
 	batch := &pgx.Batch{}
 	for _, u := range units {
 		batch.Queue(`
-			INSERT INTO attempts (lease_id, dispatch_unit_id, run_id, spec_path)
-			VALUES ($1, $2, $3, $4)
-		`, leaseID, u.ID, runID, u.SpecPath)
+			INSERT INTO attempts (lease_id, dispatch_unit_id, run_id, spec_path, kind)
+			VALUES ($1, $2, $3, $4, $5)
+		`, leaseID, u.ID, runID, u.SpecPath, attemptKindForUnit(u.LeaseCount, isRetest))
 	}
 	br := tx.SendBatch(ctx, batch)
 	defer func() { _ = br.Close() }()
@@ -636,6 +656,27 @@ func insertInitialAttemptsTx(
 		}
 	}
 	return nil
+}
+
+// attemptKindForUnit classifies a newly dispatched attempt as fresh, reclaim, or retest.
+func attemptKindForUnit(leaseCount int, isRetest bool) string {
+	if isRetest {
+		return LeaseKindRetest
+	}
+	if leaseCount > 1 {
+		return LeaseKindReclaim
+	}
+	return LeaseKindFresh
+}
+
+// leaseKindForBatch returns reclaim if any unit in a non-retest checkout was previously leased.
+func leaseKindForBatch(units []*DispatchUnit) string {
+	for _, u := range units {
+		if u.LeaseCount > 1 {
+			return LeaseKindReclaim
+		}
+	}
+	return LeaseKindFresh
 }
 
 // expireOverdueLeasesForRun runs the same lease-expiry sweep the reaper does
@@ -675,4 +716,24 @@ func (s *Store) expireOverdueLeasesForRun(ctx context.Context, runID uuid.UUID) 
 		}
 	}
 	return reclaimed, nil
+}
+
+// recountInProgressRunActivityTx locks the run row FOR NO KEY UPDATE (compatible
+// with the FOR KEY SHARE lock acquired by insertLeaseTx's FK on run_id), verifies
+// it is still in_progress, recomputes its materialized counters from dispatch_units,
+// and bumps last_activity_at. Used by AtomicCheckout and AtomicRetestCheckout.
+func recountInProgressRunActivityTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) error {
+	var status string
+	if err := tx.QueryRow(ctx, `
+		SELECT status FROM orchestration_runs WHERE id = $1 FOR NO KEY UPDATE
+	`, runID).Scan(&status); err != nil {
+		return fmt.Errorf("lock run: %w", err)
+	}
+	if status != RunStatusInProgress {
+		return ErrRunNotInProgress
+	}
+	if err := recountLockedRunCountersTx(ctx, tx, runID, false, true, nil); err != nil {
+		return err
+	}
+	return nil
 }

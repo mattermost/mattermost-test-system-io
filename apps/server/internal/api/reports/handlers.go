@@ -21,8 +21,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
+	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/telemetry"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // Handlers bundles the report-related handlers.
@@ -37,6 +40,10 @@ type Handlers struct {
 	SearchMinLength  int
 	// FinalizeTimeout bounds one finalization of a shard's results, waiting for its turn included (0: 5 minutes).
 	FinalizeTimeout time.Duration
+	// AuthzMode governs the token-to-repository check on upload writes.
+	AuthzMode authapi.AuthzMode
+	// StatusRule controls read-time status and pass-rate aggregation ("" means legacy).
+	StatusRule teststatus.Rule
 
 	// groupedCache memoizes /reports/grouped responses per (limit, offset)
 	// for a short TTL so polling tabs collapse onto one DB hit per window.
@@ -76,9 +83,10 @@ type groupDTO struct {
 	GHRunAttempt         string
 	GHPRNumber           *int
 	EnvironmentMetadata  *json.RawMessage
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
-	LastUploadAt         time.Time
+	RunContext
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	LastUploadAt time.Time
 }
 
 // reportEntryDTO is a per-job upload inside a report_group.
@@ -88,6 +96,7 @@ type reportEntryDTO struct {
 	Status    string
 	GHJobID   *string
 	GHJobName *string
+	Platform  *string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -96,6 +105,7 @@ const reportGroupSelectCols = `
 	id, framework, name, run_group, status, total_reports_expected,
 	repository, branch, commit_sha,
 	gh_run_id, gh_run_attempt, gh_pr_number, environment_metadata,
+	stage, event_name, base_ref, head_ref, platform, server_version, app_version, edition,
 	created_at, updated_at, last_upload_at
 `
 
@@ -103,6 +113,7 @@ const reportGroupSelectColsPrefixed = `
 	g.id, g.framework, g.name, g.run_group, g.status, g.total_reports_expected,
 	g.repository, g.branch, g.commit_sha,
 	g.gh_run_id, g.gh_run_attempt, g.gh_pr_number, g.environment_metadata,
+	g.stage, g.event_name, g.base_ref, g.head_ref, g.platform, g.server_version, g.app_version, g.edition,
 	g.created_at, g.updated_at, g.last_upload_at
 `
 
@@ -110,10 +121,12 @@ func scanGroup(s interface{ Scan(dst ...any) error }) (groupDTO, error) {
 	var g groupDTO
 	var runGroup *string
 	var env []byte
+	var eventName, baseRef, headRef, platform, serverVersion, appVersion, edition *string
 	if err := s.Scan(
 		&g.ID, &g.Framework, &g.Name, &runGroup, &g.Status, &g.TotalReportsExpected,
 		&g.Repository, &g.Branch, &g.CommitSHA,
 		&g.GHRunID, &g.GHRunAttempt, &g.GHPRNumber, &env,
+		&g.Stage, &eventName, &baseRef, &headRef, &platform, &serverVersion, &appVersion, &edition,
 		&g.CreatedAt, &g.UpdatedAt, &g.LastUploadAt,
 	); err != nil {
 		return groupDTO{}, err
@@ -125,6 +138,13 @@ func scanGroup(s interface{ Scan(dst ...any) error }) (groupDTO, error) {
 		raw := json.RawMessage(env)
 		g.EnvironmentMetadata = &raw
 	}
+	g.EventName = derefOrEmpty(eventName)
+	g.BaseRef = derefOrEmpty(baseRef)
+	g.HeadRef = derefOrEmpty(headRef)
+	g.Platform = derefOrEmpty(platform)
+	g.ServerVersion = derefOrEmpty(serverVersion)
+	g.AppVersion = derefOrEmpty(appVersion)
+	g.Edition = derefOrEmpty(edition)
 	return g, nil
 }
 
@@ -143,7 +163,7 @@ func fetchGroup(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (groupDTO
 
 func fetchGroupReports(ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) ([]reportEntryDTO, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT id, name, status, gh_job_id, gh_job_name, created_at, updated_at
+		SELECT id, name, status, gh_job_id, gh_job_name, platform, created_at, updated_at
 		FROM reports WHERE report_group_id = $1 ORDER BY created_at
 	`, groupID)
 	if err != nil {
@@ -153,7 +173,7 @@ func fetchGroupReports(ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUI
 	out := make([]reportEntryDTO, 0)
 	for rows.Next() {
 		var e reportEntryDTO
-		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &e.GHJobID, &e.GHJobName, &e.CreatedAt, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &e.GHJobID, &e.GHJobName, &e.Platform, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -305,7 +325,7 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	summaries := make([]reportSummary, 0)
-	orchLookup := newOrchestrationLookup()
+	orchLookup := newOrchestrationLookup(h.StatusRule)
 	for rows.Next() {
 		g, err := scanGroup(rows)
 		if err != nil {
@@ -364,7 +384,7 @@ func (h *Handlers) Detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orch, err := aggregateOrchestrationSummary(r.Context(), h.Pool,
-		g.Repository, g.CommitSHA, g.GHRunID, g.Name, g.GHRunAttempt)
+		g.Repository, g.CommitSHA, g.GHRunID, g.Name, g.GHRunAttempt, h.StatusRule)
 	if err != nil {
 		api.WriteError(w, r, err)
 		return
@@ -504,10 +524,12 @@ func (h *Handlers) Cases(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.Pool.Query(r.Context(), `
 		SELECT tc.id, tc.suite_id, tc.title, tc.full_title, tc.status, tc.retry_count, tc.duration_ms,
-		       tc.error_message, tc.error_stack, tc.annotations, tc.ordinal
+		       tc.error_message, tc.error_stack, tc.project, tc.tags, tc.annotations, tc.ordinal,
+		       tc.test_id, tc.signature_id, fs.fingerprint
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
 		JOIN reports r ON r.id = s.report_id
+		LEFT JOIN failure_signatures fs ON fs.id = tc.signature_id
 		WHERE r.report_group_id = $1 AND ($2::text IS NULL OR tc.status = $2::text)
 		ORDER BY s.ordinal, tc.ordinal
 	`, id, sf)
@@ -523,28 +545,44 @@ func (h *Handlers) Cases(w http.ResponseWriter, r *http.Request) {
 		var title, fullTitle, status string
 		var retry, ordinal int
 		var dur *int64
-		var em, es *string
-		var annotations []byte
-		if err := rows.Scan(&cid, &sid, &title, &fullTitle, &status, &retry, &dur, &em, &es, &annotations, &ordinal); err != nil {
+		var em, es, project, sigFP *string
+		var testID, sigID *uuid.UUID
+		var tagsRaw, annotations []byte
+		if err := rows.Scan(&cid, &sid, &title, &fullTitle, &status, &retry, &dur, &em, &es, &project, &tagsRaw, &annotations, &ordinal, &testID, &sigID, &sigFP); err != nil {
 			api.WriteError(w, r, err)
 			return
 		}
-		var ann any
-		_ = json.Unmarshal(annotations, &ann)
+		tags := []string{}
+		if len(tagsRaw) > 0 {
+			if err := json.Unmarshal(tagsRaw, &tags); err != nil || tags == nil {
+				tags = []string{}
+			}
+		}
+		ann := []any{}
+		if len(annotations) > 0 {
+			if err := json.Unmarshal(annotations, &ann); err != nil || ann == nil {
+				ann = []any{}
+			}
+		}
 		out = append(out, map[string]any{
 			"id":       cid,
 			"suite_id": sid,
 			"title":    title,
 			// The ancestor-prefixed path. Two suites in one file can carry the same
 			// leaf title, and a caller keyed on the leaf alone treats them as one test.
-			"full_title":    fullTitle,
-			"status":        status,
-			"retry_count":   retry,
-			"duration_ms":   dur,
-			"error_message": em,
-			"error_stack":   es,
-			"annotations":   ann,
-			"ordinal":       ordinal,
+			"full_title":            fullTitle,
+			"status":                status,
+			"retry_count":           retry,
+			"duration_ms":           dur,
+			"error_message":         em,
+			"error_stack":           es,
+			"project":               project,
+			"tags":                  tags,
+			"annotations":           ann,
+			"ordinal":               ordinal,
+			"test_id":               testID,
+			"signature_id":          sigID,
+			"signature_fingerprint": sigFP,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -590,6 +628,15 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, err)
 		return
 	}
+	sub, _ := authapi.SubjectFromContext(r.Context())
+	telemetry.LoggerFromContext(r.Context()).Info("report group deleted",
+		slog.String("report_group_id", id.String()),
+		slog.String("subject_kind", sub.Kind),
+		slog.String("subject_api_key_id", sub.APIKeyID.String()),
+		slog.String("subject_user_id", sub.UserID.String()),
+		slog.String("subject_oidc", sub.OIDCSubject),
+		slog.String("role", string(sub.Role)),
+		slog.String("repository", sub.Repository))
 	w.WriteHeader(http.StatusNoContent)
 }
 

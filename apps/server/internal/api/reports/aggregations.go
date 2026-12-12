@@ -18,17 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
-)
-
-// Test-case status strings — mirror the CHECK constraint on test_cases.status
-// and the internal/ingest status constants. Duplicated at this layer to avoid
-// an API package → ingest package dependency.
-const (
-	statusPassed   = "passed"
-	statusFailed   = "failed"
-	statusSkipped  = "skipped"
-	statusFlaky    = "flaky"
-	statusTimedOut = "timedOut"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // ---------- web-shape DTOs ----------
@@ -129,6 +119,7 @@ type reportSummary struct {
 	CreatedAt            string                `json:"created_at"`
 	LastUploadAt         string                `json:"last_upload_at,omitempty"`
 	TotalReportsExpected int                   `json:"total_reports_expected,omitempty"`
+	RunContext
 }
 
 type reportEntry struct {
@@ -136,6 +127,7 @@ type reportEntry struct {
 	ShortID     string  `json:"short_id"`
 	GHJobID     string  `json:"gh_job_id,omitempty"`
 	GHJobName   string  `json:"gh_job_name,omitempty"`
+	Platform    string  `json:"platform,omitempty"`
 	DisplayName string  `json:"display_name"`
 	Status      string  `json:"status"`
 	CreatedAt   *string `json:"created_at,omitempty"`
@@ -170,6 +162,7 @@ type runEntry struct {
 	TotalReportsExpected int                   `json:"total_reports_expected,omitempty"`
 	ReportsCount         int                   `json:"reports_count,omitempty"`
 	URLPath              string                `json:"url_path"`
+	RunContext
 }
 
 type repoGroup struct {
@@ -198,6 +191,7 @@ type individualReportSummary struct {
 	TestStats     *testStats            `json:"test_stats,omitempty"`
 	Orchestration *orchestrationSummary `json:"orchestration,omitempty"`
 	CreatedAt     string                `json:"created_at"`
+	RunContext
 }
 
 // ---------- shape mappers ----------
@@ -254,6 +248,7 @@ func toReportSummary(g groupDTO, s groupStats) reportSummary {
 		CreatedAt:            fmtTime(g.CreatedAt),
 		LastUploadAt:         fmtTime(g.LastUploadAt),
 		TotalReportsExpected: derefIntOrZero(g.TotalReportsExpected),
+		RunContext:           g.RunContext,
 	}
 }
 
@@ -272,6 +267,7 @@ func toReportDetail(g groupDTO, entries []reportEntryDTO, s groupStats) reportDe
 			ShortID:     shortID(e.ID.String()),
 			GHJobID:     derefOrEmpty(e.GHJobID),
 			GHJobName:   derefOrEmpty(e.GHJobName),
+			Platform:    derefOrEmpty(e.Platform),
 			DisplayName: firstNonEmptyStr(derefOrEmpty(e.GHJobName), e.Name),
 			Status:      e.Status,
 			CreatedAt:   &created,
@@ -314,6 +310,7 @@ func toRunEntry(g groupDTO, s groupStats) runEntry {
 		TotalReportsExpected: derefIntOrZero(g.TotalReportsExpected),
 		ReportsCount:         s.ReportsCount,
 		URLPath:              consolidatedRunURLPath(g),
+		RunContext:           g.RunContext,
 	}
 }
 
@@ -333,14 +330,27 @@ func parsePRBranch(branch string) (int, bool) {
 	if !strings.HasPrefix(strings.ToLower(branch), "pr-") {
 		return 0, false
 	}
-	n, err := strconv.Atoi(branch[3:])
+	digits := branch[3:]
+	if digits == "" {
+		return 0, false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(digits, 10, 32)
 	if err != nil || n <= 0 {
 		return 0, false
 	}
-	return n, true
+	return int(n), true
 }
 
 func toIndividualSummary(g groupDTO, e reportEntryDTO, stats groupStats) individualReportSummary {
+	rc := g.RunContext
+	if p := derefOrEmpty(e.Platform); p != "" {
+		rc.Platform = p
+	}
 	return individualReportSummary{
 		ID:            e.ID.String(),
 		ShortID:       shortID(e.ID.String()),
@@ -355,6 +365,7 @@ func toIndividualSummary(g groupDTO, e reportEntryDTO, stats groupStats) individ
 		Commit:        g.CommitSHA,
 		TestStats:     statsFromAgg(stats),
 		CreatedAt:     fmtTime(e.CreatedAt),
+		RunContext:    rc,
 	}
 }
 
@@ -487,7 +498,7 @@ func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFi
 	}
 	defer rows.Close()
 
-	orchLookup := newOrchestrationLookup()
+	orchLookup := newOrchestrationLookup(h.StatusRule)
 	byRepo := map[string]*repoGroup{}
 	order := []string{}
 	for rows.Next() {
@@ -562,10 +573,11 @@ func (h *Handlers) Individual(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT r.id, r.name, r.status, r.gh_job_id, r.gh_job_name, r.created_at, r.updated_at,
+		SELECT r.id, r.name, r.status, r.gh_job_id, r.gh_job_name, r.platform, r.created_at, r.updated_at,
 		       r.total_suites, r.total_cases, r.passed_cases, r.failed_cases, r.skipped_cases, r.flaky_cases, r.duration_ms,
 		       g.id, g.framework, g.name, g.status, g.repository, g.branch, g.commit_sha,
 		       g.gh_run_id, g.gh_run_attempt, g.gh_pr_number, g.environment_metadata,
+		       g.stage, g.event_name, g.base_ref, g.head_ref, g.platform, g.server_version, g.app_version, g.edition,
 		       g.created_at, g.updated_at
 		FROM reports r
 		JOIN report_groups g ON g.id = r.report_group_id
@@ -577,7 +589,7 @@ func (h *Handlers) Individual(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	orchLookup := newOrchestrationLookup()
+	orchLookup := newOrchestrationLookup(h.StatusRule)
 	out := make([]individualReportSummary, 0)
 	for rows.Next() {
 		var e reportEntryDTO
@@ -585,11 +597,13 @@ func (h *Handlers) Individual(w http.ResponseWriter, r *http.Request) {
 		var dur *int64
 		var g groupDTO
 		var env []byte
+		var eventName, baseRef, headRef, platform, serverVersion, appVersion, edition *string
 		if err := rows.Scan(
-			&e.ID, &e.Name, &e.Status, &e.GHJobID, &e.GHJobName, &e.CreatedAt, &e.UpdatedAt,
+			&e.ID, &e.Name, &e.Status, &e.GHJobID, &e.GHJobName, &e.Platform, &e.CreatedAt, &e.UpdatedAt,
 			&rs.TotalSuites, &rs.TotalCases, &rs.Passed, &rs.Failed, &rs.Skipped, &rs.Flaky, &dur,
 			&g.ID, &g.Framework, &g.Name, &g.Status, &g.Repository, &g.Branch, &g.CommitSHA,
 			&g.GHRunID, &g.GHRunAttempt, &g.GHPRNumber, &env,
+			&g.Stage, &eventName, &baseRef, &headRef, &platform, &serverVersion, &appVersion, &edition,
 			&g.CreatedAt, &g.UpdatedAt,
 		); err != nil {
 			api.WriteError(w, r, err)
@@ -597,6 +611,13 @@ func (h *Handlers) Individual(w http.ResponseWriter, r *http.Request) {
 		}
 		rs.DurationMs = dur
 		_ = env
+		g.EventName = derefOrEmpty(eventName)
+		g.BaseRef = derefOrEmpty(baseRef)
+		g.HeadRef = derefOrEmpty(headRef)
+		g.Platform = derefOrEmpty(platform)
+		g.ServerVersion = derefOrEmpty(serverVersion)
+		g.AppVersion = derefOrEmpty(appVersion)
+		g.Edition = derefOrEmpty(edition)
 		summary := toIndividualSummary(g, e, rs)
 		orch, err := orchLookup.getForGroup(r.Context(), h.Pool, g)
 		if err != nil {
@@ -666,6 +687,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(s.title, '') || ' › ' || tc.title AS full_title,
 		       tc.status, COALESCE(tc.duration_ms, 0), tc.error_message, tc.error_stack,
 		       COALESCE(NULLIF(r.gh_job_name, ''), r.name) AS shard_label,
+		       COALESCE(tc.project, '') AS project,
 		       COALESCE(ss.shots, '[]'::jsonb) AS screenshots
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
@@ -727,6 +749,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		ErrorMessage *string
 		ErrorStack   *string
 		ShardLabel   string
+		Project      string
 		Screenshots  []shotInfo
 	}
 	var inputs []caseInput
@@ -736,7 +759,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(
 			&ci.ReportID, &ci.CommitSHA, &ci.RunAttempt, &ci.CreatedAt, &ci.GroupID,
 			&ci.FullTitle, &ci.Status, &ci.DurationMs, &ci.ErrorMessage, &ci.ErrorStack,
-			&ci.ShardLabel, &shotsJSON,
+			&ci.ShardLabel, &ci.Project, &shotsJSON,
 		); err != nil {
 			api.WriteError(w, r, err)
 			return
@@ -760,7 +783,7 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 	if len(inputs) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"filters":                filters,
-			"overall_status":         statusPassed,
+			"overall_status":         teststatus.Passed,
 			"total_specs":            0,
 			"passed":                 0,
 			"failed":                 0,
@@ -877,13 +900,14 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 			titleCases = append(titleCases, titleCase{
 				ReportID:   c.ReportID,
 				ShardLabel: c.ShardLabel,
+				Project:    c.Project,
 				Status:     c.Status,
 			})
 		}
-		rollupStatus := rollupTitleStatus(titleCases)
-		if statusIsFail(rollupStatus) {
+		rollupStatus := rollupTitleStatus(titleCases, h.StatusRule)
+		if statusIsFail(rollupStatus, h.StatusRule) {
 			for _, c := range cases {
-				if statusIsFail(c.Status) {
+				if statusIsFail(c.Status, h.StatusRule) {
 					winner = c
 					winAttempt = atoiDefault(c.RunAttempt, 1)
 					break
@@ -917,23 +941,27 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		})
 		durationSum += winner.DurationMs
 		switch rollupStatus {
-		case statusPassed:
+		case teststatus.Passed:
 			passed++
-		case statusFailed, statusTimedOut:
+		case teststatus.Failed, teststatus.TimedOut:
 			failed++
-		case statusSkipped:
+		case teststatus.Skipped:
 			skipped++
-		case statusFlaky:
+		case teststatus.Flaky:
 			flaky++
 		default:
-			passed++
+			if teststatus.NormalizeRule(h.StatusRule) == teststatus.RuleShared {
+				failed++
+			} else {
+				passed++
+			}
 		}
 	}
-	overall := statusPassed
+	overall := teststatus.Passed
 	if failed > 0 {
-		overall = statusFailed
+		overall = teststatus.Failed
 	} else if flaky > 0 {
-		overall = statusFlaky
+		overall = teststatus.Flaky
 	}
 
 	// Per-class wall clock across contributing groups: take the MAX span so
@@ -999,7 +1027,7 @@ func (h *Handlers) SuiteSpecs(w http.ResponseWriter, r *http.Request) {
 	// shape its flaky / "N attempts" rendering already expects.
 	rows, err := h.Pool.Query(r.Context(), `
 		SELECT tc.id, tc.title, tc.full_title, tc.status, tc.retry_count, tc.duration_ms,
-		       tc.error_message, tc.error_stack, tc.attachments, tc.ordinal, s.file
+		       tc.error_message, tc.error_stack, tc.project, tc.attachments, tc.ordinal, s.file
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
 		WHERE tc.suite_id = $1
@@ -1020,6 +1048,7 @@ func (h *Handlers) SuiteSpecs(w http.ResponseWriter, r *http.Request) {
 		Duration   *int64
 		ErrorMsg   *string
 		ErrorStack *string
+		Project    *string
 		Attach     []byte
 		Ordinal    int
 		FilePath   *string
@@ -1028,7 +1057,7 @@ func (h *Handlers) SuiteSpecs(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var c caseRow
 		if err := rows.Scan(&c.ID, &c.Title, &c.FullTitle, &c.Status, &c.Retry,
-			&c.Duration, &c.ErrorMsg, &c.ErrorStack, &c.Attach, &c.Ordinal, &c.FilePath); err != nil {
+			&c.Duration, &c.ErrorMsg, &c.ErrorStack, &c.Project, &c.Attach, &c.Ordinal, &c.FilePath); err != nil {
 			api.WriteError(w, r, err)
 			return
 		}
@@ -1100,7 +1129,7 @@ func (h *Handlers) SuiteSpecs(w http.ResponseWriter, r *http.Request) {
 		for _, c := range cases {
 			attempts = append(attempts, specAttempt{Status: c.Status, Retry: c.Retry})
 		}
-		ok := suiteSpecOK(attempts)
+		ok := suiteSpecOK(attempts, h.StatusRule)
 
 		results := make([]map[string]any, 0, len(cases))
 		aggScreens := []map[string]any{}
@@ -1117,7 +1146,7 @@ func (h *Handlers) SuiteSpecs(w http.ResponseWriter, r *http.Request) {
 				"retry":        c.Retry,
 				"start_time":   "",
 				"project_id":   "",
-				"project_name": "",
+				"project_name": derefOrEmpty(c.Project),
 				"errors_json":  buildErrorsJSON(c.ErrorMsg, c.ErrorStack),
 				"attachments":  attachmentsOrEmpty(c.Attach),
 			})
@@ -1302,6 +1331,7 @@ type orchestrationKey struct {
 func aggregateOrchestrationSummary(
 	ctx context.Context, pool *pgxpool.Pool,
 	repository, commitSHA, ghRunID, name, ghRunAttempt string,
+	rule teststatus.Rule,
 ) (*orchestrationSummary, error) {
 	var (
 		runID     uuid.UUID
@@ -1338,7 +1368,7 @@ func aggregateOrchestrationSummary(
 	if err != nil {
 		return nil, err
 	}
-	tests, err := aggregateOrchestrationTestCounts(ctx, pool, runID)
+	tests, err := aggregateOrchestrationTestCounts(ctx, pool, runID, rule)
 	if err != nil {
 		return nil, err
 	}
@@ -1367,6 +1397,7 @@ func aggregateOrchestrationDurations(
 		firstPassEnd      *time.Time
 		retestStart       *time.Time
 		retestEnd         *time.Time
+		lastReportedAt    *time.Time
 		retestUnitCount   int
 	)
 	err := pool.QueryRow(ctx, `
@@ -1383,14 +1414,16 @@ func aggregateOrchestrationDurations(
 			  JOIN first_per_unit f ON a.dispatch_unit_id = f.dispatch_unit_id
 			 WHERE a.run_id = $1
 			   AND a.created_at > f.created_at
+			   AND a.kind = 'retest'
 		)
 		SELECT
 			(SELECT MIN(created_at)  FROM first_per_unit)                                AS first_attempt_start,
 			(SELECT MAX(reported_at) FROM first_per_unit WHERE reported_at IS NOT NULL)  AS first_pass_end,
 			(SELECT MIN(created_at)  FROM retests)                                       AS retest_start,
 			(SELECT MAX(reported_at) FROM retests WHERE reported_at IS NOT NULL)         AS retest_end,
-			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count
-	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount)
+			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count,
+			(SELECT MAX(reported_at) FROM attempts WHERE run_id = $1 AND reported_at IS NOT NULL) AS last_reported_at
+	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount, &lastReportedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1402,7 +1435,7 @@ func aggregateOrchestrationDurations(
 		BeginAt:         runStartedAt.UTC(),
 		FirstTestAt:     utcOrNilTime(firstAttemptStart),
 		FirstRetestAt:   utcOrNilTime(retestStart),
-		LastTestAt:      utcOrNilTime(latestNonNilTime(firstPassEnd, retestEnd)),
+		LastTestAt:      utcOrNilTime(lastReportedAt),
 	}
 	if firstPassEnd != nil {
 		ms := firstPassEnd.Sub(runStartedAt).Milliseconds()
@@ -1429,51 +1462,24 @@ func utcOrNilTime(t *time.Time) *time.Time {
 	return &u
 }
 
-func latestNonNilTime(a, b *time.Time) *time.Time {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	case b.After(*a):
-		return b
-	default:
-		return a
-	}
-}
-
 // aggregateOrchestrationTestCounts walks every reported test_case across
 // all attempts of every dispatch_unit on the run and rolls them up to
-// per-test-case statuses, applying the same any-passed-AND-any-failed →
-// flaky rule the OrchestrationTab uses on the client. Returns nil when
-// no attempts have yet reported test_cases (a fresh run with all units
+// per-test-case statuses, applying the configured read-time rule. Returns nil
+// when no attempts have yet reported test_cases (a fresh run with all units
 // pending), which the listing rows render as "no test stats available".
 func aggregateOrchestrationTestCounts(
-	ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID,
+	ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID, rule teststatus.Rule,
 ) (*orchestrationTestCounts, error) {
-	var t orchestrationTestCounts
-	err := pool.QueryRow(ctx, `
-		WITH per_test AS (
-			SELECT
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				BOOL_OR(tc->>'status' IN ('passed', 'flaky')) AS ever_passed,
-				BOOL_OR(tc->>'status' IN ('failed', 'timedOut', 'interrupted')) AS ever_failed,
-				BOOL_OR(tc->>'status' = 'skipped') AS ever_skipped
-			  FROM attempts a
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.run_id = $1
-			   AND a.test_cases IS NOT NULL
-			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
-		)
+	query := "WITH " + teststatus.OrchestrationTestCountsCTE("counts", "FROM attempts a", "a.run_id = $1", rule) + `
 		SELECT
-			COUNT(*) FILTER (WHERE ever_passed AND NOT ever_failed) AS passed,
-			COUNT(*) FILTER (WHERE ever_failed AND NOT ever_passed) AS failed,
-			COUNT(*) FILTER (WHERE ever_passed AND ever_failed) AS flaky,
-			COUNT(*) FILTER (WHERE ever_skipped AND NOT ever_passed AND NOT ever_failed) AS skipped,
-			COUNT(*) AS total
-		  FROM per_test
-	`, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
+			COALESCE(SUM(passed), 0),
+			COALESCE(SUM(failed), 0),
+			COALESCE(SUM(flaky), 0),
+			COALESCE(SUM(skipped), 0),
+			COALESCE(SUM(total), 0)
+		  FROM counts_agg`
+	var t orchestrationTestCounts
+	err := pool.QueryRow(ctx, query, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
 	if err != nil {
 		return nil, err
 	}
@@ -1487,11 +1493,15 @@ func aggregateOrchestrationTestCounts(
 // so a single Grouped or Individual response that visits the same composite
 // identity twice (rare but defensible) issues exactly one DB read per tuple.
 type orchestrationLookup struct {
+	rule  teststatus.Rule
 	cache map[orchestrationKey]*orchestrationSummary
 }
 
-func newOrchestrationLookup() *orchestrationLookup {
-	return &orchestrationLookup{cache: map[orchestrationKey]*orchestrationSummary{}}
+func newOrchestrationLookup(rule teststatus.Rule) *orchestrationLookup {
+	return &orchestrationLookup{
+		rule:  teststatus.NormalizeRule(rule),
+		cache: map[orchestrationKey]*orchestrationSummary{},
+	}
 }
 
 // getForGroup pulls the orchestration summary for a report_group's identity
@@ -1511,7 +1521,7 @@ func (o *orchestrationLookup) getForGroup(
 		return v, nil
 	}
 	v, err := aggregateOrchestrationSummary(ctx, pool,
-		key.repository, key.commitSHA, key.ghRunID, key.name, key.ghRunAttempt)
+		key.repository, key.commitSHA, key.ghRunID, key.name, key.ghRunAttempt, o.rule)
 	if err != nil {
 		return nil, err
 	}

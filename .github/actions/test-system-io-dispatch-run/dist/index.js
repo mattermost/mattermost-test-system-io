@@ -24676,6 +24676,124 @@ async function fetchWithAuthRetry(makeRequest) {
   return res;
 }
 
+// src/completion.ts
+var DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024;
+async function postCompletion(post, body, warn, maxBodyBytes = DEFAULT_MAX_BODY_BYTES) {
+  const full = JSON.stringify(body);
+  const fullBytes = Buffer.byteLength(full);
+  const overCap = fullBytes > maxBodyBytes;
+  let fullError;
+  if (!overCap) {
+    try {
+      const response = await post(full);
+      if (response.status !== 413) return response;
+    } catch (err) {
+      fullError = err;
+    }
+  }
+  const compact = JSON.stringify({
+    ...body,
+    results: body.results.map((result) => ({
+      ...withoutDiagnosticText(result),
+      test_cases: result.test_cases.map(withoutDiagnosticText)
+    }))
+  });
+  const compactBytes = Buffer.byteLength(compact);
+  if (fullError !== void 0 && compactBytes >= fullBytes) {
+    throw fullError;
+  }
+  if (overCap && compactBytes > maxBodyBytes) {
+    warn(
+      `complete payload is still ${compactBytes} bytes without error messages and stacks, over the default ${maxBodyBytes}-byte cap; sending it anyway because the server's cap is configurable`
+    );
+  }
+  if (overCap || compactBytes < fullBytes) {
+    warn(
+      overCap ? `complete payload is ${fullBytes} bytes, over the ${maxBodyBytes}-byte cap; sending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : fullError !== void 0 ? `complete request failed (${fullError instanceof Error ? fullError.message : String(fullError)}); resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)` : `complete received HTTP 413; resending without error messages and stacks (${fullBytes} \u2192 ${compactBytes} bytes)`
+    );
+    const retry = await post(compact);
+    if (retry.status !== 413) return retry;
+  }
+  throw new Error(
+    `complete failed: HTTP 413 for a ${compactBytes}-byte payload without error messages or stacks`
+  );
+}
+function withoutDiagnosticText(result) {
+  const { error_message: _message, error_stack: _stack, ...remaining } = result;
+  return remaining;
+}
+function warnSuperseded(ids, warn) {
+  if (!ids || ids.length === 0) return;
+  warn(
+    `result for unit(s) ${ids.join(", ")} not applied (unit no longer owned by the reporting lease)`
+  );
+}
+
+// src/context.ts
+var RUN_CONTEXT_KEYS = [
+  "stage",
+  "event_name",
+  "base_ref",
+  "head_ref",
+  "platform",
+  "server_version",
+  "app_version",
+  "edition"
+];
+function nonEmpty(value) {
+  const trimmed = typeof value === "string" ? value.trim() : void 0;
+  return trimmed ? trimmed : void 0;
+}
+function stripBlankRunContext(identity) {
+  for (const key of RUN_CONTEXT_KEYS) {
+    const val = identity[key];
+    if (typeof val !== "string") {
+      delete identity[key];
+      continue;
+    }
+    const trimmed = val.trim();
+    if (!trimmed) {
+      delete identity[key];
+    } else {
+      identity[key] = trimmed;
+    }
+  }
+}
+function detoxPlatformFromConfig(detoxConfig) {
+  const lower = detoxConfig?.trim().toLowerCase();
+  if (!lower) return void 0;
+  if (lower === "ios" || lower.startsWith("ios.")) return "ios";
+  if (lower === "android" || lower.startsWith("android.")) return "android";
+  return void 0;
+}
+function resolveWorkerPlatform(inputs, identity) {
+  const explicit = nonEmpty(inputs.platform) ?? nonEmpty(identity.platform);
+  if (explicit !== void 0) return explicit;
+  if (inputs.framework === "maestro") {
+    return nonEmpty(inputs.maestroPlatform);
+  }
+  if (inputs.framework === "detox") {
+    return detoxPlatformFromConfig(inputs.detoxConfig);
+  }
+  return void 0;
+}
+function resolveRegisterContext(inputs, identity, env = process.env) {
+  const out = {};
+  const pairs = [
+    ["event_name", nonEmpty(identity.event_name) ?? nonEmpty(env.GITHUB_EVENT_NAME)],
+    ["base_ref", nonEmpty(identity.base_ref) ?? nonEmpty(env.GITHUB_BASE_REF)],
+    ["head_ref", nonEmpty(identity.head_ref) ?? nonEmpty(env.GITHUB_HEAD_REF)],
+    ["platform", resolveWorkerPlatform(inputs, identity)],
+    ["server_version", nonEmpty(identity.server_version)],
+    ["app_version", nonEmpty(identity.app_version)],
+    ["edition", nonEmpty(identity.edition)]
+  ];
+  for (const [key, val] of pairs) {
+    if (val !== void 0) out[key] = val;
+  }
+  return out;
+}
+
 // src/playwright.ts
 var fs3 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
@@ -24846,6 +24964,7 @@ async function runUnit(cfg, iterationSeq, specPaths) {
   const args = ["playwright", "test", `--project=${cfg.playwrightProject}`, "--no-deps"];
   if (cfg.playwrightRetries > 0) args.push(`--retries=${cfg.playwrightRetries}`);
   args.push(...specPaths);
+  fs3.rmSync(cfg.resultsDir, { recursive: true, force: true });
   const startedAt = Date.now();
   const child = await spawnWithDeadline("npx", args, {
     cwd: cfg.playwrightDir,
@@ -24871,15 +24990,24 @@ async function runUnit(cfg, iterationSeq, specPaths) {
       screenshots: []
     };
   }
-  if (!fs3.existsSync(cfg.resultsDir)) {
-    throw new Error(`results dir missing after playwright run: ${cfg.resultsDir}`);
-  }
   const archivedResults = path2.join(iterDir, "results");
-  fs3.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
   const playwrightJsonPath = path2.join(archivedResults, "reporter", "results.json");
-  if (!fs3.existsSync(playwrightJsonPath)) {
-    throw new Error(`playwright results.json missing: ${playwrightJsonPath}`);
+  if (!fs3.existsSync(path2.join(cfg.resultsDir, "reporter", "results.json"))) {
+    const message = `playwright produced no results.json (exit ${child.status})`;
+    warning(`${message}; reporting failed for ${specPaths.join(", ")}`);
+    return {
+      invocation: { specPath: specPaths[0], iterDir: archivedResults, playwrightJsonPath },
+      results: specPaths.map((p) => ({
+        spec_path: p,
+        status: "failed",
+        actual_duration_ms: durationMs,
+        error_message: message,
+        test_cases: []
+      })),
+      screenshots: []
+    };
   }
+  fs3.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
   const json = JSON.parse(fs3.readFileSync(playwrightJsonPath, "utf8"));
   const results = [];
   const screenshots = [];
@@ -24922,13 +25050,17 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
         const specTitle = [...here, s.title];
         for (const t of s.tests || []) {
           let everPassed = false;
+          let everFlaky = false;
           let everFailed = false;
           let everTimedOut = false;
           let everInterrupted = false;
           let everSkipped = false;
           for (const r of t.results || []) {
             const status = mapStatus(r.status);
-            if (status === "passed" || status === "flaky") everPassed = true;
+            if (status === "flaky") {
+              everFlaky = true;
+              everPassed = true;
+            } else if (status === "passed") everPassed = true;
             else if (status === "failed") everFailed = true;
             else if (status === "timedOut") everTimedOut = true;
             else if (status === "interrupted") everInterrupted = true;
@@ -24953,11 +25085,12 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
             totalMs += tc.duration_ms;
           }
           let testOutcome = null;
-          if (everPassed && (everFailed || everTimedOut || everInterrupted)) testOutcome = "flaky";
-          else if (everPassed) testOutcome = "passed";
+          if (everFlaky || everPassed && (everFailed || everTimedOut || everInterrupted))
+            testOutcome = "flaky";
           else if (everInterrupted) testOutcome = "interrupted";
           else if (everTimedOut) testOutcome = "timedOut";
           else if (everFailed) testOutcome = "failed";
+          else if (everPassed) testOutcome = "passed";
           else if (everSkipped) testOutcome = "skipped";
           if (testOutcome == null) continue;
           if (RANKS[testOutcome] > RANKS[worst]) worst = testOutcome;
@@ -24968,8 +25101,27 @@ function aggregateSpec(json, specPath, fallbackDurationMs) {
   }
   for (const s of json.suites || []) visit(s, [], "");
   if (cases.length === 0) {
+    const errors = json.errors || [];
+    if (errors.length > 0 && errors.every((e) => e.message?.includes("No tests found"))) {
+      return {
+        result: {
+          spec_path: specPath,
+          status: "skipped",
+          actual_duration_ms: 0,
+          error_message: "excluded by project (no tests found)",
+          test_cases: []
+        },
+        screenshots: []
+      };
+    }
     return {
-      result: { spec_path: specPath, status: "skipped", actual_duration_ms: 0, test_cases: [] },
+      result: {
+        spec_path: specPath,
+        status: "failed",
+        actual_duration_ms: 0,
+        error_message: "spec-did-not-run",
+        test_cases: []
+      },
       screenshots: []
     };
   }
@@ -24996,7 +25148,10 @@ function mapStatus(s) {
       return "failed";
     case "flaky":
       return "flaky";
+    case void 0:
+    case "":
     case "skipped":
+    case "pending":
       return "skipped";
     case "timedOut":
       return "timedOut";
@@ -25352,14 +25507,20 @@ function detoxStatus(s) {
   switch (s) {
     case "passed":
       return "passed";
-    case "failed":
-      return "failed";
+    case "flaky":
+      return "flaky";
+    case "timedOut":
+      return "timedOut";
+    case "interrupted":
+      return "interrupted";
+    case void 0:
+    case "":
     case "pending":
     case "skipped":
     case "todo":
       return "skipped";
     default:
-      return "skipped";
+      return "failed";
   }
 }
 function aggregateDetoxFile(file, specPath) {
@@ -30391,7 +30552,7 @@ async function uploadShard(cfg, invocations) {
     return;
   }
   const regBody = {
-    ...identityFields(cfg.compositeIdentity, cfg.framework),
+    ...identityFields(cfg.compositeIdentity, cfg.framework, cfg.runContext),
     gh_job_id: cfg.ghJobId,
     gh_job_name: cfg.ghJobName,
     json_files: jsonParts.map((p) => ({ path: p.relPath, size: p.size })),
@@ -30444,7 +30605,7 @@ async function uploadMultipart(cfg, urlPath, parts, defaultType) {
     throw new Error(`POST ${urlPath} failed: ${res.status} ${t}`);
   }
 }
-function identityFields(c, framework) {
+function identityFields(c, framework, runContext) {
   const body = {
     repository: c.repository,
     commit: c.commit_sha,
@@ -30452,7 +30613,8 @@ function identityFields(c, framework) {
     gh_run_attempt: c.gh_run_attempt,
     framework,
     name: c.name,
-    branch: c.branch
+    branch: c.branch,
+    ...runContext
   };
   if (c.gh_pr_number != null) body.gh_pr_number = c.gh_pr_number;
   return body;
@@ -30496,10 +30658,11 @@ function backoffMs(attempt, baseMs, maxMs, jitterMs, random = Math.random) {
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
   return exp + Math.floor(random() * jitterMs);
 }
-function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS) {
+function serverErrorRetryDelay(attempt, elapsedMs, random = Math.random, budgetMs = SERVER_ERROR_RETRY_BUDGET_MS, stopAtDeadline = false) {
   if (elapsedMs >= budgetMs) return null;
-  const ms = backoffMs(attempt, 1e3, 3e4, 500, random);
-  return Math.min(ms, budgetMs - elapsedMs);
+  const ms = Math.min(backoffMs(attempt, 1e3, 3e4, 500, random), budgetMs - elapsedMs);
+  if (stopAtDeadline && elapsedMs + ms >= budgetMs) return null;
+  return ms;
 }
 function activeLeaseWaitMs(attempt, random = Math.random) {
   return backoffMs(attempt, 2e3, 3e4, 1e3, random);
@@ -30511,6 +30674,7 @@ function shouldLogActiveLeaseWait(attempt) {
 // src/main.ts
 var PRODUCTION_URL = "https://test-io.test.mattermost.com";
 var STAGING_URL = "https://staging-test-io.test.mattermost.com";
+var MAX_CHECKOUT_BATCH_SIZE = 64;
 async function run() {
   const baseURL = resolveBaseURL();
   const audience = getInput("oidc-audience") || "mattermost-test-system-io";
@@ -30576,6 +30740,7 @@ async function run() {
   const postFailureDelayMs = intInput("post-failure-delay-ms", 1e4);
   const deadlineMinutes = parseDeadlineMinutes(getInput("deadline-minutes"));
   const deadlineAt = deadlineAtFrom(Date.now(), deadlineMinutes);
+  const platformInput = getInput("platform");
   let compositeIdentity;
   try {
     compositeIdentity = JSON.parse(compositeIdentityRaw);
@@ -30583,6 +30748,15 @@ async function run() {
     throw new Error(`composite-identity is not valid JSON: ${e.message}`);
   }
   normalizeCompositeIdentity(compositeIdentity);
+  const runContext = resolveRegisterContext(
+    {
+      platform: platformInput,
+      framework,
+      maestroPlatform,
+      detoxConfig
+    },
+    compositeIdentity
+  );
   const resolved = await resolveJobId(githubToken, ghJobName);
   const ghJobId = resolved.id;
   const resolvedJobName = resolved.name;
@@ -30645,6 +30819,7 @@ async function run() {
       ghJobName: resolvedJobName,
       framework,
       compositeIdentity,
+      runContext,
       redactNeedles
     };
     try {
@@ -30698,7 +30873,7 @@ async function drain(cfg) {
       );
       break;
     }
-    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
+    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
     const checkout = await postJSON2(
       cfg,
       "/api/v1/orchestration/checkout",
@@ -30838,19 +31013,20 @@ async function drain(cfg) {
         unitInvocationsFrom
       });
     }
-    const completeRes = await postJSON2(
-      cfg,
-      "/api/v1/orchestration/complete",
+    const completeRes = await postCompletion(
+      (body2) => postJSON2(cfg, "/api/v1/orchestration/complete", body2),
       {
         ...cfg.compositeIdentity,
         gh_job_name: cfg.ghJobName,
         gh_job_id: cfg.ghJobId,
         results
-      }
+      },
+      warning
     );
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
     }
+    warnSuperseded(completeRes.body?.superseded_unit_ids, warning);
     const transitions = (completeRes.body?.unit_states_changed || []).map((c) => c.new_state).join(",");
     info(
       `reported (${results.map((r) => r.status).join(",")}) \u2192 ${transitions || "(no transition)"}` + formatDiagnostics(completeRes.body || {})
@@ -31010,6 +31186,7 @@ async function resolveJobId(token, ghJobName) {
   return { id: String(m.id), name: m.name };
 }
 async function postJSON2(cfg, urlPath, body, opts = {}) {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   const startedAt = Date.now();
   const budgetMs = serverErrorRetryBudget(
     startedAt,
@@ -31023,11 +31200,22 @@ async function postJSON2(cfg, urlPath, body, opts = {}) {
       return fetch(`${cfg.baseURL}${urlPath}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
-        body: JSON.stringify(body)
+        body: payload
       });
     });
     const text = await res.text();
-    const ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, Date.now() - startedAt, Math.random, budgetMs) : null;
+    const elapsedMs = Date.now() - startedAt;
+    let ms = isRetryableServerStatus(res.status) ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs, opts.stopAtDeadline) : null;
+    if (ms !== null) {
+      const retryAfterSec = Number(res.headers.get("retry-after"));
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        const retryAfterMs = Math.min(retryAfterSec * 1e3, 3e4) + Math.floor(Math.random() * 250);
+        ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
+      }
+      if (opts.stopAtDeadline && elapsedMs + ms >= budgetMs) {
+        ms = null;
+      }
+    }
     if (ms !== null) {
       warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); retrying in ${ms}ms. body=${text.slice(0, 200)}`
@@ -31227,6 +31415,7 @@ function normalizeCompositeIdentity(c) {
       delete c.gh_pr_number;
     }
   }
+  stripBlankRunContext(c);
 }
 async function retryGitHubCall(fn) {
   const delays = [500, 1500, 4e3];

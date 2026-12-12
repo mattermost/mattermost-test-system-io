@@ -15,6 +15,8 @@ import * as path from "node:path";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { fetchWithAuthRetry, getBearer } from "./auth";
+import { postCompletion, warnSuperseded } from "./completion";
+import { resolveRegisterContext, stripBlankRunContext } from "./context";
 import { runUnit as runPlaywrightUnit } from "./playwright";
 import { runUnit as runCypressUnit } from "./cypress";
 import { runUnit as runDetoxUnit } from "./detox";
@@ -66,6 +68,7 @@ import type {
 
 const PRODUCTION_URL = "https://test-io.test.mattermost.com";
 const STAGING_URL = "https://staging-test-io.test.mattermost.com";
+const MAX_CHECKOUT_BATCH_SIZE = 64;
 
 /**
  * Entry point: leases spec units from the lane's orchestration run until the queue is empty or the
@@ -156,6 +159,7 @@ export async function run(): Promise<void> {
   // inside the step's timeout-minutes window.
   const deadlineMinutes = parseDeadlineMinutes(core.getInput("deadline-minutes"));
   const deadlineAt = deadlineAtFrom(Date.now(), deadlineMinutes);
+  const platformInput = core.getInput("platform");
 
   let compositeIdentity: CompositeIdentity;
   try {
@@ -164,6 +168,15 @@ export async function run(): Promise<void> {
     throw new Error(`composite-identity is not valid JSON: ${(e as Error).message}`);
   }
   normalizeCompositeIdentity(compositeIdentity);
+  const runContext = resolveRegisterContext(
+    {
+      platform: platformInput,
+      framework,
+      maestroPlatform,
+      detoxConfig,
+    },
+    compositeIdentity,
+  );
 
   // resolved.name is the GitHub Jobs API's composed display name (may
   // differ from ghJobName for nested workflow_call chains) — persist it,
@@ -237,6 +250,7 @@ export async function run(): Promise<void> {
       ghJobName: resolvedJobName,
       framework,
       compositeIdentity,
+      runContext,
       redactNeedles,
     };
     try {
@@ -357,7 +371,8 @@ async function drain(cfg: DrainConfig): Promise<number> {
     }
     // Maestro runs one flow per invocation (runMaestroUnit only executes
     // specPaths[0]); never lease more than one unit for that framework.
-    const checkoutBatchSize = cfg.framework === "maestro" ? 1 : cfg.batchSize;
+    const checkoutBatchSize =
+      cfg.framework === "maestro" ? 1 : Math.min(cfg.batchSize, MAX_CHECKOUT_BATCH_SIZE);
     // Checkout retries stop at the deadline: no new work starts after it.
     const checkout = await postJSON<CheckoutResponseBody>(
       cfg,
@@ -521,19 +536,20 @@ async function drain(cfg: DrainConfig): Promise<number> {
       });
     }
 
-    const completeRes = await postJSON<CompleteResponseBody>(
-      cfg,
-      "/api/v1/orchestration/complete",
+    const completeRes = await postCompletion(
+      (body) => postJSON<CompleteResponseBody>(cfg, "/api/v1/orchestration/complete", body),
       {
-        ...(cfg.compositeIdentity as unknown as Record<string, unknown>),
+        ...cfg.compositeIdentity,
         gh_job_name: cfg.ghJobName,
         gh_job_id: cfg.ghJobId,
         results,
       },
+      core.warning,
     );
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
     }
+    warnSuperseded(completeRes.body?.superseded_unit_ids, core.warning);
     const transitions = (completeRes.body?.unit_states_changed || [])
       .map((c) => c.new_state)
       .join(",");
@@ -793,9 +809,10 @@ interface PostResponse<T> {
 async function postJSON<T>(
   cfg: { baseURL: string; audience: string; deadlineAt?: number | null },
   urlPath: string,
-  body: Record<string, unknown>,
+  body: Record<string, unknown> | string,
   opts: { stopAtDeadline?: boolean } = {},
 ): Promise<PostResponse<T>> {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   const startedAt = Date.now();
   // stopAtDeadline drops the minimum budget, so no retry is sent past the deadline.
   const budgetMs = serverErrorRetryBudget(
@@ -810,15 +827,27 @@ async function postJSON<T>(
       return fetch(`${cfg.baseURL}${urlPath}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
-        body: JSON.stringify(body),
+        body: payload,
       });
     });
     const text = await res.text();
-    // Retry 5xx with backoff, bounded by the budget and the drain deadline, so a briefly
-    // overloaded server doesn't end the worker.
-    const ms = isRetryableServerStatus(res.status)
-      ? serverErrorRetryDelay(attempt, Date.now() - startedAt, Math.random, budgetMs)
+    // Retry 5xx with backoff, bounded by the budget and the drain deadline (honoring Retry-After
+    // from the server's /complete gate), so a briefly overloaded server doesn't end the worker.
+    const elapsedMs = Date.now() - startedAt;
+    let ms = isRetryableServerStatus(res.status)
+      ? serverErrorRetryDelay(attempt, elapsedMs, Math.random, budgetMs, opts.stopAtDeadline)
       : null;
+    if (ms !== null) {
+      const retryAfterSec = Number(res.headers.get("retry-after"));
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        const retryAfterMs =
+          Math.min(retryAfterSec * 1000, 30_000) + Math.floor(Math.random() * 250);
+        ms = Math.min(Math.max(ms, retryAfterMs), Math.max(0, budgetMs - elapsedMs));
+      }
+      if (opts.stopAtDeadline && elapsedMs + ms >= budgetMs) {
+        ms = null;
+      }
+    }
     if (ms !== null) {
       core.warning(
         `${urlPath}: HTTP ${res.status} (attempt ${attempt + 1}); ` +
@@ -1129,12 +1158,10 @@ function intInput(name: string, fallback: number): number {
 
 /**
  * normalizeCompositeIdentity coerces gh_pr_number to a number when it
- * arrived as a string. Shell-built composite-identity payloads (jq
- * `--arg pr "${PR_NUMBER}"`) emit it as a string, but the server's
- * identityFields.GHPRNumber is *int and json.Decode rejects the string
- * form, surfacing as a 400 BAD_REQUEST "invalid JSON body" on every
- * orchestration endpoint. Normalizing once here keeps the rest of the
- * action body-agnostic.
+ * arrived as a string and strips empty/whitespace RunContext fields.
+ * Shell-built composite-identity payloads (jq `--arg pr "${PR_NUMBER}"`)
+ * emit empty strings or stringified numbers; stripping blank RunContext
+ * fields once keeps /checkout, /complete, and /no-work payloads clean.
  */
 function normalizeCompositeIdentity(c: CompositeIdentity): void {
   if (typeof c.gh_pr_number === "string") {
@@ -1145,6 +1172,7 @@ function normalizeCompositeIdentity(c: CompositeIdentity): void {
       delete c.gh_pr_number;
     }
   }
+  stripBlankRunContext(c);
 }
 
 /**

@@ -11,6 +11,9 @@ import (
 // them (Cypress mochawesome reports wall-clock; Playwright/Detox only
 // per-test). seq is a running counter the caller keeps across all JSON files
 // in a single upload so case ordinals stay globally monotonic.
+//
+// Write-time ingest always applies canonical shared status rules so stored
+// test_cases.status values remain lossless regardless of TSIO_STATUS_RULE.
 func Extract(framework string, body []byte, seq *int) (suites []ExtractedSuite, reportStart, reportEnd *time.Time) {
 	framework = strings.ToLower(strings.TrimSpace(framework))
 	switch framework {

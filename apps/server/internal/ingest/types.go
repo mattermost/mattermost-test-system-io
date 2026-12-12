@@ -6,7 +6,10 @@
 // to their test_cases after extraction completes.
 package ingest
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // ExtractedSuite is a flat suite with its test cases. Nested suite hierarchy
 // is flattened by the framework-specific extractors: each extracted suite has
@@ -24,10 +27,13 @@ type ExtractedCase struct {
 	Title        string
 	FullTitle    string // ancestor-prefixed (used by search + screenshot linker)
 	Status       string // one of: passed, failed, skipped, flaky, timedOut, interrupted
-	Outcome      string // the test's verdict across its attempts when the framework gives one (Playwright's "flaky"); empty otherwise
 	DurationMs   int64
 	RetryCount   int
 	ErrorMessage *string
+	ErrorStack   *string
+	Project      *string
+	Tags         []string
+	Annotations  []json.RawMessage
 	Sequence     int
 	StartTime    *time.Time
 	Attachments  []ExtractedAttachment

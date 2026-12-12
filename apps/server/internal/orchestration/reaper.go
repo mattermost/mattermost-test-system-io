@@ -45,35 +45,45 @@ type Reaper struct {
 	// published (nil: OnActivity).
 	OnTimedOut func(ctx context.Context, identity CompositeIdentity)
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	done         chan struct{}
+	stoppingDone chan struct{}
 }
 
-// Start launches the reaper goroutine. It returns immediately; the goroutine
-// runs until the supplied ctx is canceled or Stop is called. Calling Start
-// twice is a no-op (the existing goroutine continues).
+// Start launches the reaper goroutine. It returns once any in-flight Stop
+// shutdown finishes and the new goroutine is scheduled; the goroutine runs
+// until the supplied ctx is canceled or Stop is called. Calling Start twice
+// is a no-op (the existing goroutine continues).
 func (r *Reaper) Start(ctx context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	for {
+		r.mu.Lock()
+		if r.cancel != nil {
+			r.mu.Unlock()
+			return nil
+		}
+		if prevDone := r.stoppingDone; prevDone != nil {
+			r.mu.Unlock()
+			<-prevDone
+			continue
+		}
 
-	if r.cancel != nil {
+		if r.Interval <= 0 {
+			r.Interval = resolveInterval()
+		}
+		if r.Logger == nil {
+			r.Logger = slog.Default()
+		}
+
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		r.cancel = cancel
+		r.done = done
+		r.mu.Unlock()
+
+		go r.loop(runCtx, done)
 		return nil
 	}
-
-	if r.Interval <= 0 {
-		r.Interval = resolveInterval()
-	}
-	if r.Logger == nil {
-		r.Logger = slog.Default()
-	}
-
-	runCtx, cancel := context.WithCancel(ctx)
-	r.cancel = cancel
-	r.done = make(chan struct{})
-
-	go r.loop(runCtx)
-	return nil
 }
 
 // Stop cancels the reaper goroutine and blocks until it exits. Safe to call
@@ -82,21 +92,35 @@ func (r *Reaper) Stop() {
 	r.mu.Lock()
 	cancel := r.cancel
 	done := r.done
-	r.cancel = nil
-	r.done = nil
-	r.mu.Unlock()
-
 	if cancel == nil {
+		prevDone := r.stoppingDone
+		r.mu.Unlock()
+		if prevDone != nil {
+			<-prevDone
+		}
 		return
 	}
+	stopComplete := make(chan struct{})
+	r.cancel = nil
+	r.done = nil
+	r.stoppingDone = stopComplete
+	r.mu.Unlock()
+
 	cancel()
 	if done != nil {
 		<-done
 	}
+
+	r.mu.Lock()
+	if r.stoppingDone == stopComplete {
+		r.stoppingDone = nil
+	}
+	r.mu.Unlock()
+	close(stopComplete)
 }
 
-func (r *Reaper) loop(ctx context.Context) {
-	defer close(r.done)
+func (r *Reaper) loop(ctx context.Context, done chan struct{}) {
+	defer close(done)
 
 	ticker := time.NewTicker(r.Interval)
 	defer ticker.Stop()
@@ -261,7 +285,7 @@ func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireL
 		// leases; only one needs to expire each, the rest move on.
 		row := tx.QueryRow(ctx, `
 			SELECT id, run_id, gh_job_name, gh_job_id, unit_ids,
-			       issued_at, deadline, released_at, release_reason,
+			       kind, issued_at, deadline, released_at, release_reason,
 			       auth_oidc_subject, auth_api_key_id
 			  FROM leases
 			 WHERE id = $1 AND released_at IS NULL
@@ -289,42 +313,64 @@ func (s *Store) expireOneLease(ctx context.Context, leaseID uuid.UUID) (*expireL
 			return fmt.Errorf("mark attempts expired: %w", err)
 		}
 
-		// Reset only units still pointing at THIS lease — a previously-
-		// re-leased unit must not be disturbed.
-		resetRows, err := tx.Query(ctx, `
-			UPDATE dispatch_units
-			   SET state = 'pending',
-			       current_lease_id = NULL,
-			       updated_at = now()
+		// Reset only units still pointing at THIS lease and still in 'leased'
+		// state — a previously-re-leased or finalized unit must not be
+		// disturbed. Lock rows in dispatch_seq order before updating so
+		// concurrent /complete transactions (which lock FOR UPDATE OF du
+		// ORDER BY du.dispatch_seq) cannot deadlock. Retest leases restore
+		// completed_fail; fresh/reclaim leases return units to pending. Run
+		// counters are recounted from dispatch_units.
+		lockRows, err := tx.Query(ctx, `
+			SELECT id
+			  FROM dispatch_units
 			 WHERE current_lease_id = $1
-			RETURNING id
+			   AND state = 'leased'
+			 ORDER BY dispatch_seq
+			 FOR UPDATE
 		`, leaseID)
 		if err != nil {
-			return fmt.Errorf("reset reclaimed units: %w", err)
+			return fmt.Errorf("lock reclaimed units: %w", err)
 		}
 		var reclaimed []uuid.UUID
-		for resetRows.Next() {
+		for lockRows.Next() {
 			var id uuid.UUID
-			if err := resetRows.Scan(&id); err != nil {
-				resetRows.Close()
+			if err := lockRows.Scan(&id); err != nil {
+				lockRows.Close()
 				return err
 			}
 			reclaimed = append(reclaimed, id)
 		}
-		resetRows.Close()
-		if err := resetRows.Err(); err != nil {
+		lockRows.Close()
+		if err := lockRows.Err(); err != nil {
 			return err
 		}
-
-		if n := len(reclaimed); n > 0 {
-			if _, err := tx.Exec(ctx, `
-				UPDATE orchestration_runs
-				   SET pending_count = pending_count + $2,
-				       leased_count = leased_count - $2,
-				       updated_at = now()
-				 WHERE id = $1
-			`, lease.RunID, n); err != nil {
-				return fmt.Errorf("update run counters on lease expire: %w", err)
+		if len(reclaimed) > 0 {
+			if lease.Kind == LeaseKindRetest {
+				if _, err := tx.Exec(ctx, `
+					UPDATE dispatch_units
+					   SET state = 'completed_fail',
+					       outcome_set_at = $2,
+					       current_lease_id = NULL,
+					       updated_at = now()
+					 WHERE id = ANY($1)
+					   AND state = 'leased'
+				`, reclaimed, now); err != nil {
+					return fmt.Errorf("reclaim leased retest units: %w", err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					UPDATE dispatch_units
+					   SET state = 'pending',
+					       current_lease_id = NULL,
+					       updated_at = now()
+					 WHERE id = ANY($1)
+					   AND state = 'leased'
+				`, reclaimed); err != nil {
+					return fmt.Errorf("reset reclaimed units: %w", err)
+				}
+			}
+			if err := recountRunCountersTx(ctx, tx, lease.RunID, false, false); err != nil {
+				return err
 			}
 		}
 
@@ -359,6 +405,13 @@ type runTimedOutOutcome struct {
 	AbandonedAdded int
 }
 
+// MarkRunTimedOut executes the single-run idle-timeout transaction directly.
+// Returns true when the run transitioned to timed_out.
+func (s *Store) MarkRunTimedOut(ctx context.Context, runID uuid.UUID) (bool, error) {
+	out, err := s.markRunTimedOut(ctx, runID)
+	return out != nil && out.TerminalAt != nil, err
+}
+
 // markRunTimedOut flips remaining pending and leased units to 'abandoned',
 // releases all open leases on the run with release_reason='run_timed_out',
 // and transitions the run's status to 'timed_out'. No-op when already
@@ -367,65 +420,100 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 	var outcome *runTimedOutOutcome
 
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
-		// Lock open leases, then active units, then the run row: checkout,
-		// complete and expireOneLease take them in that order, so the
-		// reverse deadlocks.
-		if _, err := tx.Exec(ctx, `
-			SELECT id FROM leases
-			 WHERE run_id = $1 AND released_at IS NULL
-			 ORDER BY id
-			 FOR UPDATE
-		`, runID); err != nil {
-			return fmt.Errorf("lock run leases: %w", err)
+		// Lock active leases and open dispatch_units before locking orchestration_runs
+		// so lock order strictly matches RecordCompletion (leases -> dispatch_units -> orchestration_runs).
+		lockRows, err := tx.Query(ctx, `
+			SELECT id FROM leases WHERE run_id = $1 AND released_at IS NULL ORDER BY id FOR UPDATE
+		`, runID)
+		if err != nil {
+			return fmt.Errorf("lock active leases: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-			SELECT id FROM dispatch_units
-			 WHERE run_id = $1 AND state IN ('pending','leased')
-			 ORDER BY id
-			 FOR UPDATE
-		`, runID); err != nil {
-			return fmt.Errorf("lock run units: %w", err)
+		lockedLeaseIDs := []uuid.UUID{}
+		for lockRows.Next() {
+			var id uuid.UUID
+			if err := lockRows.Scan(&id); err != nil {
+				lockRows.Close()
+				return fmt.Errorf("lock active leases: %w", err)
+			}
+			lockedLeaseIDs = append(lockedLeaseIDs, id)
+		}
+		lockRows.Close()
+		if err := lockRows.Err(); err != nil {
+			return fmt.Errorf("lock active leases: %w", err)
 		}
 
-		var status string
-		err := tx.QueryRow(ctx, `
-			SELECT status FROM orchestration_runs WHERE id = $1 FOR UPDATE
-		`, runID).Scan(&status)
+		if _, err := tx.Exec(ctx, `
+			SELECT id FROM dispatch_units
+			 WHERE run_id = $1 AND state IN ('pending', 'leased')
+			 ORDER BY dispatch_seq
+			 FOR UPDATE
+		`, runID); err != nil {
+			return fmt.Errorf("lock open dispatch_units: %w", err)
+		}
+
+		var (
+			status    string
+			stillIdle bool
+		)
+		err = tx.QueryRow(ctx, `
+			SELECT status,
+			       (last_activity_at + (idle_timeout_ms || ' milliseconds')::interval < now())
+			  FROM orchestration_runs
+			 WHERE id = $1
+			 FOR NO KEY UPDATE
+		`, runID).Scan(&status, &stillIdle)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("lock run: %w", err)
 		}
-		if status != RunStatusInProgress {
+		if status != RunStatusInProgress || !stillIdle {
+			return nil
+		}
+
+		// Recheck after locking orchestration_runs so any lease committed
+		// (including a retest checkout) before we locked the run aborts timeout.
+		var hasNewActiveLease bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM leases
+				 WHERE run_id = $1 AND released_at IS NULL AND id <> ALL($2::uuid[])
+			)
+		`, runID, lockedLeaseIDs).Scan(&hasNewActiveLease); err != nil {
+			return fmt.Errorf("recheck active leases: %w", err)
+		}
+		if hasNewActiveLease {
 			return nil
 		}
 
 		now := time.Now().UTC()
 
-		// Release all still-active leases on this run as 'run_timed_out' and
-		// flag their attempts as expired.
-		leaseRows, err := tx.Query(ctx, `
-			UPDATE leases
-			   SET released_at = $2, release_reason = 'run_timed_out'
-			 WHERE run_id = $1 AND released_at IS NULL
-			RETURNING id
-		`, runID, now)
-		if err != nil {
-			return fmt.Errorf("release run leases: %w", err)
-		}
+		// Release only the locked active leases on this run as 'run_timed_out'
+		// and flag their attempts as expired.
 		var leaseIDs []uuid.UUID
-		for leaseRows.Next() {
-			var id uuid.UUID
-			if err := leaseRows.Scan(&id); err != nil {
-				leaseRows.Close()
+		if len(lockedLeaseIDs) > 0 {
+			leaseRows, err := tx.Query(ctx, `
+				UPDATE leases
+				   SET released_at = $1, release_reason = 'run_timed_out'
+				 WHERE id = ANY($2::uuid[]) AND released_at IS NULL
+				RETURNING id
+			`, now, lockedLeaseIDs)
+			if err != nil {
+				return fmt.Errorf("release run leases: %w", err)
+			}
+			for leaseRows.Next() {
+				var id uuid.UUID
+				if err := leaseRows.Scan(&id); err != nil {
+					leaseRows.Close()
+					return err
+				}
+				leaseIDs = append(leaseIDs, id)
+			}
+			leaseRows.Close()
+			if err := leaseRows.Err(); err != nil {
 				return err
 			}
-			leaseIDs = append(leaseIDs, id)
-		}
-		leaseRows.Close()
-		if err := leaseRows.Err(); err != nil {
-			return err
 		}
 		for _, lid := range leaseIDs {
 			if _, err := tx.Exec(ctx, `
@@ -455,33 +543,8 @@ func (s *Store) markRunTimedOut(ctx context.Context, runID uuid.UUID) (*runTimed
 			return fmt.Errorf("abandon active units: %w", err)
 		}
 
-		// Counters are recomputed from the units so a run whose counters
-		// drifted still satisfies orchestration_runs_counts_ck and closes.
-		if _, err := tx.Exec(ctx, `
-			UPDATE orchestration_runs r
-			   SET status = 'timed_out',
-			       terminal_at = $2,
-			       pending_count = 0,
-			       leased_count = 0,
-			       completed_pass_count = u.pass,
-			       completed_fail_count = u.fail,
-			       completed_skipped_count = u.skipped,
-			       abandoned_count = u.abandoned,
-			       retest_eligible_count = 0,
-			       total_units = u.total,
-			       updated_at = now()
-			  FROM (
-			      SELECT COUNT(*) FILTER (WHERE state = 'completed_pass')    AS pass,
-			             COUNT(*) FILTER (WHERE state = 'completed_fail')    AS fail,
-			             COUNT(*) FILTER (WHERE state = 'completed_skipped') AS skipped,
-			             COUNT(*) FILTER (WHERE state = 'abandoned')         AS abandoned,
-			             COUNT(*)                                            AS total
-			        FROM dispatch_units
-			       WHERE run_id = $1
-			  ) u
-			 WHERE r.id = $1 AND r.status = 'in_progress'
-		`, runID, now); err != nil {
-			return fmt.Errorf("transition run timed_out: %w", err)
+		if err := recountLockedRunCountersTx(ctx, tx, runID, true, false, &now); err != nil {
+			return err
 		}
 
 		// Re-read for the returned outcome.

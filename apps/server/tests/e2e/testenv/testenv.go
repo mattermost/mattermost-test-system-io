@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oauth"
 	authoidc "github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oidc"
@@ -38,6 +39,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/server"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
 )
 
@@ -49,6 +51,7 @@ type Env struct {
 	Mock         *oidcmock.Provider
 	Store        *FakeStore
 	Orchestrator *orchestration.Store
+	Hub          *events.Hub
 }
 
 // Option configures Start. Most tests don't need any.
@@ -60,6 +63,18 @@ type startConfig struct {
 	finalizeTimeout time.Duration
 	oauth           *oauth.Flow
 	htmlView        bool
+	authzMode       authapi.AuthzMode
+	statusRule      teststatus.Rule
+}
+
+// WithAuthzMode sets TSIO_AUTHZ_MODE for the server. Default is log-only.
+func WithAuthzMode(mode authapi.AuthzMode) Option {
+	return func(c *startConfig) { c.authzMode = mode }
+}
+
+// WithStatusRule sets TSIO_STATUS_RULE for the server. Default is legacy.
+func WithStatusRule(rule teststatus.Rule) Option {
+	return func(c *startConfig) { c.statusRule = rule }
 }
 
 // WithOAuth wires a GitHub OAuth flow so browser sign-in routes are live.
@@ -218,6 +233,8 @@ func Start(t *testing.T, opts ...Option) *Env {
 		MaxArtifactBytes: 1 << 22, // 4 MiB
 		PresignTTL:       5 * time.Minute,
 		FinalizeTimeout:  cfg.finalizeTimeout,
+		AuthzMode:        cfg.authzMode, // "" means log-only
+		StatusRule:       cfg.statusRule,
 	})
 
 	srv := httptest.NewServer(handler)
@@ -229,6 +246,7 @@ func Start(t *testing.T, opts ...Option) *Env {
 		Mock:         mockProv,
 		Store:        fakeStore,
 		Orchestrator: orchStore,
+		Hub:          hub,
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // defaultMaxSpecsPerRun caps the total spec count summed across every
@@ -86,6 +87,12 @@ type Handlers struct {
 	// MaxScreenshotBytes caps the size of a single multipart screenshot
 	// upload. Default 10 * 1024 * 1024.
 	MaxScreenshotBytes int64
+
+	// AuthzMode governs the token-to-repository check on orchestration writes.
+	AuthzMode authapi.AuthzMode
+
+	// StatusRule controls read-time test count aggregation ("" means legacy).
+	StatusRule teststatus.Rule
 }
 
 // ---------- request/response bodies ----------
@@ -114,6 +121,7 @@ type beginUnitBody struct {
 
 type beginRunBody struct {
 	identityFields
+	reports.RunContext
 	PlaywrightProject    string          `json:"playwright_project"`
 	LeaseTimeoutMs       int64           `json:"lease_timeout_ms"`
 	IdleTimeoutMs        int64           `json:"idle_timeout_ms"`
@@ -171,6 +179,10 @@ func (h *Handlers) BeginRun(w http.ResponseWriter, r *http.Request) {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", ierr.Error())
 		return
 	}
+	if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, subject, identity.Repository); err != nil {
+		api.WriteError(w, r, err)
+		return
+	}
 	if len(body.DispatchUnits) == 0 {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "dispatch_units must not be empty")
 		return
@@ -196,6 +208,13 @@ func (h *Handlers) BeginRun(w http.ResponseWriter, r *http.Request) {
 			"total_reports_expected is required and must be > 0")
 		return
 	}
+	body.Normalize()
+	if body.Stage != "" && !reports.IsValidRunStage(body.Stage) {
+		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST",
+			fmt.Sprintf("invalid stage %q", body.Stage))
+		return
+	}
+	resolvedStage := reports.ResolveRunStage(body.Stage, body.EventName, body.Branch, body.GHPRNumber)
 	options := orchestration.BeginRunOptions{
 		LeaseTimeoutMs:       body.LeaseTimeoutMs,
 		IdleTimeoutMs:        body.IdleTimeoutMs,
@@ -205,6 +224,17 @@ func (h *Handlers) BeginRun(w http.ResponseWriter, r *http.Request) {
 		PlaywrightProject:    body.PlaywrightProject,
 		Branch:               body.Branch,
 		GHPRNumber:           body.GHPRNumber,
+		RunContext: orchestration.RunContext{
+			Stage:         resolvedStage,
+			ExplicitStage: body.Stage != "",
+			EventName:     body.EventName,
+			BaseRef:       body.BaseRef,
+			HeadRef:       body.HeadRef,
+			Platform:      body.Platform,
+			ServerVersion: body.ServerVersion,
+			AppVersion:    body.AppVersion,
+			Edition:       body.Edition,
+		},
 	}
 	owner := ownerFromSubject(subject)
 	if owner.OIDCSubject == nil && owner.APIKeyID == nil {
@@ -293,17 +323,8 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		batchSize = 64
 	}
 
-	run, err := h.Store.FindRunByIdentity(r.Context(), identity)
-	if err != nil {
-		if errors.Is(err, orchestration.ErrNotFound) {
-			api.WriteError(w, r, api.ErrNotFound)
-			return
-		}
-		api.WriteError(w, r, err)
-		return
-	}
-	if err := orchestration.CheckRunOwner(r.Context(), run, subject); err != nil {
-		api.WriteError(w, r, api.ErrForbidden)
+	run := h.authorizeRun(w, r, subject, identity)
+	if run == nil {
 		return
 	}
 	// Use the stored identity so events and projection refresh match it,
@@ -315,18 +336,13 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	recordedNoWork := false
 	lease, units, _, err := h.Store.AtomicCheckout(r.Context(), identity, worker, batchSize)
 	if err != nil {
-		switch {
-		case errors.Is(err, orchestration.ErrWorkerHasActiveLease):
-			h.writeActiveLease(w, r, run.ID, identity, worker)
-		case errors.Is(err, orchestration.ErrRunNotInProgress):
-			api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
-				"run is not in progress")
-		default:
-			api.WriteError(w, r, err)
+		var handled bool
+		if recordedNoWork, handled = h.writeCheckoutStoreError(w, r, run.ID, identity, worker, err); handled {
+			return
 		}
-		return
 	}
 
 	isRetest := false
@@ -334,32 +350,28 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	// fall through to the retest dispatch. AtomicRetestCheckout returns
 	// (nil, nil, false, nil) when there is nothing for this caller — we then
 	// surface a clean queue_empty: true so the worker exits.
-	if lease == nil && run.RetestOnFail {
+	if lease == nil && !recordedNoWork && run.RetestOnFail {
 		retestLease, retestUnits, retestIsRetest, retestErr := h.Store.AtomicRetestCheckout(
 			r.Context(), identity, worker, batchSize)
 		if retestErr != nil {
-			switch {
-			case errors.Is(retestErr, orchestration.ErrWorkerHasActiveLease):
-				h.writeActiveLease(w, r, run.ID, identity, worker)
-			case errors.Is(retestErr, orchestration.ErrRunNotInProgress):
-				api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
-					"run is not in progress")
-			default:
-				api.WriteError(w, r, retestErr)
+			var handled bool
+			if recordedNoWork, handled = h.writeCheckoutStoreError(w, r, run.ID, identity, worker, retestErr); handled {
+				return
 			}
-			return
+		} else {
+			lease = retestLease
+			units = retestUnits
+			isRetest = retestIsRetest
 		}
-		lease = retestLease
-		units = retestUnits
-		isRetest = retestIsRetest
 	}
 
 	if lease == nil {
 		// Re-read counts to decide whether the worker should poll again or
 		// exit cleanly. Counts loaded earlier (line ~252) are stale after
-		// AtomicCheckout / AtomicRetestCheckout. When something is still
-		// in flight (leased > 0) or queued for retest (retest_eligible > 0),
-		// the worker should sleep and re-check rather than exit.
+		// AtomicCheckout / AtomicRetestCheckout. When work is still pending
+		// (e.g. transiently locked by SKIP LOCKED), in flight (leased > 0), or
+		// queued for retest (retest_eligible > 0), an eligible worker should
+		// sleep and re-check; a worker that recorded no-work must exit cleanly.
 		resp := map[string]any{
 			"queue_empty": true,
 			"is_retest":   false,
@@ -367,7 +379,7 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 		}
 		if freshRun, ferr := h.Store.FindRunByIdentity(r.Context(), identity); ferr == nil {
 			c := freshRun.Counts
-			if c.Leased > 0 || c.RetestEligible > 0 {
+			if !recordedNoWork && freshRun.Status == orchestration.RunStatusInProgress && (c.Pending > 0 || c.Leased > 0 || c.RetestEligible > 0) {
 				resp["retry_after_ms"] = checkoutRetryAfterMs()
 			}
 			// Lets a polling worker log queue depth alongside its own
@@ -408,6 +420,24 @@ func (h *Handlers) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["db_pool"] = dbPoolPayload(h.Pool)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handlers) writeCheckoutStoreError(w http.ResponseWriter, r *http.Request, runID uuid.UUID,
+	identity orchestration.CompositeIdentity, worker orchestration.WorkerIdentity, err error) (recordedNoWork, handled bool) {
+	switch {
+	case errors.Is(err, orchestration.ErrWorkerRecordedNoWork):
+		return true, false
+	case errors.Is(err, orchestration.ErrWorkerHasActiveLease):
+		h.writeActiveLease(w, r, runID, identity, worker)
+		return false, true
+	case errors.Is(err, orchestration.ErrRunNotInProgress):
+		api.WriteErrorCode(w, http.StatusConflict, "RUN_NOT_IN_PROGRESS",
+			"run is not in progress")
+		return false, true
+	default:
+		api.WriteError(w, r, err)
+		return false, true
+	}
 }
 
 // writeActiveLease answers a checkout from a worker that already holds a
@@ -552,17 +582,8 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	run, err := h.Store.FindRunByIdentity(r.Context(), identity)
-	if err != nil {
-		if errors.Is(err, orchestration.ErrNotFound) {
-			api.WriteError(w, r, api.ErrNotFound)
-			return
-		}
-		api.WriteError(w, r, err)
-		return
-	}
-	if err := orchestration.CheckRunOwner(r.Context(), run, subject); err != nil {
-		api.WriteError(w, r, api.ErrForbidden)
+	run := h.authorizeRun(w, r, subject, identity)
+	if run == nil {
 		return
 	}
 	// Use the stored identity so events and projection refresh match it,
@@ -593,6 +614,7 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) {
 			"accepted":            true,
 			"late_report":         outcome.LateReport,
 			"unit_states_changed": []any{},
+			"superseded_unit_ids": []string{},
 			// outcome.RunCounts is populated on every RecordCompletion path,
 			// idempotent replay included — no extra query needed here.
 			"counts":  queueCountsPayload(outcome.RunCounts),
@@ -627,6 +649,7 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) {
 		"accepted":            true,
 		"late_report":         outcome.LateReport,
 		"unit_states_changed": unitStateChangesPayload(outcome.UnitStatesChanged),
+		"superseded_unit_ids": uuidStrings(outcome.SupersededUnitIDs),
 		"counts":              queueCountsPayload(outcome.RunCounts),
 		"db_pool":             dbPoolPayload(h.Pool),
 	}
@@ -664,17 +687,8 @@ func (h *Handlers) NoWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, err := h.Store.FindRunByIdentity(r.Context(), identity)
-	if err != nil {
-		if errors.Is(err, orchestration.ErrNotFound) {
-			api.WriteError(w, r, api.ErrNotFound)
-			return
-		}
-		api.WriteError(w, r, err)
-		return
-	}
-	if err := orchestration.CheckRunOwner(r.Context(), run, subject); err != nil {
-		api.WriteError(w, r, api.ErrForbidden)
+	run := h.authorizeRun(w, r, subject, identity)
+	if run == nil {
 		return
 	}
 
@@ -759,7 +773,7 @@ func (h *Handlers) Status(w http.ResponseWriter, r *http.Request) {
 	// just omits the field in that case, matching the listing endpoints'
 	// `tests` shape. A failure here doesn't fail the request: status is
 	// the load-bearing field and was already produced above.
-	if t, terr := aggregateTestCounts(r.Context(), h.Pool, snap.Run.ID); terr == nil && t != nil {
+	if t, terr := aggregateTestCounts(r.Context(), h.Pool, snap.Run.ID, h.StatusRule); terr == nil && t != nil {
 		out["tests"] = t
 	} else if terr != nil {
 		h.Logger.Warn("status: aggregateTestCounts failed",
@@ -811,9 +825,11 @@ type runDurations struct {
 
 // aggregateDurations splits the run's wall-clock into a first-pass and a
 // retest portion using the attempts table. "First attempt per unit" is
-// MIN(created_at) for each dispatch_unit_id; everything later on the same
-// unit is a retest. Also counts how many distinct units were re-leased so
-// the consumer can render `:repeat: re-run N spec(s)`, and surfaces the
+// MIN(created_at) for each dispatch_unit_id; a retest is a later attempt on
+// the same unit whose attempts.kind is 'retest' (reclaim attempts are not
+// retests, but still count toward last_test_at). Also counts how many
+// distinct units have a retest attempt (kind='retest') so the consumer can
+// render `:repeat: re-run N spec(s)`, and surfaces the
 // absolute timestamps behind the durations so the dashboard's timeline
 // row can show begin → first test → first retest → last test. Returns
 // (nil, nil) when no attempts have reported yet.
@@ -825,6 +841,7 @@ func aggregateDurations(
 		firstPassEnd      *time.Time
 		retestStart       *time.Time
 		retestEnd         *time.Time
+		lastReportedAt    *time.Time
 		retestUnitCount   int
 	)
 	err := pool.QueryRow(ctx, `
@@ -841,14 +858,16 @@ func aggregateDurations(
 			  JOIN first_per_unit f ON a.dispatch_unit_id = f.dispatch_unit_id
 			 WHERE a.run_id = $1
 			   AND a.created_at > f.created_at
+			   AND a.kind = 'retest'
 		)
 		SELECT
 			(SELECT MIN(created_at)  FROM first_per_unit)                                AS first_attempt_start,
 			(SELECT MAX(reported_at) FROM first_per_unit WHERE reported_at IS NOT NULL)  AS first_pass_end,
 			(SELECT MIN(created_at)  FROM retests)                                       AS retest_start,
 			(SELECT MAX(reported_at) FROM retests WHERE reported_at IS NOT NULL)         AS retest_end,
-			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count
-	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount)
+			(SELECT COUNT(DISTINCT dispatch_unit_id) FROM retests)                       AS retest_unit_count,
+			(SELECT MAX(reported_at) FROM attempts WHERE run_id = $1 AND reported_at IS NOT NULL) AS last_reported_at
+	`, runID).Scan(&firstAttemptStart, &firstPassEnd, &retestStart, &retestEnd, &retestUnitCount, &lastReportedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -860,7 +879,7 @@ func aggregateDurations(
 		BeginAt:         runStartedAt.UTC(),
 		FirstTestAt:     utcOrNil(firstAttemptStart),
 		FirstRetestAt:   utcOrNil(retestStart),
-		LastTestAt:      utcOrNil(latestNonNil(firstPassEnd, retestEnd)),
+		LastTestAt:      utcOrNil(lastReportedAt),
 	}
 	if firstPassEnd != nil {
 		ms := firstPassEnd.Sub(runStartedAt).Milliseconds()
@@ -887,48 +906,22 @@ func utcOrNil(t *time.Time) *time.Time {
 	return &u
 }
 
-func latestNonNil(a, b *time.Time) *time.Time {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	case b.After(*a):
-		return b
-	default:
-		return a
-	}
-}
-
 // aggregateTestCounts walks every reported test_case across all attempts of
 // every dispatch_unit on the run and rolls them up to per-test-case
-// statuses, applying the same any-passed-AND-any-failed → flaky rule the
-// listing rollup uses (see reports.aggregateOrchestrationTestCounts).
+// statuses, applying the configured read-time rule (see
+// reports.aggregateOrchestrationTestCounts).
 // Returns (nil, nil) when no attempts have yet reported test_cases.
-func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) (*testCounts, error) {
-	var t testCounts
-	err := pool.QueryRow(ctx, `
-		WITH per_test AS (
-			SELECT
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				BOOL_OR(tc->>'status' IN ('passed', 'flaky')) AS ever_passed,
-				BOOL_OR(tc->>'status' IN ('failed', 'timedOut', 'interrupted')) AS ever_failed,
-				BOOL_OR(tc->>'status' = 'skipped') AS ever_skipped
-			  FROM attempts a
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.run_id = $1
-			   AND a.test_cases IS NOT NULL
-			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
-		)
+func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID, rule teststatus.Rule) (*testCounts, error) {
+	query := "WITH " + teststatus.OrchestrationTestCountsCTE("counts", "FROM attempts a", "a.run_id = $1", rule) + `
 		SELECT
-			COUNT(*) FILTER (WHERE ever_passed AND NOT ever_failed) AS passed,
-			COUNT(*) FILTER (WHERE ever_failed AND NOT ever_passed) AS failed,
-			COUNT(*) FILTER (WHERE ever_passed AND ever_failed) AS flaky,
-			COUNT(*) FILTER (WHERE ever_skipped AND NOT ever_passed AND NOT ever_failed) AS skipped,
-			COUNT(*) AS total
-		  FROM per_test
-	`, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
+			COALESCE(SUM(passed), 0),
+			COALESCE(SUM(failed), 0),
+			COALESCE(SUM(flaky), 0),
+			COALESCE(SUM(skipped), 0),
+			COALESCE(SUM(total), 0)
+		  FROM counts_agg`
+	var t testCounts
+	err := pool.QueryRow(ctx, query, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
 	if err != nil {
 		return nil, err
 	}
@@ -951,7 +944,7 @@ func aggregateTestCounts(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUI
 // identity once they've picked a run.
 func (h *Handlers) ListRuns(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	repository := strings.TrimSpace(q.Get("repository"))
+	repository := authapi.NormalizeRepository(q.Get("repository"))
 	commitSHA := strings.TrimSpace(q.Get("commit_sha"))
 	name := strings.TrimSpace(q.Get("name"))
 	if repository == "" || commitSHA == "" || name == "" {
@@ -1041,19 +1034,12 @@ func (h *Handlers) Screenshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, err := h.Store.FindRunByIdentity(r.Context(), identity)
-	if err != nil {
-		if errors.Is(err, orchestration.ErrNotFound) {
-			api.WriteError(w, r, api.ErrNotFound)
-			return
-		}
-		api.WriteError(w, r, err)
+	run := h.authorizeRun(w, r, subject, identity)
+	if run == nil {
 		return
 	}
-	if err := orchestration.CheckRunOwner(r.Context(), run, subject); err != nil {
-		api.WriteError(w, r, api.ErrForbidden)
-		return
-	}
+	// Store against the authorized run, not a fresh bare-repo lookup.
+	identity = run.Identity
 
 	if r.MultipartForm == nil || r.MultipartForm.File == nil {
 		api.WriteErrorCode(w, http.StatusBadRequest, "BAD_REQUEST", "file part is required")
@@ -1127,7 +1113,7 @@ func identityFromFields(f identityFields) (orchestration.CompositeIdentity, erro
 		attempt = "1"
 	}
 	identity := orchestration.CompositeIdentity{
-		Repository:   strings.TrimSpace(f.Repository),
+		Repository:   authapi.NormalizeRepository(f.Repository),
 		CommitSHA:    strings.TrimSpace(f.CommitSHA),
 		GHRunID:      strings.TrimSpace(f.GHRunID),
 		Name:         strings.TrimSpace(f.Name),
@@ -1154,6 +1140,28 @@ func workerFromFields(f workerFields) (orchestration.WorkerIdentity, error) {
 		return orchestration.WorkerIdentity{}, errors.New("gh_job_id is required")
 	}
 	return orchestration.WorkerIdentity{GHJobName: name, GHJobID: id}, nil
+}
+
+// authorizeRun loads the run for identity and checks that subject owns it and
+// may write to its repository. On failure it writes the error response and
+// returns nil.
+func (h *Handlers) authorizeRun(w http.ResponseWriter, r *http.Request, subject authapi.Subject, identity orchestration.CompositeIdentity) *orchestration.Run {
+	run, err := h.Store.FindRunByIdentity(r.Context(), identity)
+	switch {
+	case errors.Is(err, orchestration.ErrNotFound):
+		api.WriteError(w, r, api.ErrNotFound)
+	case err != nil:
+		api.WriteError(w, r, err)
+	case orchestration.CheckRunOwner(r.Context(), run, subject) != nil:
+		api.WriteError(w, r, api.ErrForbidden)
+	default:
+		if err := authapi.CheckRepoAccess(r.Context(), h.AuthzMode, subject, run.Identity.Repository); err != nil {
+			api.WriteError(w, r, err)
+			return nil
+		}
+		return run
+	}
+	return nil
 }
 
 // ownerFromSubject projects the auth subject onto the orchestration owner
@@ -1285,6 +1293,15 @@ func unitStateChangesPayload(changes []orchestration.UnitStateChange) []map[stri
 	return out
 }
 
+// uuidStrings converts UUIDs into a non-nil string slice so empty serializes as [].
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	return out
+}
+
 // unitsPayload serializes the run's dispatch units (with current lease and
 // attempt history) for the /status and /begin response bodies. The shape
 // matches the OpenAPI Unit / Attempt / CurrentLease schemas.
@@ -1305,6 +1322,7 @@ func unitsPayload(units []orchestration.UnitView) []map[string]any {
 				"id":          u.CurrentLease.ID.String(),
 				"gh_job_name": u.CurrentLease.GHJobName,
 				"gh_job_id":   u.CurrentLease.GHJobID,
+				"kind":        u.CurrentLease.Kind,
 				"issued_at":   u.CurrentLease.IssuedAt.UTC(),
 				"deadline":    u.CurrentLease.Deadline.UTC(),
 			}
@@ -1333,6 +1351,7 @@ func attemptsPayload(attempts []orchestration.AttemptView) []map[string]any {
 			"id":                 a.ID.String(),
 			"lease_id":           a.LeaseID.String(),
 			"spec_path":          a.SpecPath,
+			"kind":               a.Kind,
 			"status":             a.Status,
 			"actual_duration_ms": a.ActualDurationMs,
 			"error_message":      a.ErrorMessage,

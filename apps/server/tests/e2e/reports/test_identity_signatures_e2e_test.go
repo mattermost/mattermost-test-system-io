@@ -21,7 +21,6 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/ingest"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
-	"github.com/mattermost/mattermost-test-system-io/apps/server/migrations"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
@@ -48,40 +47,19 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	}
 	rows.Close()
 
-	down37SQL, err := migrations.FS.ReadFile("000037_verdicts.down.sql")
-	if err != nil {
-		t.Fatalf("read 000037 down migration: %v", err)
-	}
-	up37SQL, err := migrations.FS.ReadFile("000037_verdicts.up.sql")
-	if err != nil {
-		t.Fatalf("read 000037 up migration: %v", err)
-	}
-	down36SQL, err := migrations.FS.ReadFile("000036_validate_test_cases_fks.down.sql")
-	if err != nil {
-		t.Fatalf("read 000036 down migration: %v", err)
-	}
-	up36SQL, err := migrations.FS.ReadFile("000036_validate_test_cases_fks.up.sql")
-	if err != nil {
-		t.Fatalf("read 000036 up migration: %v", err)
-	}
-	downSQL, err := migrations.FS.ReadFile("000035_tests_and_failure_signatures.down.sql")
-	if err != nil {
-		t.Fatalf("read down migration: %v", err)
-	}
-	upSQL, err := migrations.FS.ReadFile("000035_tests_and_failure_signatures.up.sql")
-	if err != nil {
-		t.Fatalf("read up migration: %v", err)
-	}
+	down38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.down.sql")
+	up38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.up.sql")
+	down37SQL := testenv.ReadMigration(t, "000037_verdicts.down.sql")
+	up37SQL := testenv.ReadMigration(t, "000037_verdicts.up.sql")
+	down36SQL := testenv.ReadMigration(t, "000036_validate_test_cases_fks.down.sql")
+	up36SQL := testenv.ReadMigration(t, "000036_validate_test_cases_fks.up.sql")
+	downSQL := testenv.ReadMigration(t, "000035_tests_and_failure_signatures.down.sql")
+	upSQL := testenv.ReadMigration(t, "000035_tests_and_failure_signatures.up.sql")
 
-	if _, err := env.Pool.Exec(ctx, string(down37SQL)); err != nil {
-		t.Fatalf("exec 000037 down migration: %v", err)
-	}
-	if _, err := env.Pool.Exec(ctx, string(down36SQL)); err != nil {
-		t.Fatalf("exec 000036 down migration: %v", err)
-	}
-	if _, err := env.Pool.Exec(ctx, string(downSQL)); err != nil {
-		t.Fatalf("exec down migration: %v", err)
-	}
+	env.MustExec(t, down38SQL)
+	env.MustExec(t, down37SQL)
+	env.MustExec(t, down36SQL)
+	env.MustExec(t, downSQL)
 
 	var testsReg, sigsReg *string
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.tests'), to_regclass('public.failure_signatures')`).Scan(&testsReg, &sigsReg); err != nil {
@@ -91,15 +69,10 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 		t.Fatalf("expected tables dropped after down migration, got tests=%v failure_signatures=%v", testsReg, sigsReg)
 	}
 
-	if _, err := env.Pool.Exec(ctx, string(upSQL)); err != nil {
-		t.Fatalf("re-exec up migration: %v", err)
-	}
-	if _, err := env.Pool.Exec(ctx, string(up36SQL)); err != nil {
-		t.Fatalf("re-exec 000036 up migration: %v", err)
-	}
-	if _, err := env.Pool.Exec(ctx, string(up37SQL)); err != nil {
-		t.Fatalf("re-exec 000037 up migration: %v", err)
-	}
+	env.MustExec(t, upSQL)
+	env.MustExec(t, up36SQL)
+	env.MustExec(t, up37SQL)
+	env.MustExec(t, up38SQL)
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.tests'), to_regclass('public.failure_signatures')`).Scan(&testsReg, &sigsReg); err != nil {
 		t.Fatalf("check recreated tables: %v", err)
 	}

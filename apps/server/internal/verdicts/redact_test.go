@@ -525,6 +525,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `authorization=[REDACTED] user=bob`,
 		},
 		{
+			name: "ApiKey authorization scheme is redacted case-insensitively and keeps following lines",
+			in:   "Authorization: ApiKey aWQ6b3BhcXVlLXNlY3JldA==\nuser=bob\nauthorization=apikey opaque123 user=bob",
+			want: "Authorization: [REDACTED]\nuser=bob\nauthorization=[REDACTED] user=bob",
+		},
+		{
 			name: "JSON basic auth header collapses to single placeholder",
 			in:   `{"authorization":"Basic dXNlcjpwYXNz","ok":true}`,
 			want: `{"authorization":[REDACTED],"ok":true}`,
@@ -638,6 +643,21 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			name: "quoted log header with padded basic token",
 			in:   `header="Basic dXNlcjpwYXNz=" ok`,
 			want: `header="Basic [REDACTED]" ok`,
+		},
+		{
+			name: "quoted log header with standalone apikey token",
+			in:   `header="ApiKey aWQ6c2VjcmV0" ok`,
+			want: `header="ApiKey [REDACTED]" ok`,
+		},
+		{
+			name: "lowercase apikey config value keeps the next word",
+			in:   `auth_mode=apikey request completed`,
+			want: `auth_mode=apikey request completed`,
+		},
+		{
+			name: "standalone apikey before double-quoted sibling",
+			in:   `auth_mode=apikey user="bob"`,
+			want: `auth_mode=apikey user="bob"`,
 		},
 		{
 			name: "standalone basic across newline does not cross into sibling key-value",

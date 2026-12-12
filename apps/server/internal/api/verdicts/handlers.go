@@ -28,9 +28,8 @@ const MaxCreateBodyBytes = 4 << 20 // 4 MiB
 
 // Handlers bundles HTTP handlers for /api/v1/verdicts*.
 type Handlers struct {
-	Store     *verdicts.Store
-	Logger    *slog.Logger
-	AuthzMode authapi.AuthzMode
+	Store  *verdicts.Store
+	Logger *slog.Logger
 }
 
 type createBatchBody struct {

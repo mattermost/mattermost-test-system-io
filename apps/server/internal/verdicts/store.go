@@ -164,12 +164,12 @@ func (s *Store) CreateBatch(ctx context.Context, in BatchInput) ([]CreatedVerdic
 // latest non-superseded verdict within windowDays (default 90). Never selects
 // or returns error_context.
 func (s *Store) LookupBySignatureFingerprint(ctx context.Context, fingerprint string, windowDays int, repository string) (*Verdict, error) {
+	fp := strings.TrimSpace(fingerprint)
+	if fp == "" || strings.ContainsRune(fp, 0) {
+		return nil, fmt.Errorf("%w: fingerprint is required", ErrValidation)
+	}
 	if s == nil || s.Pool == nil {
 		return nil, errors.New("verdicts store not initialized")
-	}
-	fp := strings.TrimSpace(fingerprint)
-	if fp == "" {
-		return nil, fmt.Errorf("%w: fingerprint is required", ErrValidation)
 	}
 	if windowDays < MinWindowDays || windowDays > MaxWindowDays {
 		return nil, fmt.Errorf("%w: window_days must be between %d and %d", ErrValidation, MinWindowDays, MaxWindowDays)

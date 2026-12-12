@@ -192,7 +192,11 @@ func (r *Reaper) markIncomplete(ctx context.Context) error {
 func (r *Reaper) refreshKPIRollups(ctx context.Context) {
 	kpiCtx, cancel := context.WithTimeout(ctx, reaperKPIBudget)
 	defer cancel()
-	if err := RefreshStaleGroupSummariesWithRule(kpiCtx, r.Pool, r.Logger, reaperBatchLimit, r.statusRule()); err != nil {
+	// Summaries get at most half the budget, so a summary backlog cannot starve the rollup phase.
+	sumCtx, sumCancel := context.WithTimeout(kpiCtx, reaperKPIBudget/2)
+	err := RefreshStaleGroupSummariesWithRule(sumCtx, r.Pool, r.Logger, reaperBatchLimit, r.statusRule())
+	sumCancel()
+	if err != nil {
 		r.Logger.Warn("reports reaper: refresh stale summaries", slog.String("error", err.Error()))
 	}
 	if err := kpi.RefreshStaleGroupRollups(kpiCtx, r.Pool, r.Logger, reaperBatchLimit); err != nil {

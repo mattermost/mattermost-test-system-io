@@ -368,8 +368,8 @@ const staleGroupRollupsPredicate = `
 	)`
 
 // RefreshStaleGroupRollups sweeps unrefreshed or stale report_groups and refreshes their KPI rollups.
-// It splits the batch between newest and oldest stale groups so a burst of new activity cannot
-// starve older pending groups indefinitely.
+// It splits the batch between newest and oldest stale groups and alternates them, so a burst of new
+// activity cannot use the whole time budget before older pending groups get an attempt.
 func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) error {
 	if pool == nil || limit <= 0 {
 		return nil
@@ -409,7 +409,7 @@ func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *s
 		if err != nil {
 			return err
 		}
-		ids = append(ids, oldestIDs...)
+		ids = alternateIDs(ids, oldestIDs)
 	}
 
 	for _, id := range ids {
@@ -419,6 +419,20 @@ func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *s
 		RefreshGroupRollupsBestEffort(ctx, pool, logger, id)
 	}
 	return nil
+}
+
+// alternateIDs interleaves a and b (a first); the longer slice's tail follows.
+func alternateIDs(a, b []uuid.UUID) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(a)+len(b))
+	for i := range max(len(a), len(b)) {
+		if i < len(a) {
+			out = append(out, a[i])
+		}
+		if i < len(b) {
+			out = append(out, b[i])
+		}
+	}
+	return out
 }
 
 func loadOldGroupRollups(ctx context.Context, tx pgx.Tx, groupID uuid.UUID) ([]oldGroupRollup, error) {
@@ -991,7 +1005,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow) 
 		INSERT INTO kpi_group_signature_rollups (
 			report_group_id, platform, signature_id,
 			metric_date, repository, app, stage, lane, gh_pr_number,
-			occurrence_count, raw_attempt_count, affected_test_ids, last_seen_at
+			occurrence_count, raw_attempt_count, affected_test_ids, affected_test_projects, last_seen_at
 		)
 		SELECT
 			$1,
@@ -1001,6 +1015,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow) 
 			COUNT(DISTINCT (tc.test_id, COALESCE(tc.project, '')))::integer,
 			COUNT(*)::integer,
 			ARRAY_AGG(DISTINCT tc.test_id),
+			ARRAY_AGG(DISTINCT tc.test_id::text || ':' || COALESCE(tc.project, '')),
 			MAX(COALESCE(s.start_time, r.start_time, r.created_at, g.created_at))
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id

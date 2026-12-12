@@ -1,6 +1,7 @@
 package kpi
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -63,6 +64,13 @@ func TestTruncateToUTCWeekMonday(t *testing.T) {
 	if !got.Equal(want) {
 		t.Fatalf("truncateToUTCWeekMonday(%s) = %s, want %s", sunday, got, want)
 	}
+
+	// 2026-11-30 00:30 +02:00 is Sunday 2026-11-29 22:30 UTC.
+	offsetMonday := time.Date(2026, 11, 30, 0, 30, 0, 0, time.FixedZone("+02:00", 2*3600))
+	got = truncateToUTCWeekMonday(offsetMonday)
+	if !got.Equal(want) {
+		t.Fatalf("truncateToUTCWeekMonday(%s) = %s, want %s", offsetMonday, got, want)
+	}
 }
 
 func TestTestExecKeyNetZeroDeltaWithoutApp(t *testing.T) {
@@ -83,19 +91,14 @@ func TestTestExecKeyNetZeroDeltaWithoutApp(t *testing.T) {
 		Platform:   "",
 		TestID:     tid,
 	}
-	cur := deltas[k]
-	cur.App = "mattermost"
-	cur.Run += 2
-	cur.Pass++
-	cur.Fail++
-	deltas[k] = cur
+	addDelta(deltas, k, "mattermost", testExecCounts{Run: 2, Pass: 1, Fail: 1}, 1)
 
 	if len(deltas) != 1 {
 		t.Fatalf("expected 1 coalesced delta key, got %d", len(deltas))
 	}
 	got := deltas[k]
-	if got.Run != 0 || got.Pass != 0 || got.Fail != 0 || got.Flaky != 0 || got.Skip != 0 {
-		t.Fatalf("expected net-zero delta, got %+v", got)
+	if got.Run != 0 || got.Pass != 0 || got.Fail != 0 || got.Flaky != 0 || got.Skip != 0 || got.App != "mattermost" {
+		t.Fatalf("expected net-zero delta with app set, got %+v", got)
 	}
 }
 
@@ -114,5 +117,13 @@ func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
 	}
 	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
 		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
+	}
+}
+
+func TestAlternateIDs(t *testing.T) {
+	n1, n2, n3, o1 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	got := alternateIDs([]uuid.UUID{n1, n2, n3}, []uuid.UUID{o1})
+	if want := []uuid.UUID{n1, o1, n2, n3}; !slices.Equal(got, want) {
+		t.Fatalf("alternateIDs = %v, want %v", got, want)
 	}
 }

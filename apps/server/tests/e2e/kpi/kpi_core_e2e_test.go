@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
@@ -33,29 +35,22 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 		t.Fatal("000038 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
-	// Verify zero indexes added to test_cases or suites by 000038.
-	rows, err := env.Pool.Query(ctx, `
-		SELECT tablename, indexname, indexdef
-		  FROM pg_indexes
-		 WHERE tablename IN ('test_cases', 'suites')
-	`)
-	if err != nil {
-		t.Fatalf("query pg_indexes: %v", err)
-	}
-	for rows.Next() {
-		var tbl, name, def string
-		if err := rows.Scan(&tbl, &name, &def); err != nil {
-			rows.Close()
-			t.Fatalf("scan pg_indexes: %v", err)
+	// 000038 must add no index to test_cases or suites: compare their index inventory without and with it.
+	rawIndexes := func() []string {
+		t.Helper()
+		rows, err := env.Pool.Query(ctx, `
+			SELECT indexdef FROM pg_indexes
+			 WHERE tablename IN ('test_cases', 'suites')
+			 ORDER BY indexdef
+		`)
+		if err != nil {
+			t.Fatalf("query pg_indexes: %v", err)
 		}
-		if strings.Contains(name, "kpi") || strings.Contains(def, "test_id") || strings.Contains(def, "signature_id") {
-			rows.Close()
-			t.Fatalf("unexpected index on %s: %s (%s)", tbl, name, def)
+		defs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("collect pg_indexes: %v", err)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate pg_indexes: %v", err)
+		return defs
 	}
 
 	objects := []string{
@@ -88,9 +83,13 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 
 	env.MustExec(t, downSQL)
 	assertRegclass(false)
+	without := rawIndexes()
 
 	env.MustExec(t, upSQL)
 	assertRegclass(true)
+	if with := rawIndexes(); !slices.Equal(without, with) {
+		t.Fatalf("000038 changed test_cases/suites indexes:\nwithout: %v\nwith:    %v", without, with)
+	}
 }
 
 func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(t *testing.T) {
@@ -198,7 +197,7 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	assertDailyExecCounts("after concurrent refreshes")
 
 	// 3. POST /api/v1/verdicts triggers KPI rollup refresh (verdicts_total, triaged_test_occurrences).
-	// Also confirm secret error_context is never exposed via /kpi/*.
+	// Also confirm secret error_context is never stored in kpi_group_rollups / kpi_daily_lane_metrics.
 	verdictBody, _ := json.Marshal(map[string]any{
 		"repository":      "mattermost/mattermost",
 		"report_group_id": gid.String(),
@@ -269,6 +268,13 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 	if strings.Contains(rollupText, "ghp_secret_must_never_leak_via_kpi") || strings.Contains(rollupText, "error_context") {
 		t.Fatal("KPI rollups leaked error_context")
+	}
+	var affectedProjects []string
+	if err := env.Pool.QueryRow(ctx, "SELECT affected_test_projects FROM kpi_group_signature_rollups WHERE report_group_id = $1 AND signature_id = $2", gid, sigID).Scan(&affectedProjects); err != nil {
+		t.Fatalf("query affected_test_projects: %v", err)
+	}
+	if len(affectedProjects) != 1 || affectedProjects[0] != tFail.String()+":" {
+		t.Fatalf("affected_test_projects = %v, want [%s:]", affectedProjects, tFail)
 	}
 	var sampleCount int
 	if err := env.Pool.QueryRow(ctx, `

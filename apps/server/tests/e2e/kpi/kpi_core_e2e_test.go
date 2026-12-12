@@ -568,6 +568,13 @@ func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) 
 	}
 }
 
+func mustRefresh(t *testing.T, ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) {
+	t.Helper()
+	if err := kpi.RefreshGroupRollups(ctx, pool, groupID); err != nil {
+		t.Fatalf("RefreshGroupRollups(%s): %v", groupID, err)
+	}
+}
+
 func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
@@ -942,5 +949,335 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 	}
 	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
 		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
+	}
+}
+
+func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+
+	apiKey := env.IssueAPIKey(t, "kpi-triage-e2e")
+
+	tFlaky := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:ts-flaky", "TS > flaky")
+	tNewRecent := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:ts-new-recent", "TS > new recent")
+	tNewOneCommit := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:ts-new-one", "TS > new single commit")
+	tKnown := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:ts-known", "TS > known")
+	tMobile := testenv.InsertTest(t, env.Pool, "mattermost/mattermost-mobile", "detox", "h:ts-mob", "TS > mobile split")
+
+	// Force older first_seen_at on tNewOneCommit and tKnown so tests.first_seen_at is >14d ago.
+	if _, err := env.Pool.Exec(ctx, `
+		UPDATE tests SET first_seen_at = $1 WHERE id IN ($2, $3, $4)
+	`, today.AddDate(0, 0, -25), tNewOneCommit, tKnown, tMobile); err != nil {
+		t.Fatalf("backdate tests.first_seen_at: %v", err)
+	}
+
+	var sigA, sigB uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at)
+		VALUES ($1, $2, 'triage sig A', $3) RETURNING id
+	`, strings.Repeat("c", 64), errorsig.AlgoVersion, today).Scan(&sigA); err != nil {
+		t.Fatalf("insert sigA: %v", err)
+	}
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at)
+		VALUES ($1, $2, 'triage sig B', $3) RETURNING id
+	`, strings.Repeat("d", 64), errorsig.AlgoVersion, today).Scan(&sigB); err != nil {
+		t.Fatalf("insert sigB: %v", err)
+	}
+
+	// Seed base verdict on another group so reused_from_id can reference it.
+	gSeedVerdict := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-seed", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-seed", Commit: "seed-sha",
+		RunID: "seed-run", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -40),
+	})
+	var baseVerdictID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO verdicts (report_group_id, repository, test_id, signature_id, label, error_context)
+		VALUES ($1, 'mattermost/mattermost', $2, $3, 'infra', '{"secret":"base_secret_never_leak"}'::jsonb)
+		RETURNING id
+	`, gSeedVerdict, tFlaky, sigA).Scan(&baseVerdictID); err != nil {
+		t.Fatalf("insert base verdict: %v", err)
+	}
+	mustRefresh(t, ctx, env.Pool, gSeedVerdict)
+
+	// ---- Current 30d runs for mattermost/mattermost ----
+	// 1. Failed completed run (triaged): 2 failed test occurrences (tFlaky with sigA, tNewRecent with sigB).
+	//    We attach 2 verdicts to gFail1: sigA (reused=true, label="infra") and sigB (reused=false, label="flaky-infra").
+	//    -> 1 failed run (triaged), 2 failed test occ (2 triaged), 2 verdicts (1 reused).
+	gFail1 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-1", Commit: "tr-sha-1",
+		RunID: "tr-1", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -9),
+	})
+	rF1 := testenv.InsertReport(t, env.Pool, gFail1, "e2e-triage", "")
+	sF1 := testenv.InsertSuite(t, env.Pool, rF1, "Suite")
+	// tFlaky mixed on tr-sha-1 (failed + passed -> verdict='flaky', wait: failed_test_occurrences counts verdict='failed'!)
+	// Keep tFlaky verdict='failed' here so failed_test_occurrences counts both tFlaky & tNewRecent, and make tFlaky flaky across 2 other commits!
+	testenv.InsertCaseWithSig(t, env.Pool, sF1, tFlaky, sigA, "flaky test", "failed", 0, 0)
+	testenv.InsertCaseWithSig(t, env.Pool, sF1, tNewRecent, sigB, "new recent", "failed", 0, 1)
+	mustRefresh(t, ctx, env.Pool, gFail1)
+
+	vBody, _ := json.Marshal(map[string]any{
+		"repository":      "mattermost/mattermost",
+		"report_group_id": gFail1.String(),
+		"verdicts": []any{
+			map[string]any{
+				"test_id":        tFlaky.String(),
+				"signature_id":   sigA.String(),
+				"label":          "infra",
+				"reused_from_id": baseVerdictID.String(),
+				"error_context":  map[string]any{"token": "ghp_triage_secret_must_never_leak"},
+			},
+			map[string]any{
+				"test_id":       tNewRecent.String(),
+				"signature_id":  sigB.String(),
+				"label":         "flaky-infra",
+				"error_context": map[string]any{"password": "super_secret_password"},
+			},
+		},
+	})
+	vReq, _ := http.NewRequest(http.MethodPost, env.ServerURL+"/api/v1/verdicts", bytes.NewReader(vBody))
+	vReq.Header.Set("Content-Type", "application/json")
+	vReq.Header.Set("X-API-Key", apiKey)
+	vResp, err := http.DefaultClient.Do(vReq)
+	if err != nil {
+		t.Fatalf("post verdicts: %v", err)
+	}
+	vResp.Body.Close()
+	if vResp.StatusCode != http.StatusOK {
+		t.Fatalf("post verdicts status = %d, want 200", vResp.StatusCode)
+	}
+
+	// 2. Failed completed run (untriaged) in same week: 2 failed test occurrences.
+	gFail2 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-2", Commit: "tr-sha-2",
+		RunID: "tr-2", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -1),
+	})
+	rF2 := testenv.InsertReport(t, env.Pool, gFail2, "e2e-triage", "")
+	sF2 := testenv.InsertSuite(t, env.Pool, rF2, "Suite")
+	testenv.InsertCaseWithSig(t, env.Pool, sF2, tNewRecent, sigA, "new recent", "failed", 0, 0)
+	testenv.InsertCaseWithSig(t, env.Pool, sF2, tKnown, sigB, "known", "failed", 0, 1)
+	mustRefresh(t, ctx, env.Pool, gFail2)
+
+	// 3. Cleanly completed passing run (group_status='completed', orch_status='completed').
+	gClean := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-3", Commit: "tr-sha-3",
+		RunID: "tr-3", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -1),
+	})
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "tr-sha-3", RunID: "tr-3",
+		Name: "e2e-triage", Attempt: "1", Status: "completed", StartedAt: today.AddDate(0, 0, -1),
+	})
+	rClean := testenv.InsertReport(t, env.Pool, gClean, "e2e-triage", "")
+	sClean := testenv.InsertSuite(t, env.Pool, rClean, "Suite")
+	testenv.InsertCase(t, env.Pool, sClean, tKnown, "known", "passed", 0, "", 0)
+	mustRefresh(t, ctx, env.Pool, gClean)
+
+	// 4. Timed-out run whose report_group finalized as 'completed' (must count as timed_out, NOT completed; is_red=true).
+	gTOCompleted := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-4", Commit: "tr-sha-4",
+		RunID: "tr-4", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -1),
+	})
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "tr-sha-4", RunID: "tr-4",
+		Name: "e2e-triage", Attempt: "1", Status: "timed_out", StartedAt: today.AddDate(0, 0, -1),
+	})
+	mustRefresh(t, ctx, env.Pool, gTOCompleted)
+
+	// 5. Timed-out run whose report_group is still 'in_progress' (must count as timed_out, NOT in_progress / dropped; is_red=true).
+	gTOInProg := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "in_progress",
+		Repo: "mattermost/mattermost", Branch: "pr-5", Commit: "tr-sha-5",
+		RunID: "tr-5", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -1),
+	})
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "tr-sha-5", RunID: "tr-5",
+		Name: "e2e-triage", Attempt: "1", Status: "timed_out", StartedAt: today.AddDate(0, 0, -1),
+	})
+	mustRefresh(t, ctx, env.Pool, gTOInProg)
+
+	// 6. Incomplete upload run (group_status='incomplete', no failed tests).
+	gInc := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "incomplete",
+		Repo: "mattermost/mattermost", Branch: "pr-6", Commit: "tr-sha-6",
+		RunID: "tr-6", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -1),
+	})
+	mustRefresh(t, ctx, env.Pool, gInc)
+
+	// 7. Truly in-progress run (group_status='in_progress', orch_status='in_progress').
+	gInProg := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "in_progress",
+		Repo: "mattermost/mattermost", Branch: "pr-7", Commit: "tr-sha-7",
+		RunID: "tr-7", Attempt: "1", Stage: "pr", CreatedAt: today,
+	})
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "tr-sha-7", RunID: "tr-7",
+		Name: "e2e-triage", Attempt: "1", Status: "in_progress", StartedAt: today,
+	})
+	mustRefresh(t, ctx, env.Pool, gInProg)
+
+	// Seed additional test executions/commits for /tests/{id}/state assertions:
+	// - tFlaky: 2 mixed commits in trailing 14d (tr-flk-1, tr-flk-2) -> state="flaky"
+	// - tNewOneCommit: 1 commit at -20d -> state="new" (total_commits <= 1)
+	// - tKnown: commit at -20d + commit at -1d (gFail2) -> 2 commits, first_seen=-25d -> state="known"
+	// - tMobile: 2 commits at -4d, -3d (inside the 14d window) with ios pass & android fail -> state="known", is_flaky=false!
+	for idx := range 2 {
+		gFlk := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "playwright", Name: "e2e-triage", Status: "completed",
+			Repo: "mattermost/mattermost", Branch: "pr-flk", Commit: fmt.Sprintf("tr-flk-%d", idx),
+			RunID: fmt.Sprintf("tr-flk-%d", idx), Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -3-idx),
+		})
+		rFlk := testenv.InsertReport(t, env.Pool, gFlk, "e2e-triage", "")
+		sFlk := testenv.InsertSuite(t, env.Pool, rFlk, "Suite")
+		testenv.InsertCase(t, env.Pool, sFlk, tFlaky, "flaky test", "failed", 0, "", 0)
+		testenv.InsertCase(t, env.Pool, sFlk, tFlaky, "flaky test", "passed", 1, "", 1)
+		mustRefresh(t, ctx, env.Pool, gFlk)
+	}
+	// Update tFlaky's latest verdict to be "flaky-infra" (higher created_at than POST /verdicts at now) with secret error_context.
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO verdicts (report_group_id, repository, test_id, signature_id, label, error_context, created_at)
+		VALUES ($1, 'mattermost/mattermost', $2, $3, 'flaky-infra', '{"secret":"test_state_secret_never_leak"}'::jsonb, $4)
+	`, gClean, tFlaky, sigA, now.Add(time.Minute)); err != nil {
+		t.Fatalf("insert latest test verdict: %v", err)
+	}
+
+	gOld1 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-triage", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-old-1", Commit: "tr-old-sha-1",
+		RunID: "tr-old-1", Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, -20),
+	})
+	rOld1 := testenv.InsertReport(t, env.Pool, gOld1, "e2e-triage", "")
+	sOld1 := testenv.InsertSuite(t, env.Pool, rOld1, "Suite")
+	testenv.InsertCase(t, env.Pool, sOld1, tNewOneCommit, "new one", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sOld1, tKnown, "known", "passed", 0, "", 1)
+	mustRefresh(t, ctx, env.Pool, gOld1)
+
+	for idx, dayOff := range []int{-4, -3} {
+		gMob := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "detox", Name: "detox-pr", Status: "completed",
+			Repo: "mattermost/mattermost-mobile", Branch: "pr-mob", Commit: fmt.Sprintf("tr-mob-%d", idx),
+			RunID: fmt.Sprintf("tr-mob-%d", idx), Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, dayOff),
+		})
+		rIOS := testenv.InsertReport(t, env.Pool, gMob, "ios", "ios")
+		sIOS := testenv.InsertSuite(t, env.Pool, rIOS, "Mobile")
+		testenv.InsertCase(t, env.Pool, sIOS, tMobile, "mobile split", "passed", 0, "", 0)
+		rAnd := testenv.InsertReport(t, env.Pool, gMob, "android", "android")
+		sAnd := testenv.InsertSuite(t, env.Pool, rAnd, "Mobile")
+		testenv.InsertCase(t, env.Pool, sAnd, tMobile, "mobile split", "failed", 0, "", 0)
+		mustRefresh(t, ctx, env.Pool, gMob)
+	}
+
+	// ---- Assert store.QueryTestState ----
+	store := &kpi.Store{Pool: env.Pool}
+	testState := func(testID uuid.UUID, window string) kpi.TestStateResponse {
+		t.Helper()
+		st, err := store.QueryTestState(ctx, testID, failureFilters(window, "", "", ""))
+		if err != nil {
+			t.Fatalf("QueryTestState(%s, %s): %v", testID, window, err)
+		}
+		return st
+	}
+	stFlaky := testState(tFlaky, "14d")
+	flakyJSON, err := json.Marshal(stFlaky)
+	if err != nil {
+		t.Fatalf("marshal flaky test state: %v", err)
+	}
+	rawFlakyState := string(flakyJSON)
+	if strings.Contains(rawFlakyState, "test_state_secret_never_leak") ||
+		strings.Contains(rawFlakyState, "ghp_triage_secret_must_never_leak") ||
+		strings.Contains(rawFlakyState, "error_context") {
+		t.Fatal("test state leaked error_context")
+	}
+	if stFlaky.State != kpi.TestStateFlaky || !stFlaky.IsFlaky || stFlaky.FlakyCommitCount14d != 2 {
+		t.Fatalf("flaky test state = %+v, want state=flaky is_flaky=true flaky_commit_count_14d=2", stFlaky)
+	}
+	if stFlaky.App != "mattermost" || stFlaky.TotalCommits != 3 || stFlaky.TotalRuns != 3 {
+		t.Fatalf("flaky test metadata = %+v, want app=mattermost commits=3 runs=3", stFlaky)
+	}
+	if stFlaky.LatestVerdictLabel == nil || *stFlaky.LatestVerdictLabel != "flaky-infra" {
+		gotLbl := "<nil>"
+		if stFlaky.LatestVerdictLabel != nil {
+			gotLbl = *stFlaky.LatestVerdictLabel
+		}
+		t.Fatalf("flaky latest_verdict_label = %q, want flaky-infra", gotLbl)
+	}
+
+	stNewRecent := testState(tNewRecent, "14d")
+	if stNewRecent.State != kpi.TestStateNew || stNewRecent.IsFlaky || stNewRecent.TotalCommits != 2 {
+		t.Fatalf("new recent test state = %+v, want state=new is_flaky=false total_commits=2", stNewRecent)
+	}
+
+	stNewOne := testState(tNewOneCommit, "14d")
+	if stNewOne.State != kpi.TestStateNew || stNewOne.IsFlaky || stNewOne.TotalCommits != 1 {
+		t.Fatalf("new 1-commit test state = %+v, want state=new is_flaky=false total_commits=1", stNewOne)
+	}
+
+	stKnown := testState(tKnown, "7d")
+	if stKnown.State != kpi.TestStateKnown || stKnown.IsFlaky || stKnown.TotalCommits != 3 || stKnown.TotalRuns != 3 {
+		t.Fatalf("known test state = %+v, want state=known is_flaky=false total_commits=3 total_runs=3", stKnown)
+	}
+
+	stMob := testState(tMobile, "14d")
+	if stMob.State != kpi.TestStateKnown || stMob.IsFlaky || stMob.FlakyCommitCount14d != 0 || stMob.App != "mobile" {
+		t.Fatalf("mobile test state = %+v, want state=known is_flaky=false flaky_14d=0 app=mobile", stMob)
+	}
+
+	if _, err := store.QueryTestState(ctx, uuid.New(), failureFilters("14d", "", "", "")); !errors.Is(err, kpi.ErrNotFound) {
+		t.Fatalf("unknown test err = %v, want kpi.ErrNotFound", err)
+	}
+}
+
+// TestKPI_TestStateHonoursWindow pins that ?window= drives the state window,
+// capped at 14d: two mixed commits 10-11 days ago are flaky over 14d/30d/90d
+// but fall outside a 7d window.
+func TestKPI_TestStateHonoursWindow(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+
+	tID := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:ts-window", "TS > window")
+	if _, err := env.Pool.Exec(ctx, `UPDATE tests SET first_seen_at = $1 WHERE id = $2`, today.AddDate(0, 0, -25), tID); err != nil {
+		t.Fatalf("backdate tests.first_seen_at: %v", err)
+	}
+	for idx, dayOff := range []int{-10, -11} {
+		g := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "playwright", Name: "e2e-window", Status: "completed",
+			Repo: "mattermost/mattermost", Branch: "pr-win", Commit: fmt.Sprintf("win-sha-%d", idx),
+			RunID: fmt.Sprintf("win-%d", idx), Attempt: "1", Stage: "pr", CreatedAt: today.AddDate(0, 0, dayOff),
+		})
+		r := testenv.InsertReport(t, env.Pool, g, "e2e-window", "")
+		s := testenv.InsertSuite(t, env.Pool, r, "Suite")
+		testenv.InsertCase(t, env.Pool, s, tID, "window test", "failed", 0, "", 0)
+		testenv.InsertCase(t, env.Pool, s, tID, "window test", "passed", 1, "", 1)
+		mustRefresh(t, ctx, env.Pool, g)
+	}
+
+	for _, tc := range []struct {
+		window    string
+		wantState string
+		wantFlaky int
+	}{
+		{"", kpi.TestStateFlaky, 2},
+		{"7d", kpi.TestStateKnown, 0},
+		{"14d", kpi.TestStateFlaky, 2},
+		{"30d", kpi.TestStateFlaky, 2},
+		{"90d", kpi.TestStateFlaky, 2},
+	} {
+		t.Run("window="+tc.window, func(t *testing.T) {
+			st, err := (&kpi.Store{Pool: env.Pool}).QueryTestState(ctx, tID, failureFilters(tc.window, "", "", ""))
+			if err != nil {
+				t.Fatalf("QueryTestState: %v", err)
+			}
+			if st.State != tc.wantState || st.FlakyCommitCount14d != tc.wantFlaky || st.TotalCommits != 2 {
+				t.Fatalf("state = %+v, want state=%s flaky_commit_count_14d=%d total_commits=2", st, tc.wantState, tc.wantFlaky)
+			}
+		})
 	}
 }

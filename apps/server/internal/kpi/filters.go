@@ -86,3 +86,13 @@ func (b *sqlFilterBuilder) appendSignatureExecFilters(alias string, f FilterPara
 	}
 	return sb.String()
 }
+
+func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) string {
+	var sb strings.Builder
+	sb.WriteString(b.appendCommonFilters(alias, f, true))
+	if f.Platform != "" {
+		ph := b.add(f.Platform)
+		fmt.Fprintf(&sb, " AND %s.platform = %s", alias, ph)
+	}
+	return sb.String()
+}

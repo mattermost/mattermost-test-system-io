@@ -353,3 +353,26 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 		t.Fatalf("pre-history scoped state = %q, want %q", resurfRates.state, FailureStateResurfaced)
 	}
 }
+
+func TestClassifyTestState(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays) // 2026-11-13 00:00:00 UTC
+
+	for _, tc := range []struct {
+		name                  string
+		flakyCommits, commits int
+		firstSeen             time.Time
+		wantState             string
+		wantFlaky             bool
+	}{
+		{"flaky takes precedence even if newly seen", 2, 2, now.Add(-24 * time.Hour), TestStateFlaky, true},
+		{"new within trailing 14d (boundary inclusive) even with >= 2 commits", 1, 3, curFrom14d, TestStateNew, false},
+		{"new when older than 14d but <= 1 commit", 0, 1, curFrom14d.Add(-24 * time.Hour), TestStateNew, false},
+		{"known when older than 14d, >= 2 commits, < 2 flaky commits", 1, 2, curFrom14d.Add(-time.Second), TestStateKnown, false},
+	} {
+		state, flaky := classifyTestState(tc.flakyCommits, tc.commits, tc.firstSeen, curFrom14d)
+		if state != tc.wantState || flaky != tc.wantFlaky {
+			t.Fatalf("%s: got (%q, %v), want (%q, %v)", tc.name, state, flaky, tc.wantState, tc.wantFlaky)
+		}
+	}
+}

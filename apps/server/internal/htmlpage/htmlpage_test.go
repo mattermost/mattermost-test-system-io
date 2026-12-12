@@ -1,9 +1,15 @@
 package htmlpage
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -310,22 +316,190 @@ func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
 	}
 }
 
+func TestServeHomeAndRepoRejectOverflowingPage(t *testing.T) {
+	h := &Handler{
+		Pool: new(pgxpool.Pool),
+	}
+	r := chi.NewRouter()
+	r.Get("/", h.ServeHome)
+	r.Get("/reports/{repo}", h.ServeRepo)
+
+	for _, path := range []string{
+		"/?page=1001",
+		"/reports/mattermost?page=1001",
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s status = %d, want 400", path, rec.Code)
+		}
+	}
+}
+
+func TestRenderHomeFiltersNoticesAndPagination(t *testing.T) {
+	html, err := RenderHome(HomePage{
+		Title:                "Test System IO",
+		SelectedRepository:   "mattermost/mattermost",
+		SelectedBranchFilter: "main",
+		SelectedEvent:        "pr",
+		SelectedStatus:       "failed",
+		SelectedCause:        "flaky_rerun",
+		SelectedLane:         "playwright-full",
+		HasActiveFilters:     true,
+		Notices:              []string{`invalid status "bogus"; cleared`},
+		Page:                 2,
+		TotalPages:           3,
+		RowStart:             51,
+		ShowEnd:              100,
+		Total:                120,
+		StaticRuns: []HomeRunRow{
+			{RowNum: 51, Href: "/reports/r/x", Name: "playwright-full", Region: "home-static"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(html)
+	for _, want := range []string{
+		`id="filter-event"`,
+		`value="pr" selected`,
+		`id="filter-status"`,
+		`value="failed" selected`,
+		`id="filter-cause"`,
+		`value="flaky_rerun" selected`,
+		`id="clear-lane-filter"`,
+		`aria-label="Clear lane filter playwright-full"`,
+		`id="clear-all-filters"`,
+		`Clear filters`,
+		`class="home-notices"`,
+		`invalid status &#34;bogus&#34;; cleared`,
+		`cause=flaky_rerun&amp;event=pr&amp;lane=playwright-full&amp;repository=mattermost%2Fmattermost&amp;status=failed`,
+		`page=3`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q in rendered HTML", want)
+		}
+	}
+
+	emptyFilteredHTML, err := RenderHome(HomePage{
+		Title:            "Test System IO",
+		SelectedLane:     "playwright-full",
+		HasActiveFilters: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(emptyFilteredHTML), `No reports match the current filters`) {
+		t.Fatal("expected filtered empty state message")
+	}
+	if strings.Contains(string(emptyFilteredHTML), `No reports yet`) {
+		t.Fatal("filtered empty state must not show No reports yet")
+	}
+}
+
+func TestHomeQueryInvalidLaneRendersNoticeWithoutChip(t *testing.T) {
+	for _, rawQ := range []string{
+		"repository=mattermost%2Fmattermost&lane=" + strings.Repeat("a", 257),
+		"repository=mattermost%2Fmattermost&lane=" + url.QueryEscape("foo\x00bar"),
+	} {
+		params, err := parseHomeRequestParams(rawQ)
+		if err != nil {
+			t.Fatalf("parseHomeRequestParams(%q) unexpected err: %v", rawQ, err)
+		}
+		if params.runFilters.Lane != "" {
+			t.Fatalf("expected cleared lane for %q, got %q", rawQ, params.runFilters.Lane)
+		}
+		if len(params.notices) == 0 {
+			t.Fatalf("expected fallback notice for %q", rawQ)
+		}
+		html, err := RenderHome(HomePage{
+			Title:              "Test System IO",
+			SelectedRepository: params.repository,
+			SelectedLane:       params.runFilters.Lane,
+			HasActiveFilters:   params.repository != "" || params.runFilters.Active(),
+			Notices:            params.notices,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(html)
+		if !strings.Contains(s, `class="home-notices"`) {
+			t.Fatalf("expected .home-notices for %q", rawQ)
+		}
+		if strings.Contains(s, `id="clear-lane-filter"`) || strings.Contains(s, `Clear lane filter`) {
+			t.Fatalf("unexpected active Clear lane filter chip for %q", rawQ)
+		}
+	}
+}
+
+func TestHomeQuerySanitizesInvalidRepositoryAndBranchFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rawQ string
+	}{
+		{"nul repository", "repository=bad%00repo"},
+		{"invalid utf8 repository", "repository=bad%FFrepo"},
+		{"oversized repository", "repository=" + strings.Repeat("r", 257)},
+		{"nul branch_filter", "branch_filter=branch:bad%00branch"},
+		{"invalid utf8 branch_filter", "branch_filter=branch:bad%FFbranch"},
+		{"oversized branch_filter", "branch_filter=branch:" + strings.Repeat("b", 257)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params, err := parseHomeRequestParams(tc.rawQ)
+			if err != nil {
+				t.Fatalf("parseHomeRequestParams(%q) unexpected err: %v", tc.rawQ, err)
+			}
+			if params.repository != "" {
+				t.Fatalf("expected cleared repository, got %q", params.repository)
+			}
+			if params.branchFilter != "" {
+				t.Fatalf("expected cleared branchFilter, got %q", params.branchFilter)
+			}
+			if len(params.notices) == 0 {
+				t.Fatalf("expected fallback notice for %q", tc.rawQ)
+			}
+			html, err := RenderHome(HomePage{
+				Title:   "Test System IO",
+				Notices: params.notices,
+			})
+			if err != nil {
+				t.Fatalf("RenderHome: %v", err)
+			}
+			if !strings.Contains(string(html), `class="home-notices"`) {
+				t.Fatalf("expected rendered .home-notices for %q", tc.rawQ)
+			}
+		})
+	}
+
+	h := &Handler{Pool: new(pgxpool.Pool)}
+	r := chi.NewRouter()
+	r.Get("/reports/{repo}", h.ServeRepo)
+	for _, badPath := range []string{"/reports/bad%00repo", "/reports/bad%FFrepo"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, badPath, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", badPath, rec.Code)
+		}
+	}
+}
+
 func TestComputeTotalPagesCapsAtMaxHTMLPage(t *testing.T) {
 	cases := []struct {
-		total     int
-		limit     int
-		wantPages int
+		total      int
+		limit      int
+		wantPages  int
+		wantCapped bool
 	}{
-		{0, 50, 1},
-		{50000, 50, maxHTMLPage},
-		{50001, 50, maxHTMLPage},
-		{100000, 50, maxHTMLPage},
+		{0, 50, 1, false},
+		{50000, 50, maxHTMLPage, false},
+		{50001, 50, maxHTMLPage, true},
+		{100000, 50, maxHTMLPage, true},
 	}
 	for _, tc := range cases {
-		gotPages := computeTotalPages(tc.total, tc.limit)
-		if gotPages != tc.wantPages {
-			t.Fatalf("computeTotalPages(%d, %d) = %d, want %d",
-				tc.total, tc.limit, gotPages, tc.wantPages)
+		gotPages, gotCapped := computeTotalPages(tc.total, tc.limit)
+		if gotPages != tc.wantPages || gotCapped != tc.wantCapped {
+			t.Fatalf("computeTotalPages(%d, %d) = (%d, %v), want (%d, %v)",
+				tc.total, tc.limit, gotPages, gotCapped, tc.wantPages, tc.wantCapped)
 		}
 	}
 

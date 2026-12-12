@@ -22,6 +22,6 @@ func TestResolveFailureLatestRunURL_DegradesGracefullyWithoutCaching(t *testing.
 		t.Fatalf("expected empty LatestRunURL on error, got %q", url)
 	}
 	if shouldCache {
-		t.Fatal("expected shouldCache=false when loadFailureLatestRunURL fails")
+		t.Fatal("expected shouldCache=false when loadFailureLatestRunURLQ fails")
 	}
 }

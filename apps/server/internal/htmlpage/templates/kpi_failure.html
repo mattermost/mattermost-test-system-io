@@ -1,0 +1,338 @@
+{{define "kpi-failures-content"}}
+<div class="kpi-overview kpi-failures">
+<header class="kpi-page-header">
+  <h2 class="kpi-page-title">Failure patterns</h2>
+  <p class="kpi-page-subtitle">{{.Subtitle}}</p>
+</header>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-overview-section" aria-label="Failure patterns summary">
+  <div class="kpi-cards-grid kpi-cards-grid-4">
+    {{range .Cards}}
+    <article class="kpi-card">
+      <div class="kpi-card-head"><h3 class="kpi-card-title">{{.Title}}</h3></div>
+      <div class="kpi-card-value tabular {{.Class}}" aria-label="{{.Title}}: {{.Value}}">{{.Value}}</div>
+      <p class="kpi-card-meta tabular">{{.Hint}}</p>
+    </article>
+    {{end}}
+  </div>
+</section>
+
+{{if .Causes}}
+<section class="kpi-panel" aria-labelledby="kpi-causes-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-causes-title">Likely shared root causes</h3>
+    <span class="kpi-panel-subtitle">Patterns that name the same screen, API, or error token. Select one to filter rows.</span>
+  </header>
+  <ul class="kpi-cause-grid">
+    {{range .Causes}}
+    <li>
+      <a class="kpi-cause{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>
+        <span class="kpi-cause-head">
+          <span class="kpi-cause-label mono">{{.Label}}</span>
+          <span class="kpi-badge kpi-badge-neutral tabular">{{.Hits}}</span>
+        </span>
+        <span class="kpi-muted-text tabular">{{.Spread}}</span>
+        {{if .Members}}<span class="kpi-cause-members">{{range .Members}}<span>&bull; {{.}}</span>{{end}}</span>{{else if .Sample}}<span class="kpi-cause-sample">{{.Sample}}</span>{{end}}
+      </a>
+    </li>
+    {{end}}
+  </ul>
+</section>
+{{end}}
+
+<section class="kpi-panel" data-kpi-anchor="failures-table" aria-labelledby="kpi-failures-table-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-failures-table-title">Failure patterns</h3>
+    <span class="kpi-panel-subtitle">Ranked by the selected sort. Percentages show how many test runs the failure affected.</span>
+  </header>
+  <div class="kpi-flaky-controls">
+    <nav class="kpi-pill-group" aria-label="Pattern activity state">
+      {{range .Tabs}}<a class="kpi-pill{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>
+      {{end}}
+    </nav>
+    <form class="kpi-flaky-form" method="get" action="{{.Path}}" role="search">
+      {{range .SearchHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+      {{end}}
+      <label class="kpi-inline-select-wrap">
+        <span class="kpi-filter-inline-label">Search:</span>
+        <input type="search" name="q" class="kpi-filter-select" value="{{.SearchQuery}}" maxlength="128" placeholder="Error text, file or test">
+      </label>
+      <button type="submit" class="kpi-btn">Search</button>
+    </form>
+    <form class="kpi-flaky-form" method="get" action="{{.Path}}">
+      {{range .SortHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+      {{end}}
+      <label class="kpi-inline-select-wrap">
+        <span class="kpi-filter-inline-label">Sort:</span>
+        <select name="sort" class="kpi-filter-select kpi-inline-select" data-kpi-filter="sort">
+          {{range .SortOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+          {{end}}
+        </select>
+      </label>
+      <noscript><button type="submit" class="kpi-btn">Apply</button></noscript>
+    </form>
+  </div>
+  {{if .Chips}}
+  <nav class="kpi-pill-group kpi-chip-filter" aria-label="Filter by error type">
+    {{range .Chips}}<a class="kpi-pill tabular{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}{{if .Count}} <span class="kpi-chip-count">{{.Count}}</span>{{end}}</a>
+    {{end}}
+  </nav>
+  {{end}}
+  {{if .Clears}}
+  <p class="kpi-muted-text">Active filters:
+    {{range .Clears}}<a class="kpi-chip kpi-inline-link" href="{{.Href}}" aria-label="Clear filter {{.Label}}">{{.Label}} &times;</a> {{end}}
+  </p>
+  {{end}}
+  {{if not .Rows}}
+  {{if .EmptyQuery}}
+  <p class="kpi-card-empty">No failure patterns matched "{{.SearchQuery}}". <a href="{{.ClearQuery}}" class="kpi-inline-link">Clear search</a></p>
+  {{else}}
+  <p class="kpi-card-empty">No failure patterns match these filters.</p>
+  {{end}}
+  {{else}}
+  <p class="kpi-muted-text tabular">Showing {{.TotalText}}</p>
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Failure patterns</caption>
+      <thead>
+        <tr>
+          <th scope="col">Failure</th>
+          <th scope="col" class="num" title="Hits: how many times this failure was recorded in test results">Hits</th>
+          <th scope="col" title="How many tests and CI runs the failure showed up in">Spread</th>
+          <th scope="col">Last 14 days</th>
+          <th scope="col">AI triage</th>
+          <th scope="col">Last seen</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Rows}}
+        <tr>
+          <th scope="row" class="kpi-sig-cell">
+            <div class="kpi-chip-list">
+              {{if .Category}}<span class="kpi-chip">{{.Category}}</span>{{end}}
+              <span class="{{.StateClass}}">{{.StateLabel}}</span>
+            </div>
+            {{if .Href}}<a href="{{.Href}}" class="kpi-sig-link">{{.Summary}}</a>{{else}}<span class="kpi-sig-msg">{{.Summary}}</span>{{end}}
+            {{if .Meta}}<div class="kpi-sig-meta mono">{{.Meta}}</div>{{end}}
+          </th>
+          <td class="num"><div class="tabular kpi-hits">{{.Hits}}</div><div class="kpi-sig-meta tabular">{{.HitsSub}}</div></td>
+          <td class="tabular">{{.Spread}}</td>
+          <td>
+            <div class="kpi-trend-cell">
+              {{template "kpi-sparkline" .Spark}}
+              <div><div class="{{.TrendClass}}">{{.TrendLabel}}</div><div class="kpi-sig-meta tabular">{{.Hits14d}}</div></div>
+            </div>
+          </td>
+          <td>{{if .VerdictLabel}}<span class="{{.VerdictClass}}">{{.VerdictLabel}}</span>{{else}}<span class="kpi-muted-text">Not triaged</span>{{end}}</td>
+          <td>{{if .LastISO}}<time datetime="{{.LastISO}}" title="{{.LastISO}}" class="tabular">{{.LastRel}}</time>{{else}}<span class="tabular">{{.LastRel}}</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+  <div class="kpi-flaky-controls">
+    <form class="kpi-flaky-form" method="get" action="{{.Path}}">
+      {{range .LimitHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+      {{end}}
+      <label class="kpi-inline-select-wrap">
+        <span class="kpi-filter-inline-label">Rows:</span>
+        <select name="limit" class="kpi-filter-select kpi-inline-select" data-kpi-filter="limit">
+          {{range .Limits}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+          {{end}}
+        </select>
+      </label>
+      <noscript><button type="submit" class="kpi-btn">Apply</button></noscript>
+    </form>
+    {{template "kpi-cursor-pager" .Pager}}
+  </div>
+</section>
+</div>
+{{end}}
+
+{{define "kpi-failure-content"}}
+<div class="kpi-overview kpi-failure-detail">
+<p class="kpi-card-link-row"><a href="{{.BackHref}}" class="kpi-inline-link">&larr; Back to failure patterns</a></p>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-failure-hero" aria-labelledby="kpi-failure-title">
+  <div class="kpi-failure-title-row">
+    <span class="{{.Hero.StateClass}}">{{.Hero.StateLabel}}</span>
+    {{if .Hero.Category}}<span class="kpi-chip">{{.Hero.Category}}</span>{{end}}
+    <span class="kpi-badge kpi-badge-muted">Last seen {{if .Hero.LastISO}}<time datetime="{{.Hero.LastISO}}" title="{{.Hero.LastISO}}">{{.Hero.LastRel}}</time>{{else}}{{.Hero.LastRel}}{{end}}</span>
+    {{if .Hero.LatestRunHref}}<a href="{{.Hero.LatestRunHref}}" class="kpi-inline-link">View latest run &rarr;</a>{{end}}
+  </div>
+  <h2 class="kpi-failure-message" id="kpi-failure-title">{{.Hero.Title}}</h2>
+  {{if and .Hero.Message (ne .Hero.Message .Hero.Title)}}<p class="kpi-muted-text">{{.Hero.Message}}</p>{{end}}
+  {{if .Hero.Meta}}<div class="kpi-failure-meta mono">{{.Hero.Meta}}</div>{{end}}
+  {{if .Hero.Sample}}<pre class="kpi-sample-msg" tabindex="0" role="region" aria-label="Sample failure message"><code>{{.Hero.Sample}}</code></pre>{{end}}
+</section>
+
+<section class="kpi-overview-section" aria-label="Failure impact, origin, and triage verdict">
+  <div class="kpi-cards-grid">
+    <article class="kpi-card">
+      <div class="kpi-card-head">
+        <h3 class="kpi-card-title">Impact</h3>
+        {{if .Impact.LowSample}}<span class="kpi-badge kpi-badge-warn" title="Based on few test runs, so the rate may not be reliable">Too few runs</span>{{end}}
+      </div>
+      <div class="kpi-card-value tabular">{{.Impact.Hits}}</div>
+      <p class="kpi-card-meta tabular">{{.Impact.Spread}}</p>
+      <p class="kpi-card-meta tabular">{{.Impact.Trailing}}</p>
+    </article>
+
+    <article class="kpi-card">
+      <div class="kpi-card-head">
+        <h3 class="kpi-card-title">First seen</h3>
+        {{if .FirstSeen.RunHref}}<a href="{{.FirstSeen.RunHref}}" class="kpi-inline-link">View first run &rarr;</a>{{end}}
+      </div>
+      {{if .FirstSeen.HasData}}
+      <div class="kpi-card-value kpi-card-value-sm"><time datetime="{{.FirstSeen.ISO}}" title="{{.FirstSeen.ISO}}">{{.FirstSeen.Rel}}</time></div>
+      <p class="kpi-card-meta">{{.FirstSeen.Repo}}{{if .FirstSeen.Lane}} &middot; <span class="mono">{{.FirstSeen.Lane}}</span>{{end}}</p>
+      <p class="kpi-card-note mono">{{.FirstSeen.Branch}}{{if .FirstSeen.ShortSHA}}{{if .FirstSeen.Branch}} &middot; {{end}}{{if .FirstSeen.CommitURL}}<a href="{{.FirstSeen.CommitURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">{{.FirstSeen.ShortSHA}}</a>{{else}}{{.FirstSeen.ShortSHA}}{{end}}{{end}}{{if .FirstSeen.PRNumber}} &middot; {{if .FirstSeen.PRURL}}<a href="{{.FirstSeen.PRURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">PR #{{.FirstSeen.PRNumber}}</a>{{else}}PR #{{.FirstSeen.PRNumber}}{{end}}{{end}}</p>
+      {{else}}
+      <p class="kpi-card-empty">No data: first-seen context unavailable</p>
+      {{end}}
+      {{if .FirstSeen.PRLinks}}
+      <div class="kpi-chip-list">
+        {{range .FirstSeen.PRLinks}}{{if .Href}}<a href="{{.Href}}" class="kpi-chip kpi-inline-link tabular" target="_blank" rel="noopener noreferrer">{{.Label}}</a>{{else}}<span class="kpi-chip tabular">{{.Label}}</span>{{end}}{{end}}
+      </div>
+      {{end}}
+    </article>
+
+    <article class="kpi-card">
+      <div class="kpi-card-head">
+        <h3 class="kpi-card-title">Latest AI verdict</h3>
+        {{if .Verdict}}<span class="{{.Verdict.Class}}">{{.Verdict.Label}}</span>{{else}}<span class="kpi-badge kpi-badge-muted">Not triaged</span>{{end}}
+      </div>
+      {{if .Verdict}}
+      {{if .Verdict.Summary}}<p class="kpi-verdict-summary">{{.Verdict.Summary}}</p>{{end}}
+      <p class="kpi-card-note">
+        {{if .Verdict.Meta}}{{.Verdict.Meta}} &middot; {{end}}<time datetime="{{.Verdict.ISO}}">{{.Verdict.Rel}}</time>
+        {{if .Verdict.TriageURL}} &middot; <a href="{{.Verdict.TriageURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">GitHub run &rarr;</a>{{end}}
+      </p>
+      {{else}}
+      <p class="kpi-card-empty">No AI triage verdict recorded for this signature yet.</p>
+      {{end}}
+    </article>
+  </div>
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-failure-daily-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-failure-daily-title">Daily failure activity</h3>
+    <span class="kpi-panel-subtitle">{{.ChartSub}}</span>
+  </header>
+  {{template "kpi-bar-chart" .Chart}}
+  {{if .HasChartTable}}
+  <details class="kpi-chart-data">
+    <summary>Show data table</summary>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">{{.ChartTable.Caption}}</caption>
+        <thead><tr>{{range .ChartTable.Headers}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+        <tbody>
+          {{range .ChartTable.Rows}}<tr><th scope="row">{{.Label}}</th>{{range .Cells}}<td class="tabular">{{.}}</td>{{end}}</tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-failure-tests-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-failure-tests-title">Affected tests</h3>
+    <span class="kpi-panel-subtitle">{{.TestsSub}}</span>
+  </header>
+  {{if .TestsTruncated}}<p class="kpi-notices" role="status">{{.TestsTruncated}}</p>{{end}}
+  {{if not .Tests}}
+  <p class="kpi-card-empty">No affected tests recorded in this window.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Tests affected by this failure signature</caption>
+      <thead>
+        <tr>
+          <th scope="col">Test</th>
+          <th scope="col">Repository</th>
+          <th scope="col" class="num">Fails</th>
+          <th scope="col" class="num">Runs</th>
+          <th scope="col">Last seen</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Tests}}
+        <tr>
+          <th scope="row" class="kpi-sig-cell">
+            {{if .Href}}<a href="{{.Href}}" class="kpi-sig-link">{{.Title}}</a>{{else}}<span class="kpi-sig-msg">{{.Title}}</span>{{end}}
+            {{if .Meta}}<div class="kpi-sig-meta mono">{{.Meta}}</div>{{end}}
+          </th>
+          <td>{{.Repo}}{{if .Framework}} &middot; {{.Framework}}{{end}}</td>
+          <td class="num tabular">{{.Fails}}</td>
+          <td class="num tabular">{{.Runs}}</td>
+          <td>{{if .LastISO}}<time datetime="{{.LastISO}}" title="{{.LastISO}}" class="tabular">{{.LastRel}}</time>{{else}}<span class="tabular">{{.LastRel}}</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-failure-repos-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-failure-repos-title">Affected repositories</h3>
+    <span class="kpi-panel-subtitle">Breakdown across repositories and CI lanes</span>
+  </header>
+  {{if not .Repos}}
+  <p class="kpi-card-empty">No affected repositories recorded in this window.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Repositories affected by this failure signature</caption>
+      <thead>
+        <tr>
+          <th scope="col">Repository</th>
+          <th scope="col">Lanes</th>
+          <th scope="col" class="num">Hits</th>
+          <th scope="col" class="num">CI runs</th>
+          <th scope="col" class="num">Test runs</th>
+          <th scope="col" class="num">Rate</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Repos}}
+        <tr>
+          <th scope="row">{{.Repo}}{{if .App}}<div class="kpi-sig-meta">{{.App}}</div>{{end}}</th>
+          <td class="mono">{{range $i, $l := .Lanes}}{{if $i}}, {{end}}{{$l}}{{end}}</td>
+          <td class="num tabular">{{.Hits}}</td>
+          <td class="num tabular">{{.CIRuns}}</td>
+          <td class="num tabular">{{.Runs}}</td>
+          <td class="num tabular">{{.Rate}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+</div>
+{{end}}

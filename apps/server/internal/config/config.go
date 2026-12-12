@@ -106,9 +106,12 @@ type Config struct {
 	KPIE2ELanes []string `env:"TSIO_KPI_E2E_LANES" envSeparator:","`
 
 	// KPI high-load protection defaults. Zero/negative disables the corresponding layer.
-	KPICacheTTL        time.Duration `env:"TSIO_KPI_CACHE_TTL" envDefault:"30s"`
-	KPIMaxConcurrent   int           `env:"TSIO_KPI_MAX_CONCURRENT" envDefault:"10"`
-	KPIRateLimitPerMin int           `env:"TSIO_KPI_RATE_LIMIT_PER_MIN" envDefault:"180"`
+	KPICacheTTL              time.Duration `env:"TSIO_KPI_CACHE_TTL" envDefault:"60s"`
+	KPIMaxConcurrent         int           `env:"TSIO_KPI_MAX_CONCURRENT" envDefault:"10"`
+	KPIRateLimitPerMin       int           `env:"TSIO_KPI_RATE_LIMIT_PER_MIN" envDefault:"180"`
+	KPINightlyRebuildEnabled bool          `env:"TSIO_KPI_NIGHTLY_REBUILD_ENABLED" envDefault:"true"`
+	KPINightlyRebuildHourUTC int           `env:"TSIO_KPI_NIGHTLY_REBUILD_HOUR_UTC" envDefault:"3"`
+	KPINightlyRebuildWindow  time.Duration `env:"TSIO_KPI_NIGHTLY_REBUILD_WINDOW" envDefault:"2160h"` // 90d
 
 	// Client-facing tunables surfaced via GET /api/v1/config.
 	UploadTimeoutMs int  `env:"TSIO_UPLOAD_TIMEOUT_MS" envDefault:"3600000"` // 1h
@@ -289,6 +292,15 @@ func (c Config) validate() error {
 	}
 	if c.MaxOrchestrationCompleteBodyBytes <= 0 {
 		return errors.New("TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES must be > 0")
+	}
+	if c.KPICacheTTL > 0 && (c.KPICacheTTL < 60*time.Second || c.KPICacheTTL > 120*time.Second) {
+		return errors.New("TSIO_KPI_CACHE_TTL must be <= 0 (disabled) or between 60s and 120s")
+	}
+	if c.KPINightlyRebuildHourUTC < 0 || c.KPINightlyRebuildHourUTC > 23 {
+		return fmt.Errorf("TSIO_KPI_NIGHTLY_REBUILD_HOUR_UTC must be between 0 and 23, got %d", c.KPINightlyRebuildHourUTC)
+	}
+	if c.KPINightlyRebuildWindow < 0 {
+		return errors.New("TSIO_KPI_NIGHTLY_REBUILD_WINDOW must be >= 0")
 	}
 	return nil
 }

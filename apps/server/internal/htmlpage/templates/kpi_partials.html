@@ -1,0 +1,127 @@
+{{define "kpi-chrome"}}
+<section class="kpi-chrome" data-kpi-anchor="nav" aria-label="KPI navigation and filters">
+  <div class="kpi-chrome-row">
+    <nav class="kpi-subnav" aria-label="KPI sections">
+      {{range .Nav}}<a class="kpi-subnav-link{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>
+      {{end}}
+    </nav>
+    {{if .ShowWindow}}
+    <nav class="kpi-pill-group" aria-label="Time window">
+      {{range .Windows}}<a class="kpi-pill{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>
+      {{end}}
+    </nav>
+    {{end}}
+  </div>
+  {{if .ShowFilters}}
+  <form class="kpi-chrome-filters" method="get" action="{{.Path}}">
+    {{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+    {{end}}
+    {{if .Repos}}
+    <label class="kpi-inline-select-wrap">
+      <span class="kpi-filter-inline-label">Repo:</span>
+      <select name="repo" class="kpi-filter-select kpi-inline-select" data-kpi-filter="repo">
+        <option value=""{{if not .RepoSelected}} selected{{end}}>All repos</option>
+        {{range .Repos}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}
+      </select>
+    </label>
+    {{end}}
+    {{if .Platforms}}
+    <label class="kpi-inline-select-wrap">
+      <span class="kpi-filter-inline-label">Platform:</span>
+      <select name="platform" class="kpi-filter-select kpi-inline-select" data-kpi-filter="platform">
+        <option value=""{{if not .PlatformSelected}} selected{{end}}>All platforms</option>
+        {{range .Platforms}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}
+      </select>
+    </label>
+    {{end}}
+    <noscript><button type="submit" class="kpi-btn">Apply</button></noscript>
+  </form>
+  {{end}}
+  {{if .Freshness.ISO}}<p class="kpi-freshness">Data as of <time datetime="{{.Freshness.ISO}}">{{.Freshness.Rel}}</time></p>{{end}}
+</section>
+{{end}}
+
+{{define "kpi-grade-pill"}}<span class="{{.Class}}">{{.Label}}</span>{{end}}
+
+{{define "kpi-breadcrumb"}}
+<nav class="kpi-breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    {{range .}}<li>{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>
+    {{end}}
+  </ol>
+</nav>
+{{end}}
+
+{{define "kpi-cursor-pager"}}
+{{if or .PrevHref .NextHref}}
+<nav class="pagination-actions" aria-label="Pagination">
+  {{if .PrevHref}}<a class="btn-page" rel="prev" href="{{.PrevHref}}">Previous</a>{{else}}<span class="btn-page is-disabled" aria-disabled="true">Previous</span>{{end}}
+  {{if .NextHref}}<a class="btn-page" rel="next" href="{{.NextHref}}">Next</a>{{else}}<span class="btn-page is-disabled" aria-disabled="true">Next</span>{{end}}
+</nav>
+{{end}}
+{{end}}
+
+{{define "kpi-chart-legend"}}
+{{if .}}<ul class="kpi-legend">
+  {{range .}}<li><span class="kpi-legend-swatch {{.Class}}" aria-hidden="true"></span>{{.Label}}</li>
+  {{end}}
+</ul>{{end}}
+{{end}}
+
+{{define "kpi-chart-axes"}}
+{{range .YTicks}}<line class="kpi-chart-grid" x1="{{$.PlotLeft}}" x2="{{$.PlotRight}}" y1="{{.Pos}}" y2="{{.Pos}}"/>
+<text class="kpi-chart-label" x="{{$.AxisLabelX}}" y="{{.Pos}}" text-anchor="end" dominant-baseline="middle">{{.Label}}</text>
+{{end}}
+{{range .XLabels}}<text class="kpi-chart-label" x="{{.Pos}}" y="{{$.XLabelY}}" text-anchor="middle">{{.Label}}</text>
+{{end}}
+{{end}}
+
+{{define "kpi-line-chart"}}
+<figure class="kpi-chart-figure">
+  {{if .Empty}}<p class="kpi-chart-empty">No data for this period.</p>{{else}}
+  <svg class="kpi-chart-svg" viewBox="{{.ViewBox}}" role="img" aria-label="{{.Title}}">
+    <title>{{.Title}}</title>
+    {{template "kpi-chart-axes" .}}
+    {{if .HasTarget}}<g class="kpi-chart-target-g">
+      <line class="kpi-chart-target" x1="{{.PlotLeft}}" x2="{{.PlotRight}}" y1="{{.TargetY}}" y2="{{.TargetY}}"><title>{{.TargetLabel}}</title></line>
+      <text class="kpi-chart-label kpi-chart-target-label" x="{{.PlotRight}}" y="{{.TargetY}}" dy="-4" text-anchor="end">{{.TargetLabel}}</text>
+    </g>{{end}}
+    {{range .Lines}}{{$cls := .Class}}
+    {{if .Path}}<path class="kpi-line {{$cls}}" d="{{.Path}}"/>{{end}}
+    {{range .Points}}<circle class="kpi-dot {{$cls}}" cx="{{.X}}" cy="{{.Y}}" r="3"><title>{{.Title}}</title></circle>
+    {{end}}
+    {{end}}
+  </svg>
+  {{template "kpi-chart-legend" .Legend}}
+  {{end}}
+</figure>
+{{end}}
+
+{{define "kpi-bar-chart"}}
+<figure class="kpi-chart-figure">
+  {{if .Empty}}<p class="kpi-chart-empty">No data for this period.</p>{{else}}
+  <svg class="kpi-chart-svg" viewBox="{{.ViewBox}}" role="img" aria-label="{{.Title}}">
+    <title>{{.Title}}</title>
+    {{template "kpi-chart-axes" .}}
+    <line class="kpi-chart-axis" x1="{{.PlotLeft}}" x2="{{.PlotRight}}" y1="{{.BaseY}}" y2="{{.BaseY}}"/>
+    {{range .Bars}}<rect class="kpi-chart-bar kpi-bar-seg {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Title}}</title></rect>
+    {{end}}
+  </svg>
+  {{template "kpi-chart-legend" .Legend}}
+  {{end}}
+</figure>
+{{end}}
+
+{{define "kpi-sparkline"}}
+{{if .Empty}}<span class="kpi-spark-empty" role="img" aria-label="No trend data">&ndash;</span>{{else}}
+<svg class="kpi-sparkline" viewBox="{{.ViewBox}}" role="img" aria-label="{{.Title}}">
+  <title>{{.Title}}</title>
+  {{if .Path}}<path class="kpi-spark-line" d="{{.Path}}"/>{{end}}
+  {{range .Dots}}<circle class="kpi-spark-dot" cx="{{.X}}" cy="{{.Y}}" r="3"/>
+  {{end}}
+  {{if .HasLast}}<circle class="kpi-spark-dot kpi-spark-last" cx="{{.LastX}}" cy="{{.LastY}}" r="3.5"/>{{end}}
+</svg>
+{{end}}
+{{end}}

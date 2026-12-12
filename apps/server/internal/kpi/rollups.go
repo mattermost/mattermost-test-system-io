@@ -367,12 +367,12 @@ const staleGroupRollupsPredicate = `
 			   AND o.updated_at > g.kpi_rollups_refreshed_at)
 	)`
 
-// RefreshStaleGroupRollups sweeps unrefreshed or stale report_groups and refreshes their KPI rollups.
+// RefreshStaleGroupRollupsCount sweeps unrefreshed or stale report_groups and refreshes their KPI rollups.
 // It splits the batch between newest and oldest stale groups so a burst of new activity cannot
-// starve older pending groups indefinitely.
-func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) error {
+// starve older pending groups indefinitely, and returns the number of stale groups successfully refreshed.
+func RefreshStaleGroupRollupsCount(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) (int, error) {
 	if pool == nil || limit <= 0 {
-		return nil
+		return 0, nil
 	}
 	newestLimit := (limit + 1) / 2
 	rows, err := pool.Query(ctx, `
@@ -383,14 +383,14 @@ func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *s
 		 LIMIT $1
 	`, newestLimit)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	if remaining := limit - len(ids); remaining > 0 {
@@ -403,22 +403,32 @@ func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *s
 			 LIMIT $1
 		`, remaining, ids)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		oldestIDs, err := pgx.CollectRows(oldRows, pgx.RowTo[uuid.UUID])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		ids = append(ids, oldestIDs...)
 	}
 
+	refreshed := 0
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
-			return err
+			return refreshed, err
 		}
-		RefreshGroupRollupsBestEffort(ctx, pool, logger, id)
+		if err := RefreshGroupRollups(ctx, pool, id); err != nil {
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("refresh_group_rollups failed",
+				slog.String("group_id", id.String()),
+				slog.String("error", err.Error()))
+			continue
+		}
+		refreshed++
 	}
-	return nil
+	return refreshed, nil
 }
 
 func loadOldGroupRollups(ctx context.Context, tx pgx.Tx, groupID uuid.UUID) ([]oldGroupRollup, error) {
@@ -835,6 +845,16 @@ type groupFlags struct {
 	IsAttempt1StrictPassed bool
 }
 
+func hasUnretriedTestFailures(orch orchState, statsPayload testStatsJSONPayload, sc sliceCounts) bool {
+	if orch.HasRetriedUnit {
+		return false
+	}
+	if sc.TestsTotal > 0 {
+		return sc.TestsFailed > 0
+	}
+	return statsPayload.Failed > 0
+}
+
 func computeGroupFlags(
 	orch orchState,
 	statsPayload testStatsJSONPayload,
@@ -847,7 +867,7 @@ func computeGroupFlags(
 		if orch.OrchStatus != nil {
 			orchStatus = *orch.OrchStatus
 		}
-		isRed := orchStatus == statusTimedOut || orch.FailCount > 0 || orch.AbandonedCount > 0
+		isRed := orchStatus == statusTimedOut || orch.FailCount > 0 || orch.AbandonedCount > 0 || hasUnretriedTestFailures(orch, statsPayload, sc)
 		if orch.PreservedIsRed != nil {
 			isRed = *orch.PreservedIsRed
 		}
@@ -1020,6 +1040,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow, 
 				COUNT(DISTINCT (tc.test_id, COALESCE(tc.project, '')))::integer AS occurrence_count,
 				COUNT(*)::integer AS raw_attempt_count,
 				ARRAY_AGG(DISTINCT tc.test_id) AS affected_test_ids,
+				ARRAY_AGG(DISTINCT tc.test_id::text || ':' || COALESCE(tc.project, '')) AS affected_test_projects,
 				MAX(COALESCE(s.start_time, r.start_time, r.created_at, g.created_at)) AS last_seen_at
 			FROM test_cases tc
 			JOIN suites s ON s.id = tc.suite_id
@@ -1033,7 +1054,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow, 
 		INSERT INTO kpi_group_signature_rollups (
 			report_group_id, platform, signature_id,
 			metric_date, repository, app, stage, lane, gh_pr_number,
-			occurrence_count, raw_attempt_count, affected_test_ids, has_failed_test, last_seen_at
+			occurrence_count, raw_attempt_count, affected_test_ids, affected_test_projects, has_failed_test, last_seen_at
 		)
 		SELECT
 			$1,
@@ -1043,6 +1064,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow, 
 			sigs.occurrence_count,
 			sigs.raw_attempt_count,
 			sigs.affected_test_ids,
+			sigs.affected_test_projects,
 			EXISTS (
 				SELECT 1
 				FROM UNNEST($9::text[], $10::uuid[]) AS fs(platform, signature_id)
@@ -1201,10 +1223,10 @@ func recomputeBucketsAndCommitsTx(
 				COUNT(*) FILTER (WHERE gr.is_attempt1 AND gr.is_completed AND gr.has_orchestration AND gr.orch_status IN ('completed', 'timed_out'))::integer,
 				COUNT(*) FILTER (WHERE gr.is_attempt1 AND gr.is_completed AND gr.is_attempt1_strict_passed)::integer,
 				COALESCE(ARRAY_AGG(gr.total_duration_ms ORDER BY gr.report_group_id)
-					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL), '{}'::bigint[]),
+					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0), '{}'::bigint[]),
 				COALESCE(SUM(gr.total_duration_ms)
-					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL), 0)::bigint,
-				COUNT(*) FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL)::integer,
+					FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0), 0)::bigint,
+				COUNT(*) FILTER (WHERE gr.is_completed AND gr.has_orchestration AND gr.total_duration_ms IS NOT NULL AND gr.total_duration_ms > 0)::integer,
 				COUNT(*) FILTER (WHERE gr.is_red)::integer,
 				COUNT(*) FILTER (WHERE gr.is_red AND gr.has_active_verdict)::integer,
 				COALESCE(SUM(gr.failed_test_occurrences), 0)::integer,
@@ -1394,4 +1416,11 @@ func oldRollupSets(oldRows []oldGroupRollup) (map[bucketKey]struct{}, map[commit
 		}
 	}
 	return bucketSet, commitSet, deltas, oldAll, nil
+}
+
+func ensureNonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }

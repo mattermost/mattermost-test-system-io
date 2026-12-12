@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
 
 const branchMaster = "master"
@@ -28,14 +32,48 @@ type BranchFilterOption struct {
 // BranchFilter is a branch filter param value: "", "branch:main-master", "kind:release", "kind:pr".
 type BranchFilter string
 
-// Active reports whether a filter is set.
+// Active reports whether a filter is set and valid for SQL queries.
 func (f BranchFilter) Active() bool {
-	return strings.TrimSpace(string(f)) != ""
+	return isValidFilterText(strings.TrimSpace(string(f)))
 }
 
-// Value returns the raw filter value.
+// Value returns the trimmed filter value, or "" if empty or invalid.
 func (f BranchFilter) Value() string {
-	return strings.TrimSpace(string(f))
+	val := strings.TrimSpace(string(f))
+	if !isValidFilterText(val) {
+		return ""
+	}
+	return val
+}
+
+// SanitizeBranchFilterWithNotice trims a branch_filter query parameter and clears
+// invalid UTF-8, ASCII control characters (including NUL), or >256-rune inputs with a notice.
+func SanitizeBranchFilterWithNotice(raw string, notices *[]string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return ""
+	}
+	if !utf8.ValidString(val) || kpi.HasASCIIControlChar(val) {
+		kpi.AppendNoticeUnique(notices, "invalid branch_filter parameter; cleared")
+		return ""
+	}
+	if utf8.RuneCountInString(val) > maxReportFilterLen {
+		kpi.AppendNoticeUnique(notices, fmt.Sprintf("branch_filter exceeds %d characters; cleared", maxReportFilterLen))
+		return ""
+	}
+	return val
+}
+
+// ParseRepositoryAndBranchFiltersWithNotices parses and sanitizes repository and branch_filter
+// query params, returning safe filters alongside fallback notices for invalid inputs.
+func ParseRepositoryAndBranchFiltersWithNotices(q url.Values) (RepositoryFilter, BranchFilter, []string) {
+	if q == nil {
+		return "", "", nil
+	}
+	var notices []string
+	repo := SanitizeRepositoryFilterWithNotice(q.Get("repository"), &notices)
+	branch := SanitizeBranchFilterWithNotice(q.Get("branch_filter"), &notices)
+	return RepositoryFilter(repo), BranchFilter(branch), notices
 }
 
 func (f BranchFilter) appendSQL(b *strings.Builder, args *[]any) {
@@ -201,7 +239,7 @@ func LoadBranchFilterOptions(ctx context.Context, pool *pgxpool.Pool, repository
 
 // ResolveBranchFilter validates the filter; defaults when only one option exists.
 func ResolveBranchFilter(requested string, options []BranchFilterOption) string {
-	if v := strings.TrimSpace(requested); v != "" {
+	if v := BranchFilter(requested).Value(); v != "" {
 		return v
 	}
 	if len(options) == 1 {

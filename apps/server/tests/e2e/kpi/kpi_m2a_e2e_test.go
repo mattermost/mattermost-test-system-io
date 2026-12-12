@@ -1,0 +1,202 @@
+//go:build e2e
+// +build e2e
+
+package kpie2e
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
+)
+
+func TestM2a_RebuildGroupRollupsWeeklyTrendAndETag(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)      // Thursday
+	week1Day := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC) // Tue of Nov 09 week
+	// Nov 16 week is intentionally empty (no runs).
+	week3Day := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC) // Tue of Nov 23 week (partial/current)
+
+	var testFlakyID, testCleanID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO tests (repository, framework, test_key, file, full_title)
+		VALUES ('mattermost/mattermost', 'playwright', 'h:m2a-flaky', 'e2e/flaky.spec.ts', 'Flaky test')
+		RETURNING id
+	`).Scan(&testFlakyID); err != nil {
+		t.Fatalf("insert flaky test: %v", err)
+	}
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO tests (repository, framework, test_key, file, full_title)
+		VALUES ('mattermost/mattermost', 'playwright', 'h:m2a-clean', 'e2e/clean.spec.ts', 'Clean test')
+		RETURNING id
+	`).Scan(&testCleanID); err != nil {
+		t.Fatalf("insert clean test: %v", err)
+	}
+
+	insertGroup := func(stage, lane, sha, runID string, createdAt time.Time, flakyStatuses []string, orchJSON string) uuid.UUID {
+		var gid, rid, sid uuid.UUID
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO report_groups (
+				framework, name, status, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
+				stage, orchestration_json, created_at, updated_at, last_upload_at
+			) VALUES ('playwright', $1, 'completed', 'mattermost/mattermost', 'main', $2, $3, '1', $4, NULLIF($5, '')::jsonb, $6, $6, $6)
+			RETURNING id
+		`, lane, sha, runID, stage, orchJSON, createdAt).Scan(&gid); err != nil {
+			t.Fatalf("insert group: %v", err)
+		}
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO reports (report_group_id, name, status, created_at, updated_at)
+			VALUES ($1, $2, 'complete', $3, $3) RETURNING id
+		`, gid, lane, createdAt).Scan(&rid); err != nil {
+			t.Fatalf("insert report: %v", err)
+		}
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO suites (report_id, title, file, ordinal)
+			VALUES ($1, 'Suite', 'e2e/suite.spec.ts', 0) RETURNING id
+		`, rid).Scan(&sid); err != nil {
+			t.Fatalf("insert suite: %v", err)
+		}
+		for i, st := range flakyStatuses {
+			if _, err := env.Pool.Exec(ctx, `
+				INSERT INTO test_cases (suite_id, title, full_title, status, retry_count, ordinal, test_id)
+				VALUES ($1, 'Flaky test', 'Flaky test', $2, $3, $3, $4)
+			`, sid, st, i, testFlakyID); err != nil {
+				t.Fatalf("insert flaky test_case: %v", err)
+			}
+		}
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO test_cases (suite_id, title, full_title, status, retry_count, ordinal, test_id)
+			VALUES ($1, 'Clean test', 'Clean test', 'passed', 0, 10, $2)
+		`, sid, testCleanID); err != nil {
+			t.Fatalf("insert clean test_case: %v", err)
+		}
+		return gid
+	}
+
+	// Seed 2 commits in week 1 where testFlakyID is mixed on both commits (1 of 2 tests flaky = 50%).
+	gid1 := insertGroup("main", "e2e-main", "sha-m2a-1", "run-m2a-1", week1Day, []string{"failed", "passed"}, "")
+	insertGroup("main", "e2e-main", "sha-m2a-2", "run-m2a-2", week1Day.Add(time.Hour), []string{"failed", "passed"}, "")
+	// Seed 1 PR orchestrated group in week 3 (with pruned orchestration_runs, preserved via orchestration_json).
+	insertGroup("pr", "e2e-pr", "sha-m2a-3", "run-m2a-3", week3Day, []string{"passed"},
+		`{"status":"completed","counts":{"completed_fail":0,"abandoned":0},"durations":{"retest_unit_count":0,"begin_at":"2026-11-24T10:00:00Z","last_test_at":"2026-11-24T10:10:00Z"}}`)
+
+	// Dry-run rebuild scans 3 groups without modifying rollups.
+	dry, err := kpi.RebuildGroupRollups(ctx, env.Pool, kpi.RebuildOptions{
+		BatchSize: 2,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run RebuildGroupRollups: %v", err)
+	}
+	if dry.GroupsScanned != 3 || dry.GroupsRebuilt != 0 || dry.BatchesRun != 2 {
+		t.Fatalf("dry-run summary = %+v, want scanned=3 rebuilt=0 batches=2", dry)
+	}
+
+	// Advisory lock contention test: hold lock on another conn, verify SkippedLocked=true.
+	lockConn, err := env.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire lockConn: %v", err)
+	}
+	var gotLock bool
+	if err := lockConn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('kpi_rollup_rebuild', 0))`).Scan(&gotLock); err != nil || !gotLock {
+		lockConn.Release()
+		t.Fatalf("acquire advisory lock on test conn: got=%v err=%v", gotLock, err)
+	}
+	skipped, err := kpi.RebuildGroupRollups(ctx, env.Pool, kpi.RebuildOptions{BatchSize: 2})
+	if err != nil {
+		lockConn.Release()
+		t.Fatalf("locked RebuildGroupRollups: %v", err)
+	}
+	if !skipped.SkippedLocked {
+		lockConn.Release()
+		t.Fatalf("expected SkippedLocked=true while advisory lock held, got %+v", skipped)
+	}
+	_, _ = lockConn.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended('kpi_rollup_rebuild', 0))`)
+	lockConn.Release()
+
+	// Real rebuild across batches rebuilds all 3 groups.
+	rebuilt, err := kpi.RebuildGroupRollups(ctx, env.Pool, kpi.RebuildOptions{
+		BatchSize: 2,
+	})
+	if err != nil {
+		t.Fatalf("real RebuildGroupRollups: %v", err)
+	}
+	if rebuilt.GroupsScanned != 3 || rebuilt.GroupsRebuilt != 3 || rebuilt.GroupsFailed != 0 || rebuilt.BatchesRun != 2 {
+		t.Fatalf("rebuilt summary = %+v, want scanned=3 rebuilt=3 failed=0 batches=2", rebuilt)
+	}
+
+	// QueryOverview weekly trend over 30d ending Nov 26:
+	// - Nov 09 week: active, 50% flaky rate (1 of 2 tests)
+	// - Nov 16 week: empty -> nil metrics
+	// - Nov 23 week: active + IsPartial=true ("Partial week"), PR duration = 600000ms preserved from orchestration_json
+	store := &kpi.Store{Pool: env.Pool, Now: func() time.Time { return now }}
+	f := kpi.ParseKPIQuery(nil, now, kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}).Filters
+	ov, err := store.QueryOverview(ctx, f, "")
+	if err != nil {
+		t.Fatalf("QueryOverview: %v", err)
+	}
+	trend := overviewWeekly(t, ov)
+	byWeek := map[string]kpi.WeeklyTrendPoint{}
+	for _, pt := range trend {
+		byWeek[pt.WeekStart] = pt
+	}
+
+	w1, ok := byWeek["2026-11-09"]
+	if !ok || !w1.HasActivity || w1.FlakyTestRate == nil || *w1.FlakyTestRate != 50.0 {
+		t.Fatalf("week 2026-11-09 = %+v, want HasActivity=true FlakyTestRate=50.0", w1)
+	}
+	w2, ok := byWeek["2026-11-16"]
+	if !ok || w2.HasActivity || w2.FlakyTestRate != nil || w2.FlakyTestCount != nil || w2.MainPassRate != nil {
+		t.Fatalf("empty week 2026-11-16 must have HasActivity=false and nil metrics, got %+v", w2)
+	}
+	w3, ok := byWeek["2026-11-23"]
+	if !ok || !w3.HasActivity || !w3.IsPartial || w3.BucketLabel != kpi.PartialWeekLabel {
+		t.Fatalf("week 2026-11-23 = %+v, want partial active week", w3)
+	}
+	if w3.E2EP50Ms == nil || *w3.E2EP50Ms != 600_000 {
+		t.Fatalf("week 2026-11-23 E2EP50Ms = %v, want 600000 preserved from orchestration_json", w3.E2EP50Ms)
+	}
+
+	// Verify QueryFlakyIndex computes weighted flaky / total tests across window (1 of 2 = 50%).
+	flakyIdx, err := store.QueryFlakyIndex(ctx, f, kpi.FlakyStateAll, "")
+	if err != nil {
+		t.Fatalf("QueryFlakyIndex: %v", err)
+	}
+	if flakyIdx.Summary.FlakyCount != 1 || flakyIdx.Summary.TotalTested != 2 ||
+		flakyIdx.Summary.FlakyRate.Value == nil || *flakyIdx.Summary.FlakyRate.Value != 50.0 {
+		t.Fatalf("QueryFlakyIndex summary = (%d, %d, %v), want (1, 2, 50.0)",
+			flakyIdx.Summary.FlakyCount, flakyIdx.Summary.TotalTested, flakyIdx.Summary.FlakyRate.Value)
+	}
+
+	// Verify RefreshStaleGroupSummariesCountWithRule refreshes both summaries and KPI rollups
+	// for all 3 directly-seeded groups (whose last_summary_at is NULL) and returns count=3
+	// even when RefreshStaleGroupRollupsCount afterward sees 0 stale rollups.
+	if _, err := env.Pool.Exec(ctx, `
+		UPDATE report_groups
+		   SET last_summary_at = NULL, kpi_rollups_refreshed_at = NULL
+		 WHERE id = $1
+	`, gid1); err != nil {
+		t.Fatalf("mark group stale: %v", err)
+	}
+	summariesRefreshed, err := reports.RefreshStaleGroupSummariesCountWithRule(ctx, env.Pool, nil, 10, teststatus.RuleLegacy)
+	if err != nil {
+		t.Fatalf("RefreshStaleGroupSummariesCountWithRule: %v", err)
+	}
+	if summariesRefreshed != 3 {
+		t.Fatalf("summariesRefreshed = %d, want 3", summariesRefreshed)
+	}
+	rollupsRefreshed, err := kpi.RefreshStaleGroupRollupsCount(ctx, env.Pool, nil, 10)
+	if err != nil {
+		t.Fatalf("RefreshStaleGroupRollupsCount: %v", err)
+	}
+	if rollupsRefreshed != 0 {
+		t.Fatalf("rollupsRefreshed after summary refresh = %d, want 0", rollupsRefreshed)
+	}
+}

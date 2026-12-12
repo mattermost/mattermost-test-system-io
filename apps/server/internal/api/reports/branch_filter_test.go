@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -147,6 +148,58 @@ func TestResolveRunStage(t *testing.T) {
 					tc.explicit, tc.event, tc.branch, tc.prNum, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBranchFilterSanitizationAndSQLGuards(t *testing.T) {
+	for _, bad := range []string{
+		"branch:bad\x00branch",
+		"branch:bad\xffbranch",
+		"kind:pr\x1f",
+		"branch:bad\x7f",
+		strings.Repeat("b", maxReportFilterLen+1),
+	} {
+		var b strings.Builder
+		args := []any{}
+		bf := BranchFilter(bad)
+		if bf.Active() || bf.Value() != "" {
+			t.Fatalf("BranchFilter(%q) should be inactive/empty, got active=%v val=%q", bad, bf.Active(), bf.Value())
+		}
+		bf.appendSQL(&b, &args)
+		if b.Len() != 0 || len(args) != 0 {
+			t.Fatalf("BranchFilter(%q).appendSQL wrote SQL=%q args=%v", bad, b.String(), args)
+		}
+
+		if got := ResolveBranchFilter(bad, nil); got != "" {
+			t.Fatalf("ResolveBranchFilter(%q, nil) = %q, want empty", bad, got)
+		}
+		opts := []BranchFilterOption{{Value: branchFilterMainMaster, Label: "main"}}
+		if got := ResolveBranchFilter(bad, opts); got != branchFilterMainMaster {
+			t.Fatalf("ResolveBranchFilter(%q, singleOpt) = %q, want %q", bad, got, branchFilterMainMaster)
+		}
+
+		var notices []string
+		if got := SanitizeBranchFilterWithNotice(bad, &notices); got != "" || len(notices) == 0 {
+			t.Fatalf("SanitizeBranchFilterWithNotice(%q) = (%q, %v), want empty + notice", bad, got, notices)
+		}
+	}
+
+	q := url.Values{
+		"repository":    {"bad\x00repo"},
+		"branch_filter": {"branch:bad\xffbranch"},
+	}
+	rf, bf, notices := ParseRepositoryAndBranchFiltersWithNotices(q)
+	if rf != "" || bf != "" || len(notices) != 2 {
+		t.Fatalf("ParseRepositoryAndBranchFiltersWithNotices = (%q, %q, %v), want empty + 2 notices", rf, bf, notices)
+	}
+
+	validQ := url.Values{
+		"repository":    {"mattermost/mattermost.git"},
+		"branch_filter": {"branch:main-master"},
+	}
+	rf, bf, notices = ParseRepositoryAndBranchFiltersWithNotices(validQ)
+	if rf != testMattermostRepo || bf != "branch:main-master" || len(notices) != 0 {
+		t.Fatalf("valid ParseRepositoryAndBranchFiltersWithNotices = (%q, %q, %v)", rf, bf, notices)
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/config"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/db"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/server"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
@@ -116,9 +117,21 @@ func run() error {
 	hub := events.NewHub()
 	publisher := &events.Publisher{Hub: hub}
 
+	kpiStore := &kpi.Store{
+		Pool:                 pool,
+		E2ELanes:             cfg.KPIE2ELanes,
+		CacheTTL:             cfg.KPICacheTTL,
+		MaxConcurrentQueries: cfg.KPIMaxConcurrent,
+	}
+
 	orchestrationStore := &orchestration.Store{Pool: pool, Logger: logger}
 	orchestrationPublisher := &orchestration.Publisher{Hub: hub, Logger: logger}
-	projectionRefresher := &orchapi.ProjectionRefresher{Pool: pool, Logger: logger, StatusRule: statusRule}
+	projectionRefresher := &orchapi.ProjectionRefresher{
+		Pool:           pool,
+		Logger:         logger,
+		StatusRule:     statusRule,
+		KPIInvalidator: kpiStore,
+	}
 	// Deferred before reaper.Stop so it runs after it, and before pool.Close.
 	defer projectionRefresher.Close()
 	reaper := &orchestration.Reaper{
@@ -138,15 +151,37 @@ func run() error {
 	defer reaper.Stop()
 
 	reportsReaper := &reports.Reaper{
-		Pool:      pool,
-		Publisher: publisher,
-		Logger:    logger,
-		Results:   &reports.Handlers{Pool: pool, Store: store, Publisher: publisher, Logger: logger, StatusRule: statusRule},
+		Pool:           pool,
+		Publisher:      publisher,
+		Logger:         logger,
+		KPIInvalidator: kpiStore,
+		Results: &reports.Handlers{
+			Pool:           pool,
+			Store:          store,
+			Publisher:      publisher,
+			Logger:         logger,
+			StatusRule:     statusRule,
+			KPIInvalidator: kpiStore,
+		},
 	}
 	if err := reportsReaper.Start(ctx); err != nil {
 		logger.Error("reports reaper start", slog.String("error", err.Error()))
 	}
 	defer reportsReaper.Stop()
+
+	if cfg.KPINightlyRebuildEnabled {
+		kpiRebuilder := &kpi.RebuildScheduler{
+			Pool:    pool,
+			Store:   kpiStore,
+			Logger:  logger,
+			HourUTC: cfg.KPINightlyRebuildHourUTC,
+			Window:  cfg.KPINightlyRebuildWindow,
+		}
+		if err := kpiRebuilder.Start(ctx); err != nil {
+			logger.Error("kpi nightly rebuild scheduler start", slog.String("error", err.Error()))
+		}
+		defer kpiRebuilder.Stop()
+	}
 
 	// Fail closed: an unloadable spec would otherwise serve /api/v1
 	// unvalidated (a relative path once did that in production). An empty
@@ -191,6 +226,7 @@ func run() error {
 		KPICacheTTL:                       cfg.KPICacheTTL,
 		KPIMaxConcurrent:                  cfg.KPIMaxConcurrent,
 		KPIRateLimitPerMin:                cfg.KPIRateLimitPerMin,
+		KPIStore:                          kpiStore,
 		OpenAPISpecPath:                   cfg.OpenAPISpecPath,
 		OpenAPIValidator:                  validator,
 		MaxJSONBodyBytes:                  cfg.MaxJSONBodyBytes,

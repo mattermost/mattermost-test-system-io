@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"fmt"
+	"container/list"
 	"math"
 	"net"
 	"net/http"
@@ -11,11 +11,16 @@ import (
 	"time"
 )
 
-const rateLimitMaxBuckets = 10_000
+const (
+	rateLimitMaxBuckets   = 10_000
+	rateLimitMaxEvictScan = 64
+)
 
 type ipBucket struct {
+	ip       string
 	tokens   float64
 	lastSeen time.Time
+	elem     *list.Element
 }
 
 // IPRateLimiter is a bounded in-memory per-IP token bucket middleware.
@@ -23,10 +28,12 @@ type IPRateLimiter struct {
 	ratePerSec  float64
 	burst       float64
 	limitPerMin int
+	maxBuckets  int
 	now         func() time.Time
 
 	mu      sync.Mutex
 	buckets map[string]*ipBucket
+	order   *list.List
 }
 
 // NewIPRateLimiter creates a per-IP token bucket limiter allowing limitPerMin requests/min
@@ -39,8 +46,10 @@ func NewIPRateLimiter(limitPerMin, burst int) *IPRateLimiter {
 		ratePerSec:  float64(limitPerMin) / 60.0,
 		burst:       float64(burst),
 		limitPerMin: limitPerMin,
+		maxBuckets:  rateLimitMaxBuckets,
 		now:         time.Now,
 		buckets:     make(map[string]*ipBucket),
+		order:       list.New(),
 	}
 }
 
@@ -60,7 +69,7 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = fmt.Fprintf(w, `{"error":"RATE_LIMITED","message":"rate limit exceeded; retry after %ds"}`+"\n", sec)
+				_, _ = w.Write([]byte(`{"error":"RATE_LIMITED","message":"rate limit exceeded; retry after ` + strconv.Itoa(sec) + `s"}` + "\n"))
 				return
 			}
 			http.Error(w, "rate limit exceeded; please retry shortly", http.StatusTooManyRequests)
@@ -77,10 +86,11 @@ func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfte
 
 	b, ok := l.buckets[ip]
 	if !ok {
-		if len(l.buckets) >= rateLimitMaxBuckets {
+		if len(l.buckets) >= l.maxBuckets {
 			l.evictStaleLocked(now)
 		}
-		b = &ipBucket{tokens: l.burst, lastSeen: now}
+		b = &ipBucket{ip: ip, tokens: l.burst, lastSeen: now}
+		b.elem = l.order.PushBack(b)
 		l.buckets[ip] = b
 	} else {
 		elapsed := now.Sub(b.lastSeen).Seconds()
@@ -88,6 +98,7 @@ func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfte
 			b.tokens = min(l.burst, b.tokens+elapsed*l.ratePerSec)
 		}
 		b.lastSeen = now
+		l.order.MoveToBack(b.elem)
 	}
 
 	if b.tokens >= 1.0 {
@@ -100,23 +111,36 @@ func (l *IPRateLimiter) allow(ip string) (allowed bool, remaining int, retryAfte
 
 func (l *IPRateLimiter) evictStaleLocked(now time.Time) {
 	cutoff := now.Add(-5 * time.Minute)
-	var oldestIP string
-	var oldestSeen time.Time
-	hasOldest := false
-	for ip, b := range l.buckets {
-		projected := b.tokens + now.Sub(b.lastSeen).Seconds()*l.ratePerSec
-		if b.lastSeen.Before(cutoff) && projected >= l.burst {
-			delete(l.buckets, ip)
-			continue
+	capN := l.maxBuckets
+
+	scanned := 0
+	for elem := l.order.Front(); elem != nil && scanned < rateLimitMaxEvictScan; {
+		next := elem.Next()
+		scanned++
+		b := elem.Value.(*ipBucket)
+		stale := b.lastSeen.Before(cutoff)
+		if !stale && len(l.buckets) < capN {
+			break
 		}
-		if !hasOldest || b.lastSeen.Before(oldestSeen) {
-			oldestIP = ip
-			oldestSeen = b.lastSeen
-			hasOldest = true
+		elapsed := max(now.Sub(b.lastSeen).Seconds(), 0)
+		projected := b.tokens + elapsed*l.ratePerSec
+		// Preserve underfilled quotas so throttled IPs cannot reset to full burst
+		// by waiting out a partial eviction window.
+		if projected >= l.burst {
+			l.order.Remove(elem)
+			delete(l.buckets, b.ip)
 		}
+		elem = next
 	}
-	if len(l.buckets) >= rateLimitMaxBuckets && hasOldest {
-		delete(l.buckets, oldestIP)
+
+	// Hard capacity fallback if the bounded LRU window consisted exclusively of
+	// underfilled buckets.
+	if len(l.buckets) >= capN {
+		if front := l.order.Front(); front != nil {
+			b := front.Value.(*ipBucket)
+			l.order.Remove(front)
+			delete(l.buckets, b.ip)
+		}
 	}
 }
 

@@ -205,6 +205,8 @@ WHERE indexrelid = '<name>'::regclass;
 -- indisvalid false -> DROP INDEX CONCURRENTLY <name>; then retry
 ```
 
+**Migration 000038 was edited in place on the unmerged KPI v2 branch** (new `kpi_group_signature_rollups.affected_test_projects` column): a database that already applied it needs `ALTER TABLE kpi_group_signature_rollups ADD COLUMN IF NOT EXISTS affected_test_projects text[] NOT NULL DEFAULT '{}'::text[];` and then `tsioctl kpi rebuild --window all` to refill it.
+
 ## Rollback
 
 ### Production (automatic)

@@ -1,0 +1,163 @@
+{{define "kpi-flaky-content"}}
+<div class="kpi-overview kpi-flaky">
+<header class="kpi-page-header">
+  <h2 class="kpi-page-title">Flaky tests</h2>
+  <p class="kpi-page-subtitle">{{.Subtitle}}</p>
+</header>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-overview-section" aria-label="Flaky tests summary">
+  <div class="kpi-cards-grid kpi-cards-grid-4">
+    <article class="kpi-card">
+      <div class="kpi-card-head">
+        <h3 class="kpi-card-title">Flaky test rate</h3>
+        {{template "kpi-grade-pill" .Rate.Grade}}
+      </div>
+      <div class="kpi-card-value tabular">{{.Rate.Value}}</div>
+      <p class="kpi-card-meta tabular">{{.Rate.Sample}}</p>
+      <p class="kpi-card-meta tabular">Target {{.Rate.TargetText}}</p>
+      <svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <rect class="kpi-target-track" x="0" y="2" width="100" height="4" rx="2"/>
+        <rect class="kpi-target-fill {{.Rate.FillClass}}" x="0" y="2" width="{{.Rate.FillW}}" height="4" rx="2"/>
+        <rect class="kpi-target-marker" x="{{.Rate.TargetX}}" y="0" width="1.5" height="8"/>
+      </svg>
+      {{if or .Rate.Comparison .Rate.Direction}}<p class="kpi-card-meta tabular">{{.Rate.Comparison}}{{if and .Rate.Comparison .Rate.Direction}} &middot; {{end}}{{if .Rate.Direction}}<span class="{{.Rate.DirectionClass}}">{{.Rate.Direction}}</span>{{end}}</p>{{end}}
+    </article>
+    {{range .Counts}}
+    <article class="kpi-card">
+      <div class="kpi-card-head"><h3 class="kpi-card-title">{{.Title}}</h3></div>
+      <div class="kpi-card-value tabular" aria-label="{{.Title}}: {{.Value}}">{{.Value}}</div>
+      <p class="kpi-card-meta">{{.Hint}}</p>
+    </article>
+    {{end}}
+  </div>
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-flaky-trend-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-flaky-trend-title">Weekly flaky test rate</h3>
+    <span class="kpi-panel-subtitle">UTC Monday-start weeks. Empty weeks appear as gaps.</span>
+  </header>
+  {{template "kpi-line-chart" .Chart}}
+  {{if .HasChartTable}}
+  <details class="kpi-chart-data">
+    <summary>Show data table</summary>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">{{.ChartTable.Caption}}</caption>
+        <thead><tr>{{range .ChartTable.Headers}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+        <tbody>
+          {{range .ChartTable.Rows}}<tr><th scope="row">{{.Label}}</th>{{range .Cells}}<td class="tabular">{{.}}</td>{{end}}</tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {{end}}
+</section>
+
+<section class="kpi-panel" data-kpi-anchor="flaky-table" aria-labelledby="kpi-flaky-table-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-flaky-table-title">Tracked flaky tests</h3>
+    <span class="kpi-panel-subtitle">{{.TableSub}}</span>
+  </header>
+  {{if .Apps}}
+  <ul class="kpi-chip-list" aria-label="Flaky tests by app">
+    {{range .Apps}}<li class="kpi-badge kpi-badge-neutral tabular">{{.}}</li>
+    {{end}}
+  </ul>
+  {{end}}
+  <div class="kpi-flaky-controls">
+    <nav class="kpi-pill-group" aria-label="Filter flaky tests by state">
+      {{range .Tabs}}<a class="kpi-pill{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>
+      {{end}}
+    </nav>
+    <form class="kpi-flaky-form" method="get" action="{{.Path}}" role="search">
+      {{range .SearchHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+      {{end}}
+      <label class="kpi-inline-select-wrap">
+        <span class="kpi-filter-inline-label">Search:</span>
+        <input type="search" name="q" class="kpi-filter-select" value="{{.SearchQuery}}" maxlength="128" placeholder="Test name, file or MM-T id">
+      </label>
+      <button type="submit" class="kpi-btn">Search</button>
+    </form>
+    <form class="kpi-flaky-form" method="get" action="{{.Path}}">
+      {{range .SortHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+      {{end}}
+      <label class="kpi-inline-select-wrap">
+        <span class="kpi-filter-inline-label">Sort:</span>
+        <select name="sort" class="kpi-filter-select kpi-inline-select" data-kpi-filter="sort">
+          {{range .SortOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+          {{end}}
+        </select>
+      </label>
+      <noscript><button type="submit" class="kpi-btn">Apply</button></noscript>
+    </form>
+  </div>
+  {{if not .Rows}}
+  {{if .EmptyQuery}}
+  <p class="kpi-card-empty">No flaky tests matched "{{.SearchQuery}}". <a href="{{.ClearQuery}}" class="kpi-inline-link">Clear search</a></p>
+  {{else}}
+  <p class="kpi-card-empty">No flaky tests recorded in this window.</p>
+  {{end}}
+  {{else}}
+  <p class="kpi-muted-text tabular">Showing {{.TotalText}}</p>
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Flaky tests matching current filters</caption>
+      <thead>
+        <tr>
+          <th scope="col">Test</th>
+          <th scope="col">Repository and lanes</th>
+          <th scope="col">Flake rate</th>
+          <th scope="col" class="num">Flaky commits</th>
+          <th scope="col" class="num" title="Impact score: flaky commits &times; runs affected. Higher means more disruption.">Impact score</th>
+          <th scope="col">Last flaky</th>
+          <th scope="col">State</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Rows}}
+        <tr>
+          <th scope="row" class="kpi-sig-cell">
+            {{if .Href}}<a href="{{.Href}}" class="kpi-sig-link">{{.Title}}</a>{{else}}<span class="kpi-sig-msg">{{.Title}}</span>{{end}}
+            {{if .Meta}}<div class="kpi-sig-meta mono">{{.Meta}}</div>{{end}}
+          </th>
+          <td>
+            <div>{{.Repo}}</div>
+            {{if .Lanes}}<div class="kpi-chip-list">{{range .Lanes}}<span class="kpi-chip mono">{{.}}</span>{{end}}</div>{{end}}
+          </td>
+          <td>
+            <div class="kpi-flaky-rate">
+              <svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <rect class="kpi-target-track" x="0" y="0" width="100" height="8" rx="2"/>
+                <rect class="{{.RateClass}}" x="0" y="0" width="{{.RateW}}" height="8" rx="2"/>
+              </svg>
+              <span class="tabular">{{.RateText}}</span>
+            </div>
+          </td>
+          <td class="num tabular">{{.Commits}}</td>
+          <td class="num tabular">{{.Impact}}</td>
+          <td>
+            {{if .LastISO}}<time datetime="{{.LastISO}}" title="{{.LastISO}}" class="tabular">{{.LastRel}}</time>{{else}}<span class="tabular">{{.LastRel}}</span>{{end}}
+            {{if or .SHA .RunURL}}<div class="kpi-sig-meta mono">{{if .SHA}}{{if .CommitURL}}<a href="{{.CommitURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">{{.SHA}}</a>{{else}}{{.SHA}}{{end}}{{end}}{{if .RunURL}}{{if .SHA}} &middot; {{end}}<a href="{{.RunURL}}" class="kpi-inline-link">Run &rarr;</a>{{end}}</div>{{end}}
+          </td>
+          <td><span class="{{.StateClass}}">{{.StateLabel}}</span></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+  {{template "kpi-cursor-pager" .Pager}}
+</section>
+</div>
+{{end}}

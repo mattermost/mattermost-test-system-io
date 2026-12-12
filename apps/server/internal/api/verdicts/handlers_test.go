@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
@@ -210,5 +212,53 @@ func TestCreate_RejectsOverMaxBatchSizeDuringDecode(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type spyKPIInvalidator struct {
+	calls atomic.Int32
+}
+
+func (s *spyKPIInvalidator) InvalidateCache() {
+	s.calls.Add(1)
+}
+
+func TestCreate_InvalidatesKPICacheWithoutReportGroupID(t *testing.T) {
+	inv := &spyKPIInvalidator{}
+	var capturedInput verdicts.BatchInput
+	h := &Handlers{
+		Store:          &verdicts.Store{},
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		AuthzMode:      authapi.AuthzEnforce,
+		KPIInvalidator: inv,
+		createBatch: func(_ context.Context, input verdicts.BatchInput) ([]verdicts.CreatedVerdict, error) {
+			capturedInput = input
+			return []verdicts.CreatedVerdict{{
+				ID:         uuid.New(),
+				Repository: input.Repository,
+				Label:      "flaky",
+				Created:    true,
+			}}, nil
+		},
+	}
+
+	sigID := uuid.NewString()
+	body := `{"repository":"mattermost/mattermost","verdicts":[{"signature_id":"` + sigID + `","label":"flaky"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/verdicts", strings.NewReader(body))
+	req = req.WithContext(authapi.WithSubject(req.Context(), authapi.Subject{
+		Kind: "apikey",
+		Role: policy.RoleUploader,
+	}))
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if capturedInput.ReportGroupID != nil {
+		t.Fatalf("ReportGroupID = %v, want nil", capturedInput.ReportGroupID)
+	}
+	if got := inv.calls.Load(); got != 1 {
+		t.Fatalf("InvalidateCache calls = %d, want 1", got)
 	}
 }

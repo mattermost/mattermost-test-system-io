@@ -1,0 +1,288 @@
+{{define "kpi-triage-verdict-cell"}}
+<div class="kpi-badge-stack">
+  <span class="{{.OutcomeClass}}">{{.OutcomeLabel}}</span>
+  {{if .NeedsReview}}<span class="kpi-badge kpi-reason-elsewhere" title="Low confidence, conflicting verdicts, or an unclear outcome for the same failure">Needs review</span>{{end}}
+  {{if .ShowRawLabel}}<span class="kpi-chip mono">{{.RawLabel}}</span>{{end}}
+  {{if .Reason}}<span class="kpi-badge kpi-badge-neutral" title="The rule that decided this verdict, rather than the AI model">{{.Reason}}</span>{{end}}
+  {{if .Reused}}<span class="kpi-badge kpi-badge-neutral">Reused</span>{{end}}
+</div>
+<div class="kpi-sig-meta">
+  {{if .DecidedBy}}<span>{{.DecidedBy}}</span>{{end}}
+  {{if .ConfidenceText}}<span class="tabular">{{.ConfidenceText}}</span>{{end}}
+  {{if .Model}}<span class="mono">{{.Model}}</span>{{end}}
+</div>
+{{end}}
+
+{{define "kpi-triage-signature-cell"}}
+{{if .TestTitle}}<div class="kpi-lane-name mono">{{.TestTitle}}</div>{{end}}
+{{if .ErrorText}}<div class="kpi-sig-meta">{{if .SignatureHref}}<a href="{{.SignatureHref}}" class="kpi-inline-link">{{.ErrorText}}</a>{{else}}<span>{{.ErrorText}}</span>{{end}}</div>{{end}}
+{{end}}
+
+{{define "kpi-triage-conflict-side"}}
+<div class="kpi-card">
+  <h5 class="kpi-card-title">{{.Title}} ({{len .Rows}})</h5>
+  <ul class="kpi-action-list">
+    {{range .Rows}}<li><span class="mono">{{.Lane}}</span>{{if .Source}}<div class="kpi-sig-meta">{{.Source}}</div>{{end}}{{if .Href}}<a href="{{.Href}}" class="kpi-inline-link">View verdict &rarr;</a>{{end}}</li>
+    {{end}}
+  </ul>
+</div>
+{{end}}
+
+{{define "kpi-triage-index-content"}}
+<div class="kpi-overview kpi-triage">
+<header class="kpi-page-header">
+  <h2 class="kpi-page-title">AI triage</h2>
+  <p class="kpi-page-subtitle">{{.Subtitle}}</p>
+</header>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Scope}}
+<p class="kpi-muted-text kpi-metric-scope">Scoped to {{.Scope}} &middot; <a href="{{.ClearScopeHref}}" class="kpi-inline-link">Clear scope</a></p>
+{{end}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+{{if .Untracked}}
+<section class="kpi-panel" aria-labelledby="kpi-tr-untracked-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-tr-untracked-title">{{.Untracked}}</h3>
+  </header>
+  <p class="kpi-muted-text">AI triage currently evaluates Web &amp; Server upgrade lanes. Runs for this repository do not generate triage verdicts.</p>
+  <p class="kpi-card-link-row">
+    <a href="{{.UntrackedHref}}" class="kpi-inline-link">View Web &amp; Server triage &rarr;</a>
+    <a href="{{.ClearScopeHref}}" class="kpi-inline-link">Clear scope</a>
+  </p>
+</section>
+{{else}}
+
+<section class="kpi-overview-section" aria-label="AI triage summary">
+  <div class="kpi-cards-grid">
+    {{range .Tiles}}
+    <article class="kpi-card">
+      <div class="kpi-card-head"><h4 class="kpi-card-title">{{.Title}}</h4></div>
+      <div class="kpi-card-value tabular">{{.Value}}{{if .Sub}} <span class="kpi-muted-text">{{.Sub}}</span>{{end}}</div>
+      {{if .Meta}}<p class="kpi-card-meta">{{.Meta}}</p>{{end}}
+      {{if .Extra}}<p class="kpi-card-meta">{{.Extra}}</p>{{end}}
+    </article>
+    {{end}}
+  </div>
+</section>
+
+{{if .Conflicts}}
+<section class="kpi-panel" aria-labelledby="kpi-tr-conflicts-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-tr-conflicts-title">Same failure, opposite verdicts</h3>
+    <span class="kpi-panel-subtitle">The same failure signature produced conflicting unblocked and blocked verdicts on different lanes of the same PR.</span>
+  </header>
+  {{range .Conflicts}}
+  <div class="kpi-triage-conflict">
+    <p><strong>{{.Heading}}</strong> &middot; {{if .SigHref}}<a href="{{.SigHref}}" class="kpi-inline-link">{{.SigText}}</a>{{else}}{{.SigText}}{{end}}</p>
+    <div class="kpi-cards-grid">
+      {{range .Sides}}{{template "kpi-triage-conflict-side" .}}
+      {{end}}
+    </div>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+<div class="kpi-fr-bottom">
+  <section class="kpi-panel" aria-labelledby="kpi-tr-weekly-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-tr-weekly-title">Verdicts per week</h3>
+      <span class="kpi-panel-subtitle">UTC Monday-start weeks</span>
+    </header>
+    {{if not .HasWeekly}}
+    <p class="kpi-card-empty">No AI triage verdicts recorded in this window.</p>
+    {{else}}
+    {{template "kpi-bar-chart" .Weekly}}
+    <details class="kpi-chart-data">
+      <summary>Show data table</summary>
+      <div class="kpi-table-scroll">
+        <table class="kpi-table">
+          <caption class="kpi-sr-only">{{.WeeklyTable.Caption}}</caption>
+          <thead><tr>{{range .WeeklyTable.Headers}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+          <tbody>
+            {{range .WeeklyTable.Rows}}<tr><th scope="row">{{.Label}}</th>{{range .Cells}}<td class="num tabular">{{.}}</td>{{end}}</tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {{if .WeeklyFoot}}<p class="kpi-muted-text">{{.WeeklyFoot}}</p>{{end}}
+    {{end}}
+  </section>
+
+  <section class="kpi-panel" aria-labelledby="kpi-tr-conf-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-tr-conf-title">Confidence distribution</h3>
+      <span class="kpi-panel-subtitle">Verdicts below 70% confidence or with conflicting outcomes are flagged for human review</span>
+    </header>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">AI triage verdicts by confidence bucket</caption>
+        <thead><tr><th scope="col">Confidence</th><th scope="col" class="num">Verdicts</th><th scope="col" class="num">Share</th><th scope="col"><span class="kpi-sr-only">Bar</span></th></tr></thead>
+        <tbody>
+          {{range .Confidence}}
+          <tr>
+            <th scope="row">{{.Label}}</th>
+            <td class="num tabular">{{.Count}}</td>
+            <td class="num tabular">{{.Share}}</td>
+            <td><svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="kpi-target-track" x="0" y="2" width="100" height="4" rx="2"/><rect class="kpi-target-fill {{.FillClass}}" x="0" y="2" width="{{.FillW}}" height="4" rx="2"/></svg></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    <p class="kpi-muted-text">{{.CostText}}</p>
+  </section>
+</div>
+
+<section class="kpi-panel" data-kpi-anchor="triage-table" aria-labelledby="kpi-tr-table-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-tr-table-title">All verdicts</h3>
+    <span class="kpi-panel-subtitle">Most recent AI triage decisions &middot; each row opens its run verdict summary</span>
+  </header>
+  <nav class="kpi-pill-group" aria-label="Filter verdicts by outcome">
+    {{range .Tabs}}<a class="kpi-pill{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>
+    {{end}}
+  </nav>
+  {{if not .Rows}}
+  <p class="kpi-card-empty">No triage verdicts match these filters.</p>
+  {{else}}
+  <p class="kpi-muted-text tabular">Showing {{.RowsTotal}}</p>
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">AI triage verdicts</caption>
+      <thead>
+        <tr>
+          <th scope="col">Verdict</th>
+          <th scope="col">PR &amp; lane</th>
+          <th scope="col">Test &amp; signature</th>
+          <th scope="col">When</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Rows}}
+        <tr>
+          <th scope="row" class="kpi-sig-cell">{{template "kpi-triage-verdict-cell" .}}</th>
+          <td>
+            <div class="tabular">{{if .RunURL}}<a href="{{.RunURL}}" class="kpi-sig-link">PR #{{.PRNumber}}</a>{{else if .GitHubPRURL}}<a href="{{.GitHubPRURL}}" class="kpi-sig-link" target="_blank" rel="noopener noreferrer">PR #{{.PRNumber}}</a>{{else}}PR #{{.PRNumber}}{{end}}{{if .ShortSHA}} &middot; <span class="mono">{{.ShortSHA}}</span>{{end}}</div>
+            <div class="mono">{{.Lane}}</div>
+            <div class="kpi-sig-meta">{{.RepoShort}}</div>
+          </td>
+          <td class="kpi-sig-cell">
+            {{template "kpi-triage-signature-cell" .}}
+            {{if .Summary}}<div class="kpi-verdict-summary">{{.Summary}}</div>{{end}}
+          </td>
+          <td class="tabular"><time datetime="{{.CreatedISO}}" title="{{.CreatedISO}}">{{.CreatedRel}}</time></td>
+          <td>
+            {{if .SummaryHref}}<div><a href="{{.SummaryHref}}" class="kpi-inline-link">View verdict &rarr;</a></div>{{end}}
+            {{if .TriageURL}}<div><a href="{{.TriageURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">GitHub run &nearr;</a></div>{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+  <form class="kpi-flaky-form" method="get" action="{{.Path}}">
+    {{range .LimitHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+    {{end}}
+    <label class="kpi-inline-select-wrap">
+      <span class="kpi-filter-inline-label">Rows:</span>
+      <select name="limit" class="kpi-filter-select kpi-inline-select" data-kpi-filter="limit">
+        {{range .Limits}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}
+      </select>
+    </label>
+    <noscript><button type="submit" class="kpi-btn">Apply</button></noscript>
+  </form>
+  {{template "kpi-cursor-pager" .Pager}}
+</section>
+{{end}}
+</div>
+{{end}}
+
+{{define "kpi-triage-content"}}
+<div class="kpi-overview kpi-triage-detail">
+{{template "kpi-breadcrumb" .Breadcrumbs}}
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-panel" aria-labelledby="kpi-trd-title">
+  <div class="kpi-td-badges">
+    {{range .Badges}}<span class="{{.Class}} tabular">{{.Label}}</span>
+    {{end}}
+    <span class="kpi-muted-text">Recorded <time datetime="{{.RecordedISO}}" title="{{.RecordedISO}}">{{.RecordedRel}}</time></span>
+  </div>
+  <h2 class="kpi-page-title kpi-td-title mono" id="kpi-trd-title">{{.Lane}}</h2>
+  <p class="kpi-muted-text kpi-td-meta">{{.Meta}}</p>
+  <p class="kpi-td-actions">
+    {{if .RunHref}}<a href="{{.RunHref}}" class="kpi-btn kpi-btn-ghost">Open test report &rarr;</a>{{end}}
+    {{if .TriageURL}}<a href="{{.TriageURL}}" class="kpi-btn kpi-btn-ghost" target="_blank" rel="noopener noreferrer">GitHub Actions run &nearr;</a>{{end}}
+    <a href="{{.BackHref}}" class="kpi-btn kpi-btn-ghost">&larr; All AI verdicts</a>
+  </p>
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-trd-summary-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-trd-summary-title">AI Triage Summary</h3>
+    <span class="kpi-panel-subtitle">Summary written by the AI triage run for this pull request</span>
+  </header>
+  {{if .HasSummary}}
+  <div class="kpi-triage-md">{{.Summary}}</div>
+  {{else}}
+  <p class="kpi-card-empty">No Markdown workflow summary stored for this run. Individual recorded verdicts are listed below.</p>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-trd-verdicts-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-trd-verdicts-title">Recorded Verdicts</h3>
+    <span class="kpi-panel-subtitle">Per-test AI triage decisions attached to this PR run</span>
+  </header>
+  {{if not .Verdicts}}
+  <p class="kpi-card-empty">No individual verdicts recorded for this run.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Recorded verdicts for this triage group</caption>
+      <thead>
+        <tr>
+          <th scope="col">Verdict &amp; reason</th>
+          <th scope="col">Test &amp; signature</th>
+          <th scope="col">AI analysis</th>
+          <th scope="col">When</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Verdicts}}
+        <tr>
+          <th scope="row" class="kpi-sig-cell">{{template "kpi-triage-verdict-cell" .}}</th>
+          <td class="kpi-sig-cell">{{template "kpi-triage-signature-cell" .}}</td>
+          <td class="kpi-sig-cell">{{if .Summary}}<div class="kpi-verdict-summary">{{.Summary}}</div>{{else}}<span class="kpi-muted-text">—</span>{{end}}</td>
+          <td class="tabular"><time datetime="{{.CreatedISO}}" title="{{.CreatedISO}}">{{.CreatedRel}}</time></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+</div>
+{{end}}

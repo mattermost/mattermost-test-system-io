@@ -15,6 +15,11 @@ const (
 	kpiFlightTimeout   = 10 * time.Second
 )
 
+// CacheInvalidator invalidates cached KPI read responses after rollup mutations.
+type CacheInvalidator interface {
+	InvalidateCache()
+}
+
 type kpiCacheEntry struct {
 	val any
 	exp time.Time
@@ -157,6 +162,18 @@ func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any,
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, ctx.Err())
 	}
+}
+
+func cachedQuery[T any](
+	ctx context.Context,
+	s *Store,
+	key string,
+	compute func(context.Context) (T, error),
+) (T, error) {
+	return cachedQueryConditional(ctx, s, key, func(ctx context.Context) (T, bool, error) {
+		val, err := compute(ctx)
+		return val, err == nil, err
+	})
 }
 
 func cachedQueryConditional[T any](

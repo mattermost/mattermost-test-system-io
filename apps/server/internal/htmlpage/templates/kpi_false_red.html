@@ -1,0 +1,228 @@
+{{define "kpi-false-red-content"}}
+<div class="kpi-overview kpi-false-red">
+<p class="kpi-card-link-row"><a href="{{.BackHref}}" class="kpi-inline-link">&larr; Back to overview</a></p>
+<header class="kpi-page-header">
+  <h2 class="kpi-page-title">PR false-red rate</h2>
+  <p class="kpi-page-subtitle">{{.Subtitle}}</p>
+</header>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Banner}}
+<div class="kpi-banner" role="status">
+  <p>Looking for PR E2E? It is now split three ways: this page, <a href="{{.Banner.TriageHref}}" class="kpi-inline-link">AI triage</a>, and the red PR runs list in <a href="{{.Banner.ReportsHref}}" class="kpi-inline-link">Reports</a>.</p>
+  <button type="button" class="kpi-btn" data-kpi-dismiss>Dismiss</button>
+</div>
+{{end}}
+
+{{if or .Scope .CauseLabel}}
+<p class="kpi-muted-text kpi-metric-scope">
+  {{if .Scope}}Scoped to {{.Scope}} &middot; <a href="{{.ClearScopeHref}}" class="kpi-inline-link">Clear scope</a>{{end}}
+  {{if and .Scope .CauseLabel}} &middot; {{end}}
+  {{if .CauseLabel}}Cause: {{.CauseLabel}} &middot; <a href="{{.ClearCauseHref}}" class="kpi-inline-link">Clear cause</a>{{end}}
+</p>
+{{end}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+{{with .Hero}}
+<section class="kpi-overview-section" aria-label="PR false-red rate">
+  <div class="kpi-metric-hero">
+    <article class="kpi-card">
+      <div class="kpi-card-head">{{template "kpi-grade-pill" .Grade}}</div>
+      <div class="kpi-card-value tabular" aria-label="PR false-red rate: {{.Value}}">{{.Value}}</div>
+      <p class="kpi-card-meta tabular">{{.Sample}}</p>
+      <p class="kpi-card-meta tabular">Target {{.TargetText}}{{if .GapText}} &middot; {{.GapText}}{{end}}</p>
+      <svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <rect class="kpi-target-track" x="0" y="2" width="100" height="4" rx="2"/>
+        <rect class="kpi-target-fill {{.FillClass}}" x="0" y="2" width="{{.FillW}}" height="4" rx="2"/>
+        <rect class="kpi-target-marker" x="{{.TargetX}}" y="0" width="1.5" height="8"/>
+      </svg>
+      {{if or .Comparison .Direction}}<p class="kpi-card-meta tabular">{{.Comparison}}{{if and .Comparison .Direction}} &middot; {{end}}{{if .Direction}}<span class="{{.DirectionClass}}">{{.Direction}}</span>{{end}}</p>{{end}}
+    </article>
+    <aside class="kpi-card kpi-metric-definition" aria-labelledby="kpi-fr-def-title">
+      <h3 class="kpi-panel-title" id="kpi-fr-def-title">What's a false red?</h3>
+      <p class="kpi-muted-text">A PR run that went E2E red, then passed on rerun with no code change. The test failed the run, not the PR change. Lower is better.</p>
+      <p class="kpi-muted-text">Each red PR run is counted per lane, meaning one end-to-end test suite (for example a browser or platform) run on that PR. A lane is a false red only when it passed on a rerun of the same commit.</p>
+      <p class="kpi-muted-text tabular">{{.Settling}}</p>
+      <p class="kpi-muted-text">A red run counts as settled once 24 hours have passed, so any rerun has had time to finish. Only settled runs count towards the rate.</p>
+    </aside>
+  </div>
+</section>
+{{end}}
+
+<section class="kpi-panel" aria-labelledby="kpi-fr-repo-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-fr-repo-title">By repo</h3>
+    <span class="kpi-panel-subtitle">Settled false-red rate per repository in this window</span>
+  </header>
+  {{if not .ByRepo}}
+  <p class="kpi-card-empty">No repository breakdown recorded in this window.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">PR false-red rate by repository</caption>
+      <thead>
+        <tr>
+          <th scope="col">Repository</th>
+          <th scope="col" class="num">False-red rate</th>
+          <th scope="col" class="num">False reds</th>
+          <th scope="col" class="num">Red PR runs</th>
+          <th scope="col">Status</th>
+          <th scope="col">Reports</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .ByRepo}}
+        <tr>
+          <th scope="row" class="kpi-sig-cell">
+            <a href="{{.Href}}" class="kpi-sig-link">{{.Name}}</a>
+            <div class="kpi-sig-meta mono">{{.Slug}}</div>
+          </th>
+          <td class="num tabular{{if .RateBad}} kpi-value-warn{{end}}">{{.Rate}}</td>
+          <td class="num tabular">{{.FalseReds}}</td>
+          <td class="num tabular">{{.RedRuns}}{{if .Unsettled}}<div class="kpi-sig-meta">{{.Unsettled}}</div>{{end}}</td>
+          <td>{{template "kpi-grade-pill" .Grade}}</td>
+          <td>{{if .ReportsHref}}<a href="{{.ReportsHref}}" class="kpi-inline-link">Red runs in Reports &rarr;</a>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-fr-mix-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-fr-mix-title">{{.Mix.Heading}}</h3>
+    <span class="kpi-panel-subtitle">Each card opens the matching runs in Reports</span>
+  </header>
+  {{if eq .Mix.Total 0}}
+  <p class="kpi-card-empty">No red PR runs recorded in this window.</p>
+  {{else}}
+  <svg class="kpi-mix-svg" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label="{{.Mix.AriaLabel}}">
+    <title>{{.Mix.AriaLabel}}</title>
+    <rect class="kpi-target-track" x="0" y="0" width="100" height="8" rx="2"/>
+    {{range .Mix.Segments}}{{if .W}}<rect class="{{.Class}}" x="{{.X}}" y="0" width="{{.W}}" height="8"><title>{{.Label}}: {{.CountText}}</title></rect>{{end}}
+    {{end}}
+  </svg>
+  <details class="kpi-chart-data">
+    <summary>View as table</summary>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">Red PR run failure attribution breakdown</caption>
+        <thead><tr><th scope="col">Cause</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Share</th><th scope="col">Description</th></tr></thead>
+        <tbody>
+          {{range .Mix.Segments}}<tr><th scope="row">{{.Label}}</th><td class="num tabular">{{.Count}}</td><td class="num tabular">{{.Share}}</td><td>{{.Description}}</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  <div class="kpi-cards-grid kpi-fr-cards">
+    {{range .Mix.Segments}}
+    <article class="kpi-card{{if .Filtered}} kpi-fr-card-on{{end}}">
+      <div class="kpi-card-head">
+        <h4 class="kpi-card-title"><span class="kpi-fr-swatch {{.Class}}" aria-hidden="true"></span><a href="{{.ReportsHref}}" class="kpi-sig-link">{{.Label}}</a></h4>
+        {{if .CountsAs}}<span class="kpi-badge kpi-badge-warn">Counts as false red</span>{{end}}
+      </div>
+      <div class="kpi-card-value tabular">{{.CountText}}</div>
+      <p class="kpi-card-meta">{{.Description}}</p>
+      <p class="kpi-card-link-row">
+        <a class="kpi-pill{{if .Filtered}} is-active{{end}}" href="{{.FilterHref}}"{{if .Filtered}} aria-current="true"{{end}}>{{if .Filtered}}Filtering table &check;{{else}}Filter table{{end}}</a>
+        <a href="{{.ReportsHref}}" class="kpi-inline-link">Reports &rarr;</a>
+      </p>
+    </article>
+    {{end}}
+  </div>
+  {{end}}
+</section>
+
+<div class="kpi-fr-bottom">
+  <section class="kpi-panel" data-kpi-anchor="false-red-runs" aria-labelledby="kpi-fr-runs-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-fr-runs-title">Red PR runs this period</h3>
+      <span class="kpi-panel-subtitle">{{.RunsSub}}</span>
+    </header>
+    {{if not .Runs}}
+    <p class="kpi-card-empty">No matching red PR runs in this window.</p>
+    {{else}}
+    <p class="kpi-muted-text tabular">Showing {{.RunsTotal}}</p>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">Red PR runs and false reds this period</caption>
+        <thead>
+          <tr>
+            <th scope="col">PR and commit</th>
+            <th scope="col">Lane</th>
+            <th scope="col">Reason and failed tests</th>
+            <th scope="col" class="kpi-nowrap">When</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Runs}}
+          <tr>
+            <th scope="row" class="kpi-sig-cell">
+              {{if .RunHref}}<a href="{{.RunHref}}" class="kpi-sig-link">{{.Label}}</a>{{else}}<span class="kpi-sig-msg">{{.Label}}</span>{{end}}
+              {{if .SHA}}<div class="kpi-sig-meta mono">{{if .CommitURL}}<a href="{{.CommitURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">{{.SHA}}</a>{{else}}{{.SHA}}{{end}}{{if .Attempt}} &middot; attempt {{.Attempt}}{{end}}</div>{{end}}
+            </th>
+            <td>
+              <div class="kpi-nowrap">{{.Lane}}</div>
+              {{if .Where}}<div class="kpi-sig-meta">{{.Where}}</div>{{end}}
+            </td>
+            <td>
+              <span class="{{.ReasonClass}}">{{.Reason}}</span>
+              {{if .Tests}}<ul class="kpi-fr-tests">{{range .Tests}}<li><a href="{{.Href}}" class="kpi-inline-link">{{.Title}}</a></li>{{end}}</ul>{{end}}
+            </td>
+            <td class="kpi-nowrap">
+              {{if .WhenISO}}<time datetime="{{.WhenISO}}" title="{{.WhenISO}}" class="tabular">{{.WhenRel}}</time>{{else}}<span class="tabular">{{.WhenRel}}</span>{{end}}
+              {{if .Pending}}<div><span class="kpi-badge kpi-badge-muted">Pending (&lt;24h)</span></div>{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{end}}
+    <form class="kpi-flaky-form" method="get" action="{{.Path}}">
+      {{range .LimitHides}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+      {{end}}
+      <label class="kpi-inline-select-wrap">
+        <span class="kpi-filter-inline-label">Rows:</span>
+        <select name="limit" class="kpi-filter-select kpi-inline-select" data-kpi-filter="limit">
+          {{range .Limits}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+          {{end}}
+        </select>
+      </label>
+      <noscript><button type="submit" class="kpi-btn">Apply</button></noscript>
+    </form>
+    {{template "kpi-cursor-pager" .Pager}}
+  </section>
+
+  <section class="kpi-panel" aria-labelledby="kpi-fr-tests-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-fr-tests-title">Tests behind false reds</h3>
+      <span class="kpi-panel-subtitle">Fixing these removes false reds at the source</span>
+    </header>
+    {{if not .TestsBehind}}
+    <p class="kpi-card-empty">No flaky tests linked to false reds in this window.</p>
+    {{else}}
+    <ul class="kpi-action-list">
+      {{range .TestsBehind}}
+      <li>
+        {{if .Href}}<a href="{{.Href}}" class="kpi-sig-link">{{.Title}}</a>{{else}}<span class="kpi-sig-msg">{{.Title}}</span>{{end}}
+        <div class="kpi-sig-meta tabular">{{.Meta}}</div>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    <p class="kpi-card-link-row"><a href="{{.FlakyHref}}" class="kpi-inline-link">All flaky tests &rarr;</a></p>
+  </section>
+</div>
+</div>
+{{end}}

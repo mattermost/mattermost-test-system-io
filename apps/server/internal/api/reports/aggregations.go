@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
@@ -416,10 +418,19 @@ func (h *Handlers) Repositories(w http.ResponseWriter, r *http.Request) {
 
 // BranchFilters serves GET /api/v1/reports/branch-filters.
 func (h *Handlers) BranchFilters(w http.ResponseWriter, r *http.Request) {
-	repository := strings.TrimSpace(r.URL.Query().Get("repository"))
+	rawQ := ""
+	if r.URL != nil {
+		rawQ = r.URL.RawQuery
+	}
+	q, notices := kpi.ParseRawQueryPermissive(rawQ)
+	repository := SanitizeRepositoryFilterWithNotice(q.Get("repository"), &notices)
 	if repository == "" {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"options": []BranchFilterOption{}})
+		resp := map[string]any{"options": []BranchFilterOption{}}
+		if len(notices) > 0 {
+			resp["notices"] = notices
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
 	options, err := LoadBranchFilterOptions(r.Context(), h.Pool, repository)
@@ -432,7 +443,11 @@ func (h *Handlers) BranchFilters(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=30, stale-while-revalidate=60")
-	_ = json.NewEncoder(w).Encode(map[string]any{"options": options})
+	resp := map[string]any{"options": options}
+	if len(notices) > 0 {
+		resp["notices"] = notices
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // Grouped serves GET /api/v1/reports/grouped?limit=&offset=&repository=&branch_filter=. Paginated over
@@ -665,6 +680,31 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 	var pinnedGHRunID *string
 	if v := q.Get("gh_run_id"); v != "" {
 		pinnedGHRunID = &v
+	}
+	if !isSafeSQLString(repository) || !isSafeSQLString(branch) || !isSafeSQLString(commit) || !isSafeSQLString(name) ||
+		(pinnedAttempt != nil && !isSafeSQLString(*pinnedAttempt)) ||
+		(pinnedGHRunID != nil && !isSafeSQLString(*pinnedGHRunID)) ||
+		(pinnedGroup != nil && (!isSafeSQLString(*pinnedGroup) || uuid.Validate(*pinnedGroup) != nil)) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"filters": map[string]any{
+				"repository":  "",
+				"target_name": "",
+				"commit_sha":  "",
+				"tool_name":   "",
+			},
+			"overall_status":         teststatus.Passed,
+			"total_specs":            0,
+			"passed":                 0,
+			"failed":                 0,
+			"skipped":                0,
+			"flaky":                  0,
+			"contributing_reports":   []string{},
+			"latest_commit_sha":      "",
+			"latest_run_attempt":     1,
+			"available_run_attempts": []int{1},
+			"specs":                  []any{},
+		})
+		return
 	}
 	var prBranchNumber *int
 	if n, ok := parsePRBranch(branch); ok {
@@ -1251,16 +1291,26 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := parseLimit(r.URL.Query().Get("limit"), 100, 500)
+	if !isSafeSQLString(query) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"query":             "",
+			"search_min_length": minLen,
+			"total_matches":     0,
+			"results":           []any{},
+		})
+		return
+	}
 
+	pattern := "%" + kpi.EscapeILIKE(query) + "%"
 	rows, err := h.Pool.Query(r.Context(), `
 		SELECT s.id, s.title, s.file, tc.id, tc.title, tc.status
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id
 		JOIN reports r ON r.id = s.report_id
-		WHERE r.report_group_id = $1 AND tc.title ILIKE '%' || $2 || '%'
+		WHERE r.report_group_id = $1 AND tc.title ILIKE $2 ESCAPE '\'
 		ORDER BY s.ordinal, tc.ordinal
 		LIMIT $3
-	`, groupID, query, limit)
+	`, groupID, pattern, limit)
 	if err != nil {
 		api.WriteError(w, r, err)
 		return
@@ -1322,6 +1372,10 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- small helpers ----------
+
+func isSafeSQLString(s string) bool {
+	return utf8.ValidString(s) && !kpi.HasASCIIControlChar(s)
+}
 
 func derefOr(p *string, dflt string) string {
 	if p == nil {

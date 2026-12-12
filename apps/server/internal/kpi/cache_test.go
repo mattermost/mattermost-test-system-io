@@ -3,6 +3,7 @@ package kpi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -256,5 +257,101 @@ func TestKPIBulkhead_RejectsAlreadyCanceledContext(t *testing.T) {
 	}
 	if entered.Load() != 0 {
 		t.Fatalf("canceled context entered bulkhead callback %d times", entered.Load())
+	}
+}
+
+func TestKPICache_InvalidateCacheClearsAndBlocksStaleInflight(t *testing.T) {
+	s := &Store{CacheTTL: time.Minute}
+
+	leaderStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	var seq atomic.Int32
+
+	type result struct {
+		val int
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+			n := int(seq.Add(1))
+			if n == 1 {
+				close(leaderStarted)
+				<-releaseOld
+			}
+			return n * 100, nil
+		})
+		resCh <- result{val: v, err: err}
+	}()
+
+	select {
+	case <-leaderStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseOld)
+		t.Fatal("timed out waiting for initial flight")
+	}
+
+	// Invalidate while the first flight is in progress.
+	s.InvalidateCache()
+	close(releaseOld)
+
+	r1 := <-resCh
+	if r1.err != nil {
+		t.Fatalf("r1 err = %v", r1.err)
+	}
+	// Subsequent lookup must hit cached fresh value 200 (not stale 100).
+	v2, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+		return int(seq.Add(1)) * 100, nil
+	})
+	if err != nil || v2 != 200 {
+		t.Fatalf("post-invalidation lookup = (%d, %v), want (200, nil)", v2, err)
+	}
+
+	// A second invalidation clears completed entries too.
+	s.InvalidateCache()
+	v3, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+		return int(seq.Add(1)) * 100, nil
+	})
+	if err != nil || v3 != 300 {
+		t.Fatalf("after second invalidation = (%d, %v), want (300, nil)", v3, err)
+	}
+}
+
+func TestKPIBulkhead_ReentrantContextGuard(t *testing.T) {
+	for _, cacheDisabled := range []bool{false, true} {
+		name := "cached"
+		if cacheDisabled {
+			name = "uncached"
+		}
+		t.Run(name, func(t *testing.T) {
+			ttl := time.Minute
+			if cacheDisabled {
+				ttl = 0
+			}
+			s := &Store{
+				CacheTTL:             ttl,
+				MaxConcurrentQueries: 1,
+			}
+
+			// Simulate outer cachedQueryConditional holding the sole bulkhead slot while nested
+			// RunPanel calls cachedQuery (via re-entrant ctx guard).
+			res, err := cachedQueryConditional(t.Context(), s, "outer-key", func(outerCtx context.Context) (int, bool, error) {
+				p1 := RunPanel(outerCtx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
+					return cachedQuery(pCtx, s, "inner-targets-key", func(context.Context) (int, error) {
+						return 42, nil
+					})
+				})
+				if p1.Error != nil || p1.Data == nil {
+					return 0, false, fmt.Errorf("nested cachedQuery failed: %+v", p1.Error)
+				}
+				return *p1.Data, true, nil
+			})
+			if err != nil {
+				t.Fatalf("outer cachedQueryConditional err = %v", err)
+			}
+			if res != 42 {
+				t.Fatalf("outer res = %d, want 42", res)
+			}
+		})
 	}
 }

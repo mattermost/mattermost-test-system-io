@@ -101,6 +101,64 @@ func TestComputeGroupFlags_SinglePlatformStatsFallback(t *testing.T) {
 	}
 }
 
+func TestComputeFailureState_AllFourStatesAndBoundaries(t *testing.T) {
+	today := utcDayNum(time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC))
+
+	for _, tc := range []struct {
+		name      string
+		hasOcc    bool
+		firstSeen int64
+		occ, runs map[int64]int
+		wantState string
+		wantQuiet int // 0 = nil quiet days
+	}{
+		{"Active_seen_in_7d_no_prior_quiet_gap", true, today - 2,
+			map[int64]int{today - 2: 3}, map[int64]int{today - 2: 100, today - 1: 100}, FailureStateActive, 0},
+		// Test ran 600 times before firstSeenDay, then signature appeared for the first time today.
+		{"Active_brand_new_signature_with_prior_test_history", true, today,
+			map[int64]int{today: 1}, map[int64]int{today - 10: 600, today: 20}, FailureStateActive, 0},
+		{"Active_prior_gap_under_500_runs_is_not_resurfaced", true, today - 15,
+			map[int64]int{today - 15: 1, today - 2: 1}, map[int64]int{today - 12: 499, today - 2: 50}, FailureStateActive, 0},
+		{"Quiet_exact_500_runs_in_7d", true, today - 10,
+			map[int64]int{today - 10: 2}, map[int64]int{today - 6: 250, today - 1: 250}, FailureStateQuiet, 10},
+		{"Not_enough_runs_499_runs_in_7d", true, today - 8,
+			map[int64]int{today - 8: 1}, map[int64]int{today - 3: 499}, FailureStateNotEnoughRuns, 8},
+		{"Not_enough_runs_zero_occurrences_zero_runs", false, today,
+			map[int64]int{}, map[int64]int{}, FailureStateNotEnoughRuns, 0},
+		{"Resurfaced_after_prior_7d_quiet_period", true, today - 20,
+			map[int64]int{today - 20: 1, today - 3: 2}, map[int64]int{today - 18: 250, today - 15: 250, today - 3: 50}, FailureStateResurfaced, 0},
+		// Occurred -10d, quiet -9d..-3d (7 days, 500 runs), recurred -2d.
+		{"Resurfaced_when_quiet_window_overlaps_trailing_7d", true, today - 10,
+			map[int64]int{today - 10: 1, today - 2: 1}, map[int64]int{today - 7: 300, today - 4: 200, today - 2: 20}, FailureStateResurfaced, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, qd := computeFailureState(today, tc.hasOcc, tc.firstSeen, tc.occ, tc.runs)
+			if state != tc.wantState || (qd == nil) != (tc.wantQuiet == 0) || (qd != nil && *qd != tc.wantQuiet) {
+				t.Fatalf("got (%q, %v), want (%q, %d)", state, qd, tc.wantState, tc.wantQuiet)
+			}
+		})
+	}
+}
+
+func TestRatePer1kZeroDenominatorGuards(t *testing.T) {
+	if got := ratePer1kPtr(5, 0); got != nil {
+		t.Fatalf("ratePer1kPtr(5, 0) = %v, want nil", *got)
+	}
+	if got := ratePer1kPtr(0, 500); got == nil || *got != 0.0 {
+		t.Fatalf("ratePer1kPtr(0, 500) = %v, want 0.0", got)
+	}
+	if got := ratePer1kPtr(5, 250); got == nil || *got != 20.0 {
+		t.Fatalf("ratePer1kPtr(5, 250) = %v, want 20.0", got)
+	}
+	ten := 10.0
+	if got := diffFloatPtr(&ten, nil); got != nil {
+		t.Fatalf("diffFloatPtr(10, nil) = %v, want nil", *got)
+	}
+	if got := diffFloatPtr(nil, &ten); got != nil {
+		t.Fatalf("diffFloatPtr(nil, 10) = %v, want nil", *got)
+	}
+}
+
 func TestAggregateGroupSlices_Attempt1AndPlatforms(t *testing.T) {
 	t1 := uuid.New()
 	t2 := uuid.New()
@@ -208,5 +266,90 @@ func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
 	}
 	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
 		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
+	}
+}
+
+func TestComputeWindowRates_AffectedRuns7dUsesAllHistoryTests(t *testing.T) {
+	today := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	todayDay := utcDayNum(today)
+	curFromDay := utcDayNum(today.AddDate(0, 0, -6))
+
+	acc := newSigAccum(nil)
+	acc.addMetricRow(dailySigMetricRow{
+		MetricDate:      today.AddDate(0, 0, -10),
+		OccurrenceCount: 1,
+		RawAttemptCount: 1,
+		GroupCount:      1,
+		LastSeenAt:      today.AddDate(0, 0, -10),
+	}, curFromDay, todayDay)
+
+	runsByDay := map[int64]int{
+		todayDay - 2: 550,
+	}
+	winRunsByDay := map[int64]int{}
+
+	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, todayDay, nil)
+	if rates.state != FailureStateQuiet {
+		t.Fatalf("state = %q, want Quiet", rates.state)
+	}
+	if rates.affectedRuns7d != 550 || rates.affectedRunsWin != 0 {
+		t.Fatalf("affectedRuns7d=%d affectedRunsWin=%d, want 550 and 0", rates.affectedRuns7d, rates.affectedRunsWin)
+	}
+}
+
+func TestHasScopeFilters(t *testing.T) {
+	if hasScopeFilters(FilterParams{Window: Window30d, Sort: SortOccurrencesDesc, Page: 1, Limit: 50}) {
+		t.Fatal("expected hasScopeFilters=false when only window/sort/pagination are set")
+	}
+	for _, tc := range []struct {
+		name string
+		f    FilterParams
+	}{
+		{"app", FilterParams{App: "mattermost"}},
+		{"repo", FilterParams{Repo: "mattermost/mattermost"}},
+		{"stage", FilterParams{Stage: "pr"}},
+		{"lane", FilterParams{Lane: "e2e-pr"}},
+		{"platform", FilterParams{Platform: "ios"}},
+	} {
+		if !hasScopeFilters(tc.f) {
+			t.Fatalf("expected hasScopeFilters=true for %s", tc.name)
+		}
+	}
+}
+
+func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testing.T) {
+	today := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	todayDay := utcDayNum(today)
+	curFromDay := todayDay - 29
+
+	// First occurrence in the scoped query was at today-1, even though the test had
+	// 600 passing runs in that scope at today-20. With firstSeenBoundDay = today-1 (scoped),
+	// state must be Active, not Resurfaced.
+	acc := newSigAccum(nil)
+	acc.addMetricRow(dailySigMetricRow{
+		MetricDate:      today.AddDate(0, 0, -1),
+		OccurrenceCount: 1,
+		RawAttemptCount: 1,
+		GroupCount:      1,
+		LastSeenAt:      today.AddDate(0, 0, -1),
+	}, curFromDay, todayDay)
+
+	runsByDay := map[int64]int{
+		todayDay - 20: 600,
+		todayDay - 1:  10,
+	}
+
+	scopedBound := todayDay - 1
+	scopedRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &scopedBound)
+	if scopedRates.state != FailureStateActive {
+		t.Fatalf("scoped state = %q, want %q", scopedRates.state, FailureStateActive)
+	}
+
+	// Conversely, if the scoped occurrence history shows an occurrence >365d ago (before historyFrom),
+	// and there were >=500 quiet runs in [-365d..-2d], state must be Resurfaced.
+	oldBound := todayDay - 400
+	resurfRates := computeWindowRates(acc, runsByDay, runsByDay, curFromDay, todayDay, &oldBound)
+	if resurfRates.state != FailureStateResurfaced {
+		t.Fatalf("pre-history scoped state = %q, want %q", resurfRates.state, FailureStateResurfaced)
 	}
 }

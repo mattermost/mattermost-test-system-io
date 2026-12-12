@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -544,4 +546,401 @@ func doReq(t *testing.T, ctx context.Context, method, url, apiKey string, body [
 	}
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+func failureFilters(window, repo, stage, lane string) kpi.FilterParams {
+	days, _ := kpi.WindowDays(window)
+	now := time.Now().UTC()
+	curFrom, curTo, priorFrom, priorTo := kpi.WindowBounds(now, days)
+	return kpi.FilterParams{
+		Repo: repo, Stage: stage, Lane: lane, Window: window, Sort: kpi.SortOccurrencesDesc, WindowDays: days,
+		From: curFrom, To: now, CurFromDate: curFrom, CurToDate: curTo, PriorFromDate: priorFrom, PriorToDate: priorTo,
+	}
+}
+
+func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s = nil, want %.4f", label, want)
+	}
+	if math.Abs(*got-want) > tol {
+		t.Fatalf("%s = %.6f, want %.6f (tol %.6f)", label, *got, want, tol)
+	}
+}
+
+func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+
+	apiKey := env.IssueAPIKey(t, "kpi-failures-e2e")
+
+	// Tests for each signature scenario:
+	// 1. Active + merged_into_id multi-hop lineage (sigOld1 -> sigOld2 -> sigCanon) + 14d vs prior 14d trend + verdict non-leakage.
+	// 2. Quiet (>=500 runs in trailing 7d, 0 occurrences in trailing 7d).
+	// 3. Not enough runs (<500 runs in trailing 7d, 0 occurrences in trailing 7d).
+	// 4. Resurfaced (prior 7d >=500 runs with 0 occurrences, then recurred in trailing 7d) + empty prior 14d (null prior rate & delta).
+	tActive := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-active", "RF > active merged test")
+	tQuiet := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-quiet", "RF > quiet test")
+	tLow := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-low", "RF > low runs test")
+	tResurf := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-resurf", "RF > resurfaced test")
+
+	// Seed initial report group for first_seen metadata on sigOld1.
+	prFirst := 888
+	gFirst := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-rf-pr", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-888", Commit: "first-seen-sha",
+		RunID: "rf-first-1", Attempt: "1", PRNum: &prFirst, Stage: "pr", CreatedAt: today.AddDate(0, 0, -20),
+	})
+
+	insertSig := func(fp, msg string, firstSeen time.Time, firstGroup *uuid.UUID, mergedInto *uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO failure_signatures (
+				fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message,
+				first_seen_at, first_seen_report_group_id, merged_into_id
+			) VALUES ($1, $2, 'TimeoutError', $3, 'e2e/spec.ts:42 at https://user:s3cretpass@host/bundle.js:1:2', 'TimeoutError: '||$3, $4, $5, $6)
+			RETURNING id
+		`, fp, errorsig.AlgoVersion, msg, firstSeen, firstGroup, mergedInto).Scan(&id); err != nil {
+			t.Fatalf("insert signature %s: %v", msg, err)
+		}
+		return id
+	}
+
+	// The canonical message carries credentials: stored error text must be redacted on read.
+	sigCanon := insertSig(strings.Repeat("1", 64), "canonical selector timeout password=s3cretpw at https://u:hunter2@api.example.com/x?token=abc123", today.AddDate(0, 0, -10), nil, nil)
+	sigOld2 := insertSig(strings.Repeat("2", 64), "old selector timeout v2", today.AddDate(0, 0, -18), nil, &sigCanon)
+	sigOld1 := insertSig(strings.Repeat("3", 64), "old selector timeout v1", today.AddDate(0, 0, -20), &gFirst, &sigOld2)
+	sigQuiet := insertSig(strings.Repeat("4", 64), "quiet network reset", today.AddDate(0, 0, -12), nil, nil)
+	sigLow := insertSig(strings.Repeat("5", 64), "low runs error", today.AddDate(0, 0, -12), nil, nil)
+	sigResurf := insertSig(strings.Repeat("6", 64), "resurfaced deadlock", today.AddDate(0, 0, -25), nil, nil)
+
+	insertDailySig := func(dayOffset int, lane string, sigID uuid.UUID, occ int, testID uuid.UUID, prNums []int) {
+		t.Helper()
+		d := today.AddDate(0, 0, dayOffset)
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_signature_metrics (
+				metric_date, repository, app, stage, lane, platform, signature_id,
+				occurrence_count, raw_attempt_count, group_count, affected_test_ids, pr_numbers, last_seen_at
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', 'pr', $2, '', $3, $4, $4, 1, $5, $6, $7)
+		`, d, lane, sigID, occ, []uuid.UUID{testID}, prNums, d.Add(time.Hour)); err != nil {
+			t.Fatalf("insert daily sig metric (%d, %s): %v", dayOffset, lane, err)
+		}
+	}
+
+	insertDailyExec := func(dayOffset int, lane string, testID uuid.UUID, runs, fails int) {
+		t.Helper()
+		d := today.AddDate(0, 0, dayOffset)
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_test_executions (
+				metric_date, repository, app, stage, lane, platform, test_id,
+				run_count, pass_count, fail_count, flaky_count, skip_count
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', 'pr', $2, '', $3, $4, $5, $6, 0, 0)
+		`, d, lane, testID, runs, runs-fails, fails); err != nil {
+			t.Fatalf("insert daily exec (%d, %s): %v", dayOffset, lane, err)
+		}
+	}
+
+	// 1. Active + merged lineage (sigOld1 -> sigOld2 -> sigCanon on tActive):
+	//    - Prior 14d (-20d): sigOld1 occ=2, tActive runs=200 => prior_rate_per_1k_14d = 10.0
+	//    - Current 14d (-2d): sigOld1 occ=1 + sigCanon occ=3 (=4 total!), tActive runs=100 (must NOT double count!) => rate_per_1k_14d = 40.0, delta = +30.0
+	//    - 30d window: total occ = 6, total runs = 300 => rate_per_1k = 20.0
+	insertDailySig(-20, "e2e-rf-pr", sigOld1, 2, tActive, []int{888})
+	insertDailyExec(-20, "e2e-rf-pr", tActive, 200, 2)
+	insertDailySig(-2, "e2e-rf-pr", sigOld1, 1, tActive, []int{889})
+	insertDailySig(-2, "e2e-rf-pr", sigCanon, 3, tActive, []int{890})
+	insertDailyExec(-2, "e2e-rf-pr", tActive, 100, 4)
+
+	// 2. Quiet (sigQuiet on tQuiet):
+	//    - Seen -10d (occ=2, runs=100), 0 occ in trailing 7d, 500 runs in trailing 7d (-3d: 300, -1d: 200) -> Quiet (10d)
+	insertDailySig(-10, "e2e-rf-pr", sigQuiet, 2, tQuiet, []int{891})
+	insertDailyExec(-10, "e2e-rf-pr", tQuiet, 100, 2)
+	insertDailyExec(-3, "e2e-rf-pr", tQuiet, 300, 0)
+	insertDailyExec(-1, "e2e-rf-pr", tQuiet, 200, 0)
+
+	// 3. Not enough runs (sigLow on tLow):
+	//    - Seen -9d (occ=1, runs=50), 0 occ in trailing 7d, 499 runs in trailing 7d (-2d: 499) -> Not enough runs (9d)
+	insertDailySig(-9, "e2e-rf-pr", sigLow, 1, tLow, []int{892})
+	insertDailyExec(-9, "e2e-rf-pr", tLow, 50, 1)
+	insertDailyExec(-2, "e2e-rf-pr", tLow, 499, 0)
+
+	// 4. Resurfaced (sigResurf on tResurf):
+	//    - Seen -12d (occ=1, runs=10), quiet -11d..-5d (7 days, 0 occ, 550 runs at -8d), recurred -1d (occ=1, runs=50)
+	//    - Notice prior 14d (-27d..-14d) has ZERO runs for tResurf => prior_rate_per_1k_14d = nil, delta_rate_per_1k = nil!
+	insertDailySig(-12, "e2e-rf-pr", sigResurf, 1, tResurf, []int{893})
+	insertDailyExec(-12, "e2e-rf-pr", tResurf, 10, 1)
+	insertDailyExec(-8, "e2e-rf-pr", tResurf, 550, 0)
+	insertDailySig(-1, "e2e-rf-pr", sigResurf, 1, tResurf, []int{894})
+	insertDailyExec(-1, "e2e-rf-pr", tResurf, 50, 1)
+
+	// Attach a verdict to sigOld1 (with secret error_context) via POST /api/v1/verdicts.
+	verdictBody, _ := json.Marshal(map[string]any{
+		"repository": "mattermost/mattermost",
+		"verdicts": []any{
+			map[string]any{
+				"test_id":      tActive.String(),
+				"signature_id": sigOld1.String(),
+				"label":        "flaky-infra",
+				"decided_by":   "llm",
+				"summary":      "Redis connection dropped; ping oncall@example.com password=s3cretsum",
+				"model":        "claude-sonnet",
+				"triage_url":   "https://github.com/mattermost/mattermost/actions/runs/999",
+				"error_context": map[string]any{
+					"token": "ghp_super_secret_error_context_12345",
+				},
+			},
+		},
+	})
+	vReq, _ := http.NewRequest(http.MethodPost, env.ServerURL+"/api/v1/verdicts", bytes.NewReader(verdictBody))
+	vReq.Header.Set("Content-Type", "application/json")
+	vReq.Header.Set("X-API-Key", apiKey)
+	vResp, err := http.DefaultClient.Do(vReq)
+	if err != nil {
+		t.Fatalf("post verdict: %v", err)
+	}
+	vResp.Body.Close()
+	if vResp.StatusCode != http.StatusOK {
+		t.Fatalf("post verdict status = %d, want 200", vResp.StatusCode)
+	}
+
+	// ---- Assert store.QueryFailureDetail(oldMergedID) lineage + detail + redaction ----
+	store := &kpi.Store{Pool: env.Pool}
+	detail, err := store.QueryFailureDetail(ctx, sigOld1, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
+	detailJSON, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatalf("marshal detail: %v", err)
+	}
+	rawDetail := string(detailJSON)
+	for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
+		if strings.Contains(rawDetail, secret) {
+			t.Fatalf("failure detail leaked stored credential %q", secret)
+		}
+	}
+	if strings.Contains(rawDetail, "ghp_super_secret_error_context_12345") || strings.Contains(rawDetail, "error_context") {
+		t.Fatal("failure detail leaked error_context")
+	}
+	if detail.RequestedSignatureID != sigOld1.String() || detail.CanonicalSignatureID != sigCanon.String() {
+		t.Fatalf("detail IDs = (%s -> %s), want (%s -> %s)",
+			detail.RequestedSignatureID, detail.CanonicalSignatureID, sigOld1, sigCanon)
+	}
+	if detail.MergedIntoID == nil || *detail.MergedIntoID != sigOld2.String() {
+		t.Fatalf("detail merged_into_id = %v, want %s", detail.MergedIntoID, sigOld2)
+	}
+	if detail.State != kpi.FailureStateActive || detail.OccurrenceCount != 6 || detail.AffectedTestRuns != 300 {
+		t.Fatalf("detail metrics = state:%s occ:%d runs:%d", detail.State, detail.OccurrenceCount, detail.AffectedTestRuns)
+	}
+	if detail.FirstSeen.ReportGroupID == nil || *detail.FirstSeen.ReportGroupID != gFirst.String() ||
+		detail.FirstSeen.CommitSHA == nil || *detail.FirstSeen.CommitSHA != "first-seen-sha" ||
+		detail.FirstSeen.GHPRNumber == nil || *detail.FirstSeen.GHPRNumber != prFirst {
+		t.Fatalf("detail first_seen = %+v", detail.FirstSeen)
+	}
+	if detail.LatestVerdict == nil || detail.LatestVerdict.Label != "flaky-infra" ||
+		detail.LatestVerdict.Model == nil || *detail.LatestVerdict.Model != "claude-sonnet" ||
+		detail.LatestVerdict.TriageURL == nil || detail.LatestVerdict.Summary == nil {
+		t.Fatalf("detail latest_verdict = %+v", detail.LatestVerdict)
+	}
+	if len(detail.DailySeries) != 30 {
+		t.Fatalf("detail daily_series len = %d, want 30", len(detail.DailySeries))
+	}
+	if len(detail.AffectedTests) != 1 || detail.AffectedTests[0].TestID != tActive.String() {
+		t.Fatalf("detail affected_tests = %+v", detail.AffectedTests)
+	}
+	if len(detail.AffectedRepos) != 1 || detail.AffectedRepos[0].Repository != "mattermost/mattermost" {
+		t.Fatalf("detail affected_repos = %+v", detail.AffectedRepos)
+	}
+
+	if _, err := store.QueryFailureDetail(ctx, uuid.New(), failureFilters("30d", "", "", "")); !errors.Is(err, kpi.ErrNotFound) {
+		t.Fatalf("unknown signature err = %v, want kpi.ErrNotFound", err)
+	}
+}
+
+func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+
+	tCross := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-cross", "RF > cross scope")
+	tLasso := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:rf-lasso", "RF > lasso cycle")
+
+	// 1. Cross-scope first_seen_at regression:
+	//    sCross occurred on stage='main' at -25d (global first_seen_at = -25d).
+	//    On stage='pr', tCross had 600 passing runs at -20d and sCross occurred for the
+	//    very first time on stage='pr' at -1d.
+	//    Querying ?stage=pr must classify sCross as Active (not Resurfaced) on both /failures and /failures/{id}.
+	var sCross uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (
+			fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at
+		) VALUES ($1, $2, 'TimeoutError', 'cross scope first seen', 'e2e/cross.spec.ts:10', 'TimeoutError: cross', $3)
+		RETURNING id
+	`, strings.Repeat("c", 64), errorsig.AlgoVersion, today.AddDate(0, 0, -25)).Scan(&sCross); err != nil {
+		t.Fatalf("insert sCross: %v", err)
+	}
+
+	insertMetric := func(dayOffset int, stage, lane string, sigID uuid.UUID, occ int, testID uuid.UUID) {
+		t.Helper()
+		d := today.AddDate(0, 0, dayOffset)
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_signature_metrics (
+				metric_date, repository, app, stage, lane, platform, signature_id,
+				occurrence_count, raw_attempt_count, group_count, affected_test_ids, pr_numbers, last_seen_at
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', $2, $3, '', $4, $5, $5, 1, $6, '{}'::integer[], $7)
+		`, d, stage, lane, sigID, occ, []uuid.UUID{testID}, d.Add(time.Hour)); err != nil {
+			t.Fatalf("insert metric (%d, %s, %s): %v", dayOffset, stage, lane, err)
+		}
+	}
+	insertExec := func(dayOffset int, stage, lane string, testID uuid.UUID, runs, fails int) {
+		t.Helper()
+		d := today.AddDate(0, 0, dayOffset)
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO kpi_daily_test_executions (
+				metric_date, repository, app, stage, lane, platform, test_id,
+				run_count, pass_count, fail_count, flaky_count, skip_count
+			) VALUES ($1, 'mattermost/mattermost', 'mattermost', $2, $3, '', $4, $5, $6, $7, 0, 0)
+		`, d, stage, lane, testID, runs, runs-fails, fails); err != nil {
+			t.Fatalf("insert exec (%d, %s, %s): %v", dayOffset, stage, lane, err)
+		}
+	}
+
+	insertMetric(-25, "main", "e2e-cross-main", sCross, 1, tCross)
+	insertExec(-25, "main", "e2e-cross-main", tCross, 10, 1)
+	insertExec(-20, "pr", "e2e-cross-pr", tCross, 600, 0)
+	insertMetric(-1, "pr", "e2e-cross-pr", sCross, 1, tCross)
+	insertExec(-1, "pr", "e2e-cross-pr", tCross, 10, 1)
+
+	store := &kpi.Store{Pool: env.Pool}
+	prDetail, err := store.QueryFailureDetail(ctx, sCross, failureFilters("30d", "mattermost/mattermost", "pr", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail stage=pr: %v", err)
+	}
+	if prDetail.State != kpi.FailureStateActive {
+		t.Fatalf("failure detail stage=pr state = %q, want %q", prDetail.State, kpi.FailureStateActive)
+	}
+
+	// Unscoped (global across main + pr): was seen at -25d on main, had 600 runs at -20d, recurred at -1d => Resurfaced.
+	unscopedDetail, err := store.QueryFailureDetail(ctx, sCross, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail unscoped: %v", err)
+	}
+	if unscopedDetail.State != kpi.FailureStateResurfaced {
+		t.Fatalf("unscoped failure detail state = %q, want %q", unscopedDetail.State, kpi.FailureStateResurfaced)
+	}
+
+	// 2. Lasso cycle canonicalization regression:
+	//    L1 -> L2 -> L3 -> L2 with L1 < L2 < L3.
+	//    Minimum UUID among cycle members {L2, L3} is L2 (not L1).
+	l1 := uuid.MustParse("00000000-0000-4000-8000-000000000001")
+	l2 := uuid.MustParse("00000000-0000-4000-8000-000000000002")
+	l3 := uuid.MustParse("00000000-0000-4000-8000-000000000003")
+
+	for _, sig := range []struct {
+		id uuid.UUID
+		fp string
+	}{
+		{l1, strings.Repeat("d", 64)},
+		{l2, strings.Repeat("e", 64)},
+		{l3, strings.Repeat("f", 64)},
+	} {
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO failure_signatures (
+				id, fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at
+			) VALUES ($1, $2, $3, 'LassoError', 'lasso cycle error', 'e2e/lasso.spec.ts:1', 'LassoError', $4)
+		`, sig.id, sig.fp, errorsig.AlgoVersion, today.AddDate(0, 0, -5)); err != nil {
+			t.Fatalf("insert lasso sig %s: %v", sig.id, err)
+		}
+	}
+	for _, edge := range []struct {
+		from, to uuid.UUID
+	}{
+		{l1, l2},
+		{l2, l3},
+		{l3, l2},
+	} {
+		if _, err := env.Pool.Exec(ctx, `UPDATE failure_signatures SET merged_into_id = $1 WHERE id = $2`, edge.to, edge.from); err != nil {
+			t.Fatalf("update merged_into_id %s->%s: %v", edge.from, edge.to, err)
+		}
+	}
+
+	insertMetric(-1, "pr", "e2e-lasso", l1, 1, tLasso)
+	insertMetric(-1, "pr", "e2e-lasso", l2, 2, tLasso)
+	insertExec(-1, "pr", "e2e-lasso", tLasso, 100, 3)
+
+	for _, reqID := range []uuid.UUID{l1, l2, l3} {
+		d, err := store.QueryFailureDetail(ctx, reqID, failureFilters("30d", "", "", "e2e-lasso"))
+		if err != nil {
+			t.Fatalf("QueryFailureDetail %s: %v", reqID, err)
+		}
+		if d.CanonicalSignatureID != l2.String() || d.OccurrenceCount != 3 || d.AffectedTestRuns != 100 {
+			t.Fatalf("failure detail %s = canon:%s occ:%d runs:%d, want canon:%s occ:3 runs:100",
+				reqID, d.CanonicalSignatureID, d.OccurrenceCount, d.AffectedTestRuns, l2)
+		}
+		if len(d.MergedSignatureIDs) != 2 || d.MergedSignatureIDs[0] != l1.String() || d.MergedSignatureIDs[1] != l3.String() {
+			t.Fatalf("failure detail %s merged_signature_ids = %v, want [%s %s]", reqID, d.MergedSignatureIDs, l1, l3)
+		}
+	}
+}
+
+func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	var sigID uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at)
+		VALUES ($1, $2, 'group count signature', $3)
+		RETURNING id
+	`, strings.Repeat("c", 64), errorsig.AlgoVersion, now.AddDate(0, 0, -3)).Scan(&sigID); err != nil {
+		t.Fatalf("insert signature: %v", err)
+	}
+	const repo = "mattermost/mattermost-mobile"
+	tA := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-a", "GC > a")
+	tB := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-b", "GC > b")
+
+	seed := func(runID string, age int, platforms map[string]uuid.UUID) {
+		t.Helper()
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "detox", Name: "detox-pr", Status: "completed", Repo: repo,
+			Branch: "pr-" + runID, Commit: "gc-sha-" + runID, RunID: runID, Attempt: "1",
+			Stage: "pr", CreatedAt: now.AddDate(0, 0, -age),
+		})
+		for platform, testID := range platforms {
+			rid := testenv.InsertReport(t, env.Pool, gid, "detox-"+platform, platform)
+			sid := testenv.InsertSuite(t, env.Pool, rid, "GC")
+			testenv.InsertCaseWithSig(t, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
+		}
+		if err := kpi.RefreshGroupRollups(ctx, env.Pool, gid); err != nil {
+			t.Fatalf("refresh rollups: %v", err)
+		}
+	}
+	// G1: test A fails on both platforms. G2 (same day, later): test B fails on iOS only.
+	seed("gc-1", 1, map[string]uuid.UUID{"ios": tA, "android": tA})
+	seed("gc-2", 1, map[string]uuid.UUID{"ios": tB})
+
+	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sigID, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
+	if detail.GroupCount != 2 {
+		t.Fatalf("detail group_count = %d, want 2 (one group per run, not per platform)", detail.GroupCount)
+	}
+	if len(detail.AffectedTests) != 2 {
+		t.Fatalf("affected_tests = %+v, want 2", detail.AffectedTests)
+	}
+	lastSeen := map[string]time.Time{}
+	for _, at := range detail.AffectedTests {
+		if at.GroupCount != 1 {
+			t.Fatalf("affected test %s group_count = %d, want 1", at.FullTitle, at.GroupCount)
+		}
+		lastSeen[at.TestID] = at.LastSeenAt
+	}
+	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
+		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
+	}
 }

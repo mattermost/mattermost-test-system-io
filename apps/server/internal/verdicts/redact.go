@@ -41,7 +41,7 @@ var (
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
 	awsKeyRE        = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["'])?[ \t]*[=:][ \t]*)`)
+	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["']|[` + "`" + `*_]{1,3})?[ \t]*[=:][ \t]*)`)
 	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])((?:[A-Za-z0-9_.-]|\\+u[0-9a-fA-F]{4})+)(\\*["']\s*:\s*)`)
 	emailRE         = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
@@ -855,12 +855,44 @@ func scanDigestAuthValue(s string, pos int) (int, bool) {
 	return 0, false
 }
 
+func countBacktickRun(s string, pos int) int {
+	n := 0
+	for pos+n < len(s) && s[pos+n] == '`' {
+		n++
+	}
+	return n
+}
+
+func unclosedMarkdownBacktickLen(s string, pos int) int {
+	lineStart := pos
+	for lineStart > 0 && s[lineStart-1] != '\n' && s[lineStart-1] != '\r' {
+		lineStart--
+	}
+	openLen := 0
+	for i := lineStart; i < pos; {
+		if s[i] == '`' {
+			run := countBacktickRun(s, i)
+			switch {
+			case openLen == 0:
+				openLen = run
+			case run == openLen:
+				openLen = 0
+			}
+			i += run
+			continue
+		}
+		i++
+	}
+	return openLen
+}
+
 func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
 	delims := " \t\n\r\f\v\"',;&}]"
 	if allowSemicolon {
 		// RFC 6265 permits '&', ']', and '}' inside unquoted Cookie/Set-Cookie values.
 		delims = " \t\n\r\f\v\"',;"
 	}
+	openTickLen := unclosedMarkdownBacktickLen(s, pos)
 	end := pos
 	for end < len(s) {
 		if strings.HasPrefix(s[end:], redactedPlaceholder) {
@@ -875,6 +907,14 @@ func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
 				end = qEnd
 				continue
 			}
+		}
+		if openTickLen > 0 && s[end] == '`' {
+			run := countBacktickRun(s, end)
+			if run == openTickLen {
+				break
+			}
+			end += run
+			continue
 		}
 		if allowSemicolon && s[end] == ';' {
 			next := end + 1
@@ -911,10 +951,25 @@ func scanQuotedCredValue(s string, start int) (end int, isQuoted, ok bool) {
 		nSlash++
 	}
 	qIdx := start + nSlash
-	if qIdx >= len(s) || (s[qIdx] != '"' && s[qIdx] != '\'') {
+	if qIdx >= len(s) || (s[qIdx] != '"' && s[qIdx] != '\'' && (nSlash != 0 || s[qIdx] != '`')) {
 		return 0, false, false
 	}
 	quote := s[qIdx]
+	if quote == '`' && nSlash == 0 {
+		openLen := countBacktickRun(s, qIdx)
+		for i := qIdx + openLen; i < len(s); {
+			if s[i] == '`' {
+				run := countBacktickRun(s, i)
+				if run == openLen {
+					return i + run, true, true
+				}
+				i += run
+				continue
+			}
+			i++
+		}
+		return 0, true, false
+	}
 	step := 2 * (nSlash + 1)
 	for i := qIdx + 1; i < len(s); {
 		if s[i] == '\\' {

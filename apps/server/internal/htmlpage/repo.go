@@ -72,10 +72,7 @@ func BuildRepoPageWithRule(ctx context.Context, pool *pgxpool.Pool, site SiteInf
 	if data.Limit > 0 {
 		currentPage = data.Offset/data.Limit + 1
 	}
-	totalPages := 1
-	if data.Total > 0 && data.Limit > 0 {
-		totalPages = (data.Total + data.Limit - 1) / data.Limit
-	}
+	totalPages := computeTotalPages(data.Total, data.Limit)
 	showEnd := data.Offset + len(staticRuns)
 	rowStart := data.Offset + 1
 	if len(staticRuns) == 0 {

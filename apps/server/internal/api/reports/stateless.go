@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -469,7 +470,8 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 			return
 		}
 	}
-	defer func() { <-finalizeSlots }()
+	releaseSlot := sync.OnceFunc(func() { <-finalizeSlots })
+	defer releaseSlot()
 	unlock, ok := h.lockShard(ctx, reportID, wait)
 	if !ok {
 		if wait {
@@ -477,7 +479,8 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 		}
 		return
 	}
-	defer unlock()
+	releaseShard := sync.OnceFunc(unlock)
+	defer releaseShard()
 
 	// Fire suites_available if anything parsed; ReportEntryUpdated("processing")
 	// even on zero-suite JSON so the UI's status icon still ticks forward.
@@ -496,12 +499,19 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 	if extractErr != nil {
 		// Results that were not all read never complete the shard: it stays
 		// `processing` with the reason, and the reaper or a re-upload retries it.
+		// Record the failure on `reports` while still holding the shard lock and slot,
+		// then release before refreshing group/KPI projections.
 		if h.Logger != nil {
 			h.Logger.Warn("json extraction failed",
 				slog.String("report_id", reportID.String()),
 				slog.String("error", extractErr.Error()))
 		}
-		h.resultsNotRead(groupID, reportID, extractErr.Error())
+		errCtx, errCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer errCancel()
+		h.recordResultsNotRead(errCtx, groupID, reportID, extractErr.Error())
+		releaseShard()
+		releaseSlot()
+		h.refreshGroupSummaryBestEffort(errCtx, groupID)
 		return
 	}
 	if !h.tryAutoFinalize(ctx, groupID, reportID, "json") && stillProcessing(ctx, h.Pool, reportID) {
@@ -510,6 +520,10 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 	if suiteCount > 0 {
 		h.Publisher.SuitesAvailable(reportID, suiteCount)
 	}
+	// Release the per-shard lock and finalization slot before refreshing group/KPI projections
+	// so reaper retries of a newly-completed/reset shard are never skipped due to projection latency.
+	releaseShard()
+	releaseSlot()
 	h.refreshGroupSummaryBestEffort(ctx, groupID)
 }
 
@@ -527,12 +541,16 @@ func (h *Handlers) finalizeTimeout() time.Duration {
 func (h *Handlers) resultsNotRead(groupID, reportID uuid.UUID, reason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	h.recordResultsNotRead(ctx, groupID, reportID, reason)
+	h.refreshGroupSummaryBestEffort(ctx, groupID)
+}
+
+func (h *Handlers) recordResultsNotRead(ctx context.Context, groupID, reportID uuid.UUID, reason string) {
 	res, err := h.Pool.Exec(ctx, `UPDATE reports SET error_message=$2, updated_at=now() WHERE id=$1 AND status='processing'`,
 		reportID, resultsErrorPrefix+reason)
 	if err == nil && res.RowsAffected() == 1 {
 		h.Publisher.ReportEntryUpdated(groupID, reportID, "processing", time.Now().UTC())
 	}
-	h.refreshGroupSummaryBestEffort(ctx, groupID)
 }
 
 // UploadScreenshots serves POST /api/v1/reports/upload/{rid}/{uid}/screenshots.

@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,14 +59,15 @@ func (m *Manager) Issue(ctx context.Context, userID uuid.UUID, ip, userAgent str
 	}
 	now := time.Now().UTC()
 	expires := now.Add(m.TTL)
+	cleanIP := normalizeIP(ip)
 
 	const q = `
 		INSERT INTO sessions (token_hash, user_id, expires_at, ip, user_agent)
-		VALUES ($1, $2, $3, NULLIF($4,''), NULLIF($5,''))
+		VALUES ($1, $2, $3, NULLIF($4::text,'')::inet, NULLIF($5::text,''))
 		RETURNING id, user_id, issued_at, expires_at, last_seen_at
 	`
 	var s Session
-	if err := m.Pool.QueryRow(ctx, q, hash, userID, expires, ip, userAgent).
+	if err := m.Pool.QueryRow(ctx, q, hash, userID, expires, cleanIP, userAgent).
 		Scan(&s.ID, &s.UserID, &s.IssuedAt, &s.ExpiresAt, &s.LastSeenAt); err != nil {
 		return "", Session{}, fmt.Errorf("insert session: %w", err)
 	}
@@ -96,10 +99,31 @@ func (m *Manager) Verify(ctx context.Context, token string) (Session, error) {
 	return s, nil
 }
 
-// Revoke marks the session revoked so subsequent Verify calls fail.
-func (m *Manager) Revoke(ctx context.Context, id uuid.UUID) error {
-	_, err := m.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, id)
+// RevokeByToken marks the session matching the opaque cookie token revoked,
+// regardless of whether expires_at has already elapsed.
+func (m *Manager) RevokeByToken(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	_, err := m.Pool.Exec(ctx,
+		`UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()) WHERE token_hash = $1`,
+		hashToken(token))
 	return err
+}
+
+func normalizeIP(ip string) string {
+	s := strings.TrimSpace(ip)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	parsed := net.ParseIP(s)
+	if parsed == nil {
+		return ""
+	}
+	return parsed.String()
 }
 
 // newOpaqueToken returns (cookieValue, sha256HexHash). The cookie value is

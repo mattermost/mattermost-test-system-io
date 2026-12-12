@@ -165,11 +165,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [user]
+                required: [user, can_refresh]
                 properties:
                   user:
                     $ref: '#/components/schemas/AuthUser'
                     nullable: true
+                  can_refresh:
+                    type: boolean
 
   /api/v1/auth/refresh:
     post:
@@ -181,6 +183,14 @@ paths:
           description: Access cookie refreshed
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: >-
+            `CONFLICT`: the refresh token was rotated moments ago by a concurrent
+            request (e.g. another tab). Nothing is revoked and no cookies are set;
+            retry with the updated cookie.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/v1/auth/logout:
     post:

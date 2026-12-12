@@ -4,6 +4,7 @@
  * Shows "Sign in" when unauthenticated and user avatar + logout when authenticated.
  */
 
+import { useState } from 'react';
 import { LogIn, LogOut } from 'lucide-react';
 import { useAuth } from '@/contexts/auth_context';
 import { useClientConfig } from '@/services/api';
@@ -11,6 +12,12 @@ import { useClientConfig } from '@/services/api';
 export function LoginButton() {
   const { user, loading, login, logout } = useAuth();
   const { data: config } = useClientConfig();
+  const [logoutFailed, setLogoutFailed] = useState(false);
+
+  async function handleLogout() {
+    setLogoutFailed(false);
+    if (!(await logout())) setLogoutFailed(true);
+  }
 
   // Don't show login button if OAuth is not enabled on the server
   if (!config?.github_oauth_enabled) {
@@ -32,27 +39,43 @@ export function LoginButton() {
         </span>
         <button
           type="button"
-          onClick={logout}
+          onClick={handleLogout}
           className="rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
           title="Sign out"
           aria-label="Sign out"
         >
           <LogOut className="h-4 w-4" />
         </button>
+        <span role="alert" className="text-xs text-red-600 dark:text-red-400">
+          {logoutFailed && "Sign out failed — you're still signed in. Try again."}
+        </span>
       </div>
     );
   }
 
   return (
-    <button
-      type="button"
-      onClick={login}
-      className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-      title="Sign in with GitHub"
-      aria-label="Sign in with GitHub"
-    >
-      <LogIn className="h-4 w-4" />
-      <span className="hidden sm:inline">Sign in</span>
-    </button>
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={login}
+        className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+        title="Sign in with GitHub"
+        aria-label="Sign in with GitHub"
+      >
+        <LogIn className="h-4 w-4" />
+        <span className="hidden sm:inline">Sign in</span>
+      </button>
+      {logoutFailed && (
+        <span
+          role="alert"
+          className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+        >
+          <span>Sign out incomplete — server session may still be active.</span>
+          <button type="button" onClick={handleLogout} className="underline hover:no-underline">
+            Retry sign out
+          </button>
+        </span>
+      )}
+    </div>
   );
 }

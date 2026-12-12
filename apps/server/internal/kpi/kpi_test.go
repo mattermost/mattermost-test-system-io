@@ -1,6 +1,7 @@
 package kpi
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -417,5 +418,49 @@ func TestNilPoolAndStoreGuards(t *testing.T) {
 		if _, err := store.QueryTestState(ctx, uuid.New(), p); err == nil {
 			t.Fatal("QueryTestState with nil store/pool should fail")
 		}
+	}
+}
+
+func TestFailureHistoryStart_CoversFullClassifierWindow(t *testing.T) {
+	to := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	from14d := to.AddDate(0, 0, -13)
+	got := failureHistoryStart(FilterParams{
+		WindowDays:  14,
+		CurFromDate: from14d,
+		CurToDate:   to,
+	})
+	want := to.AddDate(0, 0, -failureHistoryMaxDays)
+	if !got.Equal(want) {
+		t.Fatalf("failureHistoryStart(14d) = %s, want %s (365d classifier history)", got, want)
+	}
+}
+
+func TestScanPRTriageVerdictRow_RedactsErrorMessage(t *testing.T) {
+	created := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	mr := &mockRows{
+		data: [][]any{{
+			"v1", "rg1", false,
+			"mattermost/mattermost", 42, "pw-pr", "deadbeef",
+			"main", "", "100", "1",
+			"Login test", "sig1", "Error", "request failed password=supersecretvalue",
+			"flaky", "ai", "rule1", (*float64)(nil), "gpt",
+			"summary token=ghp_1234567890abcdef1234567890abcdef", "https://example.com/triage", false, created,
+		}},
+	}
+	if !mr.Next() {
+		t.Fatal("expected row")
+	}
+	row, err := scanPRTriageVerdictRow(mr)
+	if err != nil {
+		t.Fatalf("scanPRTriageVerdictRow: %v", err)
+	}
+	if strings.Contains(row.ErrorMessage, "supersecretvalue") {
+		t.Fatalf("ErrorMessage leaked secret: %q", row.ErrorMessage)
+	}
+	if strings.Contains(row.Summary, "ghp_1234567890abcdef") {
+		t.Fatalf("Summary leaked secret: %q", row.Summary)
+	}
+	if !strings.Contains(row.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in ErrorMessage, got %q", row.ErrorMessage)
 	}
 }

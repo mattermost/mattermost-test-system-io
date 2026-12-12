@@ -151,6 +151,26 @@ func TestPrepareBatchInput(t *testing.T) {
 			t.Fatalf("valid large numeric / redacted secret numeric failed: %v", err)
 		}
 	})
+
+	t.Run("validates and redacts triage_summary", func(t *testing.T) {
+		rgID := uuid.New()
+		blank := "   "
+		if got, err := prepareTriageSummary(nil, &blank); err != nil || got != nil {
+			t.Fatalf("blank triage_summary = (%v, %v), want (nil, nil)", got, err)
+		}
+		huge := strings.Repeat("x", MaxTriageSummaryBytes+1)
+		if _, err := prepareTriageSummary(&rgID, &huge); !errors.Is(err, ErrValidation) {
+			t.Fatalf("oversized triage_summary got %v, want ErrValidation", err)
+		}
+		withSecret := "## E2E triage\nToken: ghp_1234567890abcdef1234567890abcdef\n"
+		if _, err := prepareTriageSummary(nil, &withSecret); !errors.Is(err, ErrValidation) {
+			t.Fatalf("triage_summary without report_group_id got %v, want ErrValidation", err)
+		}
+		got, err := prepareTriageSummary(&rgID, &withSecret)
+		if err != nil || got == nil || strings.Contains(*got, "ghp_") || !strings.Contains(*got, "## E2E triage") {
+			t.Fatalf("prepareTriageSummary redaction = (%v, %v)", got, err)
+		}
+	})
 }
 
 func TestVerdictDTOsNeverIncludeErrorContext(t *testing.T) {

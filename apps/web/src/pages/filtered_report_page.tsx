@@ -52,8 +52,10 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   const name = props.name ?? params.name;
 
   const [search_params, setSearchParams] = useSearchParams();
-  const run_attempt_param = search_params.get('run_attempt');
-  const run_attempt = run_attempt_param ? parseInt(run_attempt_param, 10) : undefined;
+  const run_attempt_raw = search_params.get('run_attempt') ?? search_params.get('gh_run_attempt');
+  const parsed_attempt = run_attempt_raw ? parseInt(run_attempt_raw, 10) : NaN;
+  const run_attempt =
+    Number.isFinite(parsed_attempt) && parsed_attempt > 0 ? parsed_attempt : undefined;
   const gid = search_params.get('gid') || undefined;
   const gh_run_id_param = search_params.get('gh_run_id') || undefined;
   const gh_run_attempt_param = search_params.get('gh_run_attempt') || undefined;
@@ -172,7 +174,11 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       commit_sha: commit || '',
       gh_run_id: gh_run_id_param || report?.gh_run_id || auto_resolved_run_id || '',
       name: name || '',
-      gh_run_attempt: gh_run_attempt_param ?? '1',
+      // Follow the attempt shown in the results: a picked #N, else the URL's
+      // gh_run_attempt, else the latest attempt the results resolved to.
+      gh_run_attempt: run_attempt
+        ? String(run_attempt)
+        : (gh_run_attempt_param ?? String(data?.latest_run_attempt ?? 1)),
       branch: branch || undefined,
     }),
     [
@@ -182,7 +188,9 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
       report?.gh_run_id,
       auto_resolved_run_id,
       name,
+      run_attempt,
       gh_run_attempt_param,
+      data?.latest_run_attempt,
       branch,
     ],
   );
@@ -316,6 +324,12 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   // on whichever single source of truth applies.
   const reportGroupHasData = !!data && data.total_specs > 0;
   const orchestrationHasData = !!orchestrationRun;
+  const orchestrationHasUnits =
+    !!orchestrationRun &&
+    (orchestrationRun.status === 'in_progress' ||
+      (orchestrationRun.units !== undefined
+        ? orchestrationRun.units.length > 0
+        : orchestrationRun.total_units > 0));
   const tabFromUrl = search_params.get('tab');
   const isValidTab =
     tabFromUrl === 'combine' || tabFromUrl === 'dispatch' || tabFromUrl === 'reports';
@@ -366,11 +380,11 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
             if (orchestrationRun) {
               if (orchestrationRun.status === 'in_progress') return undefined;
               if (orchestrationRun.status === 'timed_out') return 'timed_out';
-              // Terminal: 'completed'. RunCounts rolls flaky-passed
-              // units into completed_pass, so any failures wins.
-              const c = orchestrationRun.counts;
-              if ((c.completed_fail ?? 0) > 0) return 'failed';
-              return 'passed';
+              // Terminal 'completed' with dispatched units uses orchestration counts;
+              // zero-unit runs fall back to the uploaded consolidated verdict below.
+              if (orchestrationHasUnits) {
+                return (orchestrationRun.counts.completed_fail ?? 0) > 0 ? 'failed' : 'passed';
+              }
             }
             if (data?.overall_status === 'failed') return 'failed';
             // A consolidated rollup with no recorded specs has nothing
@@ -480,8 +494,12 @@ export function FilteredReportPage(props: FilteredReportPageProps = {}) {
   // exists, falls back to the reports body when only reports exist, and
   // an empty state when neither does. Hoisted so it can be rendered
   // either standalone (default, no tabs) or inside the Combine tab.
+  const showOrchestrationCombine =
+    orchestrationIdentityIsResolvable &&
+    (orchestrationHasUnits || (!reportGroupHasData && orchestrationHasData));
+
   const renderCombineBody = () =>
-    orchestrationIdentityIsResolvable && orchestrationHasData ? (
+    showOrchestrationCombine ? (
       <div className="space-y-6">
         <OrchestrationTab identity={orchestrationIdentity} />
         {contributingReportsNode}

@@ -12,9 +12,16 @@ type detoxReport struct {
 }
 
 type detoxTestFile struct {
+	// Legacy jest-stare / merge-jest-results-for-tsio.js fields.
 	TestFilePath string            `json:"testFilePath"`
 	PerfStats    *detoxPerfStats   `json:"perfStats"`
 	TestResults  []detoxTestResult `json:"testResults"`
+
+	// Native Jest --json fields.
+	Name             string            `json:"name"`
+	StartTime        int64             `json:"startTime"` // unix ms
+	EndTime          int64             `json:"endTime"`   // unix ms
+	AssertionResults []detoxTestResult `json:"assertionResults"`
 }
 
 type detoxPerfStats struct {
@@ -44,16 +51,29 @@ func extractDetox(body []byte, seq *int) []ExtractedSuite {
 
 	var out []ExtractedSuite
 	for _, file := range r.TestResults {
-		filePath := relativeDetoxPath(file.TestFilePath)
+		rawPath := file.TestFilePath
+		if rawPath == "" {
+			rawPath = file.Name
+		}
+		filePath := relativeDetoxPath(rawPath)
+
 		var fileStart *time.Time
 		if file.PerfStats != nil && file.PerfStats.Start > 0 {
 			t := time.UnixMilli(file.PerfStats.Start).UTC()
 			fileStart = &t
+		} else if file.StartTime > 0 {
+			t := time.UnixMilli(file.StartTime).UTC()
+			fileStart = &t
+		}
+
+		results := file.TestResults
+		if len(results) == 0 {
+			results = file.AssertionResults
 		}
 
 		bucketOrder := []string{}
 		buckets := map[string][]ExtractedCase{}
-		for _, t := range file.TestResults {
+		for _, t := range results {
 			key := strings.Join(t.AncestorTitles, " > ")
 			if _, ok := buckets[key]; !ok {
 				bucketOrder = append(bucketOrder, key)
@@ -129,7 +149,7 @@ func detoxStatus(s string) string {
 		return StatusPassed
 	case StatusFailed:
 		return StatusFailed
-	case cypressStatePending, StatusSkipped, "todo":
+	case cypressStatePending, StatusSkipped, "todo", "disabled":
 		return StatusSkipped
 	default:
 		return s

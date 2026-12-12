@@ -90,6 +90,33 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	if with := rawIndexes(); !slices.Equal(without, with) {
 		t.Fatalf("000038 changed test_cases/suites indexes:\nwithout: %v\nwith:    %v", without, with)
 	}
+	for _, def := range rawIndexes() {
+		for _, banned := range []string{"kpi", "test_id", "signature_id"} {
+			if strings.Contains(def, banned) {
+				t.Fatalf("test_cases/suites index must not reference %q: %s", banned, def)
+			}
+		}
+	}
+
+	tx, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin explain tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatalf("disable seqscan: %v", err)
+	}
+	planRows, err := tx.Query(ctx, "EXPLAIN DELETE FROM kpi_test_commit_outcomes WHERE repository = 'r' AND commit_sha = 'c'")
+	if err != nil {
+		t.Fatalf("explain per-commit delete: %v", err)
+	}
+	plan, err := pgx.CollectRows(planRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect delete plan: %v", err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "kpi_test_commit_outcomes_commit_idx") {
+		t.Fatalf("per-commit delete does not use kpi_test_commit_outcomes_commit_idx:\n%s", strings.Join(plan, "\n"))
+	}
 }
 
 func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(t *testing.T) {

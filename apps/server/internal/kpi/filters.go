@@ -3,9 +3,11 @@ package kpi
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 )
 
 // ErrValidation indicates an invalid KPI query parameter.
@@ -23,13 +25,6 @@ const (
 	maxLaneLen     = 256
 	maxPlatformLen = 64
 )
-
-func validatePaginationParams(f FilterParams) error {
-	if f.Page < 1 || f.Limit < 1 || f.Page-1 > math.MaxInt/f.Limit {
-		return fmt.Errorf("%w: invalid pagination page=%d limit=%d", ErrValidation, f.Page, f.Limit)
-	}
-	return nil
-}
 
 // WindowDays returns the number of UTC days in a window literal.
 func WindowDays(w string) (int, bool) {
@@ -124,16 +119,6 @@ func (b *sqlFilterBuilder) appendCommonFilters(alias string, f FilterParams, inc
 }
 
 func (b *sqlFilterBuilder) appendSignatureExecFilters(alias string, f FilterParams) string {
-	var sb strings.Builder
-	sb.WriteString(b.appendCommonFilters(alias, f, true))
-	if f.Platform != "" {
-		ph := b.add(f.Platform)
-		fmt.Fprintf(&sb, " AND %s.platform = %s", alias, ph)
-	}
-	return sb.String()
-}
-
-func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) string {
 	var sb strings.Builder
 	sb.WriteString(b.appendCommonFilters(alias, f, true))
 	if f.Platform != "" {

@@ -68,7 +68,8 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	execDay(-35, tHistory, 1, 1)
 	execDay(-3, tHistory, 999, 0)
 
-	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=7d")
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	list := queryFailuresIndex(t, kpiStore, "state=all&window=7d")
 	if len(list.Page.Items) != 1 || list.Page.Items[0].SignatureID != sig.String() {
 		t.Fatalf("list rows = %+v, want only %s", list.Page.Items, sig)
 	}
@@ -78,9 +79,9 @@ func TestKPI_RecurringFailureWindowRateUsesWindowAffectedTests(t *testing.T) {
 	}
 	assertNearPtr(t, "list rate_per_1k (7d)", row.RatePer1k, 1000.0, 1e-6)
 
-	var detail kpi.FailureDetailResponse
-	if err := json.Unmarshal([]byte(getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sig.String()+"?window=7d")), &detail); err != nil {
-		t.Fatalf("unmarshal detail: %v", err)
+	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sig, failureFilters("7d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
 	}
 	if detail.OccurrenceCount != 1 || detail.AffectedTestCount != 1 || detail.AffectedTestRuns != 1 || detail.AffectedRuns7d != 1000 || detail.AffectedRuns14d != 1000 {
 		t.Fatalf("detail = occ:%d tests:%d runs:%d runs7d:%d runs14d:%d, want 1/1/1/1000/1000",
@@ -160,7 +161,8 @@ func TestKPI_RecurringFailuresDeepMergeChain32And33Links(t *testing.T) {
 		t.Fatalf("insert daily exec: %v", err)
 	}
 
-	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?lane=e2e-deep-chain&window=30d")
+	store := &kpi.Store{Pool: env.Pool}
+	list := queryFailuresIndex(t, store, "lane=e2e-deep-chain&window=30d")
 	if list.Summary.TotalSignatures != 1 || list.Summary.TotalOccurrences != 3 || len(list.Page.Items) != 1 {
 		t.Fatalf("list summary/len = (%+v, %d), want 1 sig / 3 occ", list.Summary, len(list.Page.Items))
 	}
@@ -194,7 +196,7 @@ func TestKPI_AffectedRunPctCountsGroupTestPairOncePerMergedSignatures(t *testing
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 	day := today.AddDate(0, 0, -2)
 
-	testID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pct-merge", "PCT > merged signatures")
+	testID := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pct-merge", "PCT > merged signatures")
 
 	var canon, merged uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
@@ -248,7 +250,8 @@ func TestKPI_AffectedRunPctCountsGroupTestPairOncePerMergedSignatures(t *testing
 		t.Fatalf("insert daily exec: %v", err)
 	}
 
-	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&lane=e2e-pct&window=7d")
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	list := queryFailuresIndex(t, kpiStore, "state=all&lane=e2e-pct&window=7d")
 	if len(list.Page.Items) != 1 || list.Page.Items[0].SignatureID != canon.String() {
 		t.Fatalf("list rows = %+v, want only %s", list.Page.Items, canon)
 	}
@@ -258,7 +261,10 @@ func TestKPI_AffectedRunPctCountsGroupTestPairOncePerMergedSignatures(t *testing
 	}
 	assertNearPtr(t, "list affected_run_pct", row.AffectedRunPct, 25.0, 1e-6)
 
-	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+canon.String()+"?lane=e2e-pct&window=7d")
+	detail, err := kpiStore.QueryFailureDetail(ctx, canon, failureFilters("7d", "", "", "e2e-pct"))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
 	if detail.OccurrenceCount != 2 || detail.AffectedTestRuns != 4 {
 		t.Fatalf("detail = occ:%d runs:%d, want 2/4", detail.OccurrenceCount, detail.AffectedTestRuns)
 	}
@@ -277,7 +283,7 @@ func TestKPI_AffectedRunPctCountsEachProjectExecution(t *testing.T) {
 	now := time.Now().UTC()
 	createdAt := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC).AddDate(0, 0, -2)
 
-	testID := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pct-projects", "PCT > two projects")
+	testID := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pct-projects", "PCT > two projects")
 	var sig uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
 		INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, sample_message, first_seen_at)
@@ -286,11 +292,11 @@ func TestKPI_AffectedRunPctCountsEachProjectExecution(t *testing.T) {
 	`, strings.Repeat("6", 64), errorsig.AlgoVersion, createdAt).Scan(&sig); err != nil {
 		t.Fatalf("insert signature: %v", err)
 	}
-	groupID := insertGroup(t, ctx, env.Pool, groupSeed{
+	groupID := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pct-projects", Status: "completed", Repo: "mattermost/mattermost",
 		Branch: "main", Commit: strings.Repeat("b", 40), RunID: "pct-projects", Attempt: "1", Stage: "pr", CreatedAt: createdAt,
 	})
-	suiteID := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, groupID, "e2e-pct-projects", ""), "S")
+	suiteID := testenv.InsertSuite(t, env.Pool, testenv.InsertReport(t, env.Pool, groupID, "e2e-pct-projects", ""), "S")
 	for i, project := range []string{"chrome", "firefox"} {
 		if _, err := env.Pool.Exec(ctx, `
 			INSERT INTO test_cases (suite_id, title, full_title, status, retry_count, project, ordinal, test_id, signature_id)
@@ -301,7 +307,8 @@ func TestKPI_AffectedRunPctCountsEachProjectExecution(t *testing.T) {
 	}
 	mustRefresh(t, ctx, env.Pool, groupID)
 
-	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&lane=e2e-pct-projects&window=7d")
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	list := queryFailuresIndex(t, kpiStore, "state=all&lane=e2e-pct-projects&window=7d")
 	if len(list.Page.Items) != 1 || list.Page.Items[0].SignatureID != sig.String() {
 		t.Fatalf("list rows = %+v, want only %s", list.Page.Items, sig)
 	}
@@ -311,7 +318,10 @@ func TestKPI_AffectedRunPctCountsEachProjectExecution(t *testing.T) {
 	}
 	assertNearPtr(t, "list affected_run_pct", row.AffectedRunPct, 100.0, 1e-6)
 
-	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sig.String()+"?lane=e2e-pct-projects&window=7d")
+	detail, err := kpiStore.QueryFailureDetail(ctx, sig, failureFilters("7d", "", "", "e2e-pct-projects"))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
 	if detail.OccurrenceCount != 2 || detail.AffectedTestRuns != 2 {
 		t.Fatalf("detail = occ:%d runs:%d, want 2/2", detail.OccurrenceCount, detail.AffectedTestRuns)
 	}

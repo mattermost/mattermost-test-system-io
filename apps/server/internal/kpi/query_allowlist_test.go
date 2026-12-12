@@ -61,7 +61,7 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 		"platform": {"bad\x00plat"},
 		"sort":     {"drop_table"},
 		"limit":    {"500"},
-		"cursor":   {"!!!invalid!!!"},
+		"page":     {"0"},
 		"app":      {"bad\x00app"},
 		"lane":     {strings.Repeat("x", 300)},
 	}
@@ -72,7 +72,7 @@ func TestParseKPIQuery_AllowlistAndSafeFallbacks(t *testing.T) {
 	if badRes.Filters.Window != Window30d || badRes.Filters.WindowDays != 30 {
 		t.Fatalf("fallback window = %s (%d), want 30d (30)", badRes.Filters.Window, badRes.Filters.WindowDays)
 	}
-	if badRes.Filters.Sort != "impact_desc" || badRes.Filters.Limit != MaxKeysetLimit || badRes.Cursor != "" ||
+	if badRes.Filters.Sort != "impact_desc" || badRes.Filters.Limit != MaxKeysetLimit || badRes.Filters.Page != 1 ||
 		badRes.Filters.Stage != "" || badRes.Filters.Platform != "" || badRes.Filters.App != "" || badRes.Filters.Lane != "" {
 		t.Fatalf("unexpected fallback fields: %+v", badRes)
 	}

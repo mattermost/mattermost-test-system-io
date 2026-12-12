@@ -97,7 +97,7 @@ func TestBuildWeeklyTrendPoints_EmptyWeekIsNilNotZero(t *testing.T) {
 	}
 
 	// Week 1 & Week 3 have activity; Week 2 (2026-11-16) is completely empty even if
-	// rolling 14d flaky/failures maps contain entries for that week key.
+	// rolling 14d flaky maps contain entries for that week key.
 	pts := buildWeeklyTrendPoints(metas, weeklyTrendInputs{
 		activityByWeek: map[string]bool{
 			"2026-11-09": true,
@@ -117,15 +117,6 @@ func TestBuildWeeklyTrendPoints_EmptyWeekIsNilNotZero(t *testing.T) {
 		},
 		falseRedByWeek: map[string]weeklyPRFalseRedBucket{
 			"2026-11-23": {falseRed: 1, settledRed: 10},
-		},
-		failuresByWeek: map[string]int{
-			"2026-11-09": 3,
-			"2026-11-16": 3, // spillover on empty week
-			"2026-11-23": 0,
-		},
-		triageByWeek: map[string]*float64{
-			"2026-11-09": floatPtr(80.0),
-			"2026-11-16": floatPtr(0.0),
 		},
 	})
 

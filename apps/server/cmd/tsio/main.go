@@ -121,7 +121,6 @@ func run() error {
 		Pool:                 pool,
 		E2ELanes:             cfg.KPIE2ELanes,
 		CacheTTL:             cfg.KPICacheTTL,
-		CacheDisabled:        cfg.KPICacheTTL <= 0,
 		MaxConcurrentQueries: cfg.KPIMaxConcurrent,
 	}
 
@@ -225,7 +224,6 @@ func run() error {
 		CORSAllowedOrigins:                cfg.CORSAllowedOrigins,
 		KPIE2ELanes:                       cfg.KPIE2ELanes,
 		KPICacheTTL:                       cfg.KPICacheTTL,
-		KPICacheDisabled:                  cfg.KPICacheTTL <= 0,
 		KPIMaxConcurrent:                  cfg.KPIMaxConcurrent,
 		KPIRateLimitPerMin:                cfg.KPIRateLimitPerMin,
 		KPIStore:                          kpiStore,

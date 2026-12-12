@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -66,7 +67,7 @@ func sigRootCTEsBodySQL(seedFromJoinWhere string) string {
 		)`
 }
 
-// QueryFailureDetail computes GET /api/v1/kpi/failures/{id} strictly from pre-aggregated rollup tables.
+// QueryFailureDetail computes the SSR /kpi/failures/{id} strictly from pre-aggregated rollup tables.
 func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, error) {
 	if s == nil || s.Pool == nil {
 		return FailureDetailResponse{}, errors.New("kpi store pool is nil")
@@ -255,110 +256,6 @@ func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID,
 		AffectedRepos:          buildAffectedRepos(repoAccums, repoTestWinRuns),
 		PRNumbers:              sortedSetInts(acc.prs),
 	}, shouldCache, nil
-}
-
-func (s *Store) queryRecurringFailuresSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*RecurringFailuresSummary, error) {
-	_, summary, err := s.computeRecurringFailures(ctx, q, f, false)
-	if err != nil {
-		return nil, err
-	}
-	return &summary, nil
-}
-
-func (s *Store) queryWeeklyRecurringFailureCountsQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]int, error) {
-	counts := make(map[string]int, len(weeks))
-	err := s.queryWeeklyRecurringFailureCountsWithRepoQ(ctx, q, f, weeks, false, func(_ string, wk string, cnt int) {
-		counts[wk] = cnt
-	})
-	return counts, err
-}
-
-func (s *Store) queryWeeklyRecurringFailureCountsWithRepoQ(
-	ctx context.Context,
-	q dbQuerier,
-	f FilterParams,
-	weeks []time.Time,
-	byRepo bool,
-	onRow func(repo, wk string, cnt int),
-) error {
-	if len(weeks) == 0 {
-		return nil
-	}
-
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
-		fromPH, toPH, b.appendSignatureExecFilters("m", f))
-
-	repoCol, repoDistinct, repoOut, repoGroup := "''", "", "'', ", ""
-	if byRepo {
-		repoCol = "m.repository"
-		repoDistinct = "ws.repository, "
-		repoOut = "repository, "
-		repoGroup = "repository, "
-	}
-
-	rows, err := q.Query(ctx, `
-		WITH RECURSIVE
-		window_sigs AS (
-			SELECT `+repoCol+` AS repository, m.metric_date, m.signature_id
-			  FROM kpi_daily_signature_metrics m
-			 WHERE `+where+`
-		),
-		distinct_sigs AS (
-			SELECT DISTINCT signature_id FROM window_sigs
-		),
-		sig_up AS (
-			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
-			  FROM failure_signatures fs
-			  JOIN distinct_sigs d ON d.signature_id = fs.id
-			UNION ALL
-			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
-			  FROM sig_up u
-			  JOIN failure_signatures p ON p.id = u.merged_into_id
-			 WHERE u.merged_into_id IS NOT NULL
-			   AND NOT (p.id = ANY(u.path))
-		),
-		terminal_up AS (
-			SELECT DISTINCT ON (start_id)
-			       start_id,
-			       cur_id,
-			       merged_into_id,
-			       path
-			  FROM sig_up
-			 ORDER BY start_id, depth DESC
-		),
-		sig_root AS (
-			SELECT start_id AS sig_id,
-			       `+canonicalRootExprSQL+` AS canonical_id
-			  FROM terminal_up
-		),
-		weekly_distinct AS (
-			SELECT DISTINCT
-			       `+repoDistinct+`date_trunc('week', ws.metric_date::timestamp)::date AS week_start,
-			       sr.canonical_id
-			  FROM window_sigs ws
-			  JOIN sig_root sr ON sr.sig_id = ws.signature_id
-		)
-		SELECT `+repoOut+`to_char(week_start, 'YYYY-MM-DD'), COUNT(*)::integer
-		  FROM weekly_distinct
-		 GROUP BY `+repoGroup+`week_start
-	`, b.args...)
-	if err != nil {
-		return fmt.Errorf("query weekly recurring failure counts: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var repo, wk string
-		var cnt int
-		if err := rows.Scan(&repo, &wk, &cnt); err != nil {
-			return fmt.Errorf("scan weekly recurring failure count: %w", err)
-		}
-		onRow(repo, wk, cnt)
-	}
-	return rows.Err()
 }
 
 type canonicalSigInfo struct {
@@ -671,6 +568,10 @@ func groupExecRunsByTestDay(execRows []dailyExecRow) map[uuid.UUID]map[int64]int
 	return out
 }
 
+func collectRunsForTests(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int) map[int64]int {
+	return collectRunsForTestsWindow(testIDs, execByTestDay, math.MinInt64, math.MaxInt64)
+}
+
 func collectRunsForTestsWindow(testIDs map[uuid.UUID]struct{}, execByTestDay map[uuid.UUID]map[int64]int, fromDay, toDay int64) map[int64]int {
 	runsByDay := map[int64]int{}
 	for tid := range testIDs {
@@ -905,6 +806,131 @@ func buildAffectedRepos(
 		return affectedRepos[i].Repository < affectedRepos[j].Repository
 	})
 	return affectedRepos
+}
+
+func (s *Store) loadActiveCanonicalFamilies(
+	ctx context.Context,
+	q dbQuerier,
+	f FilterParams,
+) (map[uuid.UUID]*canonicalSigInfo, map[uuid.UUID]uuid.UUID, []uuid.UUID, error) {
+	b := &sqlFilterBuilder{}
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	where := fmt.Sprintf("m.metric_date >= %s AND m.metric_date <= %s AND m.occurrence_count > 0%s",
+		fromPH, toPH, b.appendSignatureExecFilters("m", f))
+
+	rows, err := q.Query(ctx, `
+		WITH RECURSIVE
+		active_sigs AS (
+			SELECT DISTINCT m.signature_id
+			  FROM kpi_daily_signature_metrics m
+			 WHERE `+where+`
+		),
+		sig_up AS (
+			SELECT fs.id AS start_id, fs.id AS cur_id, fs.merged_into_id, ARRAY[fs.id] AS path, 0 AS depth
+			  FROM failure_signatures fs
+			  JOIN active_sigs a ON a.signature_id = fs.id
+			UNION ALL
+			SELECT u.start_id, p.id AS cur_id, p.merged_into_id, u.path || p.id, u.depth + 1
+			  FROM sig_up u
+			  JOIN failure_signatures p ON p.id = u.merged_into_id
+			 WHERE u.merged_into_id IS NOT NULL
+			   AND NOT (p.id = ANY(u.path))
+		),
+		terminal_up AS (
+			SELECT DISTINCT ON (start_id)
+			       cur_id,
+			       merged_into_id,
+			       path
+			  FROM sig_up
+			 ORDER BY start_id, depth DESC
+		),
+		distinct_roots AS (
+			SELECT `+canonicalRootExprSQL+` AS canonical_id
+			  FROM terminal_up
+		),
+		unique_roots AS (
+			SELECT DISTINCT canonical_id FROM distinct_roots
+		),
+		family AS (
+			SELECT r.canonical_id, r.canonical_id AS member_id, ARRAY[r.canonical_id] AS path
+			  FROM unique_roots r
+			UNION ALL
+			SELECT fam.canonical_id, c.id AS member_id, fam.path || c.id
+			  FROM family fam
+			  JOIN failure_signatures c ON c.merged_into_id = fam.member_id
+			 WHERE NOT (c.id = ANY(fam.path))
+		)
+		SELECT DISTINCT
+		       fam.canonical_id,
+		       fam.member_id,
+		       c.fingerprint,
+		       c.algo_version,
+		       c.error_class,
+		       c.normalized_message,
+		       c.top_frame,
+		       mfs.first_seen_at
+		  FROM family fam
+		  JOIN failure_signatures c ON c.id = fam.canonical_id
+		  JOIN failure_signatures mfs ON mfs.id = fam.member_id
+	`, b.args...)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("load active canonical signature families: %w", err)
+	}
+	defer rows.Close()
+
+	canonMap := map[uuid.UUID]*canonicalSigInfo{}
+	memberToCanon := map[uuid.UUID]uuid.UUID{}
+	memberSeen := map[uuid.UUID]struct{}{}
+
+	for rows.Next() {
+		var (
+			canonID, memberID uuid.UUID
+			fp, normMsg       string
+			algo              int
+			errCls, topFrame  *string
+			firstSeen         time.Time
+		)
+		if err := rows.Scan(&canonID, &memberID, &fp, &algo, &errCls, &normMsg, &topFrame, &firstSeen); err != nil {
+			return nil, nil, nil, fmt.Errorf("scan canonical signature family: %w", err)
+		}
+		info := canonMap[canonID]
+		if info == nil {
+			info = &canonicalSigInfo{
+				ID:                canonID,
+				Fingerprint:       fp,
+				AlgoVersion:       algo,
+				ErrorClass:        errCls,
+				NormalizedMessage: verdicts.RedactString(normMsg),
+				TopFrame:          redactOptionalFrame(topFrame),
+				FirstSeenAt:       firstSeen,
+				MergedIDs:         []string{},
+			}
+			canonMap[canonID] = info
+		} else if firstSeen.Before(info.FirstSeenAt) {
+			info.FirstSeenAt = firstSeen
+		}
+		memberToCanon[memberID] = canonID
+		if _, exists := memberSeen[memberID]; !exists {
+			memberSeen[memberID] = struct{}{}
+			info.MemberIDs = append(info.MemberIDs, memberID)
+			if memberID != canonID {
+				info.MergedIDs = append(info.MergedIDs, memberID.String())
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+
+	allMembers := make([]uuid.UUID, 0, len(memberSeen))
+	for id := range memberSeen {
+		allMembers = append(allMembers, id)
+	}
+	for _, info := range canonMap {
+		sort.Strings(info.MergedIDs)
+	}
+	return canonMap, memberToCanon, allMembers, nil
 }
 
 type signatureFamilyDetail struct {
@@ -1507,6 +1533,57 @@ func appendVerdictScopeFilters(b *sqlFilterBuilder, f FilterParams) string {
 	return sb.String()
 }
 
+func (s *Store) loadLatestVerdictLabelsBatch(
+	ctx context.Context,
+	q dbQuerier,
+	memberToCanon map[uuid.UUID]uuid.UUID,
+	f FilterParams,
+) (map[uuid.UUID]string, error) {
+	if len(memberToCanon) == 0 {
+		return map[uuid.UUID]string{}, nil
+	}
+	sigIDs := make([]uuid.UUID, 0, len(memberToCanon))
+	canonIDs := make([]uuid.UUID, 0, len(memberToCanon))
+	for mid, cid := range memberToCanon {
+		sigIDs = append(sigIDs, mid)
+		canonIDs = append(canonIDs, cid)
+	}
+
+	b := &sqlFilterBuilder{}
+	sigPH := b.add(sigIDs)
+	canonPH := b.add(canonIDs)
+	scopeWhere := appendVerdictScopeFilters(b, f)
+
+	// error_context is deliberately omitted from SELECT so it can never leak.
+	rows, err := q.Query(ctx, `
+		WITH sig_map AS (
+			SELECT * FROM UNNEST(`+sigPH+`::uuid[], `+canonPH+`::uuid[]) AS m(sig_id, canonical_id)
+		)
+		SELECT DISTINCT ON (sm.canonical_id)
+		       sm.canonical_id,
+		       v.label
+		  FROM verdicts v
+		  JOIN sig_map sm ON sm.sig_id = v.signature_id
+		 WHERE v.superseded_at IS NULL`+scopeWhere+`
+		 ORDER BY sm.canonical_id, v.created_at DESC, v.id DESC
+	`, b.args...)
+	if err != nil {
+		return nil, fmt.Errorf("load latest verdict labels: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[uuid.UUID]string{}
+	for rows.Next() {
+		var cid uuid.UUID
+		var label string
+		if err := rows.Scan(&cid, &label); err != nil {
+			return nil, fmt.Errorf("scan latest verdict label: %w", err)
+		}
+		out[cid] = label
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) loadLatestFailureVerdict(
 	ctx context.Context,
 	q dbQuerier,
@@ -1784,14 +1861,14 @@ type SharedRootCauseGroup struct {
 	MemberSignatures  []string `json:"member_signatures,omitempty"`
 }
 
-// ErrorTypeChip holds per-category pattern counts for filter chips on GET /api/v1/kpi/failures.
+// ErrorTypeChip holds per-category pattern counts for filter chips on the SSR /kpi/failures.
 type ErrorTypeChip struct {
 	Category      string `json:"category"`
 	CategoryClass string `json:"category_class"`
 	Count         int    `json:"count"`
 }
 
-// FailuresIndexResponse is the wire shape for redesigned GET /api/v1/kpi/failures.
+// FailuresIndexResponse is the wire shape for redesigned the SSR /kpi/failures.
 type FailuresIndexResponse struct {
 	ComputedAt       time.Time                       `json:"computed_at"`
 	Filters          FilterParams                    `json:"filters"`
@@ -1806,20 +1883,7 @@ type FailuresIndexResponse struct {
 	Summary          FailuresIndexSummary            `json:"summary"`
 	SharedRootCauses []SharedRootCauseGroup          `json:"shared_root_causes"`
 	ErrorTypeChips   []ErrorTypeChip                 `json:"error_type_chips"`
-	LaneCoverage     LaneCoverage                    `json:"lane_coverage"`
 	Page             CursorPage[RecurringFailureRow] `json:"page"`
-}
-
-type failuresCursor struct {
-	Sort        string    `json:"s"`
-	SignatureID string    `json:"id"`
-	Occ         int       `json:"o"`
-	RatePer1k   *float64  `json:"r,omitempty"`
-	DeltaRate   *float64  `json:"d,omitempty"`
-	Rate14d     *float64  `json:"r14,omitempty"`
-	LastSeenAt  time.Time `json:"ls"`
-	NormMsg     string    `json:"m,omitempty"`
-	Dir         string    `json:"dir,omitempty"`
 }
 
 var allowedErrorTypeCategories = []string{
@@ -1833,8 +1897,8 @@ var allowedErrorTypeCategories = []string{
 	"Failure",
 }
 
-// QueryFailuresIndex computes GET /api/v1/kpi/failures with state tabs, error type chips,
-// token-grouped top 3 shared root causes, 14d sparkline trends, and keyset CursorPage pagination.
+// QueryFailuresIndex computes the SSR /kpi/failures with state tabs, error type chips,
+// token-grouped top 3 shared root causes, 14d sparkline trends, and page-numbered CursorPage pagination.
 func (s *Store) QueryFailuresIndex(
 	ctx context.Context,
 	f FilterParams,
@@ -1842,7 +1906,6 @@ func (s *Store) QueryFailuresIndex(
 	errorType string,
 	tokenFilter string,
 	searchQ string,
-	rawCursor string,
 ) (FailuresIndexResponse, error) {
 	if s == nil || s.Pool == nil {
 		return FailuresIndexResponse{}, errors.New("kpi store pool is nil")
@@ -1874,18 +1937,9 @@ func (s *Store) QueryFailuresIndex(
 	tokenFilter = strings.ToLower(SanitizeSearchQuery(tokenFilter, 64, &notices))
 	searchQ = SanitizeSearchQuery(searchQ, 128, &notices)
 
-	cur, hasCur := DecodeCursorPermissive(rawCursor, func(c failuresCursor) bool {
-		_, err := uuid.Parse(c.SignatureID)
-		return err == nil && c.Sort == f.Sort && isValidCursorDir(c.Dir)
-	}, &notices)
-	cursorKey := ""
-	if hasCur {
-		cursorKey = rawCursor
-	}
-
-	extra := fmt.Sprintf("%s:%q:%q:%q:%s", stateFilter, errorType, tokenFilter, searchQ, cursorKey)
+	extra := fmt.Sprintf("%s:%q:%q:%q", stateFilter, errorType, tokenFilter, searchQ)
 	res, err := cachedQuery(ctx, s, filterCacheKey("failures-index", f, extra), func(ctx context.Context) (FailuresIndexResponse, error) {
-		return s.queryFailuresIndexUncached(ctx, f, stateFilter, errorType, tokenFilter, searchQ, cur, hasCur)
+		return s.queryFailuresIndexUncached(ctx, f, stateFilter, errorType, tokenFilter, searchQ)
 	})
 	if err != nil {
 		return FailuresIndexResponse{}, err
@@ -1898,8 +1952,6 @@ func (s *Store) queryFailuresIndexUncached(
 	ctx context.Context,
 	f FilterParams,
 	stateFilter, errorType, tokenFilter, searchQ string,
-	cur failuresCursor,
-	hasCur bool,
 ) (FailuresIndexResponse, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
@@ -1909,11 +1961,6 @@ func (s *Store) queryFailuresIndexUncached(
 		return FailuresIndexResponse{}, fmt.Errorf("begin failures index read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	cov, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
-	if err != nil {
-		return FailuresIndexResponse{}, err
-	}
 
 	allRows, baseSum, err := s.computeRecurringFailures(ctx, tx, f, true)
 	if err != nil {
@@ -1960,12 +2007,7 @@ func (s *Store) queryFailuresIndexUncached(
 	chips, sharedCauses, filtered := classifyAndClusterFailures(allRows, &sum, stateFilter, errorType, tokenFilter, searchQ)
 	sortRecurringFailures(filtered, f.Sort)
 
-	page := sliceCursorPage(
-		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
-		func(r RecurringFailureRow) bool { return failureRowBeforeCursor(r, cur, f.Sort) },
-		func(r RecurringFailureRow) bool { return failureRowAfterCursor(r, cur, f.Sort) },
-		func(r RecurringFailureRow, dir string) failuresCursor { return makeFailuresCursor(f.Sort, r, dir) },
-	)
+	page := pageOf(filtered, f.Page, f.Limit)
 	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeFailures)
 	if optErr != nil {
 		filterOpts = emptyFilterOptions()
@@ -1985,27 +2027,8 @@ func (s *Store) queryFailuresIndexUncached(
 		Summary:          sum,
 		SharedRootCauses: sharedCauses,
 		ErrorTypeChips:   chips,
-		LaneCoverage:     cov,
 		Page:             page,
 	}, nil
-}
-
-func makeFailuresCursor(sortBy string, r RecurringFailureRow, dir string) failuresCursor {
-	normMsg := ""
-	if sortBy == SortNameAsc {
-		normMsg = r.NormalizedMessage
-	}
-	return failuresCursor{
-		Sort:        sortBy,
-		SignatureID: r.SignatureID,
-		Occ:         r.OccurrenceCount,
-		RatePer1k:   r.RatePer1k,
-		DeltaRate:   r.DeltaRatePer1k,
-		Rate14d:     r.RatePer1k14d,
-		LastSeenAt:  r.LastSeenAt,
-		NormMsg:     normMsg,
-		Dir:         dir,
-	}
 }
 
 func containsToken(tokens []string, target string) bool {
@@ -2292,26 +2315,6 @@ func failureRowMatchesSearch(r RecurringFailureRow, qLow string) bool {
 		}
 	}
 	return false
-}
-
-func failureRowFromCursor(cur failuresCursor) RecurringFailureRow {
-	return RecurringFailureRow{
-		SignatureID:       cur.SignatureID,
-		OccurrenceCount:   cur.Occ,
-		RatePer1k:         cur.RatePer1k,
-		DeltaRatePer1k:    cur.DeltaRate,
-		RatePer1k14d:      cur.Rate14d,
-		LastSeenAt:        cur.LastSeenAt,
-		NormalizedMessage: cur.NormMsg,
-	}
-}
-
-func failureRowAfterCursor(r RecurringFailureRow, cur failuresCursor, sortBy string) bool {
-	return cmpFailureRow(r, failureRowFromCursor(cur), sortBy) > 0
-}
-
-func failureRowBeforeCursor(r RecurringFailureRow, cur failuresCursor, sortBy string) bool {
-	return cmpFailureRow(r, failureRowFromCursor(cur), sortBy) < 0
 }
 
 func redactOptionalFrame(frame *string) *string {

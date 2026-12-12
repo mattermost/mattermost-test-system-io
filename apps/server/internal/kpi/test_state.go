@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// QueryTestState computes GET /api/v1/tests/{id}/state from tests,
+// QueryTestState computes test state lookups from tests,
 // kpi_test_commit_outcomes, kpi_daily_test_executions, and verdicts (without error_context).
 func (s *Store) QueryTestState(ctx context.Context, testID uuid.UUID, f FilterParams) (TestStateResponse, error) {
 	if s == nil || s.Pool == nil {

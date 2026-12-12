@@ -77,86 +77,17 @@ func DecodeCursor[T any](raw string) (T, error) {
 	return out, nil
 }
 
-func sliceCursorPage[R any, C any](
-	filtered []R,
-	hasCur, isPrev bool,
-	limit int,
-	before, after func(R) bool,
-	makeCursor func(row R, dir string) C,
-) CursorPage[R] {
-	page, err := sliceCursorPageErr(filtered, hasCur, isPrev, limit, before, after, makeCursor)
-	if err != nil {
-		return CursorPage[R]{
-			Items:      []R{},
-			TotalCount: len(filtered),
-		}
-	}
-	return page
-}
-
-func sliceCursorPageErr[R any, C any](
-	filtered []R,
-	hasCur, isPrev bool,
-	limit int,
-	before, after func(R) bool,
-	makeCursor func(row R, dir string) C,
-) (CursorPage[R], error) {
-	page := CursorPage[R]{
-		Items:      []R{},
-		TotalCount: len(filtered),
-	}
+func pageOf[T any](rows []T, page, limit int) CursorPage[T] {
+	out := CursorPage[T]{Items: []T{}, TotalCount: len(rows)}
 	if limit <= 0 {
-		return page, nil
+		return out
 	}
-
-	var startIdx, end int
-	if hasCur && isPrev {
-		end = len(filtered)
-		for i, r := range filtered {
-			if !before(r) {
-				end = i
-				break
-			}
-		}
-		if end == 0 {
-			return page, nil
-		}
-		startIdx = max(0, end-limit)
-		page.HasNext = end < len(filtered)
-	} else {
-		startIdx = 0
-		if hasCur {
-			startIdx = len(filtered)
-			for i, r := range filtered {
-				if after(r) {
-					startIdx = i
-					break
-				}
-			}
-		}
-		if startIdx >= len(filtered) {
-			return page, nil
-		}
-		end = min(len(filtered), startIdx+limit)
-		page.HasNext = end < len(filtered)
+	start := (max(page, 1) - 1) * limit
+	if start >= len(rows) {
+		return out
 	}
-
-	page.Items = append(page.Items, filtered[startIdx:end]...)
-	if page.HasNext && len(page.Items) > 0 {
-		last := page.Items[len(page.Items)-1]
-		tok, err := EncodeCursor(makeCursor(last, ""))
-		if err != nil {
-			return CursorPage[R]{}, fmt.Errorf("encode next cursor: %w", err)
-		}
-		page.NextCursor = &tok
-	}
-	if startIdx > 0 && len(page.Items) > 0 {
-		first := page.Items[0]
-		tok, err := EncodeCursor(makeCursor(first, cursorDirPrev))
-		if err != nil {
-			return CursorPage[R]{}, fmt.Errorf("encode prev cursor: %w", err)
-		}
-		page.PrevCursor = &tok
-	}
-	return page, nil
+	end := min(len(rows), start+limit)
+	out.Items = append(out.Items, rows[start:end]...)
+	out.HasNext = end < len(rows)
+	return out
 }

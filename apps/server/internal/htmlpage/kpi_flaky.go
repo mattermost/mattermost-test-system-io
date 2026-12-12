@@ -304,11 +304,7 @@ func BuildKPIFlakyPage(site SiteInfo, resp kpi.FlakyIndexResponse, q url.Values,
 	total := resp.Page.TotalCount
 	page.Rows = kpiFlakyRows(resp.Page.Items, persist, now)
 	page.TotalText = kpiInt(len(page.Rows)) + " of " + kpiInt(total) + " flaky " + pluralWord(total, "test", "tests")
-	next := ""
-	if resp.Page.HasNext {
-		next = derefString(resp.Page.NextCursor)
-	}
-	page.Pager = kpiCursorPager(kpiFlakyPath, qq, derefString(resp.Page.PrevCursor), next)
+	page.Pager = kpiPagePager(kpiFlakyPath, qq, resp.Filters.Page, resp.Page.HasNext)
 	return page
 }
 
@@ -338,7 +334,7 @@ func (h *Handler) ServeKPIFlaky(w http.ResponseWriter, r *http.Request) {
 	}
 	kpiSyncQuery(q, sq.Filters)
 
-	resp, err := h.KPI.QueryFlakyIndex(ctx, sq.Filters, q.Get("state"), q.Get("q"), sq.Cursor)
+	resp, err := h.KPI.QueryFlakyIndex(ctx, sq.Filters, q.Get("state"), q.Get("q"))
 	if err != nil {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi flaky failed", "failed to load flaky tests", err)
 		return

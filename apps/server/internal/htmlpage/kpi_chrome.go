@@ -3,6 +3,7 @@ package htmlpage
 import (
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,6 +195,17 @@ func nonEmpty(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+func kpiPagePager(path string, q url.Values, page int, hasNext bool) KPICursorPager {
+	var p KPICursorPager
+	if page > 1 {
+		p.PrevHref = kpiQueryWith(path, q, "cursor", "", "page", strconv.Itoa(page-1))
+	}
+	if hasNext {
+		p.NextHref = kpiQueryWith(path, q, "cursor", "", "page", strconv.Itoa(max(page, 1)+1))
+	}
+	return p
 }
 
 func kpiCursorPager(path string, q url.Values, prev, next string) KPICursorPager {

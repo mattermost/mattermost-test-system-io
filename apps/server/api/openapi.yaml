@@ -467,34 +467,6 @@ paths:
           name: branch_filter
           schema: { type: string }
           description: Branch category filter from /reports/branch-filters (branch:main-master, kind:release, kind:pr). Omit for all branches.
-        - in: query
-          name: event
-          schema: { type: string }
-          description: Optional run stage/event filter (`pr`, `main`, `release`, `nightly`, `manual`, `other`). Unknown values are ignored safely.
-        - in: query
-          name: status
-          schema: { type: string }
-          description: Optional run status filter (`failed`, `passed`, `flaky`, `in_progress`). Unknown values are ignored safely.
-        - in: query
-          name: cause
-          schema: { type: string }
-          description: Optional PR red attribution filter (`flaky_rerun`, `shared_or_main`, `pr_specific`). Unknown values are ignored safely.
-        - in: query
-          name: lane
-          schema: { type: string }
-          description: Optional run lane/group name filter (`report_groups.name`, max 256 chars). Oversized or invalid values are ignored safely.
-        - in: query
-          name: platform
-          schema: { type: string }
-          description: Optional effective platform filter (e.g. `ios`, `android`, `web`; max 64 chars, `all` clears). Oversized or invalid values are ignored safely with a notice.
-        - in: query
-          name: window
-          schema: { type: string }
-          description: Optional UTC date window filter (`7d`, `14d`, `30d`, `90d`, `6m`) matching KPI windows. Unknown values are ignored safely.
-        - in: query
-          name: settled
-          schema: { type: string }
-          description: Optional boolean (`1`, `true`) restricting to settled (>24h) red PR E2E lanes matching KPI false-red counts.
       responses:
         '200':
           description: Grouped reports
@@ -1612,14 +1584,8 @@ components:
 
     GroupedReportsResponse:
       type: object
-      required: [groups, total, limit, offset, notices]
+      required: [groups]
       properties:
-        total: { type: integer }
-        limit: { type: integer }
-        offset: { type: integer }
-        notices:
-          type: array
-          items: { type: string }
         groups:
           type: array
           items: { $ref: '#/components/schemas/RepositoryGroup' }
@@ -2641,11 +2607,6 @@ components:
           description: Human-readable message suitable for direct display.
 
   responses:
-    NotModified:
-      description: Not Modified (empty body; `If-None-Match` matched the current `ETag`)
-      headers:
-        ETag: { $ref: '#/components/headers/ETag' }
-        Cache-Control: { $ref: '#/components/headers/CacheControl' }
     BadRequest:
       description: Invalid request
       content:

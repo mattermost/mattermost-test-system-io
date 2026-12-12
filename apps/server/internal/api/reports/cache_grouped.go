@@ -45,12 +45,10 @@ func (c *groupedCache) get(
 	ctx context.Context,
 	limit, offset int,
 	repository, branchFilter string,
-	runFilters RunFilterParams,
 	compute func(context.Context) ([]byte, error),
 ) ([]byte, error) {
 	// Quote strings so ":" in values cannot collide.
-	key := fmt.Sprintf("%d:%d:%q:%q:%q:%q:%q:%q:%q:%q:%t",
-		limit, offset, repository, branchFilter, runFilters.Event, runFilters.Status, runFilters.Cause, runFilters.Lane, runFilters.Platform, runFilters.Window, runFilters.Settled)
+	key := fmt.Sprintf("%d:%d:%q:%q", limit, offset, repository, branchFilter)
 	val, err := c.flight.Get(ctx, key, func(ctx context.Context) (any, error) {
 		return compute(ctx)
 	})

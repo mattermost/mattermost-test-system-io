@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,47 +21,6 @@ func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) stri
 		fmt.Fprintf(&sb, " AND %s.platform = %s", alias, ph)
 	}
 	return sb.String()
-}
-
-func buildAppFlakyCounts(
-	curByApp map[string]int,
-	priorByApp map[string]int,
-	priorHasData bool,
-	priorHasDataByApp map[string]bool,
-) []AppFlakyCount {
-	appSet := map[string]struct{}{}
-	for app := range curByApp {
-		appSet[app] = struct{}{}
-	}
-	if priorHasData {
-		for app := range priorByApp {
-			appSet[app] = struct{}{}
-		}
-	}
-	byApp := make([]AppFlakyCount, 0, len(appSet))
-	for app := range appSet {
-		c := curByApp[app]
-		var pPtr, dPtr *int
-		if priorHasDataByApp[app] {
-			p := priorByApp[app]
-			pPtr = &p
-			d := c - p
-			dPtr = &d
-		}
-		byApp = append(byApp, AppFlakyCount{
-			App:        app,
-			Count:      c,
-			PriorCount: pPtr,
-			Delta:      dPtr,
-		})
-	}
-	sort.Slice(byApp, func(i, j int) bool {
-		if byApp[i].Count != byApp[j].Count {
-			return byApp[i].Count > byApp[j].Count
-		}
-		return byApp[i].App < byApp[j].App
-	})
-	return byApp
 }
 
 func (s *Store) queryFlakyCountsByAppQ(
@@ -358,7 +316,7 @@ func (s *Store) populateFlakyLastRunURLs(
 	return nil
 }
 
-// Flaky state filter constants for redesigned GET /api/v1/kpi/flaky.
+// Flaky state filter constants for redesigned the SSR /kpi/flaky.
 const (
 	FlakyStateAll     = "all"
 	FlakyStateNew     = "new"
@@ -366,7 +324,7 @@ const (
 	FlakyStateFixed   = "fixed"
 )
 
-// FlakyIndexSummary holds the 4 summary tiles and graded flaky_rate for GET /api/v1/kpi/flaky.
+// FlakyIndexSummary holds the 4 summary tiles and graded flaky_rate for the SSR /kpi/flaky.
 type FlakyIndexSummary struct {
 	FlakyRate       GradeResult `json:"flaky_rate"`
 	FlakyCount      int         `json:"flaky_count"`
@@ -420,7 +378,7 @@ func pickNewestFlakyRunURL(entries []flakyRunEntry, matchLanes []string) string 
 	return best.url
 }
 
-// FlakyIndexResponse is the wire shape for redesigned GET /api/v1/kpi/flaky.
+// FlakyIndexResponse is the wire shape for redesigned the SSR /kpi/flaky.
 type FlakyIndexResponse struct {
 	ComputedAt      time.Time                `json:"computed_at"`
 	Filters         FilterParams             `json:"filters"`
@@ -433,37 +391,18 @@ type FlakyIndexResponse struct {
 	Notices         []string                 `json:"notices"`
 	Summary         FlakyIndexSummary        `json:"summary"`
 	ByApp           []AppFlakyCount          `json:"by_app"`
-	LaneCoverage    LaneCoverage             `json:"lane_coverage"`
 	WeeklySeries    []WeeklyTrendPoint       `json:"weekly_series"`
 	Page            CursorPage[FlakyTestRow] `json:"page"`
 }
 
-const maxFlakyCursorTitleBytes = 384
-
-type flakyCursor struct {
-	Sort           string    `json:"s"`
-	TestID         string    `json:"t"`
-	Project        string    `json:"p"`
-	Platform       string    `json:"pl"`
-	Impact         int       `json:"im"`
-	FlakyCount     int       `json:"fc"`
-	TotalRuns      int       `json:"tr"`
-	FlakeRate      float64   `json:"fr"`
-	LastFlakyAt    time.Time `json:"lf"`
-	FullTitle      string    `json:"ft,omitempty"`
-	TitleTruncated bool      `json:"tt,omitempty"`
-	Dir            string    `json:"dir,omitempty"`
-}
-
-// QueryFlakyIndex computes the redesigned GET /api/v1/kpi/flaky response with
+// QueryFlakyIndex computes the redesigned the SSR /kpi/flaky response with
 // Impact default sort, New/Ongoing/Fixed state classification, weekly flaky rate series,
-// graded flaky_rate summary tile, and keyset CursorPage pagination (default 25, max 100).
+// graded flaky_rate summary tile, and page-numbered CursorPage pagination (default 25, max 100).
 func (s *Store) QueryFlakyIndex(
 	ctx context.Context,
 	f FilterParams,
 	stateFilter string,
 	searchQ string,
-	rawCursor string,
 ) (FlakyIndexResponse, error) {
 	if s == nil || s.Pool == nil {
 		return FlakyIndexResponse{}, errors.New("kpi store pool is nil")
@@ -484,16 +423,8 @@ func (s *Store) QueryFlakyIndex(
 		&notices)
 	searchQ = SanitizeSearchQuery(searchQ, 128, &notices)
 
-	cur, hasCur := DecodeCursorPermissive(rawCursor, func(c flakyCursor) bool {
-		return isValidFlakyCursor(f.Sort, c)
-	}, &notices)
-	cursorKey := ""
-	if hasCur {
-		cursorKey = rawCursor
-	}
-
-	res, err := cachedQueryConditional(ctx, s, filterCacheKey("flaky-index", f, stateFilter+":"+searchQ+":"+cursorKey), func(ctx context.Context) (FlakyIndexResponse, bool, error) {
-		return s.queryFlakyIndexUncached(ctx, f, stateFilter, searchQ, cur, hasCur)
+	res, err := cachedQueryConditional(ctx, s, filterCacheKey("flaky-index", f, stateFilter+":"+searchQ), func(ctx context.Context) (FlakyIndexResponse, bool, error) {
+		return s.queryFlakyIndexUncached(ctx, f, stateFilter, searchQ)
 	})
 	if err != nil {
 		return FlakyIndexResponse{}, err
@@ -502,24 +433,11 @@ func (s *Store) QueryFlakyIndex(
 	return res, nil
 }
 
-func isValidFlakyCursor(sortBy string, c flakyCursor) bool {
-	if c.Sort != sortBy || c.TestID == "" || !isValidCursorDir(c.Dir) {
-		return false
-	}
-	if c.TitleTruncated && sortBy != SortNameAsc {
-		return false
-	}
-	_, err := uuid.Parse(c.TestID)
-	return err == nil
-}
-
 func (s *Store) queryFlakyIndexUncached(
 	ctx context.Context,
 	f FilterParams,
 	stateFilter string,
 	searchQ string,
-	cur flakyCursor,
-	hasCur bool,
 ) (FlakyIndexResponse, bool, error) {
 	refNow := s.effectiveRefNow(f)
 	targets := DefaultTargets()
@@ -532,11 +450,6 @@ func (s *Store) queryFlakyIndexUncached(
 		return FlakyIndexResponse{}, false, fmt.Errorf("begin flaky index read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	cov, err := s.queryLaneCoverageQ(ctx, tx, f, "", true, nil)
-	if err != nil {
-		return FlakyIndexResponse{}, false, err
-	}
 
 	curFlakyCnt, curTotalTested, curRate, err := s.queryFlakyRateAgg(ctx, tx, f, f.CurFromDate, f.CurToDate)
 	if err != nil {
@@ -587,10 +500,7 @@ func (s *Store) queryFlakyIndexUncached(
 
 	filtered, newCount, ongoingCount, fixedCount := filterFlakyIndexCandidates(allCandidates, stateFilter, searchQ)
 	sortFlakyIndexRows(filtered, f.Sort)
-	page, err := sliceFlakyCursorPage(filtered, cur, hasCur, f)
-	if err != nil {
-		return FlakyIndexResponse{}, false, err
-	}
+	page := pageOf(filtered, f.Page, f.Limit)
 	shouldCache := true
 	if err := s.populateFlakyPageRunURLs(ctx, tx, f, page.Items, lastFlakyLanesMap); err != nil {
 		shouldCache = false
@@ -633,7 +543,6 @@ func (s *Store) queryFlakyIndexUncached(
 			AllCount:        allCount,
 		},
 		ByApp:        byApp,
-		LaneCoverage: cov,
 		WeeklySeries: weeklySeries,
 		Page:         page,
 	}, shouldCache, nil
@@ -1045,117 +954,4 @@ func sortFlakyIndexRows(rows []FlakyTestRow, sortBy string) {
 	sort.Slice(rows, func(i, j int) bool {
 		return cmpFlakyRow(rows[i], rows[j], sortBy) < 0
 	})
-}
-
-func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
-	if len(s) <= maxBytes {
-		return s, false
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut], true
-}
-
-func makeFlakyCursor(sortBy string, r FlakyTestRow, dir string) flakyCursor {
-	proj, plat := "", ""
-	if r.Project != nil {
-		proj = *r.Project
-	}
-	if r.Platform != nil {
-		plat = *r.Platform
-	}
-	fullTitle := ""
-	titleTruncated := false
-	if sortBy == SortNameAsc {
-		fullTitle, titleTruncated = truncateUTF8Bytes(r.FullTitle, maxFlakyCursorTitleBytes)
-	}
-	return flakyCursor{
-		Sort:           sortBy,
-		TestID:         r.TestID,
-		Project:        proj,
-		Platform:       plat,
-		Impact:         r.ImpactScore,
-		FlakyCount:     r.FlakyCommitCount,
-		TotalRuns:      r.TotalRuns,
-		FlakeRate:      r.FlakeRate,
-		LastFlakyAt:    r.LastFlakyAt,
-		FullTitle:      fullTitle,
-		TitleTruncated: titleTruncated,
-		Dir:            dir,
-	}
-}
-
-func resolveFlakyCursor(filtered []FlakyTestRow, cur flakyCursor, hasCur bool) flakyCursor {
-	if !hasCur || !cur.TitleTruncated {
-		return cur
-	}
-	for _, r := range filtered {
-		_, plat, proj := flakyRowTieKey(r)
-		if r.TestID == cur.TestID && plat == cur.Platform && proj == cur.Project {
-			cur.FullTitle = r.FullTitle
-			cur.TitleTruncated = false
-			return cur
-		}
-	}
-	return cur
-}
-
-func sliceFlakyCursorPage(filtered []FlakyTestRow, cur flakyCursor, hasCur bool, f FilterParams) (CursorPage[FlakyTestRow], error) {
-	cur = resolveFlakyCursor(filtered, cur, hasCur)
-	return sliceCursorPageErr(
-		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
-		func(r FlakyTestRow) bool { return flakyRowBeforeCursor(r, cur, f.Sort) },
-		func(r FlakyTestRow) bool { return flakyRowAfterCursor(r, cur, f.Sort) },
-		func(r FlakyTestRow, dir string) flakyCursor { return makeFlakyCursor(f.Sort, r, dir) },
-	)
-}
-
-func flakyRowFromCursor(cur flakyCursor) FlakyTestRow {
-	proj := cur.Project
-	plat := cur.Platform
-	return FlakyTestRow{
-		TestID:           cur.TestID,
-		Project:          &proj,
-		Platform:         &plat,
-		ImpactScore:      cur.Impact,
-		FlakyCommitCount: cur.FlakyCount,
-		TotalRuns:        cur.TotalRuns,
-		FlakeRate:        cur.FlakeRate,
-		LastFlakyAt:      cur.LastFlakyAt,
-		FullTitle:        cur.FullTitle,
-	}
-}
-
-func cmpFlakyRowAgainstCursor(r FlakyTestRow, cur flakyCursor, sortBy string) int {
-	if sortBy == SortNameAsc && cur.TitleTruncated {
-		if len(r.FullTitle) <= len(cur.FullTitle) {
-			if c := strings.Compare(r.FullTitle, cur.FullTitle); c != 0 {
-				return c
-			}
-			// Equal to a truncated prefix means r is strictly shorter than the original title.
-			return -1
-		}
-		if c := strings.Compare(r.FullTitle[:len(cur.FullTitle)], cur.FullTitle); c != 0 {
-			return c
-		}
-		rt, rpl, rpr := flakyRowTieKey(r)
-		if c := strings.Compare(rt, cur.TestID); c != 0 {
-			return c
-		}
-		if c := strings.Compare(rpl, cur.Platform); c != 0 {
-			return c
-		}
-		return strings.Compare(rpr, cur.Project)
-	}
-	return cmpFlakyRow(r, flakyRowFromCursor(cur), sortBy)
-}
-
-func flakyRowAfterCursor(r FlakyTestRow, cur flakyCursor, sortBy string) bool {
-	return cmpFlakyRowAgainstCursor(r, cur, sortBy) > 0
-}
-
-func flakyRowBeforeCursor(r FlakyTestRow, cur flakyCursor, sortBy string) bool {
-	return cmpFlakyRowAgainstCursor(r, cur, sortBy) < 0
 }

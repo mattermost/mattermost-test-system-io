@@ -1,7 +1,6 @@
 package reports
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -459,35 +458,18 @@ func (h *Handlers) BranchFilters(w http.ResponseWriter, r *http.Request) {
 // query per (limit, offset) window. See cache_grouped.go.
 func (h *Handlers) Grouped(w http.ResponseWriter, r *http.Request) {
 	h.initGroupedCache()
-	rawQ := ""
-	if r.URL != nil {
-		rawQ = r.URL.RawQuery
-	}
-	q, rawNotices := kpi.ParseRawQueryPermissive(rawQ)
-	limit := parseLimit(q.Get("limit"), 50, 100)
-	offset := parseOffset(q.Get("offset"))
-	repoFilter, branchFilter, repoBranchNotices := ParseRepositoryAndBranchFiltersWithNotices(q)
-	runFilters, filterNotices := ParseRunFilterParamsWithNotices(q)
-	runFilters.E2ELanes = h.KPIE2ELanes
-	notices := make([]string, 0, len(rawNotices)+len(repoBranchNotices)+len(filterNotices))
-	for _, n := range rawNotices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	for _, n := range repoBranchNotices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	for _, n := range filterNotices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
+	limit := parseLimit(r.URL.Query().Get("limit"), 50, 100)
+	offset := parseOffset(r.URL.Query().Get("offset"))
+	repoFilter := RepositoryFilter(r.URL.Query().Get("repository"))
+	branchFilter := BranchFilter(r.URL.Query().Get("branch_filter"))
 
-	body, err := h.groupedCache.get(r.Context(), limit, offset, repoFilter.Value(), branchFilter.Value(), runFilters, func(ctx context.Context) ([]byte, error) {
-		return h.computeGrouped(ctx, limit, offset, repoFilter, branchFilter, runFilters)
+	body, err := h.groupedCache.get(r.Context(), limit, offset, repoFilter.Value(), branchFilter.Value(), func(ctx context.Context) ([]byte, error) {
+		return h.computeGrouped(ctx, limit, offset, repoFilter, branchFilter)
 	})
 	if err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
-	body = spliceGroupedNotices(body, notices)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=5, stale-while-revalidate=10")
 	// body is json.Marshal output served with Content-Type: application/json;
@@ -498,15 +480,34 @@ func (h *Handlers) Grouped(w http.ResponseWriter, r *http.Request) {
 
 // computeGrouped is the cache miss path — runs the actual DB queries and
 // serializes the response body. Returned []byte is what gets cached.
-func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter, runFilters RunFilterParams) ([]byte, error) {
-	countSQL, listSQL, countArgs, listArgs := buildGroupedRunsQueries(limit, offset, repoFilter, branchFilter, runFilters)
+func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter) ([]byte, error) {
+	where := strings.Builder{}
+	where.WriteString("1=1")
+	countArgs := []any{}
+	repoFilter.appendSQL(&where, &countArgs, "repository")
+	branchFilter.appendSQL(&where, &countArgs)
 
 	var total int
+	countSQL := "SELECT count(*) FROM report_groups WHERE " + where.String()
 	if err := h.Pool.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return nil, err
 	}
 
-	rows, err := h.Pool.Query(ctx, listSQL, listArgs...)
+	listArgs := append([]any{}, countArgs...)
+	listArgs = append(listArgs, limit, offset)
+	limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
+	offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
+
+	// id DESC is the stable tie-breaker: report_groups.id is a uuidv7,
+	// so within the same created_at it preserves creation order and
+	// keeps pagination boundaries deterministic across pages.
+	rows, err := h.Pool.Query(ctx, `
+		SELECT `+reportGroupSelectCols+`
+		  FROM report_groups
+		 WHERE `+where.String()+`
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT `+limitPH+` OFFSET `+offsetPH+`
+	`, listArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -559,69 +560,12 @@ func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFi
 	for _, k := range order {
 		groups = append(groups, *byRepo[k])
 	}
-	return json.Marshal(groupedResponse{
-		Total:   total,
-		Limit:   limit,
-		Offset:  offset,
-		Groups:  groups,
-		Notices: []string{},
+	return json.Marshal(map[string]any{
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+		"groups": groups,
 	})
-}
-
-func buildGroupedRunsQueries(limit, offset int, repoFilter RepositoryFilter, branchFilter BranchFilter, runFilters RunFilterParams) (countSQL, listSQL string, countArgs, listArgs []any) {
-	where := strings.Builder{}
-	where.WriteString("1=1")
-	countArgs = []any{}
-	repoFilter.appendSQL(&where, &countArgs, "repository")
-	branchFilter.appendSQL(&where, &countArgs)
-
-	if !runFilters.Active() {
-		countSQL = "SELECT count(*) FROM report_groups WHERE " + where.String()
-		listArgs = append([]any{}, countArgs...)
-		listArgs = append(listArgs, limit, offset)
-		limitPH := fmt.Sprintf("$%d", len(countArgs)+1)
-		offsetPH := fmt.Sprintf("$%d", len(countArgs)+2)
-		// id DESC is the stable tie-breaker: report_groups.id is a uuidv7,
-		// so within the same created_at it preserves creation order and
-		// keeps pagination boundaries deterministic across pages.
-		listSQL = `
-			SELECT ` + reportGroupSelectCols + `
-			  FROM report_groups
-			 WHERE ` + where.String() + `
-			 ORDER BY created_at DESC, id DESC
-			 LIMIT ` + limitPH + ` OFFSET ` + offsetPH + `
-		`
-		return countSQL, listSQL, countArgs, listArgs
-	}
-	return pagedRunsQueries(where.String(), countArgs, runFilters, reportGroupSelectCols, limit, offset)
-}
-
-type groupedResponse struct {
-	Total   int         `json:"total"`
-	Limit   int         `json:"limit"`
-	Offset  int         `json:"offset"`
-	Groups  []repoGroup `json:"groups"`
-	Notices []string    `json:"notices"`
-}
-
-func spliceGroupedNotices(body []byte, notices []string) []byte {
-	if len(notices) == 0 {
-		return body
-	}
-	const emptyNoticesSuffix = `"notices":[]}`
-	if !bytes.HasSuffix(body, []byte(emptyNoticesSuffix)) {
-		return body
-	}
-	enc, err := json.Marshal(notices)
-	if err != nil {
-		return body
-	}
-	prefix := body[:len(body)-len("[]}")]
-	out := make([]byte, 0, len(prefix)+len(enc)+1)
-	out = append(out, prefix...)
-	out = append(out, enc...)
-	out = append(out, '}')
-	return out
 }
 
 func repositoryDisplayName(key string) string {

@@ -14,7 +14,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
-// TestDetailSummary holds the 4 summary tiles for GET /api/v1/kpi/tests/{id}.
+// TestDetailSummary holds the 4 summary tiles for the SSR /kpi/tests/{id}.
 // FlakeRate is commit-based: FlakyCommits / TotalCommits (commits with a pass and a fail).
 type TestDetailSummary struct {
 	FlakeRate    *float64   `json:"flake_rate"`
@@ -72,7 +72,7 @@ type TestDetailLaneRow struct {
 	FlakeRate  *float64 `json:"flake_rate"`
 }
 
-// TestDetailResponse is the wire shape for GET /api/v1/kpi/tests/{id}.
+// TestDetailResponse is the wire shape for the SSR /kpi/tests/{id}.
 // error_context is deliberately excluded and never queried.
 type TestDetailResponse struct {
 	ComputedAt         time.Time                `json:"computed_at"`
@@ -100,7 +100,7 @@ type TestDetailResponse struct {
 	RecentRuns         []TestDetailRunPoint     `json:"recent_runs"`
 }
 
-// QueryTestDetail computes GET /api/v1/kpi/tests/{id} using indexed rollup and scoped lookups.
+// QueryTestDetail computes the SSR /kpi/tests/{id} using indexed rollup and scoped lookups.
 func (s *Store) QueryTestDetail(ctx context.Context, testID uuid.UUID, f FilterParams) (TestDetailResponse, error) {
 	if s == nil || s.Pool == nil {
 		return TestDetailResponse{}, errors.New("kpi store pool is nil")

@@ -14,7 +14,7 @@ import (
 
 const stageMain = "main"
 
-// MetricDetailHero holds the graded hero card and metric definition for GET /api/v1/kpi/metrics/{metric}.
+// MetricDetailHero holds the graded hero card and metric definition for the SSR /kpi/metrics/{metric}.
 type MetricDetailHero struct {
 	Metric         string      `json:"metric"`
 	Slug           string      `json:"slug"`
@@ -43,30 +43,20 @@ type MetricRepoShareRow struct {
 
 // MetricLaneRow represents one lane row sorted worst-first on metric/repo detail pages.
 type MetricLaneRow struct {
-	Repository           string       `json:"repository"`
-	DisplayName          string       `json:"display_name"`
-	Lane                 string       `json:"lane"`
-	Stage                string       `json:"stage"`
-	RunsCount            int          `json:"runs_count"`
-	PassedCount          int          `json:"passed_count"`
-	FailedCount          int          `json:"failed_count"`
-	TotalCount           int          `json:"total_count,omitempty"`
-	Value                *float64     `json:"value"`
-	DisplayValue         string       `json:"display_value"`
-	Grade                GradeResult  `json:"grade"`
-	FirstTryValue        *float64     `json:"first_try_value,omitempty"`
-	FirstTryDisplayValue string       `json:"first_try_display_value,omitempty"`
-	FirstTryPassed       int          `json:"first_try_passed,omitempty"`
-	FirstTryTotal        int          `json:"first_try_total,omitempty"`
-	FirstTryGrade        *GradeResult `json:"first_try_grade,omitempty"`
-	FalseRedValue        *float64     `json:"false_red_value,omitempty"`
-	FalseRedDisplayValue string       `json:"false_red_display_value,omitempty"`
-	FalseRedCount        int          `json:"false_red_count,omitempty"`
-	FalseRedSettledCount int          `json:"false_red_settled_count,omitempty"`
-	FalseRedGrade        *GradeResult `json:"false_red_grade,omitempty"`
-	IsPerfect            bool         `json:"is_perfect"`
-	IsLowSample          bool         `json:"is_low_sample"`
-	IsOrchestrated       bool         `json:"is_orchestrated"`
+	Repository     string      `json:"repository"`
+	DisplayName    string      `json:"display_name"`
+	Lane           string      `json:"lane"`
+	Stage          string      `json:"stage"`
+	RunsCount      int         `json:"runs_count"`
+	PassedCount    int         `json:"passed_count"`
+	FailedCount    int         `json:"failed_count"`
+	TotalCount     int         `json:"total_count,omitempty"`
+	Value          *float64    `json:"value"`
+	DisplayValue   string      `json:"display_value"`
+	Grade          GradeResult `json:"grade"`
+	IsPerfect      bool        `json:"is_perfect"`
+	IsLowSample    bool        `json:"is_low_sample"`
+	IsOrchestrated bool        `json:"is_orchestrated"`
 }
 
 // MetricLanesPanel wraps worst-first lane rows and the count of 100%-passing lanes.
@@ -106,7 +96,7 @@ type MetricFailedRunRow struct {
 	DurationMs    *int64    `json:"duration_ms"`
 }
 
-// MetricDetailResponse is the wire shape for GET /api/v1/kpi/metrics/{metric}.
+// MetricDetailResponse is the wire shape for the SSR /kpi/metrics/{metric}.
 type MetricDetailResponse struct {
 	ComputedAt         time.Time                              `json:"computed_at"`
 	Metric             string                                 `json:"metric"`
@@ -138,7 +128,7 @@ func ResolveMetricSlug(raw string) (metric string, slug string, ok bool) {
 	}
 }
 
-// QueryMetricDetail computes GET /api/v1/kpi/metrics/{metric} using 1 outer conditional
+// QueryMetricDetail computes the SSR /kpi/metrics/{metric} using 1 outer conditional
 // cache slot and concurrent 3s RunPanel sections.
 func (s *Store) QueryMetricDetail(ctx context.Context, metricSlug string, f FilterParams) (MetricDetailResponse, error) {
 	if s == nil || s.Pool == nil {
@@ -163,7 +153,7 @@ func (s *Store) queryMetricDetailUncached(
 	f FilterParams,
 ) (MetricDetailResponse, error) {
 	refNow := s.effectiveRefNow(f)
-	timeout := s.panelTimeout()
+	timeout := DefaultPanelTimeout
 	stage := stageMain
 	optScope := FilterScopeMain
 	if metric == MetricPRRunTimeP50Ms {
@@ -198,7 +188,7 @@ func (s *Store) queryMetricDetailUncached(
 	go func() {
 		defer wg.Done()
 		weeklyPanel = RunPanel(ctx, timeout, func(pCtx context.Context) (OverviewWeeklyTrendsPanel, error) {
-			return s.computeOverviewWeeklyTrends(pCtx, f, filterOpts.Repos, refNow, nil)
+			return s.computeOverviewWeeklyTrends(pCtx, f, filterOpts.Repos, refNow)
 		})
 	}()
 

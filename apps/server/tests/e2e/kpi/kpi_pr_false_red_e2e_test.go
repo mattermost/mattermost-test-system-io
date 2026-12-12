@@ -4,10 +4,22 @@
 package kpie2e
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
@@ -109,19 +121,117 @@ func insertFailureSig(t *testing.T, ctx context.Context, env *testenv.Env, finge
 
 // seedRun inserts g with one report (named g.Name), suite "S" and case "t1"
 // (with sigID unless uuid.Nil), then refreshes its rollups.
-func seedRun(t *testing.T, ctx context.Context, env *testenv.Env, g groupSeed, testID, sigID uuid.UUID, status string) {
+func seedRun(t *testing.T, ctx context.Context, env *testenv.Env, g testenv.GroupSeed, testID, sigID uuid.UUID, status string) {
 	t.Helper()
-	id := insertGroup(t, ctx, env.Pool, g)
-	s := insertReportSuite(t, ctx, env.Pool, id, g.Name, "", "S")
+	id := testenv.InsertGroup(t, env.Pool, g)
+	s := testenv.InsertReportSuite(t, env.Pool, id, g.Name, "", "S")
 	if sigID == uuid.Nil {
-		insertCase(t, ctx, env.Pool, s, testID, "t1", status, 0, "", 0)
+		testenv.InsertCase(t, env.Pool, s, testID, "t1", status, 0, "", 0)
 	} else {
-		insertCaseWithSig(t, ctx, env.Pool, s, testID, sigID, "t1", status, 0, 0)
+		testenv.InsertCaseWithSig(t, env.Pool, s, testID, sigID, "t1", status, 0, 0)
 	}
 	mustRefresh(t, ctx, env.Pool, id)
 }
 
-func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
+// TestKPI_PRFalseRedRuleMatrix pins the false-red attribution rules on store.QueryFalseRed.
+func TestKPI_PRFalseRedRuleMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"settled attribution and summary fixtures", prFalseRedSettledAttributionAndSummary},
+		{"rerun rules", prFalseRedRerunRules},
+		{"test_stats_json green rerun and single platform", prFalseRedTestStatsJSONGreenRerunAndSinglePlatform},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+// Only a later green attempt of the same PR clears a red lane: by run id, or
+// chronologically for legacy rows without one. One PR per rule.
+func prFalseRedRerunRules(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+
+	fixedNow := time.Now().UTC().Truncate(time.Second)
+	store := &kpi.Store{
+		Pool: env.Pool,
+		Now:  func() time.Time { return fixedNow },
+	}
+	const repo = "mattermost/mattermost"
+	t1 := testenv.InsertTest(t, env.Pool, repo, "playwright", "h:rerun-rules", "PR > rerun rules")
+	t48h := fixedNow.Add(-48 * time.Hour)
+	t30h := fixedNow.Add(-30 * time.Hour)
+	t25h := fixedNow.Add(-25 * time.Hour)
+
+	for _, r := range []struct {
+		pr                     int
+		commit, runID, attempt string
+		at                     time.Time
+		status                 string
+	}{
+		// An older green run (attempt 2) must not mark a later red run (attempt 1) as went_green_on_rerun.
+		{401, "sha-401", "run-old-401", "2", t48h, "passed"},
+		{401, "sha-401", "run-new-401", "1", t30h, "failed"},
+		// Legacy rows without gh_run_id fall back chronologically: an older green is ignored.
+		{402, "sha-402", "", "2", t48h, "passed"},
+		{402, "sha-402", "", "1", t30h, "failed"},
+		// Legacy rows without gh_run_id: a genuinely later green rerun matches.
+		{403, "sha-403", "", "1", t30h, "failed"},
+		{403, "sha-403", "", "2", t25h, "passed"},
+		// A later green workflow run after an earlier red run matches chronologically.
+		{404, "sha-404", "run-404-a", "2", t30h, "failed"},
+		{404, "sha-404", "run-404-b", "1", t25h, "passed"},
+		// A different PR passing on the same commit and lane must not clear PR #405.
+		{405, "sha-shared", "run-405", "1", t30h, "failed"},
+		{999, "sha-shared", "run-999", "1", t25h, "passed"},
+		// A skipped-only rerun must not clear PR #406 or mark it false red.
+		{406, "sha-406", "run-406", "1", t30h, "failed"},
+		{406, "sha-406", "run-406", "2", t25h, "skipped"},
+	} {
+		sig := uuid.Nil
+		if r.status == "failed" {
+			sig = insertFailureSig(t, ctx, env, fmt.Sprintf("fp-rerun-rules-%d", r.pr))
+		}
+		seedRun(t, ctx, env, testenv.GroupSeed{
+			Framework: "playwright", Name: "playwright-full", Status: "completed",
+			Repo: repo, Branch: fmt.Sprintf("pr-%d", r.pr), Commit: r.commit, RunID: r.runID, Attempt: r.attempt,
+			PRNum: &r.pr, Stage: "pr", CreatedAt: r.at,
+		}, t1, sig, r.status)
+	}
+
+	res, err := store.QueryFalseRed(ctx, testKPIFilters(nil, fixedNow, true), "", "")
+	if err != nil {
+		t.Fatalf("QueryFalseRed: %v", err)
+	}
+	byPR := map[int]kpi.RedPRLaneRow{}
+	for _, row := range res.FalseReds.Items {
+		byPR[row.GHPRNumber] = row
+	}
+	for _, want := range []struct {
+		pr                  int
+		wentGreen, stillRed bool
+		reason              string
+	}{
+		{401, false, true, kpi.ReasonOther},
+		{402, false, true, kpi.ReasonOther},
+		{403, true, false, kpi.ReasonWentGreenOnRerun},
+		{404, true, false, kpi.ReasonWentGreenOnRerun},
+		{405, false, true, ""},
+		{406, false, true, ""},
+	} {
+		row, ok := byPR[want.pr]
+		if !ok || row.WentGreenOnRerun != want.wentGreen || row.StillRed != want.stillRed || (want.reason != "" && row.Reason != want.reason) {
+			t.Fatalf("PR #%d = %+v (present=%v), want went_green_on_rerun=%v still_red=%v reason=%q",
+				want.pr, row, ok, want.wentGreen, want.stillRed, want.reason)
+		}
+	}
+	if res.Hero.SettledRedLanes != 6 || res.Hero.SettledFalseRedLanes != 2 {
+		t.Fatalf("counts = settled:%d falseRed:%d, want 6/2", res.Hero.SettledRedLanes, res.Hero.SettledFalseRedLanes)
+	}
+}
+
+func prFalseRedSettledAttributionAndSummary(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
@@ -140,23 +250,13 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	}
 
 	// 0. Empty DB / zero-settled-red division guard.
-	emptyResp, err := store.QueryPRsRed(ctx, kpi.FilterParams{
-		Window: kpi.Window30d, Sort: kpi.SortCreatedDesc, Page: 1, Limit: 50, WindowDays: 30,
-		From: fixedNow.AddDate(0, 0, -29), To: fixedNow,
-		CurFromDate:   time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -29),
-		CurToDate:     time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), 0, 0, 0, 0, time.UTC),
-		PriorFromDate: time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -60),
-		PriorToDate:   time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -30),
-	})
+	emptyResp, err := store.QueryFalseRed(ctx, testKPIFilters(nil, fixedNow, true), "", "")
 	if err != nil {
-		t.Fatalf("empty QueryPRsRed: %v", err)
+		t.Fatalf("empty QueryFalseRed: %v", err)
 	}
-	if emptyResp.FalseRedRate != nil || emptyResp.PriorFalseRedRate != nil || emptyResp.DeltaPP != nil {
-		t.Fatalf("expected nil rates on empty DB, got cur=%v prior=%v delta=%v",
-			emptyResp.FalseRedRate, emptyResp.PriorFalseRedRate, emptyResp.DeltaPP)
-	}
-	if len(emptyResp.ConfiguredE2ELanes) != 20 {
-		t.Fatalf("configured_e2e_lanes = %d, want 20 (21 seeded - 1 disabled)", len(emptyResp.ConfiguredE2ELanes))
+	if emptyResp.Hero.FalseRedRate != nil || emptyResp.Hero.PriorFalseRedRate != nil {
+		t.Fatalf("expected nil rates on empty DB, got cur=%v prior=%v",
+			emptyResp.Hero.FalseRedRate, emptyResp.Hero.PriorFalseRedRate)
 	}
 
 	// Seed tests & failure signatures.
@@ -164,9 +264,9 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	mobRepo := "mattermost/mattermost-mobile"
 	deskRepo := "mattermost/desktop"
 
-	t1 := insertTest(t, ctx, env.Pool, mmRepo, "playwright", "h:pr-t1", "PR > t1")
-	tFlaky := insertTest(t, ctx, env.Pool, mmRepo, "playwright", "h:pr-flaky", "PR > flaky")
-	tMob := insertTest(t, ctx, env.Pool, mobRepo, "detox", "h:mob-t1", "Mob > t1")
+	t1 := testenv.InsertTest(t, env.Pool, mmRepo, "playwright", "h:pr-t1", "PR > t1")
+	tFlaky := testenv.InsertTest(t, env.Pool, mmRepo, "playwright", "h:pr-flaky", "PR > flaky")
+	tMob := testenv.InsertTest(t, env.Pool, mobRepo, "detox", "h:mob-t1", "Mob > t1")
 
 	sigMain := insertFailureSig(t, ctx, env, "fp-main-outage")
 	sig3PRs := insertFailureSig(t, ctx, env, "fp-3prs-outage")
@@ -192,19 +292,19 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// ---- Prior window (35d ago) ----
 	// 2 settled red lanes: 1 went green on rerun (50% prior_false_red_rate).
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-90", Commit: "sha-prior-1", RunID: "run-p1", Attempt: "1",
 		PRNum: prPtr(90), Stage: "pr", CreatedAt: tPrior35d,
 	}, t1, sigUnique, "failed")
 
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-90", Commit: "sha-prior-1", RunID: "run-p1", Attempt: "2",
 		PRNum: prPtr(90), Stage: "pr", CreatedAt: tPrior35d.Add(time.Hour),
 	}, t1, uuid.Nil, "passed")
 
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-91", Commit: "sha-prior-2", RunID: "run-p2", Attempt: "1",
 		PRNum: prPtr(91), Stage: "pr", CreatedAt: tPrior35d,
@@ -212,27 +312,27 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// ---- Main failures for 24h & >24h checks ----
 	// sigMain failed on main 45h ago (within 24h of t48h and t30h, wait: 48-45=3h, 45-30=15h -> within 24h of BOTH t48h and t30h!).
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "main", Commit: "sha-main-1", RunID: "run-main-1", Attempt: "1",
 		PRNum: nil, Stage: "main", CreatedAt: fixedNow.Add(-45 * time.Hour),
 	}, t1, sigMain, "failed")
 
 	// sigOldMain failed on main 100h ago (outside ±24h of t30h).
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "main", Commit: "sha-main-old", RunID: "run-main-old", Attempt: "1",
 		PRNum: nil, Stage: "main", CreatedAt: fixedNow.Add(-100 * time.Hour),
 	}, t1, sigOldMain, "failed")
 
 	// ---- Excluded lanes (unconfigured + disabled) ----
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "unit-tests", Status: "completed",
 		Repo: mmRepo, Branch: "pr-500", Commit: "sha-unconf", RunID: "run-unconf", Attempt: "1",
 		PRNum: prPtr(500), Stage: "pr", CreatedAt: t30h,
 	}, t1, sigUnique500, "failed")
 
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "cypress", Name: "cypress-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-501", Commit: "sha-dis", RunID: "run-dis", Attempt: "1",
 		PRNum: prPtr(501), Stage: "pr", CreatedAt: t30h,
@@ -241,42 +341,42 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	// ---- Current window Settled Red PR E2E Lanes (10 settled total) ----
 
 	// [1] PR #101 (t48h): numeric attempt '2' red, later attempt '10' green, AND sigMain on main -> priority MUST pick went_green_on_rerun!
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "refs/heads/feat/pr-101", Commit: "sha-101", RunID: "run-101", Attempt: "2",
 		PRNum: prPtr(101), Stage: "pr", CreatedAt: t48h,
 	}, t1, sigMain, "failed")
 
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "refs/heads/feat/pr-101", Commit: "sha-101", RunID: "run-101", Attempt: "10",
 		PRNum: prPtr(101), Stage: "pr", CreatedAt: t47h,
 	}, t1, uuid.Nil, "passed")
 
 	// [2] PR #102 (t48h): orchestrated completed_fail_count > 0 with status='incomplete' (red!), no rerun, sigMain on main -> failing_elsewhere.
-	gPR102 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR102 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "incomplete",
 		Repo: mmRepo, Branch: "pr-102", Commit: "sha-102", RunID: "run-102", Attempt: "1",
 		PRNum: prPtr(102), Stage: "pr", CreatedAt: t48h,
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: mmRepo, Commit: "sha-102", RunID: "run-102", Name: "playwright-full",
 		Attempt: "1", Status: "completed", FailCount: 1, StartedAt: t48h,
 	})
-	r102 := insertReport(t, ctx, env.Pool, gPR102, "playwright-full", "")
-	s102 := insertSuite(t, ctx, env.Pool, r102, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s102, t1, sigMain, "t1", "failed", 0, 0)
+	r102 := testenv.InsertReport(t, env.Pool, gPR102, "playwright-full", "")
+	s102 := testenv.InsertSuite(t, env.Pool, r102, "S")
+	testenv.InsertCaseWithSig(t, env.Pool, s102, t1, sigMain, "t1", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gPR102)
 
 	// [3] PR #103 (t30h): sig3PRs failed on 3 other PRs (#104, #105, #106) within 24h (with reports.created_at = now()!).
 	// Also test new-commit fix exclusion: PR #103 later pushed sha-103-new which went green -> went_green_on_rerun MUST be false, still_red MUST be false!
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-103", Commit: "sha-103-old", RunID: "run-103", Attempt: "1",
 		PRNum: prPtr(103), Stage: "pr", CreatedAt: t30h,
 	}, t1, sig3PRs, "failed")
 
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-103", Commit: "sha-103-new", RunID: "run-103-new", Attempt: "1",
 		PRNum: prPtr(103), Stage: "pr", CreatedAt: t25h,
@@ -284,7 +384,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// [4], [5], [6] PRs #104, #105, #106 (t30h): also have sig3PRs (reports.created_at defaults to now(), proving group_created_at 24h index works!).
 	for _, prNum := range []int{104, 105, 106} {
-		seedRun(t, ctx, env, groupSeed{
+		seedRun(t, ctx, env, testenv.GroupSeed{
 			Framework: "playwright", Name: "playwright-full", Status: "completed",
 			Repo: mmRepo, Branch: "pr-x", Commit: "sha-x-" + uuid.NewString()[:6], RunID: "run-x-" + uuid.NewString()[:6], Attempt: "1",
 			PRNum: prPtr(prNum), Stage: "pr", CreatedAt: t30h,
@@ -292,41 +392,41 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	}
 
 	// [7] PR #107 (t30h): orchestrated timed_out with 0 test_cases (0 signatures) -> MUST NOT vacuously match failing_elsewhere -> reason = "other"!
-	gPR107 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR107 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full-fips", Status: "incomplete",
 		Repo: mmRepo, Branch: "pr-107", Commit: "sha-107", RunID: "run-107", Attempt: "1",
 		PRNum: prPtr(107), Stage: "pr", CreatedAt: t30h,
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: mmRepo, Commit: "sha-107", RunID: "run-107", Name: "playwright-full-fips",
 		Attempt: "1", Status: "timed_out", FailCount: 0, StartedAt: t30h,
 	})
 	mustRefresh(t, ctx, env.Pool, gPR107)
 
 	// [8] PR #108 (t30h): 2 failed signatures (sigMain + sigUnique108) -> NOT all failing elsewhere -> reason = "other", failing_on_main = true.
-	gPR108 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR108 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-108", Commit: "sha-108", RunID: "run-108", Attempt: "1",
 		PRNum: prPtr(108), Stage: "pr", CreatedAt: t30h,
 	})
-	r108 := insertReport(t, ctx, env.Pool, gPR108, "playwright-full", "")
-	s108 := insertSuite(t, ctx, env.Pool, r108, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s108, t1, sigMain, "t1", "failed", 0, 0)
-	insertCaseWithSig(t, ctx, env.Pool, s108, tFlaky, sigUnique108, "t2", "failed", 0, 1)
+	r108 := testenv.InsertReport(t, env.Pool, gPR108, "playwright-full", "")
+	s108 := testenv.InsertSuite(t, env.Pool, r108, "S")
+	testenv.InsertCaseWithSig(t, env.Pool, s108, t1, sigMain, "t1", "failed", 0, 0)
+	testenv.InsertCaseWithSig(t, env.Pool, s108, tFlaky, sigUnique108, "t2", "failed", 0, 1)
 	mustRefresh(t, ctx, env.Pool, gPR108)
 
 	// [9] PR #109 (t30h): sigMain occurred ONLY on a recovered flaky retry attempt (failed retry 0 + passed retry 1),
 	// while t1 failed with sigUnique109 -> has_failed_test=false for sigMain -> reason = "other", failing_on_main = false!
-	gPR109 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPR109 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-109", Commit: "sha-109", RunID: "run-109", Attempt: "1",
 		PRNum: prPtr(109), Stage: "pr", CreatedAt: t30h,
 	})
-	r109 := insertReport(t, ctx, env.Pool, gPR109, "playwright-full", "")
-	s109 := insertSuite(t, ctx, env.Pool, r109, "S")
-	insertCaseWithSig(t, ctx, env.Pool, s109, tFlaky, sigMain, "flaky", "failed", 0, 0)
-	insertCase(t, ctx, env.Pool, s109, tFlaky, "flaky", "passed", 1, "", 1)
-	insertCaseWithSig(t, ctx, env.Pool, s109, t1, sigUnique109, "t1", "failed", 0, 2)
+	r109 := testenv.InsertReport(t, env.Pool, gPR109, "playwright-full", "")
+	s109 := testenv.InsertSuite(t, env.Pool, r109, "S")
+	testenv.InsertCaseWithSig(t, env.Pool, s109, tFlaky, sigMain, "flaky", "failed", 0, 0)
+	testenv.InsertCase(t, env.Pool, s109, tFlaky, "flaky", "passed", 1, "", 1)
+	testenv.InsertCaseWithSig(t, env.Pool, s109, t1, sigUnique109, "t1", "failed", 0, 2)
 	mustRefresh(t, ctx, env.Pool, gPR109)
 
 	// [10] PR #110 (t25h): upload-only desktop-pr with test_stats_json.failed = 2 -> red!
@@ -358,7 +458,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	mustRefresh(t, ctx, env.Pool, gDeskGreenIncomplete)
 
 	// [11] PR #112 (t30h): sigOldMain failed on main 100h ago (>24h) -> reason = "other".
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-112", Commit: "sha-112", RunID: "run-112", Attempt: "1",
 		PRNum: prPtr(112), Stage: "pr", CreatedAt: t30h,
@@ -366,7 +466,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// [12] PR #113 (t30h): sig2PRs failed on 2 other PRs (#114, #115) -> 2 < 3 -> reason = "other"!
 	for _, prNum := range []int{113, 114, 115} {
-		seedRun(t, ctx, env, groupSeed{
+		seedRun(t, ctx, env, testenv.GroupSeed{
 			Framework: "playwright", Name: "playwright-full", Status: "completed",
 			Repo: mmRepo, Branch: "pr-2p", Commit: "sha-2p-" + uuid.NewString()[:6], RunID: "run-2p-" + uuid.NewString()[:6], Attempt: "1",
 			PRNum: prPtr(prNum), Stage: "pr", CreatedAt: t30h,
@@ -375,24 +475,24 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 
 	// ---- Unsettled Red PR E2E Lanes (<= 24h) ----
 	// [U1] PR #201 at exact boundary fixedNow - 24h -> MUST be unsettled (settled=false).
-	seedRun(t, ctx, env, groupSeed{
+	seedRun(t, ctx, env, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full", Status: "completed",
 		Repo: mmRepo, Branch: "pr-201", Commit: "sha-201", RunID: "run-201", Attempt: "1",
 		PRNum: prPtr(201), Stage: "pr", CreatedAt: t24hExact,
 	}, t1, sigUnique201, "failed")
 
 	// [U2] PR #202 at fixedNow - 23h -> unsettled multi-platform mobile-detox-pr (ios failed, android passed).
-	gMob := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMob := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "mobile-detox-pr", Status: "completed",
 		Repo: mobRepo, Branch: "pr-202", Commit: "sha-202", RunID: "run-202", Attempt: "1",
 		PRNum: prPtr(202), Stage: "pr", CreatedAt: t23h,
 	})
-	rMobIOS := insertReport(t, ctx, env.Pool, gMob, "mobile-detox-pr-ios", "ios")
-	sMobIOS := insertSuite(t, ctx, env.Pool, rMobIOS, "S")
-	insertCase(t, ctx, env.Pool, sMobIOS, tMob, "mob", "failed", 0, "", 0)
-	rMobAnd := insertReport(t, ctx, env.Pool, gMob, "mobile-detox-pr-android", "android")
-	sMobAnd := insertSuite(t, ctx, env.Pool, rMobAnd, "S")
-	insertCase(t, ctx, env.Pool, sMobAnd, tMob, "mob", "passed", 0, "", 0)
+	rMobIOS := testenv.InsertReport(t, env.Pool, gMob, "mobile-detox-pr-ios", "ios")
+	sMobIOS := testenv.InsertSuite(t, env.Pool, rMobIOS, "S")
+	testenv.InsertCase(t, env.Pool, sMobIOS, tMob, "mob", "failed", 0, "", 0)
+	rMobAnd := testenv.InsertReport(t, env.Pool, gMob, "mobile-detox-pr-android", "android")
+	sMobAnd := testenv.InsertSuite(t, env.Pool, rMobAnd, "S")
+	testenv.InsertCase(t, env.Pool, sMobAnd, tMob, "mob", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gMob)
 
 	// Let's tally settled red PR E2E lanes:
@@ -409,32 +509,30 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	// Unsettled total = 2 (PR #201 at exact 24h + PR #202 at 23h).
 	// False-red rate = 1 / 14 * 100 = 7.142857...%
 	// Prior rate = 1 / 2 * 100 = 50.0%
-	// DeltaPP = 7.142857 - 50.0 = -42.857143
 
 	f30 := testKPIFilters(nil, fixedNow, true)
-	res, err := store.QueryPRsRed(ctx, f30)
+	res, err := store.QueryFalseRed(ctx, f30, "", "")
 	if err != nil {
-		t.Fatalf("QueryPRsRed: %v", err)
+		t.Fatalf("QueryFalseRed: %v", err)
 	}
 
 	if !res.IsLowerBound || res.RateQualifier != "at least" || res.SettledAfterHours != 24 {
 		t.Fatalf("qualifier mismatch: lower=%v qual=%q hours=%d", res.IsLowerBound, res.RateQualifier, res.SettledAfterHours)
 	}
-	if res.SettledRedLanes != 14 || res.SettledFalseRedLanes != 1 || res.UnsettledRedLanes != 2 {
+	if res.Hero.SettledRedLanes != 14 || res.Hero.SettledFalseRedLanes != 1 || res.Hero.UnsettledRedLanes != 2 {
 		t.Fatalf("counts = settled:%d falseRed:%d unsettled:%d, want 14/1/2",
-			res.SettledRedLanes, res.SettledFalseRedLanes, res.UnsettledRedLanes)
+			res.Hero.SettledRedLanes, res.Hero.SettledFalseRedLanes, res.Hero.UnsettledRedLanes)
 	}
 	if res.ReasonMix.WentGreenOnRerun != 1 || res.ReasonMix.FailingElsewhere != 5 || res.ReasonMix.Other != 8 || res.ReasonMix.Total != 14 {
 		t.Fatalf("reason_mix = %+v, want 1/5/8/14", res.ReasonMix)
 	}
 	wantRate := 100.0 / 14.0
-	assertNearPtr(t, "false_red_rate", res.FalseRedRate, wantRate, 1e-6)
-	assertNearPtr(t, "prior_false_red_rate", res.PriorFalseRedRate, 50.0, 1e-6)
-	assertNearPtr(t, "delta_pp", res.DeltaPP, wantRate-50.0, 1e-6)
+	assertNearPtr(t, "false_red_rate", res.Hero.FalseRedRate, wantRate, 1e-6)
+	assertNearPtr(t, "prior_false_red_rate", res.Hero.PriorFalseRedRate, 50.0, 1e-6)
 
-	// Index rows by PR number for detailed per-row verification.
+	// Index settled rows by PR number for detailed per-row verification.
 	byPR := map[int]kpi.RedPRLaneRow{}
-	for _, row := range res.Lanes {
+	for _, row := range res.FalseReds.Items {
 		byPR[row.GHPRNumber] = row
 	}
 	if _, excluded := byPR[500]; excluded {
@@ -468,29 +566,28 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	assertRow(110, true, true, false, false, 0, kpi.ReasonOther)
 	assertRow(112, true, true, false, false, 0, kpi.ReasonOther)
 	assertRow(113, true, true, false, false, 2, kpi.ReasonOther)
-	assertRow(201, false, true, false, false, 0, kpi.ReasonOther)
-	assertRow(202, false, true, false, false, 0, kpi.ReasonOther)
 
 	if wantURL := "/reports/mattermost/feat~pr-101/sha-101/playwright-full?gh_run_id=run-101&gh_run_attempt=2"; byPR[101].RunURL != wantURL {
 		t.Fatalf("PR #101 run_url = %q, want %q", byPR[101].RunURL, wantURL)
 	}
 
-	// Platform slicing: ?platform=ios includes PR #202; ?platform=android returns 0 rows.
+	// Platform slicing: ?platform=ios includes PR #202 (unsettled); ?platform=android returns 0 rows.
 	fIOS := testKPIFilters(map[string][]string{"platform": {"ios"}}, fixedNow, true)
-	resIOS, err := store.QueryPRsRed(ctx, fIOS)
+	resIOS, err := store.QueryFalseRed(ctx, fIOS, "", "")
 	if err != nil {
-		t.Fatalf("QueryPRsRed(ios): %v", err)
+		t.Fatalf("QueryFalseRed(ios): %v", err)
 	}
-	if resIOS.Pagination.Total != 1 || len(resIOS.Lanes) != 1 || resIOS.Lanes[0].GHPRNumber != 202 {
-		t.Fatalf("ios filter got total=%d lanes=%+v, want PR #202 only", resIOS.Pagination.Total, resIOS.Lanes)
+	if resIOS.Hero.UnsettledRedLanes != 1 || resIOS.Hero.SettledRedLanes != 0 || resIOS.FalseReds.TotalCount != 0 {
+		t.Fatalf("ios filter got unsettled=%d settled=%d rows=%d, want PR #202 only (1/0/0)",
+			resIOS.Hero.UnsettledRedLanes, resIOS.Hero.SettledRedLanes, resIOS.FalseReds.TotalCount)
 	}
 	fAnd := testKPIFilters(map[string][]string{"platform": {"android"}}, fixedNow, true)
-	resAnd, err := store.QueryPRsRed(ctx, fAnd)
+	resAnd, err := store.QueryFalseRed(ctx, fAnd, "", "")
 	if err != nil {
-		t.Fatalf("QueryPRsRed(android): %v", err)
+		t.Fatalf("QueryFalseRed(android): %v", err)
 	}
-	if resAnd.Pagination.Total != 0 || len(resAnd.Lanes) != 0 || resAnd.FalseRedRate != nil {
-		t.Fatalf("android filter got total=%d lanes=%d rate=%v, want 0/0/nil", resAnd.Pagination.Total, len(resAnd.Lanes), resAnd.FalseRedRate)
+	if resAnd.FalseReds.TotalCount != 0 || resAnd.Hero.UnsettledRedLanes != 0 || resAnd.Hero.FalseRedRate != nil {
+		t.Fatalf("android filter got rows=%d unsettled=%d rate=%v, want 0/0/nil", resAnd.FalseReds.TotalCount, resAnd.Hero.UnsettledRedLanes, resAnd.Hero.FalseRedRate)
 	}
 
 	// TSIO_KPI_E2E_LANES override test: restrict to desktop-pr only.
@@ -499,28 +596,28 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 		Now:      func() time.Time { return fixedNow },
 		E2ELanes: []string{"mattermost/desktop:desktop-pr"},
 	}
-	resOverride, err := overrideStore.QueryPRsRed(ctx, f30)
+	resOverride, err := overrideStore.QueryFalseRed(ctx, f30, "", "")
 	if err != nil {
-		t.Fatalf("override QueryPRsRed: %v", err)
+		t.Fatalf("override QueryFalseRed: %v", err)
 	}
-	if resOverride.Pagination.Total != 1 || len(resOverride.Lanes) != 1 || resOverride.Lanes[0].GHPRNumber != 110 {
-		t.Fatalf("override got total=%d lanes=%+v, want PR #110 only", resOverride.Pagination.Total, resOverride.Lanes)
+	if resOverride.FalseReds.TotalCount != 1 || len(resOverride.FalseReds.Items) != 1 || resOverride.FalseReds.Items[0].GHPRNumber != 110 {
+		t.Fatalf("override got total=%d lanes=%+v, want PR #110 only", resOverride.FalseReds.TotalCount, resOverride.FalseReds.Items)
 	}
 
 	// Regression test (Defect 1 & 2): overlapping repo-scoped + wildcard TSIO_KPI_E2E_LANES
-	// must NEVER duplicate rows, must match QuerySummary, and must filter configured_e2e_lanes by ?app=.
+	// must NEVER duplicate rows and must match QueryOverview.
 	overlapStore := &kpi.Store{
 		Pool:     env.Pool,
 		Now:      func() time.Time { return fixedNow },
 		E2ELanes: []string{"mattermost/mattermost:playwright-full", "playwright-full", "mattermost/desktop:desktop-pr"},
 	}
-	resOverlap, err := overlapStore.QueryPRsRed(ctx, f30)
+	resOverlap, err := overlapStore.QueryFalseRed(ctx, f30, "", "")
 	if err != nil {
-		t.Fatalf("overlap QueryPRsRed: %v", err)
+		t.Fatalf("overlap QueryFalseRed: %v", err)
 	}
 	seenGroupIDs := map[string]int{}
 	stillRedCount := 0
-	for _, row := range resOverlap.Lanes {
+	for _, row := range resOverlap.FalseReds.Items {
 		seenGroupIDs[row.ReportGroupID]++
 		if seenGroupIDs[row.ReportGroupID] > 1 {
 			t.Fatalf("duplicate report_group_id %s in overlap Lanes", row.ReportGroupID)
@@ -529,111 +626,36 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 			stillRedCount++
 		}
 	}
-	if resOverlap.Pagination.Total != 14 || len(resOverlap.Lanes) != 14 {
-		t.Fatalf("overlap total=%d len=%d, want 14/14 (12 settled playwright-full + 1 desktop-pr + 1 unsettled PR #201)",
-			resOverlap.Pagination.Total, len(resOverlap.Lanes))
+	if resOverlap.FalseReds.TotalCount != 13 || len(resOverlap.FalseReds.Items) != 13 {
+		t.Fatalf("overlap total=%d len=%d, want 13/13 (12 settled playwright-full + 1 desktop-pr)",
+			resOverlap.FalseReds.TotalCount, len(resOverlap.FalseReds.Items))
 	}
-	if resOverlap.SettledRedLanes != 13 || resOverlap.SettledFalseRedLanes != 1 || resOverlap.UnsettledRedLanes != 1 || resOverlap.StillRedLanes != stillRedCount {
+	if resOverlap.Hero.SettledRedLanes != 13 || resOverlap.Hero.SettledFalseRedLanes != 1 || resOverlap.Hero.UnsettledRedLanes != 1 || resOverlap.Hero.StillRedLanes != stillRedCount+resOverlap.Hero.UnsettledRedLanes {
 		t.Fatalf("overlap counts = settled:%d falseRed:%d unsettled:%d stillRed:%d (want 13/1/1/%d)",
-			resOverlap.SettledRedLanes, resOverlap.SettledFalseRedLanes, resOverlap.UnsettledRedLanes, resOverlap.StillRedLanes, stillRedCount)
+			resOverlap.Hero.SettledRedLanes, resOverlap.Hero.SettledFalseRedLanes, resOverlap.Hero.UnsettledRedLanes, resOverlap.Hero.StillRedLanes, stillRedCount+1)
 	}
-	assertNearPtr(t, "overlap false_red_rate", resOverlap.FalseRedRate, 100.0/13.0, 1e-6)
+	assertNearPtr(t, "overlap false_red_rate", resOverlap.Hero.FalseRedRate, 100.0/13.0, 1e-6)
 
-	sumFilter30 := testKPIFilters(map[string][]string{"window": {"30d"}}, fixedNow, false)
-	overlapSum, err := overlapStore.QuerySummary(ctx, sumFilter30)
-	if err != nil {
-		t.Fatalf("overlap QuerySummary: %v", err)
+	overlapOv := queryOverview(t, overlapStore, "window=30d")
+	overlapCard := overviewCard(t, overlapOv, kpi.MetricPRFalseRedRate)
+	if overlapCard.SampleSize != resOverlap.Hero.SettledRedLanes {
+		t.Fatalf("overlap QueryOverview mismatch: card sample=%d false-red settled=%d", overlapCard.SampleSize, resOverlap.Hero.SettledRedLanes)
 	}
-	if overlapSum.PRFalseRed == nil ||
-		overlapSum.PRFalseRed.SettledRedLanes != resOverlap.SettledRedLanes ||
-		overlapSum.PRFalseRed.SettledFalseRedLanes != resOverlap.SettledFalseRedLanes ||
-		overlapSum.PRFalseRed.UnsettledRedLanes != resOverlap.UnsettledRedLanes {
-		t.Fatalf("overlap QuerySummary mismatch: summary=%+v prsRed settled=%d/%d unsettled=%d",
-			overlapSum.PRFalseRed, resOverlap.SettledRedLanes, resOverlap.SettledFalseRedLanes, resOverlap.UnsettledRedLanes)
-	}
-	assertNearPtr(t, "overlap summary false_red_rate", overlapSum.PRFalseRed.FalseRedRate, 100.0/13.0, 1e-6)
+	assertNearPtr(t, "overlap overview false_red_rate", overlapCard.Value, 100.0/13.0, 1e-6)
 
-	desktopAppFilter := testKPIFilters(map[string][]string{"app": {"desktop"}}, fixedNow, true)
-	resDesktopApp, err := overlapStore.QueryPRsRed(ctx, desktopAppFilter)
-	if err != nil {
-		t.Fatalf("overlap QueryPRsRed(app=desktop): %v", err)
-	}
-	hasDesktopLane := false
-	for _, cl := range resDesktopApp.ConfiguredE2ELanes {
-		if cl.Repository == "mattermost/mattermost" && cl.Lane == "playwright-full" {
-			t.Fatalf("app=desktop unexpectedly included mattermost/mattermost:playwright-full in configured_e2e_lanes: %+v",
-				resDesktopApp.ConfiguredE2ELanes)
-		}
-		if cl.Repository == "mattermost/desktop" && cl.Lane == "desktop-pr" {
-			hasDesktopLane = true
-		}
-	}
-	if !hasDesktopLane {
-		t.Fatalf("app=desktop missing mattermost/desktop:desktop-pr in configured_e2e_lanes: %+v", resDesktopApp.ConfiguredE2ELanes)
+	// Zero author names in the false-red JSON.
+	if rawRes := mustJSON(t, res); strings.Contains(strings.ToLower(rawRes), "author") {
+		t.Fatalf("unexpected author field in QueryFalseRed JSON: %s", rawRes)
 	}
 
-	scopedStore := &kpi.Store{
-		Pool:     env.Pool,
-		Now:      func() time.Time { return fixedNow },
-		E2ELanes: []string{"mattermost/mattermost:playwright-full", "mattermost/mattermost-mobile:mobile-detox-pr", "mattermost/desktop:desktop-pr"},
+	// Overview integration via Store (deterministic fixedNow).
+	overview := queryOverview(t, store, "window=30d")
+	falseRedCard := overviewCard(t, overview, kpi.MetricPRFalseRedRate)
+	if falseRedCard.SampleSize != 14 {
+		t.Fatalf("overview false-red settled sample = %d, want 14", falseRedCard.SampleSize)
 	}
-	resScopedDesktop, err := scopedStore.QueryPRsRed(ctx, desktopAppFilter)
-	if err != nil {
-		t.Fatalf("scoped QueryPRsRed(app=desktop): %v", err)
-	}
-	if len(resScopedDesktop.ConfiguredE2ELanes) != 1 ||
-		resScopedDesktop.ConfiguredE2ELanes[0].Repository != "mattermost/desktop" ||
-		resScopedDesktop.ConfiguredE2ELanes[0].Lane != "desktop-pr" {
-		t.Fatalf("scoped app=desktop configured_e2e_lanes = %+v, want [mattermost/desktop:desktop-pr]", resScopedDesktop.ConfiguredE2ELanes)
-	}
-	mobileAppFilter := testKPIFilters(map[string][]string{"app": {"mobile"}}, fixedNow, true)
-	resScopedMobile, err := scopedStore.QueryPRsRed(ctx, mobileAppFilter)
-	if err != nil {
-		t.Fatalf("scoped QueryPRsRed(app=mobile): %v", err)
-	}
-	if len(resScopedMobile.ConfiguredE2ELanes) != 1 ||
-		resScopedMobile.ConfiguredE2ELanes[0].Repository != "mattermost/mattermost-mobile" ||
-		resScopedMobile.ConfiguredE2ELanes[0].Lane != "mobile-detox-pr" {
-		t.Fatalf("scoped app=mobile configured_e2e_lanes = %+v, want [mattermost/mattermost-mobile:mobile-detox-pr]", resScopedMobile.ConfiguredE2ELanes)
-	}
-
-	// Summary & WeeklySeries & HTTP endpoint checks (including stage=main ignored note + zero author names).
-	rawHTTP := getRaw(t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d&stage=main&sort=pr_desc&page=1&limit=3")
-	if strings.Contains(strings.ToLower(rawHTTP), "author") {
-		t.Fatalf("unexpected author field in /kpi/prs/red JSON: %s", rawHTTP)
-	}
-	httpPRs := getJSON[kpi.PRRedResponse](t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d&stage=main&sort=pr_desc&page=1&limit=3")
-	if len(httpPRs.Lanes) != 3 || httpPRs.Pagination.Total != 16 || httpPRs.Pagination.TotalPages != 6 {
-		t.Fatalf("pagination = %+v len=%d, want 3 rows, total=16, totalPages=6", httpPRs.Pagination, len(httpPRs.Lanes))
-	}
-	if !(httpPRs.Lanes[0].GHPRNumber >= httpPRs.Lanes[1].GHPRNumber && httpPRs.Lanes[1].GHPRNumber >= httpPRs.Lanes[2].GHPRNumber) {
-		t.Fatalf("sort=pr_desc order violated: %d, %d, %d",
-			httpPRs.Lanes[0].GHPRNumber, httpPRs.Lanes[1].GHPRNumber, httpPRs.Lanes[2].GHPRNumber)
-	}
-	hasStageNote := false
-	for _, n := range httpPRs.LaneCoverage.Notes {
-		if strings.Contains(n, `stage="main"`) {
-			hasStageNote = true
-		}
-	}
-	if !hasStageNote {
-		t.Fatalf("expected stage ignored note in lane_coverage.notes, got %v", httpPRs.LaneCoverage.Notes)
-	}
-
-	// Summary integration via Store (deterministic fixedNow).
-	sumFilter := testKPIFilters(map[string][]string{"window": {"30d"}, "stage": {"main"}}, fixedNow, false)
-	summary, err := store.QuerySummary(ctx, sumFilter)
-	if err != nil {
-		t.Fatalf("QuerySummary: %v", err)
-	}
-	if summary.PRFalseRed == nil {
-		t.Fatal("expected summary.PRFalseRed to be populated")
-	}
-	if summary.PRFalseRed.SettledRedLanes != 14 || summary.PRFalseRed.SettledFalseRedLanes != 1 || summary.PRFalseRed.UnsettledRedLanes != 2 {
-		t.Fatalf("summary.PRFalseRed counts = %+v", summary.PRFalseRed)
-	}
-	assertNearPtr(t, "summary.PRFalseRed.FalseRedRate", summary.PRFalseRed.FalseRedRate, wantRate, 1e-6)
-	assertNearPtr(t, "summary.PRFalseRed.PriorFalseRedRate", summary.PRFalseRed.PriorFalseRedRate, 50.0, 1e-6)
+	assertNearPtr(t, "overview false_red_rate", falseRedCard.Value, wantRate, 1e-6)
+	assertNearPtr(t, "overview prior_false_red_rate", falseRedCard.PriorValue, 50.0, 1e-6)
 	weekMonday := func(ts time.Time) string {
 		d := ts.UTC()
 		offset := (int(d.Weekday()) + 6) % 7
@@ -654,7 +676,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 	addWeek(t25h, 1, 0)  // PR #110
 
 	matchedWeeks := 0
-	for _, wp := range summary.WeeklySeries {
+	for _, wp := range overviewWeekly(t, overview) {
 		exp, ok := expectedWeeks[wp.WeekStart]
 		if !ok || exp.settled == 0 {
 			continue
@@ -664,12 +686,7 @@ func TestKPI_PRFalseRedSettledAttributionAndSummaryFixtures(t *testing.T) {
 		assertNearPtr(t, "weekly pr_false_red_rate "+wp.WeekStart, wp.PRFalseRedRate, wantWeekRate, 1e-6)
 	}
 	if matchedWeeks != len(expectedWeeks) {
-		t.Fatalf("matched %d weekly_series entries, want %d", matchedWeeks, len(expectedWeeks))
-	}
-
-	// Verify remaining sort modes return HTTP 200 cleanly.
-	for _, sortVal := range []string{"created_desc", "age_desc", "lane_asc", "reason_asc"} {
-		_ = getJSON[kpi.PRRedResponse](t, env.ServerURL+"/api/v1/kpi/prs/red?sort="+sortVal)
+		t.Fatalf("matched %d weekly_trends entries, want %d", matchedWeeks, len(expectedWeeks))
 	}
 }
 
@@ -822,208 +839,23 @@ func TestKPI_UploadOnlyPRLaneHTTPFlowToPRFalseRed(t *testing.T) {
 		t.Fatalf("timed out waiting for kpi_group_rollups.is_red=true for group %s", beginResp.ReportID)
 	}
 
-	res := getJSON[kpi.PRRedResponse](t, env.ServerURL+"/api/v1/kpi/prs/red?repo=mattermost/desktop")
-	if res.Pagination.Total != 1 || len(res.Lanes) != 1 {
-		t.Fatalf("got total=%d len=%d, want 1", res.Pagination.Total, len(res.Lanes))
-	}
-	row := res.Lanes[0]
-	if row.ReportGroupID != beginResp.ReportID || row.GHPRNumber != 301 || row.HasOrchestration ||
-		row.TestsFailed != 1 || row.Settled || !row.StillRed || row.Reason != kpi.ReasonOther {
-		t.Fatalf("unexpected upload-only PR lane row: %+v", row)
-	}
-}
-
-func TestKPI_PRFalseRedCrossRunAttemptNotTreatedAsRerun(t *testing.T) {
-	env := testenv.Start(t, testenv.WithReaperDisabled())
-	ctx := t.Context()
-
-	fixedNow := time.Now().UTC().Truncate(time.Second)
-	store := &kpi.Store{
-		Pool: env.Pool,
-		Now:  func() time.Time { return fixedNow },
-	}
-	repo := "mattermost/mattermost"
-	t1 := insertTest(t, ctx, env.Pool, repo, "playwright", "h:cross-run", "PR > cross-run")
-	sig401 := insertFailureSig(t, ctx, env, "fp-cross-run-401")
-	sig402 := insertFailureSig(t, ctx, env, "fp-cross-run-402")
-	sig403 := insertFailureSig(t, ctx, env, "fp-cross-run-403")
-	sig404 := insertFailureSig(t, ctx, env, "fp-cross-run-404")
-	prPtr := func(n int) *int { return &n }
-
-	t48h := fixedNow.Add(-48 * time.Hour)
-	t30h := fixedNow.Add(-30 * time.Hour)
-	t25h := fixedNow.Add(-25 * time.Hour)
-
-	// Older green run (run-old, attempt 2) must NOT mark a later red run (run-new, attempt 1) as went_green_on_rerun.
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-401", Commit: "sha-401", RunID: "run-old-401", Attempt: "2",
-		PRNum: prPtr(401), Stage: "pr", CreatedAt: t48h,
-	}, t1, uuid.Nil, "passed")
-
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-401", Commit: "sha-401", RunID: "run-new-401", Attempt: "1",
-		PRNum: prPtr(401), Stage: "pr", CreatedAt: t30h,
-	}, t1, sig401, "failed")
-
-	// Legacy records missing gh_run_id fall back chronologically: older green (attempt 2) ignored, later green matches.
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-402", Commit: "sha-402", RunID: "", Attempt: "2",
-		PRNum: prPtr(402), Stage: "pr", CreatedAt: t48h,
-	}, t1, uuid.Nil, "passed")
-
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-402", Commit: "sha-402", RunID: "", Attempt: "1",
-		PRNum: prPtr(402), Stage: "pr", CreatedAt: t30h,
-	}, t1, sig402, "failed")
-
-	// Separate PR #403 with legacy empty gh_run_id and a genuinely later green rerun.
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-403", Commit: "sha-403", RunID: "", Attempt: "1",
-		PRNum: prPtr(403), Stage: "pr", CreatedAt: t30h,
-	}, t1, sig403, "failed")
-
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-403", Commit: "sha-403", RunID: "", Attempt: "2",
-		PRNum: prPtr(403), Stage: "pr", CreatedAt: t25h,
-	}, t1, uuid.Nil, "passed")
-
-	// PR #404: later green workflow run (run-404-b, attempt 1) after earlier red run (run-404-a, attempt 2) -> chronological rerun match!
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-404", Commit: "sha-404", RunID: "run-404-a", Attempt: "2",
-		PRNum: prPtr(404), Stage: "pr", CreatedAt: t30h,
-	}, t1, sig404, "failed")
-
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-404", Commit: "sha-404", RunID: "run-404-b", Attempt: "1",
-		PRNum: prPtr(404), Stage: "pr", CreatedAt: t25h,
-	}, t1, uuid.Nil, "passed")
-
-	params := testKPIFilters(nil, fixedNow, true)
-	res, err := store.QueryPRsRed(ctx, params)
-	if err != nil {
-		t.Fatalf("QueryPRsRed: %v", err)
-	}
-	byPR := map[int]kpi.RedPRLaneRow{}
-	for _, row := range res.Lanes {
-		byPR[row.GHPRNumber] = row
-	}
-	if row := byPR[401]; row.WentGreenOnRerun || !row.StillRed || row.Reason != kpi.ReasonOther {
-		t.Fatalf("PR #401 cross-run attempt falsely matched rerun: %+v", row)
-	}
-	if row := byPR[402]; row.WentGreenOnRerun || !row.StillRed || row.Reason != kpi.ReasonOther {
-		t.Fatalf("PR #402 legacy older green falsely matched rerun: %+v", row)
-	}
-	if row := byPR[403]; !row.WentGreenOnRerun || row.StillRed || row.Reason != kpi.ReasonWentGreenOnRerun {
-		t.Fatalf("PR #403 legacy later green did not match rerun: %+v", row)
-	}
-	if row := byPR[404]; !row.WentGreenOnRerun || row.StillRed || row.Reason != kpi.ReasonWentGreenOnRerun {
-		t.Fatalf("PR #404 later cross-run green did not match rerun: %+v", row)
-	}
-	if res.SettledRedLanes != 4 || res.SettledFalseRedLanes != 2 {
-		t.Fatalf("counts = settled:%d falseRed:%d, want 4/2", res.SettledRedLanes, res.SettledFalseRedLanes)
-	}
-}
-
-func TestKPI_PRFalseRedSamePRSkippedOnlyAndPaginationGuard(t *testing.T) {
-	env := testenv.Start(t, testenv.WithReaperDisabled())
-	ctx := t.Context()
-
-	fixedNow := time.Now().UTC().Truncate(time.Second)
-	store := &kpi.Store{
-		Pool: env.Pool,
-		Now:  func() time.Time { return fixedNow },
-	}
-
-	const repo = "mattermost/mattermost"
-	t1 := insertTest(t, ctx, env.Pool, repo, "playwright", "h:pr-guard-t1", "Guard > t1")
-	sig405 := insertFailureSig(t, ctx, env, "fp-guard-405")
-	sig406 := insertFailureSig(t, ctx, env, "fp-guard-406")
-	prPtr := func(n int) *int { return &n }
-
-	t30h := fixedNow.Add(-30 * time.Hour)
-	t25h := fixedNow.Add(-25 * time.Hour)
-
-	// PR #405 fails on sha-shared, while a DIFFERENT PR #999 passes on the exact same commit/lane.
-	// PR #405 must NOT count as went_green_on_rerun or lose still_red.
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-405", Commit: "sha-shared", RunID: "run-405", Attempt: "1",
-		PRNum: prPtr(405), Stage: "pr", CreatedAt: t30h,
-	}, t1, sig405, "failed")
-
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-999", Commit: "sha-shared", RunID: "run-999", Attempt: "1",
-		PRNum: prPtr(999), Stage: "pr", CreatedAt: t25h,
-	}, t1, uuid.Nil, "passed")
-
-	// PR #406 fails on attempt 1 and reruns attempt 2 with ONLY skipped tests (0 passed/flaky).
-	// Skipped-only rerun must NOT clear PR #406 or mark it false red.
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-406", Commit: "sha-406", RunID: "run-406", Attempt: "1",
-		PRNum: prPtr(406), Stage: "pr", CreatedAt: t30h,
-	}, t1, sig406, "failed")
-
-	seedRun(t, ctx, env, groupSeed{
-		Framework: "playwright", Name: "playwright-full", Status: "completed",
-		Repo: repo, Branch: "pr-406", Commit: "sha-406", RunID: "run-406", Attempt: "2",
-		PRNum: prPtr(406), Stage: "pr", CreatedAt: t25h,
-	}, t1, uuid.Nil, "skipped")
-
-	params := testKPIFilters(nil, fixedNow, true)
-	res, err := store.QueryPRsRed(ctx, params)
-	if err != nil {
-		t.Fatalf("QueryPRsRed: %v", err)
-	}
-	byPR := map[int]kpi.RedPRLaneRow{}
-	for _, row := range res.Lanes {
-		byPR[row.GHPRNumber] = row
-	}
-	if row, ok := byPR[405]; !ok || row.WentGreenOnRerun || !row.StillRed {
-		t.Fatalf("PR #405 affected by different PR #999: %+v", row)
-	}
-	if row, ok := byPR[406]; !ok || row.WentGreenOnRerun || !row.StillRed {
-		t.Fatalf("PR #406 cleared by skipped-only rerun: %+v", row)
-	}
-	if res.SettledRedLanes != 2 || res.SettledFalseRedLanes != 0 {
-		t.Fatalf("counts = settled:%d falseRed:%d, want 2/0", res.SettledRedLanes, res.SettledFalseRedLanes)
-	}
-
-	// Overflowing pagination must fail validation directly on Store.
-	badFilter := params
-	badFilter.Page = math.MaxInt/4 + 2
-	badFilter.Limit = 4
-	if _, qErr := store.QueryPRsRed(ctx, badFilter); !errors.Is(qErr, kpi.ErrValidation) {
-		t.Fatalf("QueryPRsRed overflow err = %v, want ErrValidation", qErr)
+	res := queryFalseRed(t, &kpi.Store{Pool: env.Pool}, "repo=mattermost/desktop")
+	if res.Hero.UnsettledRedLanes != 1 || res.Hero.SettledRedLanes != 0 || res.FalseReds.TotalCount != 0 {
+		t.Fatalf("got unsettled=%d settled=%d rows=%d, want 1/0/0", res.Hero.UnsettledRedLanes, res.Hero.SettledRedLanes, res.FalseReds.TotalCount)
 	}
 }
 
 func testKPIFilters(q url.Values, now time.Time, withPagination bool) kpi.FilterParams {
-	f := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
+	return kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
 		DefaultWindow:  kpi.Window30d,
 		DefaultSort:    kpi.SortCreatedDesc,
-		AllowedSorts:   []string{kpi.SortCreatedDesc, kpi.SortAgeDesc, kpi.SortPRDesc, kpi.SortLaneAsc, kpi.SortReasonAsc},
 		WithPagination: withPagination,
 	}).Filters
-	if withPagination {
-		f.Page = 1
-		f.Limit = 50
-	}
-	return f
 }
 
 func window30dForTest() string { return kpi.Window30d }
 
-func TestKPI_PRFalseRedTestStatsJSONGreenRerunAndSinglePlatform(t *testing.T) {
+func prFalseRedTestStatsJSONGreenRerunAndSinglePlatform(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
@@ -1065,16 +897,17 @@ func TestKPI_PRFalseRedTestStatsJSONGreenRerunAndSinglePlatform(t *testing.T) {
 			"window":   {kpi.Window30d},
 			"platform": {platform},
 		}, fixedNow, true)
-		res, err := store.QueryPRsRed(ctx, params)
+		res, err := store.QueryFalseRed(ctx, params, "", "")
 		if err != nil {
-			t.Fatalf("QueryPRsRed(platform=%q): %v", platform, err)
+			t.Fatalf("QueryFalseRed(platform=%q): %v", platform, err)
 		}
-		if res.SettledRedLanes != 1 || res.SettledFalseRedLanes != 1 || res.StillRedLanes != 0 {
+		if res.Hero.SettledRedLanes != 1 || res.Hero.SettledFalseRedLanes != 1 || res.Hero.StillRedLanes != 0 {
 			t.Fatalf("platform=%q counts = settled:%d falseRed:%d stillRed:%d, want 1/1/0",
-				platform, res.SettledRedLanes, res.SettledFalseRedLanes, res.StillRedLanes)
+				platform, res.Hero.SettledRedLanes, res.Hero.SettledFalseRedLanes, res.Hero.StillRedLanes)
 		}
-		if len(res.Lanes) != 1 || !res.Lanes[0].WentGreenOnRerun || res.Lanes[0].StillRed || res.Lanes[0].Reason != "went_green_on_rerun" {
-			t.Fatalf("platform=%q lane = %+v, want went_green_on_rerun & !still_red", platform, res.Lanes)
+		lanes := res.FalseReds.Items
+		if len(lanes) != 1 || !lanes[0].WentGreenOnRerun || lanes[0].StillRed || lanes[0].Reason != "went_green_on_rerun" {
+			t.Fatalf("platform=%q lane = %+v, want went_green_on_rerun & !still_red", platform, lanes)
 		}
 	}
 }

@@ -1,7 +1,6 @@
 package kpi
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net/url"
 	"slices"
@@ -14,15 +13,16 @@ import (
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 )
 
-const allAlias = "all"
+const (
+	allAlias   = "all"
+	maxKPIPage = 1000
+)
 
 // AllowlistOptions configures permissive allowlist query parsing for redesigned KPI endpoints.
 type AllowlistOptions struct {
 	DefaultWindow  string
-	AllowedWindows []string
 	DefaultSort    string
 	AllowedSorts   []string
-	AllowedStages  []string
 	WithPagination bool
 }
 
@@ -75,10 +75,7 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 	if defaultWindow == "" {
 		defaultWindow = Window30d
 	}
-	allowedWindows := opts.AllowedWindows
-	if len(allowedWindows) == 0 {
-		allowedWindows = []string{Window7d, Window14d, Window30d, Window90d, Window6m}
-	}
+	allowedWindows := []string{Window7d, Window14d, Window30d, Window90d, Window6m}
 
 	window := strings.TrimSpace(q.Get("window"))
 	if window == "" {
@@ -106,11 +103,7 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 
 	stage := strings.TrimSpace(q.Get("stage"))
 	if stage != "" {
-		validStage := isValidStage(stage)
-		if len(opts.AllowedStages) > 0 {
-			validStage = slices.Contains(opts.AllowedStages, stage)
-		}
-		if !validStage {
+		if !isValidStage(stage) {
 			notices = append(notices, fmt.Sprintf("invalid stage %q; cleared", stage))
 			stage = ""
 		}
@@ -141,7 +134,7 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 		sortBy = opts.DefaultSort
 	}
 
-	var limit int
+	var limit, page int
 	var cursor string
 	if opts.WithPagination {
 		limit = DefaultKeysetLimit
@@ -158,13 +151,17 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 			}
 		}
 
-		if rawCursor := strings.TrimSpace(q.Get("cursor")); rawCursor != "" {
-			if isValidCursorSyntax(rawCursor) {
-				cursor = rawCursor
+		page = 1
+		if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+			n, err := strconv.Atoi(rawPage)
+			if err != nil || n < 1 || n > maxKPIPage {
+				notices = append(notices, fmt.Sprintf("invalid page %q; defaulted to 1", rawPage))
 			} else {
-				notices = append(notices, "invalid cursor; reset to first page")
+				page = n
 			}
 		}
+
+		cursor = strings.TrimSpace(q.Get("cursor"))
 	}
 
 	curFrom, curTo, priorFrom, priorTo := WindowBounds(now, days)
@@ -180,6 +177,7 @@ func ParseKPIQuery(q url.Values, now time.Time, opts AllowlistOptions) Sanitized
 			Platform:      platform,
 			Window:        window,
 			Sort:          sortBy,
+			Page:          page,
 			Limit:         limit,
 			WindowDays:    days,
 			From:          curFrom,
@@ -210,39 +208,6 @@ func sanitizeTextFilter(name, raw string, maxLen int, notices *[]string) string 
 	return val
 }
 
-func isValidCursorSyntax(raw string) bool {
-	if len(raw) == 0 || len(raw) > maxCursorLen {
-		return false
-	}
-	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
-		return false
-	}
-	_, err := base64.RawURLEncoding.DecodeString(raw)
-	return err == nil
-}
-
-// ParseKPIEndpointQuery combines permissive raw-query parsing and allowlist validation,
-// returning both the SanitizedQuery (with non-nil Notices) and parsed url.Values for
-// endpoint-specific parameter sanitization.
-func ParseKPIEndpointQuery(rawQuery string, now time.Time, opts AllowlistOptions) (SanitizedQuery, url.Values) {
-	q, rawNotices := ParseRawQueryPermissive(rawQuery)
-	sq := ParseKPIQuery(q, now, opts)
-	if len(rawNotices) > 0 {
-		merged := make([]string, 0, len(rawNotices)+len(sq.Notices))
-		for _, n := range rawNotices {
-			AppendNoticeUnique(&merged, n)
-		}
-		for _, n := range sq.Notices {
-			AppendNoticeUnique(&merged, n)
-		}
-		sq.Notices = merged
-	}
-	if sq.Notices == nil {
-		sq.Notices = []string{}
-	}
-	return sq, q
-}
-
 // AppendNoticeUnique appends msg to notices if it is non-empty and not already present.
 func AppendNoticeUnique(notices *[]string, msg string) {
 	if notices == nil || msg == "" {
@@ -251,22 +216,6 @@ func AppendNoticeUnique(notices *[]string, msg string) {
 	if !slices.Contains(*notices, msg) {
 		*notices = append(*notices, msg)
 	}
-}
-
-// DecodeCursorPermissive decodes an opaque pagination cursor, appending a fallback notice
-// and returning (zero, false) when the cursor is malformed or fails validate.
-func DecodeCursorPermissive[T any](raw string, validate func(T) bool, notices *[]string) (T, bool) {
-	var zero T
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return zero, false
-	}
-	cur, err := DecodeCursor[T](trimmed)
-	if err != nil || (validate != nil && !validate(cur)) {
-		AppendNoticeUnique(notices, "invalid cursor; reset to first page")
-		return zero, false
-	}
-	return cur, true
 }
 
 // SanitizeEnumParam validates an enum query parameter against allowed values (with optional aliases),

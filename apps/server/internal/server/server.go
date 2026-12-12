@@ -31,6 +31,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/session"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/htmlpage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -83,7 +84,6 @@ type Deps struct {
 	CORSAllowedOrigins []string
 	KPIE2ELanes        []string
 	KPICacheTTL        time.Duration
-	KPICacheDisabled   bool
 	KPIMaxConcurrent   int
 	KPIRateLimitPerMin int
 	KPIStore           *kpi.Store // optional — constructed from above KPI settings when nil
@@ -143,7 +143,6 @@ func Build(d Deps) chi.Router {
 			Pool:                 d.Pool,
 			E2ELanes:             d.KPIE2ELanes,
 			CacheTTL:             d.KPICacheTTL,
-			CacheDisabled:        d.KPICacheDisabled,
 			MaxConcurrentQueries: d.KPIMaxConcurrent,
 		}
 	}

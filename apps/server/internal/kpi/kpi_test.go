@@ -1,7 +1,6 @@
 package kpi
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -335,79 +334,6 @@ func TestComputeWindowRates_ScopedFirstSeenBoundPreventsCrossScopeBleed(t *testi
 	}
 }
 
-func TestBuildTriageSummary_MetricsAndZeroDenominators(t *testing.T) {
-	t.Run("zero_denominators_return_nil_and_empty_label_mix", func(t *testing.T) {
-		got := buildTriageSummary(dailyTriageAgg{}, timedOutSplit{}, map[string]int{})
-		if got.RunCoverageRate != nil || got.TestCoverageRate != nil || got.VerdictReuseRate != nil || got.RunCompletion.CompletionRate != nil {
-			t.Fatalf("expected all nil rates for zero denominators, got %+v", got)
-		}
-		if got.LabelMix == nil || len(got.LabelMix) != 0 {
-			t.Fatalf("expected non-nil empty LabelMix, got %#v", got.LabelMix)
-		}
-	})
-
-	t.Run("timed_out_partition_avoids_double_count_and_drop", func(t *testing.T) {
-		// Suppose 5 total runs:
-		// - 2 completed (1 orch=completed, 1 orch=timed_out)
-		// - 1 incomplete (orch=null)
-		// - 2 in_progress (1 orch=in_progress, 1 orch=timed_out)
-		// So dl totals: total=5, completed=2, incomplete=1, in_progress=2
-		// timedOutSplit: total=2, completed=1, incomplete=0, in_progress=1
-		// Disjoint: completed=1, incomplete=1, in_progress=1, timed_out=2 (sum = 5!)
-		// completion_rate = 1 / (5 - 1) * 100 = 25.0%
-		agg := dailyTriageAgg{
-			totalRuns:              5,
-			completedRuns:          2,
-			incompleteRuns:         1,
-			inProgressRuns:         2,
-			failedRunsCount:        4,
-			triagedRunsCount:       3,
-			failedTestOccurrences:  10,
-			triagedTestOccurrences: 5,
-			verdictsTotal:          4,
-			verdictsReused:         1,
-		}
-		to := timedOutSplit{
-			total:      2,
-			completed:  1,
-			incomplete: 0,
-			inProgress: 1,
-		}
-		labels := map[string]int{
-			"product-bug": 1,
-			"infra":       2,
-			"flaky-infra": 1,
-		}
-		got := buildTriageSummary(agg, to, labels)
-		if got.RunCoverageRate == nil || *got.RunCoverageRate != 75.0 {
-			t.Fatalf("RunCoverageRate = %v, want 75.0", got.RunCoverageRate)
-		}
-		if got.TestCoverageRate == nil || *got.TestCoverageRate != 50.0 {
-			t.Fatalf("TestCoverageRate = %v, want 50.0", got.TestCoverageRate)
-		}
-		if got.VerdictReuseRate == nil || *got.VerdictReuseRate != 25.0 {
-			t.Fatalf("VerdictReuseRate = %v, want 25.0", got.VerdictReuseRate)
-		}
-		rc := got.RunCompletion
-		if rc.TotalRuns != 5 || rc.CompletedRuns != 1 || rc.IncompleteRuns != 1 || rc.InProgressRuns != 1 || rc.TimedOutRuns != 2 {
-			t.Fatalf("unexpected RunCompletion counts: %+v", rc)
-		}
-		if rc.CompletionRate == nil || *rc.CompletionRate != 25.0 {
-			t.Fatalf("CompletionRate = %v, want 25.0", rc.CompletionRate)
-		}
-		if len(got.LabelMix) != 3 {
-			t.Fatalf("LabelMix len = %d, want 3", len(got.LabelMix))
-		}
-		// Sorted by count DESC, label ASC: infra (2, 50%), flaky-infra (1, 25%), product-bug (1, 25%)
-		if got.LabelMix[0].Label != "infra" || got.LabelMix[0].Count != 2 || got.LabelMix[0].Share != 50.0 {
-			t.Fatalf("LabelMix[0] = %+v, want infra/2/50", got.LabelMix[0])
-		}
-		if got.LabelMix[1].Label != "flaky-infra" || got.LabelMix[2].Label != "product-bug" {
-			t.Fatalf("LabelMix tie-break order = %+v", got.LabelMix)
-		}
-	})
-}
-
 func TestClassifyTestState(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays) // 2026-11-13 00:00:00 UTC
@@ -429,35 +355,34 @@ func TestClassifyTestState(t *testing.T) {
 			t.Fatalf("%s: got (%q, %v), want (%q, %v)", tc.name, state, flaky, tc.wantState, tc.wantFlaky)
 		}
 	}
+
+	olderFirstSeen := curFrom14d.Add(-10 * 24 * time.Hour)
+	ongoingFirstSeen := curFrom14d.Add(-25 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name                                         string
+		flaky14d, flakyWin, commits, hist, runsAfter int
+		firstSeen                                    time.Time
+		wantState                                    string
+		wantFlaky                                    bool
+	}{
+		{"fixed after >= 5 runs since last flaky", 0, 0, 8, 1, 5, olderFirstSeen, TestStateFixed, false},
+		{"under-threshold runs fall back to known", 0, 0, 4, 1, 4, olderFirstSeen, TestStateKnown, false},
+		{"1 flaky commit in 14d is not fixed", 1, 1, 8, 1, 10, olderFirstSeen, TestStateKnown, false},
+		{">= 2 flaky commits in 14d stay flaky", 2, 2, 8, 2, 10, olderFirstSeen, TestStateFlaky, true},
+		{"ongoing slice in selected window is not fixed", 0, 2, 10, 2, 5, ongoingFirstSeen, TestStateKnown, false},
+		{"single older mixed commit is fixed", 0, 1, 10, 1, 5, ongoingFirstSeen, TestStateFixed, false},
+		{"fully clean window is fixed", 0, 0, 10, 2, 5, ongoingFirstSeen, TestStateFixed, false},
+		{"14d flaky wins over window history", 2, 2, 10, 2, 5, ongoingFirstSeen, TestStateFlaky, true},
+	} {
+		state, flaky := classifyTestStateWithWindowHistory(tc.flaky14d, tc.flakyWin, tc.commits, tc.hist, tc.runsAfter, tc.firstSeen, curFrom14d)
+		if state != tc.wantState || flaky != tc.wantFlaky {
+			t.Fatalf("%s: got (%q, %v), want (%q, %v)", tc.name, state, flaky, tc.wantState, tc.wantFlaky)
+		}
+	}
 }
 
-func TestClassifyTestStateWithHistory(t *testing.T) {
+func TestBuildTestDetailRunPoint_BlankStatusesAndEmptyRepoName(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays)
-
-	// Fixed: 0 flaky commits in trailing 14d, historical flakiness > 0, and >= 5 runs after last_flaky_date.
-	state, flaky := classifyTestStateWithWindowHistory(0, 0, 8, 1, 5, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
-	if state != TestStateFixed || flaky {
-		t.Fatalf("fixed got (%q, %v), want (fixed, false)", state, flaky)
-	}
-
-	// Not enough runs after last flaky (< 5) falls back to known when older than 14d and >= 2 commits.
-	state, flaky = classifyTestStateWithWindowHistory(0, 0, 4, 1, 4, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
-	if state != TestStateKnown || flaky {
-		t.Fatalf("under-threshold runs got (%q, %v), want (known, false)", state, flaky)
-	}
-
-	// 1 flaky commit in trailing 14d is not fixed even with >= 5 runs.
-	state, flaky = classifyTestStateWithWindowHistory(1, 1, 8, 1, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
-	if state != TestStateKnown || flaky {
-		t.Fatalf("1 recent flaky commit got (%q, %v), want (known, false)", state, flaky)
-	}
-
-	// >= 2 flaky commits in trailing 14d stays flaky even with >= 5 runs.
-	state, flaky = classifyTestStateWithWindowHistory(2, 2, 8, 2, 10, curFrom14d.Add(-10*24*time.Hour), curFrom14d)
-	if state != TestStateFlaky || !flaky {
-		t.Fatalf("flaky got (%q, %v), want (flaky, true)", state, flaky)
-	}
 
 	// Blank status attempts are skipped (never failed/flaky) in buildTestDetailRunPoint.
 	pt, affected := buildTestDetailRunPoint(
@@ -479,20 +404,6 @@ func TestClassifyTestStateWithHistory(t *testing.T) {
 	// RepoDisplayName("") remains safe empty string for non-header callers.
 	if got := RepoDisplayName(""); got != "" {
 		t.Fatalf("RepoDisplayName(\"\") = %q, want \"\"", got)
-	}
-}
-
-func TestPaginationOverflowValidation(t *testing.T) {
-	// Defense-in-depth: store query methods reject overflowing/invalid pagination even if called directly.
-	store := &Store{Pool: new(pgxpool.Pool)}
-	for _, bad := range []FilterParams{
-		{Page: 999999999999999999, Limit: 50},
-		{Page: 0, Limit: 50},
-		{Page: 1, Limit: 0},
-	} {
-		if _, err := store.QueryPRsRed(t.Context(), bad); !errors.Is(err, ErrValidation) {
-			t.Fatalf("QueryPRsRed(%+v): err = %v, want ErrValidation", bad, err)
-		}
 	}
 }
 
@@ -524,6 +435,19 @@ func TestWindowBoundsAndZeroDenominatorGuards(t *testing.T) {
 			}
 		})
 	}
+
+	if got := pctPtr(0, 0); got != nil {
+		t.Fatalf("pctPtr(0, 0) = %v, want nil", *got)
+	}
+	if got := pctPtr(5, 0); got != nil {
+		t.Fatalf("pctPtr(5, 0) = %v, want nil", *got)
+	}
+	if got := pctPtr(1, -2); got != nil {
+		t.Fatalf("pctPtr(1, -2) = %v, want nil", *got)
+	}
+	if got := pctPtr(3, 4); got == nil || *got != 75.0 {
+		t.Fatalf("pctPtr(3, 4) = %v, want 75.0", got)
+	}
 }
 
 func TestNilPoolAndStoreGuards(t *testing.T) {
@@ -536,22 +460,16 @@ func TestNilPoolAndStoreGuards(t *testing.T) {
 		if _, err := store.QueryMetricDetail(ctx, "main-pass", p); err == nil {
 			t.Fatal("QueryMetricDetail with nil store/pool should fail")
 		}
-		if _, err := store.QuerySummary(ctx, p); err == nil {
-			t.Fatal("QuerySummary with nil store/pool should fail")
-		}
-		if _, err := store.QueryFlakyIndex(ctx, p, FlakyStateAll, "", ""); err == nil {
+		if _, err := store.QueryFlakyIndex(ctx, p, FlakyStateAll, ""); err == nil {
 			t.Fatal("QueryFlakyIndex with nil store/pool should fail")
-		}
-		if _, err := store.QueryPRsRed(ctx, p); err == nil {
-			t.Fatal("QueryPRsRed with nil store/pool should fail")
 		}
 		if _, err := store.QueryFalseRed(ctx, p, "", ""); err == nil {
 			t.Fatal("QueryFalseRed with nil store/pool should fail")
 		}
-		if _, err := store.QueryFailuresIndex(ctx, p, FailuresTabAll, "", "", "", ""); err == nil {
+		if _, err := store.QueryFailuresIndex(ctx, p, FailuresTabAll, "", "", ""); err == nil {
 			t.Fatal("QueryFailuresIndex with nil store/pool should fail")
 		}
-		if _, err := store.QueryTriageIndex(ctx, p, TriageFilterAll, ""); err == nil {
+		if _, err := store.QueryTriageIndex(ctx, p, TriageFilterAll); err == nil {
 			t.Fatal("QueryTriageIndex with nil store/pool should fail")
 		}
 		if _, err := store.QueryFailureDetail(ctx, uuid.New(), p); err == nil {
@@ -577,6 +495,52 @@ func TestFailureHistoryStart_CoversFullClassifierWindow(t *testing.T) {
 	want := to.AddDate(0, 0, -failureHistoryMaxDays)
 	if !got.Equal(want) {
 		t.Fatalf("failureHistoryStart(14d) = %s, want %s (365d classifier history)", got, want)
+	}
+}
+
+func TestAggregateGroupSlices_PairScopedVerdict(t *testing.T) {
+	t1, t2 := uuid.New(), uuid.New()
+	s1, s2 := uuid.New(), uuid.New()
+	results := []testResultRow{
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s1, s2}}, // matches (t1, s1) -> triaged
+		{TestID: t1, Verdict: "failed", SignatureIDs: []uuid.UUID{s2}},     // same test, diff sig -> untriaged
+		{TestID: t2, Verdict: "failed", SignatureIDs: []uuid.UUID{s1}},     // diff test, same sig -> untriaged
+	}
+	all, perPlat := aggregateGroupSlices(results, []string{""}, []verdictRow{{TestID: &t1, SignatureID: &s1}}, "1")
+	if all.FailedTestOccurrences != 4 || all.TriagedTestOccurrences != 2 {
+		t.Fatalf("all = %d failed / %d triaged, want 4 failed / 2 triaged", all.FailedTestOccurrences, all.TriagedTestOccurrences)
+	}
+	if p := perPlat[""]; p.TriagedTestOccurrences != 2 {
+		t.Fatalf("perPlat triaged = %d, want 2", p.TriagedTestOccurrences)
+	}
+}
+
+func TestComputeWindowRates_AffectedRuns7dUsesAllHistoryTests(t *testing.T) {
+	today := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	todayDay := utcDayNum(today)
+	curFromDay := utcDayNum(today.AddDate(0, 0, -6))
+
+	acc := newSigAccum(nil)
+	acc.addMetricRow(dailySigMetricRow{
+		MetricDate:      today.AddDate(0, 0, -10),
+		OccurrenceCount: 1,
+		RawAttemptCount: 1,
+		GroupCount:      1,
+		LastSeenAt:      today.AddDate(0, 0, -10),
+	}, curFromDay, todayDay)
+
+	runsByDay := map[int64]int{
+		todayDay - 2: 550,
+	}
+	winRunsByDay := map[int64]int{}
+
+	rates := computeWindowRates(acc, runsByDay, winRunsByDay, curFromDay, todayDay, nil)
+	if rates.state != FailureStateQuiet {
+		t.Fatalf("state = %q, want Quiet", rates.state)
+	}
+	if rates.affectedRuns7d != 550 || rates.affectedRunsWin != 0 {
+		t.Fatalf("affectedRuns7d=%d affectedRunsWin=%d, want 550 and 0", rates.affectedRuns7d, rates.affectedRunsWin)
 	}
 }
 

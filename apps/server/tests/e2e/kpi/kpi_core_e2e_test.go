@@ -100,7 +100,23 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	assertRegclass(true)
 }
 
-func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
+// TestKPI_HandComputedOverviewAndFlakyFixtures pins hand-computed overview and flaky
+// metrics on QueryOverview and QueryFlakyIndex, one isolated fixture per row.
+func TestKPI_HandComputedOverviewAndFlakyFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"summary and flaky", handComputedSummaryAndFlakyFixtures},
+		{"timed-out strict pass rate, 14d flaky coverage, per-app prior, first attempt skipped", timedOutStrictPassRate14dFlakyCoveragePerAppPriorAndFirstAttemptSkipped},
+		{"out-of-window flaky, mixed lane, oldest sweep, for-share", summaryVersionOutOfWindowFlakyMixedLaneOldestSweepAndForShare},
+		{"two-platform mobile flaky scope", twoPlatformMobileCase},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func handComputedSummaryAndFlakyFixtures(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 	now := time.Now().UTC()
@@ -111,85 +127,85 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 	priorDay := today.AddDate(0, 0, -35)
 
 	// Seed tests across Playwright, Cypress, Detox (mobile).
-	pwPass1 := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pw-pass-1", "Login > pass 1")
-	pwPass2 := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pw-pass-2", "Login > pass 2")
-	pwFlaky := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pw-flaky", "Channel > flaky retry")
-	pwFail := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pw-fail", "Channel > always fail")
-	pwSkip := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pw-skip", "Channel > skipped")
-	pwOnceFlaky := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:pw-once-flaky", "Search > single commit flaky")
+	pwPass1 := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pw-pass-1", "Login > pass 1")
+	pwPass2 := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pw-pass-2", "Login > pass 2")
+	pwFlaky := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pw-flaky", "Channel > flaky retry")
+	pwFail := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pw-fail", "Channel > always fail")
+	pwSkip := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pw-skip", "Channel > skipped")
+	pwOnceFlaky := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:pw-once-flaky", "Search > single commit flaky")
 
-	cyPass := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "cypress", "h:cy-pass", "Cypress > pass")
-	cyFlaky := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "cypress", "h:cy-flaky", "Cypress > flaky single row")
+	cyPass := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "cypress", "h:cy-pass", "Cypress > pass")
+	cyFlaky := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "cypress", "h:cy-flaky", "Cypress > flaky single row")
 
-	mobDetox := insertTest(t, ctx, env.Pool, "mattermost/mattermost-mobile", "detox", "h:mob-detox", "Mobile > login")
-	desktopTest := insertTest(t, ctx, env.Pool, "mattermost/desktop", "playwright", "h:desk-pass", "Desktop > launch")
+	mobDetox := testenv.InsertTest(t, env.Pool, "mattermost/mattermost-mobile", "detox", "h:mob-detox", "Mobile > login")
+	desktopTest := testenv.InsertTest(t, env.Pool, "mattermost/desktop", "playwright", "h:desk-pass", "Desktop > launch")
 
 	// ---- KPI 1 Main Fixtures ----
 	// 1. Current main Playwright orchestrated lane (attempt 1, has retried unit, completed green).
 	// Tests: pwPass1 (pass), pwPass2 (pass), pwFlaky (failed+passed -> flaky), pwFail (fail), pwSkip (skipped -> excluded).
 	// Attempt 1 tests run = 4, first_attempt_passed = 2.
-	gMainPW := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gMainPW := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pw-main", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "main-sha-1",
 		RunID: "main-1", Attempt: "1", Stage: "main", CreatedAt: curDay,
 		DurMs: int64Ptr(50000),
 	}, 0, true)
-	sMainPW := insertReportSuite(t, ctx, env.Pool, gMainPW, "e2e-pw-main", "", "Suite")
-	insertCase(t, ctx, env.Pool, sMainPW, pwPass1, "pass 1", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMainPW, pwPass2, "pass 2", "passed", 0, "", 1)
-	insertCase(t, ctx, env.Pool, sMainPW, pwFlaky, "flaky retry", "failed", 0, "", 2)
-	insertCase(t, ctx, env.Pool, sMainPW, pwFlaky, "flaky retry", "passed", 1, "", 3)
-	insertCase(t, ctx, env.Pool, sMainPW, pwFail, "always fail", "failed", 0, "", 4)
-	insertCase(t, ctx, env.Pool, sMainPW, pwSkip, "skipped", "skipped", 0, "", 5)
+	sMainPW := testenv.InsertReportSuite(t, env.Pool, gMainPW, "e2e-pw-main", "", "Suite")
+	testenv.InsertCase(t, env.Pool, sMainPW, pwPass1, "pass 1", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMainPW, pwPass2, "pass 2", "passed", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, sMainPW, pwFlaky, "flaky retry", "failed", 0, "", 2)
+	testenv.InsertCase(t, env.Pool, sMainPW, pwFlaky, "flaky retry", "passed", 1, "", 3)
+	testenv.InsertCase(t, env.Pool, sMainPW, pwFail, "always fail", "failed", 0, "", 4)
+	testenv.InsertCase(t, env.Pool, sMainPW, pwSkip, "skipped", "skipped", 0, "", 5)
 	mustRefresh(t, ctx, env.Pool, gMainPW)
 
 	// 2. Current main Playwright attempt 2 (must be IGNORED by KPI 1 primary & secondary!).
-	gMainPWAtt2 := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gMainPWAtt2 := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pw-main", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "main-sha-1",
 		RunID: "main-1", Attempt: "2", Stage: "main", CreatedAt: curDay,
 		DurMs: int64Ptr(15000),
 	}, 0, false)
-	sMainPW2 := insertReportSuite(t, ctx, env.Pool, gMainPWAtt2, "e2e-pw-main", "", "Suite")
-	insertCase(t, ctx, env.Pool, sMainPW2, pwPass1, "pass 1", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMainPW2, pwPass2, "pass 2", "passed", 0, "", 1)
-	insertCase(t, ctx, env.Pool, sMainPW2, pwFail, "always fail", "passed", 0, "", 2)
+	sMainPW2 := testenv.InsertReportSuite(t, env.Pool, gMainPWAtt2, "e2e-pw-main", "", "Suite")
+	testenv.InsertCase(t, env.Pool, sMainPW2, pwPass1, "pass 1", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMainPW2, pwPass2, "pass 2", "passed", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, sMainPW2, pwFail, "always fail", "passed", 0, "", 2)
 	mustRefresh(t, ctx, env.Pool, gMainPWAtt2)
 
 	// 3. Current main Cypress orchestrated lane (placed in prior UTC week within current 14d/30d windows).
 	// Tests: cyPass (passed, retry 0 -> first_attempt_passed=true), cyFlaky (single row status='flaky', retry_count=1 -> NOT first_attempt_passed!).
 	// Attempt 1 tests run = 2, first_attempt_passed = 1.
-	gMainCY := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gMainCY := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "cypress", Name: "e2e-cy-main", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "main-sha-2",
 		RunID: "main-2", Attempt: "1", Stage: "main", CreatedAt: curDayPrevWeek,
 		DurMs: int64Ptr(40000),
 	}, 0, false)
-	sMainCY := insertReportSuite(t, ctx, env.Pool, gMainCY, "e2e-cy-main", "", "Cypress")
-	insertCase(t, ctx, env.Pool, sMainCY, cyPass, "cy pass", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sMainCY, cyFlaky, "cy flaky", "flaky", 1, "", 1)
+	sMainCY := testenv.InsertReportSuite(t, env.Pool, gMainCY, "e2e-cy-main", "", "Cypress")
+	testenv.InsertCase(t, env.Pool, sMainCY, cyPass, "cy pass", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sMainCY, cyFlaky, "cy flaky", "flaky", 1, "", 1)
 	mustRefresh(t, ctx, env.Pool, gMainCY)
 
 	// 4. Current main Desktop upload-only lane (attempt 1, no orchestration -> excluded from strict lane pass rate).
 	// Tests: desktopTest (passed, retry 0 -> first_attempt_passed=true).
-	gMainDesk := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMainDesk := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "desktop-main", Status: "completed",
 		Repo: "mattermost/desktop", Branch: "main", Commit: "desk-sha-1",
 		RunID: "desk-1", Attempt: "1", Stage: "main", CreatedAt: curDay,
 	})
-	sMainDesk := insertReportSuite(t, ctx, env.Pool, gMainDesk, "desktop-main", "", "Desktop")
-	insertCase(t, ctx, env.Pool, sMainDesk, desktopTest, "launch", "passed", 0, "", 0)
+	sMainDesk := testenv.InsertReportSuite(t, env.Pool, gMainDesk, "desktop-main", "", "Desktop")
+	testenv.InsertCase(t, env.Pool, sMainDesk, desktopTest, "launch", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gMainDesk)
 
 	// 5. Prior window main Playwright lane (1 passed, 1 failed -> 50% test rate, 0% lane rate).
-	gPriorMain := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gPriorMain := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pw-main", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "prior-main-sha",
 		RunID: "prior-main-1", Attempt: "1", Stage: "main", CreatedAt: priorDay,
 	}, 1, true)
-	sPriorMain := insertReportSuite(t, ctx, env.Pool, gPriorMain, "e2e-pw-main", "", "Suite")
-	insertCase(t, ctx, env.Pool, sPriorMain, pwPass1, "pass 1", "passed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sPriorMain, pwFail, "always fail", "failed", 0, "", 1)
+	sPriorMain := testenv.InsertReportSuite(t, env.Pool, gPriorMain, "e2e-pw-main", "", "Suite")
+	testenv.InsertCase(t, env.Pool, sPriorMain, pwPass1, "pass 1", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sPriorMain, pwFail, "always fail", "failed", 0, "", 1)
 	mustRefresh(t, ctx, env.Pool, gPriorMain)
 
 	// ---- KPI 5 PR Duration Fixtures + KPI 3 Flaky Fixtures ----
@@ -199,88 +215,88 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 	// Also test pwOnceFlaky single-commit mixed outcome (must be excluded from KPI 3).
 	// Also test cyFlaky on a second commit ("pr-sha-3") -> cyFlaky now has 2 flaky commits!
 	prNum1 := 101
-	gPR1 := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gPR1 := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pr", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "pr-101", Commit: "pr-sha-1",
 		RunID: "pr-1", Attempt: "1", PRNum: &prNum1, Stage: "pr", CreatedAt: curDay,
 		DurMs: int64Ptr(10000),
 	}, 0, false)
-	sPR1 := insertReportSuite(t, ctx, env.Pool, gPR1, "e2e-pr", "", "Suite")
-	insertCase(t, ctx, env.Pool, sPR1, pwOnceFlaky, "once flaky", "failed", 0, "", 0)
-	insertCase(t, ctx, env.Pool, sPR1, pwOnceFlaky, "once flaky", "passed", 1, "", 1)
+	sPR1 := testenv.InsertReportSuite(t, env.Pool, gPR1, "e2e-pr", "", "Suite")
+	testenv.InsertCase(t, env.Pool, sPR1, pwOnceFlaky, "once flaky", "failed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sPR1, pwOnceFlaky, "once flaky", "passed", 1, "", 1)
 	mustRefresh(t, ctx, env.Pool, gPR1)
 
 	prNum2 := 102
-	gPR2 := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gPR2 := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pr", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "pr-102", Commit: "pr-sha-2",
 		RunID: "pr-2", Attempt: "1", PRNum: &prNum2, Stage: "pr", CreatedAt: curDay,
 		DurMs: int64Ptr(20000),
 	}, 0, false)
-	sPR2a := insertReportSuite(t, ctx, env.Pool, gPR2, "shard-1", "", "Suite")
-	insertCase(t, ctx, env.Pool, sPR2a, pwFlaky, "flaky retry", "passed", 0, "", 0)
-	sPR2b := insertReportSuite(t, ctx, env.Pool, gPR2, "shard-2", "", "Suite")
-	insertCase(t, ctx, env.Pool, sPR2b, pwFlaky, "flaky retry", "failed", 0, "", 0)
+	sPR2a := testenv.InsertReportSuite(t, env.Pool, gPR2, "shard-1", "", "Suite")
+	testenv.InsertCase(t, env.Pool, sPR2a, pwFlaky, "flaky retry", "passed", 0, "", 0)
+	sPR2b := testenv.InsertReportSuite(t, env.Pool, gPR2, "shard-2", "", "Suite")
+	testenv.InsertCase(t, env.Pool, sPR2b, pwFlaky, "flaky retry", "failed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPR2)
 
 	prNum3 := 103
-	gPR3 := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gPR3 := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "cypress", Name: "e2e-cy-pr", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "pr-103", Commit: "pr-sha-3",
 		RunID: "pr-3", Attempt: "1", PRNum: &prNum3, Stage: "pr", CreatedAt: curDay,
 		DurMs: int64Ptr(30000),
 	}, 0, false)
-	sPR3 := insertReportSuite(t, ctx, env.Pool, gPR3, "e2e-cy-pr", "", "Cypress")
-	insertCase(t, ctx, env.Pool, sPR3, cyFlaky, "cy flaky", "flaky", 1, "", 0)
+	sPR3 := testenv.InsertReportSuite(t, env.Pool, gPR3, "e2e-cy-pr", "", "Cypress")
+	testenv.InsertCase(t, env.Pool, sPR3, cyFlaky, "cy flaky", "flaky", 1, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPR3)
 
 	// 4th completed PR orchestrated run: two-platform mobile run (ios pass + android fail on same test_id & commit!).
 	// Must contribute ONE sample (100000ms) to unfiltered p50/p90, and NEVER mark mobDetox as flaky!
 	prNum4 := 104
-	gPRMob1 := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gPRMob1 := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "detox-pr", Status: "completed",
 		Repo: "mattermost/mattermost-mobile", Branch: "pr-104", Commit: "mob-sha-1",
 		RunID: "mob-1", Attempt: "1", PRNum: &prNum4, Stage: "pr", CreatedAt: curDay,
 		DurMs: int64Ptr(100000),
 	}, 0, false)
-	sMob1IOS := insertReportSuite(t, ctx, env.Pool, gPRMob1, "detox-ios", "ios", "Mobile")
-	insertCase(t, ctx, env.Pool, sMob1IOS, mobDetox, "login", "passed", 0, "", 0)
-	sMob1And := insertReportSuite(t, ctx, env.Pool, gPRMob1, "detox-android", "android", "Mobile")
-	insertCase(t, ctx, env.Pool, sMob1And, mobDetox, "login", "failed", 0, "", 0)
+	sMob1IOS := testenv.InsertReportSuite(t, env.Pool, gPRMob1, "detox-ios", "ios", "Mobile")
+	testenv.InsertCase(t, env.Pool, sMob1IOS, mobDetox, "login", "passed", 0, "", 0)
+	sMob1And := testenv.InsertReportSuite(t, env.Pool, gPRMob1, "detox-android", "android", "Mobile")
+	testenv.InsertCase(t, env.Pool, sMob1And, mobDetox, "login", "failed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRMob1)
 
 	// 2nd mobile commit with same platform split (ios pass, android fail) -> STILL NOT flaky!
 	prNum5 := 105
-	gPRMob2 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRMob2 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "detox-pr", Status: "in_progress", // in_progress -> excluded from KPI 5!
 		Repo: "mattermost/mattermost-mobile", Branch: "pr-105", Commit: "mob-sha-2",
 		RunID: "mob-2", Attempt: "1", PRNum: &prNum5, Stage: "pr", CreatedAt: curDay,
 		DurMs: int64Ptr(999999),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: "mattermost/mattermost-mobile", Commit: "mob-sha-2", RunID: "mob-2",
 		Name: "detox-pr", Attempt: "1", Status: "in_progress", StartedAt: curDay,
 	})
-	sMob2IOS := insertReportSuite(t, ctx, env.Pool, gPRMob2, "detox-ios", "ios", "Mobile")
-	insertCase(t, ctx, env.Pool, sMob2IOS, mobDetox, "login", "passed", 0, "", 0)
-	sMob2And := insertReportSuite(t, ctx, env.Pool, gPRMob2, "detox-android", "android", "Mobile")
-	insertCase(t, ctx, env.Pool, sMob2And, mobDetox, "login", "failed", 0, "", 0)
+	sMob2IOS := testenv.InsertReportSuite(t, env.Pool, gPRMob2, "detox-ios", "ios", "Mobile")
+	testenv.InsertCase(t, env.Pool, sMob2IOS, mobDetox, "login", "passed", 0, "", 0)
+	sMob2And := testenv.InsertReportSuite(t, env.Pool, gPRMob2, "detox-android", "android", "Mobile")
+	testenv.InsertCase(t, env.Pool, sMob2And, mobDetox, "login", "failed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRMob2)
 
 	// Completed PR upload-only lane (total_duration_ms = NULL -> excluded from percentiles, listed in coverage).
 	prNum6 := 106
-	gPRUpload := insertGroup(t, ctx, env.Pool, groupSeed{
+	gPRUpload := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "desktop-pr-upload", Status: "completed",
 		Repo: "mattermost/desktop", Branch: "pr-106", Commit: "desk-pr-1",
 		RunID: "desk-pr-1", Attempt: "1", PRNum: &prNum6, Stage: "pr", CreatedAt: curDay,
 	})
-	sPRUpload := insertReportSuite(t, ctx, env.Pool, gPRUpload, "desktop-pr-upload", "", "Desktop")
-	insertCase(t, ctx, env.Pool, sPRUpload, desktopTest, "launch", "passed", 0, "", 0)
+	sPRUpload := testenv.InsertReportSuite(t, env.Pool, gPRUpload, "desktop-pr-upload", "", "Desktop")
+	testenv.InsertCase(t, env.Pool, sPRUpload, desktopTest, "launch", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gPRUpload)
 
 	// Prior window PR duration sample (50000ms) for delta checks.
 	prNumPrior := 99
-	gPriorPR := insertGroupRun(t, ctx, env.Pool, groupSeed{
+	gPriorPR := testenv.InsertGroupRun(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-pr", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "pr-99", Commit: "prior-pr-sha",
 		RunID: "prior-pr-1", Attempt: "1", PRNum: &prNumPrior, Stage: "pr", CreatedAt: priorDay,
@@ -288,61 +304,48 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 	}, 0, false)
 	mustRefresh(t, ctx, env.Pool, gPriorPR)
 
-	// ---- Assert GET /api/v1/kpi/summary (anonymous public read) ----
-	summary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
+	// ---- Assert kpi.Store.QueryOverview (anonymous public read) ----
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	overview := queryOverview(t, kpiStore, "window=30d")
 
 	// KPI 1:
 	// Current attempt-1 main tests: e2e-pw-main (4 run, 2 first-attempt passed) + e2e-cy-main (2 run, 1 passed) + desktop-main (1 run, 1 passed)
 	// Total = 7, Passed = 4 => 4/7 * 100 = 57.142857...
-	// Prior: 2 run, 1 passed => 50.0. Delta = +7.142857...
-	if summary.MainPassRate.TestLevel.TotalTests != 7 || summary.MainPassRate.TestLevel.FirstAttemptPassed != 4 {
-		t.Fatalf("KPI 1 test counts = %d/%d, want 4/7",
-			summary.MainPassRate.TestLevel.FirstAttemptPassed, summary.MainPassRate.TestLevel.TotalTests)
+	// Prior: 2 run, 1 passed => 50.0.
+	firstTry := overviewCard(t, overview, kpi.MetricFirstTryTestRate)
+	if firstTry.SampleSize != 7 {
+		t.Fatalf("KPI 1 test total = %d, want 7", firstTry.SampleSize)
 	}
-	assertNearPtr(t, "KPI 1 test pass_rate", summary.MainPassRate.TestLevel.PassRate, 400.0/7.0, 1e-6)
-	assertNearPtr(t, "KPI 1 prior_pass_rate", summary.MainPassRate.TestLevel.PriorPassRate, 50.0, 1e-6)
-	assertNearPtr(t, "KPI 1 delta_pp", summary.MainPassRate.TestLevel.DeltaPP, 400.0/7.0-50.0, 1e-6)
+	assertNearPtr(t, "KPI 1 test pass_rate", firstTry.Value, 400.0/7.0, 1e-6)
+	assertNearPtr(t, "KPI 1 prior_pass_rate", firstTry.PriorValue, 50.0, 1e-6)
 
-	// KPI 1 Secondary (lane-level):
-	// Standard: 3/3 = 100%. Strict (0 retried units, orchestrated only): 1/2 = 50%. Upload-only lanes = 1.
-	if summary.MainPassRate.LaneLevel.PassedLanes != 3 || summary.MainPassRate.LaneLevel.TotalLanes != 3 {
-		t.Fatalf("KPI 1 lane counts = %d/%d, want 3/3",
-			summary.MainPassRate.LaneLevel.PassedLanes, summary.MainPassRate.LaneLevel.TotalLanes)
+	// KPI 1 Secondary (lane-level): Standard: 3/3 = 100%.
+	mainPass := overviewCard(t, overview, kpi.MetricMainPassRate)
+	if mainPass.SampleSize != 3 {
+		t.Fatalf("KPI 1 lane total = %d, want 3", mainPass.SampleSize)
 	}
-	assertNearPtr(t, "KPI 1 lane pass_rate", summary.MainPassRate.LaneLevel.PassRate, 100.0, 1e-6)
-	if summary.MainPassRate.LaneLevel.StrictPassedLanes != 1 || summary.MainPassRate.LaneLevel.StrictTotalLanes != 2 {
-		t.Fatalf("KPI 1 strict lane counts = %d/%d, want 1/2",
-			summary.MainPassRate.LaneLevel.StrictPassedLanes, summary.MainPassRate.LaneLevel.StrictTotalLanes)
-	}
-	assertNearPtr(t, "KPI 1 strict_pass_rate", summary.MainPassRate.LaneLevel.StrictPassRate, 50.0, 1e-6)
-	if summary.MainPassRate.LaneCoverage.UploadOnlyLanes != 1 {
-		t.Fatalf("KPI 1 upload_only_lanes = %d, want 1", summary.MainPassRate.LaneCoverage.UploadOnlyLanes)
-	}
+	assertNearPtr(t, "KPI 1 lane pass_rate", mainPass.Value, 100.0, 1e-6)
 
 	// KPI 3:
 	// pwFlaky (2 commits: main-sha-1, pr-sha-2) + cyFlaky (2 commits: main-sha-2, pr-sha-3) = 2 flaky tests (all in mattermost).
 	// pwOnceFlaky (1 commit) excluded, mobDetox (ios pass vs android fail) excluded!
-	if summary.FlakyTests.Count != 2 {
-		t.Fatalf("KPI 3 flaky count = %d, want 2 (by_app=%+v)", summary.FlakyTests.Count, summary.FlakyTests.ByApp)
+	flakyAll := queryFlakyIndex(t, kpiStore, "window=30d")
+	if flakyAll.Summary.FlakyCount != 2 {
+		t.Fatalf("KPI 3 flaky count = %d, want 2 (by_app=%+v)", flakyAll.Summary.FlakyCount, flakyAll.ByApp)
 	}
-	if len(summary.FlakyTests.ByApp) != 1 || summary.FlakyTests.ByApp[0].App != "mattermost" || summary.FlakyTests.ByApp[0].Count != 2 {
-		t.Fatalf("KPI 3 by_app = %+v, want [{mattermost 2}]", summary.FlakyTests.ByApp)
+	if len(flakyAll.ByApp) != 1 || flakyAll.ByApp[0].App != "mattermost" || flakyAll.ByApp[0].Count != 2 {
+		t.Fatalf("KPI 3 by_app = %+v, want [{mattermost 2}]", flakyAll.ByApp)
 	}
 
 	// KPI 5:
-	// Completed PR orchestrated durations: [10000, 20000, 30000, 100000] -> sample_count=4, p50=25000, p90=79000.
-	// Prior: [50000] -> p50=50000, delta_p50=-25000.
-	if summary.E2EDuration.SampleCount != 4 {
-		t.Fatalf("KPI 5 sample_count = %d, want 4", summary.E2EDuration.SampleCount)
+	// Completed PR orchestrated durations: [10000, 20000, 30000, 100000] -> sample_count=4, p50=25000.
+	// Prior: [50000] -> p50=50000.
+	runTime := overviewCard(t, overview, kpi.MetricPRRunTimeP50Ms)
+	if runTime.SampleSize != 4 {
+		t.Fatalf("KPI 5 sample_count = %d, want 4", runTime.SampleSize)
 	}
-	assertNearPtr(t, "KPI 5 p50_ms", summary.E2EDuration.P50Ms, 25000.0, 1e-6)
-	assertNearPtr(t, "KPI 5 p90_ms", summary.E2EDuration.P90Ms, 79000.0, 1e-6)
-	assertNearPtr(t, "KPI 5 delta_p50_ms", summary.E2EDuration.DeltaP50Ms, -25000.0, 1e-6)
-	if summary.E2EDuration.LaneCoverage.UploadOnlyLanes != 1 ||
-		len(summary.E2EDuration.LaneCoverage.UploadOnlyLaneNames) != 1 ||
-		summary.E2EDuration.LaneCoverage.UploadOnlyLaneNames[0] != "desktop-pr-upload" {
-		t.Fatalf("KPI 5 upload-only coverage = %+v", summary.E2EDuration.LaneCoverage)
-	}
+	assertNearPtr(t, "KPI 5 p50_ms", runTime.Value, 25000.0, 1e-6)
+	assertNearPtr(t, "KPI 5 prior_p50_ms", runTime.PriorValue, 50000.0, 1e-6)
 
 	utcWeekStart := func(ts time.Time) string {
 		u := ts.UTC()
@@ -350,51 +353,52 @@ func TestKPI_HandComputedSummaryAndFlakyFixtures(t *testing.T) {
 		offset := (int(d.Weekday()) + 6) % 7
 		return d.AddDate(0, 0, -offset).Format("2006-01-02")
 	}
-	weeklyByStart := make(map[string]kpi.WeeklyPoint, len(summary.WeeklySeries))
-	for _, pt := range summary.WeeklySeries {
+	weekly := overviewWeekly(t, overview)
+	weeklyByStart := make(map[string]kpi.WeeklyTrendPoint, len(weekly))
+	for _, pt := range weekly {
 		weeklyByStart[pt.WeekStart] = pt
 	}
 	w1Key, w2Key := utcWeekStart(curDayPrevWeek), utcWeekStart(curDay)
 	w1, ok := weeklyByStart[w1Key]
 	if !ok {
-		t.Fatalf("weekly_series missing prior current-window week %s (got=%+v)", w1Key, summary.WeeklySeries)
+		t.Fatalf("weekly_trends missing prior current-window week %s (got=%+v)", w1Key, weekly)
 	}
-	if w1.MainTestsTotal != 2 || w1.MainLanesTotal != 1 || w1.E2ESampleCount != 0 {
-		t.Fatalf("weekly_series[%s] = %+v, want MainTestsTotal=2 MainLanesTotal=1 E2ESampleCount=0", w1Key, w1)
+	if intOrNeg(w1.MainTestsTotal) != 2 || intOrNeg(w1.MainLanesTotal) != 1 || intOrNeg(w1.E2ESampleCount) > 0 {
+		t.Fatalf("weekly_trends[%s] = %+v, want MainTestsTotal=2 MainLanesTotal=1 E2ESampleCount=0", w1Key, w1)
 	}
-	assertNearPtr(t, "weekly_series w1 main_test_pass_rate", w1.MainTestPassRate, 50.0, 1e-6)
+	assertNearPtr(t, "weekly_trends w1 first_try_test_rate", w1.FirstTryTestRate, 50.0, 1e-6)
 	w2, ok := weeklyByStart[w2Key]
 	if !ok {
-		t.Fatalf("weekly_series missing latest current-window week %s (got=%+v)", w2Key, summary.WeeklySeries)
+		t.Fatalf("weekly_trends missing latest current-window week %s (got=%+v)", w2Key, weekly)
 	}
-	if w2.MainTestsTotal != 5 || w2.MainLanesTotal != 2 || w2.E2ESampleCount != 4 {
-		t.Fatalf("weekly_series[%s] = %+v, want MainTestsTotal=5 MainLanesTotal=2 E2ESampleCount=4", w2Key, w2)
+	if intOrNeg(w2.MainTestsTotal) != 5 || intOrNeg(w2.MainLanesTotal) != 2 || intOrNeg(w2.E2ESampleCount) != 4 {
+		t.Fatalf("weekly_trends[%s] = %+v, want MainTestsTotal=5 MainLanesTotal=2 E2ESampleCount=4", w2Key, w2)
 	}
-	assertNearPtr(t, "weekly_series w2 main_test_pass_rate", w2.MainTestPassRate, 60.0, 1e-6)
+	assertNearPtr(t, "weekly_trends w2 first_try_test_rate", w2.FirstTryTestRate, 60.0, 1e-6)
 
 	// ---- Assert platform slicing & mobile non-flaky behavior ----
-	mobSummary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?app=mobile&window=30d")
-	if mobSummary.E2EDuration.SampleCount != 1 {
-		t.Fatalf("mobile e2e sample_count = %d, want 1 (must not double-count ios+android)", mobSummary.E2EDuration.SampleCount)
+	mobRunTime := overviewCard(t, queryOverview(t, kpiStore, "app=mobile&window=30d"), kpi.MetricPRRunTimeP50Ms)
+	if mobRunTime.SampleSize != 1 {
+		t.Fatalf("mobile e2e sample_count = %d, want 1 (must not double-count ios+android)", mobRunTime.SampleSize)
 	}
-	assertNearPtr(t, "mobile p50_ms", mobSummary.E2EDuration.P50Ms, 100000.0, 1e-6)
-	if mobSummary.FlakyTests.Count != 0 {
-		t.Fatalf("mobile flaky count = %d, want 0 (ios pass vs android fail is not flaky)", mobSummary.FlakyTests.Count)
+	assertNearPtr(t, "mobile p50_ms", mobRunTime.Value, 100000.0, 1e-6)
+	if mobFlaky := queryFlakyIndex(t, kpiStore, "app=mobile&window=30d"); mobFlaky.Summary.FlakyCount != 0 {
+		t.Fatalf("mobile flaky count = %d, want 0 (ios pass vs android fail is not flaky)", mobFlaky.Summary.FlakyCount)
 	}
-	iosSummary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?app=mobile&platform=ios&window=30d")
-	if iosSummary.E2EDuration.SampleCount != 1 {
-		t.Fatalf("mobile ios sample_count = %d, want 1", iosSummary.E2EDuration.SampleCount)
+	iosRunTime := overviewCard(t, queryOverview(t, kpiStore, "app=mobile&platform=ios&window=30d"), kpi.MetricPRRunTimeP50Ms)
+	if iosRunTime.SampleSize != 1 {
+		t.Fatalf("mobile ios sample_count = %d, want 1", iosRunTime.SampleSize)
 	}
 
-	// ---- Assert GET /api/v1/kpi/flaky keyset pagination & sorting ----
-	flakyP1 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&sort=name_asc&limit=1")
-	if flakyP1.Summary.FlakyCount != 2 || flakyP1.Page.TotalCount != 2 || len(flakyP1.Page.Items) != 1 || flakyP1.Page.NextCursor == nil {
+	// ---- Assert kpi.Store.QueryFlakyIndex pagination & sorting ----
+	flakyP1 := queryFlakyIndex(t, kpiStore, "window=14d&sort=name_asc&limit=1")
+	if flakyP1.Summary.FlakyCount != 2 || flakyP1.Page.TotalCount != 2 || len(flakyP1.Page.Items) != 1 || !flakyP1.Page.HasNext {
 		t.Fatalf("flaky page 1 = %+v", flakyP1)
 	}
 	if flakyP1.Page.Items[0].TestID != pwFlaky.String() {
 		t.Fatalf("page 1 sorted name_asc got %s, want %s (%s)", flakyP1.Page.Items[0].FullTitle, pwFlaky, flakyP1.Page.Items[0].TestID)
 	}
-	flakyP2 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&sort=name_asc&limit=1&cursor="+url.QueryEscape(*flakyP1.Page.NextCursor))
+	flakyP2 := queryFlakyIndex(t, kpiStore, "window=14d&sort=name_asc&limit=1&page=2")
 	if len(flakyP2.Page.Items) != 1 || flakyP2.Page.Items[0].TestID != cyFlaky.String() {
 		t.Fatalf("page 2 sorted name_asc got %+v, want %s", flakyP2.Page.Items, cyFlaky)
 	}
@@ -457,8 +461,8 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 
 	// 1. Catch-up sweep (kpi_rollups_refreshed_at is NULL).
-	if err := kpi.RefreshStaleGroupRollups(ctx, env.Pool, nil, 10); err != nil {
-		t.Fatalf("RefreshStaleGroupRollups: %v", err)
+	if _, err := kpi.RefreshStaleGroupRollupsCount(ctx, env.Pool, nil, 10); err != nil {
+		t.Fatalf("RefreshStaleGroupRollupsCount: %v", err)
 	}
 	var sweptSampleLen int
 	if err := env.Pool.QueryRow(ctx, `
@@ -588,6 +592,16 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 	if sampleCount != 1 {
 		t.Fatalf("post-prune sample_count = %d, want 1", sampleCount)
+	}
+	// Verify QueryOverview shows the 42000ms sample and never contains error_context.
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	sum := queryOverview(t, kpiStore, "window=30d")
+	rawSum := mustJSON(t, sum)
+	if strings.Contains(rawSum, "ghp_secret_must_never_leak_via_kpi") || strings.Contains(rawSum, "error_context") {
+		t.Fatal("KPI overview leaked error_context")
+	}
+	if runTime := overviewCard(t, sum, kpi.MetricPRRunTimeP50Ms); runTime.SampleSize != 1 {
+		t.Fatalf("post-prune sample_count = %d, want 1", runTime.SampleSize)
 	}
 
 	// 5. DELETE /api/v1/reports/{id} recomputes daily and commit rollups cleanly.
@@ -817,67 +831,181 @@ func TestKPI_ConcurrentDeleteVsVerdictRefreshLeavesZeroOrphans(t *testing.T) {
 	}
 }
 
-func int64Ptr(v int64) *int64 { return &v }
+func timedOutStrictPassRate14dFlakyCoveragePerAppPriorAndFirstAttemptSkipped(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
+	day1 := today.AddDate(0, 0, -1)
+	day10 := today.AddDate(0, 0, -10)
+	day9 := today.AddDate(0, 0, -9)
+	day20 := today.AddDate(0, 0, -20)
 
-func countRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string) int {
-	t.Helper()
-	var n int
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
-		t.Fatalf("count %s: %v", table, err)
+	mmPass := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:reg-mm-pass", "Reg > mm pass")
+	mmSkipPass := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:reg-mm-skip-pass", "Reg > mm skip+pass")
+	mmFlaky := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:reg-mm-flaky", "Reg > mm flaky")
+	deskFlaky := testenv.InsertTest(t, env.Pool, "mattermost/desktop", "playwright", "h:reg-desk-flaky", "Reg > desktop flaky")
+
+	// 1. Main attempt-1 passing orchestrated lane + synthetic (retry=0 skipped, retry=1 passed) test.
+	gMainOK := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-main-ok", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "main", Commit: "reg-main-ok",
+		RunID: "reg-main-1", Attempt: "1", Stage: "main", CreatedAt: day1,
+		DurMs: int64Ptr(10000),
+	})
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "reg-main-ok", RunID: "reg-main-1",
+		Name: "e2e-main-ok", Attempt: "1", Status: "completed", StartedAt: day1,
+	})
+	rOK := testenv.InsertReport(t, env.Pool, gMainOK, "e2e-main-ok", "")
+	sOK := testenv.InsertSuite(t, env.Pool, rOK, "Suite")
+	testenv.InsertCase(t, env.Pool, sOK, mmPass, "mm pass", "passed", 0, "", 0)
+	testenv.InsertCase(t, env.Pool, sOK, mmSkipPass, "mm skip+pass", "skipped", 0, "", 1)
+	testenv.InsertCase(t, env.Pool, sOK, mmSkipPass, "mm skip+pass", "passed", 1, "", 2)
+	mustRefresh(t, ctx, env.Pool, gMainOK)
+
+	// Verify synthetic retry=0 skipped + retry=1 passed has verdict='passed' AND first_attempt_passed=false.
+	var verdict string
+	var firstAttemptPassed bool
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT verdict, first_attempt_passed
+		  FROM kpi_test_results
+		 WHERE report_group_id = $1 AND test_id = $2
+	`, gMainOK, mmSkipPass).Scan(&verdict, &firstAttemptPassed); err != nil {
+		t.Fatalf("query kpi_test_results for skip+pass: %v", err)
 	}
-	return n
+	if verdict != "passed" || firstAttemptPassed {
+		t.Fatalf("skip+pass got verdict=%q first_attempt_passed=%v, want passed / false", verdict, firstAttemptPassed)
+	}
+
+	// 2. Main attempt-1 timed_out orchestrated lane (must count in strict_total_lanes as failure!).
+	// Start as in_progress first, refresh, then transition orchestration_runs to timed_out to also
+	// verify RefreshStaleGroupRollupsCount catches completed report_groups whose orchestration transitioned afterward.
+	gMainTO := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-main-to", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "main", Commit: "reg-main-to",
+		RunID: "reg-main-2", Attempt: "1", Stage: "main", CreatedAt: day1,
+	})
+	orchTO := testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "reg-main-to", RunID: "reg-main-2",
+		Name: "e2e-main-to", Attempt: "1", Status: "in_progress", StartedAt: day1,
+	})
+	mustRefresh(t, ctx, env.Pool, gMainTO)
+
+	if _, err := env.Pool.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET status = 'timed_out',
+		       abandoned_count = 1,
+		       pending_count = 0,
+		       terminal_at = now(),
+		       updated_at = now() + interval '1 second'
+		 WHERE id = $1
+	`, orchTO); err != nil {
+		t.Fatalf("update orchestration_runs to timed_out: %v", err)
+	}
+	if _, err := kpi.RefreshStaleGroupRollupsCount(ctx, env.Pool, nil, 10); err != nil {
+		t.Fatalf("RefreshStaleGroupRollupsCount after orch timed_out: %v", err)
+	}
+
+	// 3. Mattermost prior-14d run (day20) + current flaky test across 2 commits (day1, day9).
+	gMMPrior := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-mm-prior", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "pr-p1", Commit: "mm-prior-sha",
+		RunID: "mm-p1", Attempt: "1", Stage: "pr", CreatedAt: day20,
+	})
+	rMMPrior := testenv.InsertReport(t, env.Pool, gMMPrior, "e2e-mm-prior", "")
+	sMMPrior := testenv.InsertSuite(t, env.Pool, rMMPrior, "Suite")
+	testenv.InsertCase(t, env.Pool, sMMPrior, mmPass, "mm pass", "passed", 0, "", 0)
+	mustRefresh(t, ctx, env.Pool, gMMPrior)
+
+	for idx, cday := range []time.Time{day1, day9} {
+		gMMF := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "playwright", Name: "e2e-mm-flaky", Status: "completed",
+			Repo: "mattermost/mattermost", Branch: "pr-f", Commit: fmt.Sprintf("mm-flaky-%d", idx),
+			RunID: fmt.Sprintf("mm-f-%d", idx), Attempt: "1", Stage: "pr", CreatedAt: cday,
+		})
+		rMMF := testenv.InsertReport(t, env.Pool, gMMF, "e2e-mm-flaky", "")
+		sMMF := testenv.InsertSuite(t, env.Pool, rMMF, "Suite")
+		testenv.InsertCase(t, env.Pool, sMMF, mmFlaky, "mm flaky", "failed", 0, "", 0)
+		testenv.InsertCase(t, env.Pool, sMMF, mmFlaky, "mm flaky", "passed", 1, "", 1)
+		mustRefresh(t, ctx, env.Pool, gMMF)
+	}
+
+	// 4. Desktop flaky test across 2 commits 9-10 days ago (inside 14d, outside 7d) and ZERO runs in prior 14d!
+	for idx, cday := range []time.Time{day10, day9} {
+		gDeskF := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "playwright", Name: "desktop-10d-ago", Status: "completed",
+			Repo: "mattermost/desktop", Branch: "pr-df", Commit: fmt.Sprintf("desk-flaky-%d", idx),
+			RunID: fmt.Sprintf("desk-f-%d", idx), Attempt: "1", Stage: "pr", CreatedAt: cday,
+		})
+		rDeskF := testenv.InsertReport(t, env.Pool, gDeskF, "desktop-10d-ago", "")
+		sDeskF := testenv.InsertSuite(t, env.Pool, rDeskF, "Desktop")
+		testenv.InsertCase(t, env.Pool, sDeskF, deskFlaky, "desk flaky", "failed", 0, "", 0)
+		testenv.InsertCase(t, env.Pool, sDeskF, deskFlaky, "desk flaky", "passed", 1, "", 1)
+		mustRefresh(t, ctx, env.Pool, gDeskF)
+	}
+
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	overview := queryOverview(t, kpiStore, "window=7d")
+
+	// Assert KPI 1 test-level (skip+pass excluded from first_attempt_passed -> 1/2 = 50%).
+	firstTry := overviewCard(t, overview, kpi.MetricFirstTryTestRate)
+	if firstTry.SampleSize != 2 {
+		t.Fatalf("test_level total = %d, want 2", firstTry.SampleSize)
+	}
+	assertNearPtr(t, "test_level pass_rate", firstTry.Value, 50.0, 1e-6)
+
+	// Assert timed_out orchestrated run counted in strict lanes -> 1/2 = 50%.
+	mainPass := overviewCard(t, overview, kpi.MetricMainPassRate)
+	if mainPass.SampleSize != 2 {
+		t.Fatalf("lane_level total = %d, want 2", mainPass.SampleSize)
+	}
+	assertNearPtr(t, "lane_level pass_rate", mainPass.Value, 50.0, 1e-6)
+	day1Key := day1.AddDate(0, 0, -((int(day1.Weekday()) + 6) % 7)).Format("2006-01-02")
+	var day1Week *kpi.WeeklyTrendPoint
+	for _, pt := range overviewWeekly(t, overview) {
+		if pt.WeekStart == day1Key {
+			day1Week = &pt
+		}
+	}
+	if day1Week == nil {
+		t.Fatalf("weekly_trends missing week %s", day1Key)
+	}
+	assertNearPtr(t, "strict_pass_rate", day1Week.MainStrictLanePassRate, 50.0, 1e-6)
+
+	// Assert ?window=7d flaky honors 7d (omits 10d-old desktop-10d-ago),
+	// while ?window=14d includes desktop-10d-ago.
+	flaky7d := queryFlakyIndex(t, kpiStore, "window=7d")
+	if flaky7d.WindowDays != 7 || flaky7d.Summary.FlakyCount != 0 {
+		t.Fatalf("7d flaky = (window:%d count:%d), want (7, 0)", flaky7d.WindowDays, flaky7d.Summary.FlakyCount)
+	}
+
+	// Assert per-app prior_count / delta: mattermost has numeric prior_count=0 (delta=1), desktop has nil prior_count & nil delta!
+	assertAppFlaky := func(endpoint string, byApp []kpi.AppFlakyCount) {
+		t.Helper()
+		m := map[string]kpi.AppFlakyCount{}
+		for _, item := range byApp {
+			m[item.App] = item
+		}
+		mm, ok := m["mattermost"]
+		if !ok || mm.Count != 1 || mm.PriorCount == nil || *mm.PriorCount != 0 || mm.Delta == nil || *mm.Delta != 1 {
+			t.Fatalf("%s mattermost by_app = %+v (exists=%v), want count=1 prior=0 delta=1", endpoint, mm, ok)
+		}
+		desk, ok := m["desktop"]
+		if !ok || desk.Count != 1 || desk.PriorCount != nil || desk.Delta != nil {
+			t.Fatalf("%s desktop by_app = %+v (exists=%v), want count=1 prior=nil delta=nil", endpoint, desk, ok)
+		}
+	}
+	flaky := queryFlakyIndex(t, kpiStore, "window=14d")
+	if flaky.WindowDays != 14 {
+		t.Fatalf("14d flaky window_days = %d, want 14", flaky.WindowDays)
+	}
+	assertAppFlaky("QueryFlakyIndex window=14d", flaky.ByApp)
 }
 
-// doReq sends an authenticated request and returns the status code; body may be nil.
-func doReq(t *testing.T, ctx context.Context, method, url, apiKey string, body []byte) int {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("new %s %s: %v", method, url, err)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("X-API-Key", apiKey)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, url, err)
-	}
-	resp.Body.Close()
-	return resp.StatusCode
-}
-
-func getRaw(t *testing.T, url string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatalf("new GET %s: %v", url, err)
-	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read GET %s body: %v", url, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s status = %d (body=%s)", url, resp.StatusCode, string(body))
-	}
-	assertAppFlaky("/kpi/summary?window=14d", summary14d.FlakyTests.ByApp)
-
-	flaky := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
-	assertAppFlaky("/kpi/flaky?window=14d", flaky.ByApp)
-}
-
-func failureFilters(window, repo, stage, lane string) kpi.FilterParams {
-	days, _ := kpi.WindowDays(window)
+func summaryVersionOutOfWindowFlakyMixedLaneOldestSweepAndForShare(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC)
 	day1 := today.AddDate(0, 0, -1)
@@ -885,84 +1013,198 @@ func failureFilters(window, repo, stage, lane string) kpi.FilterParams {
 
 	// 1. Out-of-window failure (day20) + in-window pass (day1) on the SAME commit (across 2 commits):
 	// Must NOT be counted as flaky in window=14d, MUST be counted as flaky in window=30d.
-	tSplit := insertTest(t, ctx, env.Pool, "mattermost/mattermost", "playwright", "h:split-flaky", "Split > cross-window")
+	tSplit := testenv.InsertTest(t, env.Pool, "mattermost/mattermost", "playwright", "h:split-flaky", "Split > cross-window")
 	for i, sha := range []string{"split-sha-1", "split-sha-2"} {
-		gOld := insertGroup(t, ctx, env.Pool, groupSeed{
+		gOld := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: "playwright", Name: "e2e-split", Status: "completed",
 			Repo: "mattermost/mattermost", Branch: "pr-split", Commit: sha,
 			RunID: fmt.Sprintf("split-old-%d", i), Attempt: "1", Stage: "pr", CreatedAt: day20,
 		})
-		rOld := insertReport(t, ctx, env.Pool, gOld, "e2e-split", "")
-		sOld := insertSuite(t, ctx, env.Pool, rOld, "Split")
-		insertCase(t, ctx, env.Pool, sOld, tSplit, "cross-window", "failed", 0, "", 0)
+		rOld := testenv.InsertReport(t, env.Pool, gOld, "e2e-split", "")
+		sOld := testenv.InsertSuite(t, env.Pool, rOld, "Split")
+		testenv.InsertCase(t, env.Pool, sOld, tSplit, "cross-window", "failed", 0, "", 0)
 		mustRefresh(t, ctx, env.Pool, gOld)
 
-		gNew := insertGroup(t, ctx, env.Pool, groupSeed{
+		gNew := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: "playwright", Name: "e2e-split", Status: "completed",
 			Repo: "mattermost/mattermost", Branch: "pr-split", Commit: sha,
 			RunID: fmt.Sprintf("split-new-%d", i), Attempt: "1", Stage: "pr", CreatedAt: day1,
 		})
-		rNew := insertReport(t, ctx, env.Pool, gNew, "e2e-split", "")
-		sNew := insertSuite(t, ctx, env.Pool, rNew, "Split")
-		insertCase(t, ctx, env.Pool, sNew, tSplit, "cross-window", "passed", 0, "", 0)
+		rNew := testenv.InsertReport(t, env.Pool, gNew, "e2e-split", "")
+		sNew := testenv.InsertSuite(t, env.Pool, rNew, "Split")
+		testenv.InsertCase(t, env.Pool, sNew, tSplit, "cross-window", "passed", 0, "", 0)
 		mustRefresh(t, ctx, env.Pool, gNew)
 	}
-
-	flaky14 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	flaky14 := queryFlakyIndex(t, kpiStore, "window=14d")
 	if flaky14.Summary.FlakyCount != 0 {
 		t.Fatalf("14d flaky count = %d, want 0 (out-of-window fail must not leak into 14d)", flaky14.Summary.FlakyCount)
 	}
-	flaky30 := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=30d")
+	flaky30 := queryFlakyIndex(t, kpiStore, "window=30d")
 	if flaky30.Summary.FlakyCount != 1 {
 		t.Fatalf("30d flaky count = %d, want 1", flaky30.Summary.FlakyCount)
 	}
 
 	// 2. Mixed lane (1 orchestrated + 1 upload-only run on the same lane):
 	// UploadOnlyLanes must be 0 and UploadOnlyLaneNames must be empty.
-	gMixOrch := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMixOrch := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-mixed", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "mix-sha-1",
 		RunID: "mix-1", Attempt: "1", Stage: "main", CreatedAt: day1, DurMs: int64Ptr(15000),
 	})
-	insertOrchRun(t, ctx, env.Pool, orchSeed{
+	testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
 		Repo: "mattermost/mattermost", Commit: "mix-sha-1", RunID: "mix-1",
 		Name: "e2e-mixed", Attempt: "1", Status: "completed", StartedAt: day1,
 	})
 	mustRefresh(t, ctx, env.Pool, gMixOrch)
 
-	gMixUp := insertGroup(t, ctx, env.Pool, groupSeed{
+	gMixUp := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "e2e-mixed", Status: "completed",
 		Repo: "mattermost/mattermost", Branch: "main", Commit: "mix-sha-2",
 		RunID: "mix-2", Attempt: "1", Stage: "main", CreatedAt: day1,
 	})
 	mustRefresh(t, ctx, env.Pool, gMixUp)
 
-	sum := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=7d&lane=e2e-mixed")
-	if sum.LaneCoverage.TotalLanes != 1 ||
-		sum.LaneCoverage.OrchestratedLanes != 1 ||
-		sum.LaneCoverage.TotalRuns != 2 ||
-		sum.LaneCoverage.OrchestratedRuns != 1 ||
-		sum.LaneCoverage.UploadOnlyRuns != 1 ||
-		sum.LaneCoverage.UploadOnlyLanes != 0 ||
-		len(sum.LaneCoverage.UploadOnlyLaneNames) != 0 {
-		t.Fatalf("mixed lane coverage = %+v, want total_lanes=1 orchestrated_lanes=1 total_runs=2 orchestrated_runs=1 upload_only_runs=1 upload_only_lanes=0 and empty upload_only_lane_names", sum.LaneCoverage)
+	// 3. kpi_summary_version > kpi_rollups_version triggers RefreshStaleGroupRollupsCount even when
+	// kpi_rollups_refreshed_at is already stamped ahead of updated_at.
+	if _, err := env.Pool.Exec(ctx, `
+		UPDATE report_groups
+		   SET total_duration_ms = 25000,
+		       kpi_summary_version = kpi_summary_version + 1,
+		       kpi_rollups_refreshed_at = now() + interval '1 hour'
+		 WHERE id = $1
+	`, gMixOrch); err != nil {
+		t.Fatalf("bump kpi_summary_version: %v", err)
 	}
-}
+	if _, err := kpi.RefreshStaleGroupRollupsCount(ctx, env.Pool, nil, 10); err != nil {
+		t.Fatalf("RefreshStaleGroupRollupsCount version catch-up: %v", err)
+	}
+	var gotDur *int64
+	var sumVer, rollVer int64
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT r.total_duration_ms, g.kpi_summary_version, g.kpi_rollups_version
+		  FROM kpi_group_rollups r
+		  JOIN report_groups g ON g.id = r.report_group_id
+		 WHERE r.report_group_id = $1 AND r.is_all_platforms = true
+	`, gMixOrch).Scan(&gotDur, &sumVer, &rollVer); err != nil {
+		t.Fatalf("query version catch-up: %v", err)
+	}
+	if gotDur == nil || *gotDur != 25000 || rollVer < sumVer {
+		t.Fatalf("version catch-up failed: dur=%v sumVer=%d rollVer=%d", gotDur, sumVer, rollVer)
+	}
 
-func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) {
-	t.Helper()
-	if got == nil {
-		t.Fatalf("%s = nil, want %.4f", label, want)
+	// 4. Split newest+oldest stale sweep: with 4 stale groups and limit=2, both newest and oldest refresh.
+	staleIDs := make([]uuid.UUID, 4)
+	for i := range 4 {
+		staleIDs[i] = testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: "playwright", Name: "e2e-sweep", Status: "completed",
+			Repo: "mattermost/mattermost", Branch: "main", Commit: fmt.Sprintf("sweep-%d", i),
+			RunID: fmt.Sprintf("sweep-%d", i), Attempt: "1", Stage: "main",
+			CreatedAt: today.Add(time.Duration(i) * time.Minute),
+		})
 	}
-	if math.Abs(*got-want) > tol {
-		t.Fatalf("%s = %.6f, want %.6f (tol %.6f)", label, *got, want, tol)
+	if _, err := kpi.RefreshStaleGroupRollupsCount(ctx, env.Pool, nil, 2); err != nil {
+		t.Fatalf("RefreshStaleGroupRollupsCount split batch: %v", err)
 	}
-}
+	var refreshedOldest, refreshedNewest *time.Time
+	if err := env.Pool.QueryRow(ctx, `SELECT kpi_rollups_refreshed_at FROM report_groups WHERE id = $1`, staleIDs[0]).Scan(&refreshedOldest); err != nil {
+		t.Fatalf("query oldest: %v", err)
+	}
+	if err := env.Pool.QueryRow(ctx, `SELECT kpi_rollups_refreshed_at FROM report_groups WHERE id = $1`, staleIDs[3]).Scan(&refreshedNewest); err != nil {
+		t.Fatalf("query newest: %v", err)
+	}
+	if refreshedOldest == nil || refreshedNewest == nil {
+		t.Fatalf("split batch starved oldest or missed newest: oldest=%v newest=%v", refreshedOldest, refreshedNewest)
+	}
 
-func mustRefresh(t *testing.T, ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) {
-	t.Helper()
-	if err := kpi.RefreshGroupRollups(ctx, pool, groupID); err != nil {
-		t.Fatalf("RefreshGroupRollups(%s): %v", groupID, err)
+	// 5. FOR SHARE OF o blocks RefreshGroupRollups until concurrent orchestration_runs update commits.
+	gOrch := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-share", Status: "completed",
+		Repo: "mattermost/mattermost", Branch: "main", Commit: "share-sha",
+		RunID: "share-1", Attempt: "1", Stage: "main", CreatedAt: day1,
+	})
+	orchID := testenv.InsertOrchRun(t, env.Pool, testenv.OrchSeed{
+		Repo: "mattermost/mattermost", Commit: "share-sha", RunID: "share-1",
+		Name: "e2e-share", Attempt: "1", Status: "in_progress", StartedAt: day1,
+	})
+
+	tx, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin orch writer tx: %v", err)
+	}
+	var writerPID int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&writerPID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("query writer pg_backend_pid: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE orchestration_runs
+		   SET status = 'completed', pending_count = 0, completed_pass_count = 1,
+		       terminal_at = clock_timestamp(), updated_at = clock_timestamp()
+		 WHERE id = $1
+	`, orchID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("update orch in tx: %v", err)
+	}
+
+	refreshCtx, cancelRefresh := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelRefresh()
+	refreshDone := make(chan error, 1)
+	go func() {
+		refreshDone <- kpi.RefreshGroupRollups(refreshCtx, env.Pool, gOrch)
+	}()
+
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	var blocked bool
+	for waitCtx.Err() == nil {
+		if err := env.Pool.QueryRow(waitCtx, `
+			SELECT EXISTS (
+				SELECT 1
+				  FROM pg_stat_activity
+				 WHERE datname = current_database()
+				   AND pid <> $1
+				   AND wait_event_type = 'Lock'
+				   AND $1 = ANY(pg_blocking_pids(pid))
+			)
+		`, writerPID).Scan(&blocked); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("poll pg_stat_activity for lock wait: %v", err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-refreshDone:
+			_ = tx.Rollback(ctx)
+			t.Fatalf("RefreshGroupRollups did not block behind uncommitted orchestration_runs lock (err=%v)", err)
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !blocked {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("timed out waiting for RefreshGroupRollups to block on writer pid %d: %v", writerPID, waitCtx.Err())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit orch writer tx: %v", err)
+	}
+	select {
+	case err := <-refreshDone:
+		if err != nil {
+			t.Fatalf("RefreshGroupRollups after commit: %v", err)
+		}
+	case <-refreshCtx.Done():
+		t.Fatalf("timed out waiting for RefreshGroupRollups after commit: %v", refreshCtx.Err())
+	}
+	var gotOrchStatus *string
+	if err := env.Pool.QueryRow(ctx, `
+		SELECT orch_status FROM kpi_group_rollups WHERE report_group_id = $1 AND is_all_platforms = true
+	`, gOrch).Scan(&gotOrchStatus); err != nil {
+		t.Fatalf("query orch_status: %v", err)
+	}
+	if gotOrchStatus == nil || *gotOrchStatus != "completed" {
+		t.Fatalf("orch_status = %v, want 'completed'", gotOrchStatus)
 	}
 }
 
@@ -1103,8 +1345,9 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("post verdict status = %d, want 200", vResp.StatusCode)
 	}
 
-	// ---- Assert /api/v1/kpi/failures?state=all&window=30d ----
-	rawFailures := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=30d&sort=occurrences_desc")
+	// ---- Assert kpi.Store.QueryFailuresIndex state=all&window=30d ----
+	store := &kpi.Store{Pool: env.Pool}
+	rawFailures := mustJSON(t, queryFailuresIndex(t, store, "state=all&window=30d&sort=occurrences_desc"))
 	if strings.Contains(rawFailures, "ghp_super_secret_error_context_12345") || strings.Contains(rawFailures, "error_context") {
 		t.Fatal("/kpi/failures leaked error_context")
 	}
@@ -1170,13 +1413,13 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 	if !ok || resurfRow.State != kpi.FailureStateResurfaced || resurfRow.QuietDays != nil {
 		t.Fatalf("resurfRow = %+v, want Resurfaced/nil", resurfRow)
 	}
-	detailJSON, err := json.Marshal(detail)
-	if err != nil {
-		t.Fatalf("marshal detail: %v", err)
+	if resurfRow.PriorRatePer1k14d != nil || resurfRow.DeltaRatePer1k != nil {
+		t.Fatalf("resurfRow prior/delta = (%v, %v), want nil/nil due to 0 prior runs",
+			resurfRow.PriorRatePer1k14d, resurfRow.DeltaRatePer1k)
 	}
 
 	// Verify Resurfaced persists under window=14d as well.
-	fail14d := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=14d")
+	fail14d := queryFailuresIndex(t, store, "window=14d")
 	foundResurf14d := false
 	for _, r := range fail14d.Page.Items {
 		if r.SignatureID == sigResurf.String() {
@@ -1190,16 +1433,24 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatal("sigResurf missing under window=14d")
 	}
 
-	// ---- Assert GET /api/v1/kpi/failures/{oldMergedID} lineage + detail + redaction ----
-	rawDetail := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld1.String()+"?window=30d")
-	for label, body := range map[string]string{
-		"list":   rawFailures,
-		"detail": rawDetail,
-	} {
-		for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
-			if strings.Contains(body, secret) {
-				t.Fatalf("/kpi %s leaked stored credential %q", label, secret)
-			}
+	// ---- Assert store.QueryFailureDetail(oldMergedID) lineage + detail + redaction ----
+	detail, err := store.QueryFailureDetail(ctx, sigOld1, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
+	detailJSON, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatalf("marshal detail: %v", err)
+	}
+	rawDetail := string(detailJSON)
+	for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
+		if strings.Contains(rawDetail, secret) {
+			t.Fatalf("failure detail leaked stored credential %q", secret)
+		}
+	}
+	for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
+		if strings.Contains(rawFailures, secret) {
+			t.Fatalf("/kpi list leaked stored credential %q", secret)
 		}
 	}
 	if strings.Contains(rawDetail, "ghp_super_secret_error_context_12345") || strings.Contains(rawDetail, "error_context") {
@@ -1235,79 +1486,8 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("detail affected_repos = %+v", detail.AffectedRepos)
 	}
 
-	// ---- Assert 400 and 404 on /kpi/failures/{id} ----
-	badResp, err := http.Get(env.ServerURL + "/api/v1/kpi/failures/invalid-uuid") //nolint:gosec
-	if err != nil {
-		t.Fatalf("GET invalid uuid: %v", err)
-	}
-	badResp.Body.Close()
-	if badResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("invalid uuid status = %d, want 400", badResp.StatusCode)
-	}
-
-	notFoundResp, err := http.Get(env.ServerURL + "/api/v1/kpi/failures/" + uuid.NewString()) //nolint:gosec
-	if err != nil {
-		t.Fatalf("GET unknown uuid: %v", err)
-	}
-	notFoundResp.Body.Close()
-	if notFoundResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unknown uuid status = %d, want 404", notFoundResp.StatusCode)
-	}
-
-	// ---- Assert KPISummaryResponse.recurring_failures & weekly_series[].recurring_failures_count ----
-	summary := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	if summary.RecurringFailures == nil ||
-		summary.RecurringFailures.TotalSignatures != failResp.Summary.TotalSignatures ||
-		summary.RecurringFailures.ActiveCount != failResp.Summary.ActiveCount ||
-		summary.RecurringFailures.ResurfacedCount != failResp.Summary.ResurfacedCount ||
-		summary.RecurringFailures.QuietCount != failResp.Summary.QuietCount ||
-		summary.RecurringFailures.NotEnoughRunsCount != failResp.Summary.NotEnoughRunsCount ||
-		summary.RecurringFailures.TotalOccurrences != failResp.Summary.TotalOccurrences ||
-		summary.RecurringFailures.TriagedCount != failResp.Summary.TriagedCount {
-		t.Fatalf("summary.recurring_failures = %+v, want %+v", summary.RecurringFailures, failResp.Summary)
-	}
-	mondayOf := func(dayOffset int) string {
-		d := today.AddDate(0, 0, dayOffset)
-		u := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
-		offset := (int(u.Weekday()) + 6) % 7 // Monday = 0, Sunday = 6
-		return u.AddDate(0, 0, -offset).Format("2006-01-02")
-	}
-	wantWeeklyCanon := map[string]map[uuid.UUID]struct{}{}
-	for _, seed := range []struct {
-		dayOffset int
-		canonID   uuid.UUID
-	}{
-		{-20, sigCanon},
-		{-12, sigResurf},
-		{-10, sigQuiet},
-		{-9, sigLow},
-		{-2, sigCanon},
-		{-1, sigResurf},
-	} {
-		wk := mondayOf(seed.dayOffset)
-		if wantWeeklyCanon[wk] == nil {
-			wantWeeklyCanon[wk] = map[uuid.UUID]struct{}{}
-		}
-		wantWeeklyCanon[wk][seed.canonID] = struct{}{}
-	}
-	hasEmptyWeek := false
-	hasNonZeroWeek := false
-	for _, wp := range summary.WeeklySeries {
-		if wp.RecurringFailuresCount == nil {
-			t.Fatalf("weekly_series[%s].recurring_failures_count is nil", wp.WeekStart)
-		}
-		want := len(wantWeeklyCanon[wp.WeekStart])
-		if *wp.RecurringFailuresCount != want {
-			t.Fatalf("weekly_series[%s].recurring_failures_count = %d, want %d", wp.WeekStart, *wp.RecurringFailuresCount, want)
-		}
-		if want == 0 {
-			hasEmptyWeek = true
-		} else {
-			hasNonZeroWeek = true
-		}
-	}
-	if !hasEmptyWeek || !hasNonZeroWeek {
-		t.Fatalf("expected both an empty week and a non-zero week in weekly_series: %+v", summary.WeeklySeries)
+	if _, err := store.QueryFailureDetail(ctx, uuid.New(), failureFilters("30d", "", "", "")); !errors.Is(err, kpi.ErrNotFound) {
+		t.Fatalf("unknown signature err = %v, want kpi.ErrNotFound", err)
 	}
 }
 
@@ -1334,7 +1514,6 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	`, strings.Repeat("c", 64), errorsig.AlgoVersion, today.AddDate(0, 0, -25)).Scan(&sCross); err != nil {
 		t.Fatalf("insert sCross: %v", err)
 	}
-
 	insertMetric := func(dayOffset int, stage, lane string, sigID uuid.UUID, occ int, testID uuid.UUID) {
 		t.Helper()
 		d := today.AddDate(0, 0, dayOffset)
@@ -1366,7 +1545,12 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	insertMetric(-1, "pr", "e2e-cross-pr", sCross, 1, tCross)
 	insertExec(-1, "pr", "e2e-cross-pr", tCross, 10, 1)
 
-	prList := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?repo=mattermost/mattermost&stage=pr&window=30d")
+	store := &kpi.Store{Pool: env.Pool}
+	prDetail, err := store.QueryFailureDetail(ctx, sCross, failureFilters("30d", "mattermost/mattermost", "pr", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail stage=pr: %v", err)
+	}
+	prList := queryFailuresIndex(t, store, "repo=mattermost/mattermost&stage=pr&window=30d")
 	if len(prList.Page.Items) != 1 || prList.Page.Items[0].SignatureID != sCross.String() {
 		t.Fatalf("prList.Page.Items = %+v, want 1 row for %s", prList.Page.Items, sCross)
 	}
@@ -1425,7 +1609,7 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 	insertMetric(-1, "pr", "e2e-lasso", l2, 2, tLasso)
 	insertExec(-1, "pr", "e2e-lasso", tLasso, 100, 3)
 
-	lassoList := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?lane=e2e-lasso&window=30d")
+	lassoList := queryFailuresIndex(t, store, "lane=e2e-lasso&window=30d")
 	if lassoList.Summary.TotalSignatures != 1 || lassoList.Summary.TotalOccurrences != 3 || len(lassoList.Page.Items) != 1 {
 		t.Fatalf("lassoList summary/len = (%+v, %d), want 1 sig / 3 occ", lassoList.Summary, len(lassoList.Page.Items))
 	}
@@ -1445,65 +1629,6 @@ func TestKPI_RecurringFailuresCrossScopeFirstSeenAndLassoCycle(t *testing.T) {
 		if len(d.MergedSignatureIDs) != 2 || d.MergedSignatureIDs[0] != l1.String() || d.MergedSignatureIDs[1] != l3.String() {
 			t.Fatalf("failure detail %s merged_signature_ids = %v, want [%s %s]", reqID, d.MergedSignatureIDs, l1, l3)
 		}
-	}
-}
-
-func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T) {
-	env := testenv.Start(t, testenv.WithReaperDisabled())
-	ctx := t.Context()
-	now := time.Now().UTC()
-
-	var sigID uuid.UUID
-	if err := env.Pool.QueryRow(ctx, `
-		INSERT INTO failure_signatures (fingerprint, algo_version, normalized_message, first_seen_at)
-		VALUES ($1, $2, 'group count signature', $3)
-		RETURNING id
-	`, strings.Repeat("c", 64), errorsig.AlgoVersion, now.AddDate(0, 0, -3)).Scan(&sigID); err != nil {
-		t.Fatalf("insert signature: %v", err)
-	}
-	const repo = "mattermost/mattermost-mobile"
-	tA := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-a", "GC > a")
-	tB := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-b", "GC > b")
-
-	seed := func(runID string, age int, platforms map[string]uuid.UUID) {
-		t.Helper()
-		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
-			Framework: "detox", Name: "detox-pr", Status: "completed", Repo: repo,
-			Branch: "pr-" + runID, Commit: "gc-sha-" + runID, RunID: runID, Attempt: "1",
-			Stage: "pr", CreatedAt: now.AddDate(0, 0, -age),
-		})
-		for platform, testID := range platforms {
-			rid := testenv.InsertReport(t, env.Pool, gid, "detox-"+platform, platform)
-			sid := testenv.InsertSuite(t, env.Pool, rid, "GC")
-			testenv.InsertCaseWithSig(t, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
-		}
-		if err := kpi.RefreshGroupRollups(ctx, env.Pool, gid); err != nil {
-			t.Fatalf("refresh rollups: %v", err)
-		}
-	}
-	// G1: test A fails on both platforms. G2 (same day, later): test B fails on iOS only.
-	seed("gc-1", 1, map[string]uuid.UUID{"ios": tA, "android": tA})
-	seed("gc-2", 1, map[string]uuid.UUID{"ios": tB})
-
-	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sigID, failureFilters("30d", "", "", ""))
-	if err != nil {
-		t.Fatalf("QueryFailureDetail: %v", err)
-	}
-	if detail.GroupCount != 2 {
-		t.Fatalf("detail group_count = %d, want 2 (one group per run, not per platform)", detail.GroupCount)
-	}
-	if len(detail.AffectedTests) != 2 {
-		t.Fatalf("affected_tests = %+v, want 2", detail.AffectedTests)
-	}
-	lastSeen := map[string]time.Time{}
-	for _, at := range detail.AffectedTests {
-		if at.GroupCount != 1 {
-			t.Fatalf("affected test %s group_count = %d, want 1", at.FullTitle, at.GroupCount)
-		}
-		lastSeen[at.TestID] = at.LastSeenAt
-	}
-	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
-		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
 	}
 }
 
@@ -1728,8 +1853,49 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 		mustRefresh(t, ctx, env.Pool, gMob)
 	}
 
-	// ---- Assert store.QueryTestState ----
+	// ---- Assert kpi.Store.QueryOverview app=mattermost&window=30d ----
+	// Total runs in 30d for mattermost:
+	// gFail1 (completed, red, triaged)
+	// gFail2 (completed, red, untriaged)
+	// gClean (completed, green)
+	// gTOCompleted (completed+timed_out -> timed_out, red, untriaged)
+	// gTOInProg (in_progress+timed_out -> timed_out, red, untriaged)
+	// gInc (incomplete, green)
+	// gInProg (in_progress, green)
+	// gFlk[0], gFlk[1] (2 completed, green because verdict=flaky -> is_red=false)
+	// gOld1 (completed, green)
+	// Total = 10 runs:
+	//   completed_runs = 5 (gFail1, gFail2, gClean, gFlk[0], gFlk[1], gOld1 -> wait: 6! Let's count: gFail1, gFail2, gClean, gFlk0, gFlk1, gOld1 = 6)
+	//   timed_out_runs = 2 (gTOCompleted, gTOInProg)
+	//   incomplete_runs = 1 (gInc)
+	//   in_progress_runs = 1 (gInProg)
+	//   total_runs = 10, denom = 10 - 1 = 9, completion_rate = 6 / 9 * 100 = 66.666667
+	// Failed runs: gFail1, gFail2, gTOCompleted, gTOInProg = 4; triaged runs = 1 (gFail1) => run_coverage_rate = 25.0
+	// Failed test occ: 2 (gFail1) + 2 (gFail2) = 4; triaged test occ = 2 (gFail1) => test_coverage_rate = 50.0
+	// Verdicts: 2 total (on gFail1), 1 reused => verdict_reuse_rate = 50.0
+	// Label mix: flaky-infra (1, 50%), infra (1, 50%), sorted alphabetically on tie.
 	store := &kpi.Store{Pool: env.Pool}
+	sum := queryOverview(t, store, "app=mattermost&window=30d")
+	rawSum := mustJSON(t, sum)
+	if strings.Contains(rawSum, "ghp_triage_secret_must_never_leak") ||
+		strings.Contains(rawSum, "super_secret_password") ||
+		strings.Contains(rawSum, "base_secret_never_leak") ||
+		strings.Contains(rawSum, "error_context") {
+		t.Fatal("QueryOverview leaked error_context")
+	}
+	if sum.TriageSummary.Data == nil {
+		t.Fatalf("expected non-nil overview triage_summary: %+v", sum.TriageSummary.Error)
+	}
+
+	// Zero-denominator guards on empty filter slice.
+	emptySum := queryOverview(t, store, "lane=nonexistent-lane&window=30d")
+	if emptySum.TriageSummary.Data == nil {
+		t.Fatal("expected non-nil triage struct even on empty slice")
+	}
+	if emptySum.TriageSummary.Data.ReuseRate != nil || emptySum.TriageSummary.Data.TotalVerdicts != 0 {
+		t.Fatalf("expected nil reuse rate and zero verdicts on empty slice, got %+v", emptySum.TriageSummary.Data)
+	}
+	// ---- Assert store.QueryTestState ----
 	testState := func(testID uuid.UUID, window string) kpi.TestStateResponse {
 		t.Helper()
 		st, err := store.QueryTestState(ctx, testID, failureFilters(window, "", "", ""))
@@ -1783,34 +1949,13 @@ func TestKPI_TriageSummaryWeeklyCoverageAndTestState(t *testing.T) {
 		t.Fatalf("mobile test state = %+v, want state=known is_flaky=false flaky_14d=0 app=mobile", stMob)
 	}
 
-	// 400 and 404 checks + permissive query param fallback.
-	for _, tc := range []struct {
-		path string
-		want int
-	}{
-		{"/api/v1/tests/not-a-uuid/state", http.StatusBadRequest},
-		{"/api/v1/tests/" + uuid.NewString() + "/state", http.StatusNotFound},
-		{"/api/v1/tests/" + tKnown.String() + "/state?window=99d", http.StatusOK},
-	} {
-		resp, gerr := http.Get(env.ServerURL + tc.path) //nolint:gosec
-		if gerr != nil {
-			t.Fatalf("GET %s: %v", tc.path, gerr)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != tc.want {
-			t.Fatalf("GET %s status = %d, want %d (body=%s)", tc.path, resp.StatusCode, tc.want, string(body))
-		}
-		if tc.want == http.StatusOK {
-			var st kpi.TestStateResponse
-			if err := json.Unmarshal(body, &st); err != nil {
-				t.Fatalf("unmarshal permissive state: %v", err)
-			}
-			if len(st.Notices) == 0 {
-				t.Fatalf("GET %s expected fallback notices", tc.path)
-			}
-		}
+	if _, err := store.QueryTestState(ctx, uuid.New(), failureFilters("14d", "", "", "")); !errors.Is(err, kpi.ErrNotFound) {
+		t.Fatalf("unknown test err = %v, want kpi.ErrNotFound", err)
 	}
+	if _, sq := kpiQuery(t, store, "window=99d", kpiTestStateOpts); len(sq.Notices) == 0 {
+		t.Fatal("window=99d expected fallback notices")
+	}
+	queryTestState(t, store, tKnown, "window=99d")
 }
 
 // TestKPI_TestStateHonoursWindow pins that ?window= drives the state window,
@@ -1860,184 +2005,33 @@ func TestKPI_TestStateHonoursWindow(t *testing.T) {
 			}
 		})
 	}
-}
 
-// ---- test helpers ----
-
-type groupSeed struct {
-	Framework string
-	Name      string
-	Status    string
-	Repo      string
-	Branch    string
-	Commit    string
-	RunID     string
-	Attempt   string
-	PRNum     *int
-	Stage     string
-	CreatedAt time.Time
-	DurMs     *int64
-}
-
-type orchSeed struct {
-	Repo           string
-	Commit         string
-	RunID          string
-	Name           string
-	Attempt        string
-	Status         string
-	FailCount      int
-	HasRetriedUnit bool
-	StartedAt      time.Time
+	// A commit that failed before the 14d boundary and passed inside it is not flaky in 14d.
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-state", "State > fail before window pass inside")
+	for i, c := range []struct {
+		status string
+		day    time.Time
+	}{
+		{"failed", midnight.AddDate(0, 0, -20).Add(12 * time.Hour)},
+		{"passed", midnight.AddDate(0, 0, -3).Add(12 * time.Hour)},
+	} {
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+			Repo: secMMRepo, Branch: "main", Commit: "sec11647-state-sha",
+			RunID: fmt.Sprintf("sec11647-state-%d", i), Attempt: "1", Stage: "main", CreatedAt: c.day,
+		})
+		r := testenv.InsertReport(t, env.Pool, gid, "shard-1", "")
+		s := testenv.InsertSuite(t, env.Pool, r, "State")
+		testenv.InsertCase(t, env.Pool, s, tid, "fail before window pass inside", c.status, 0, "", 0)
+		mustRefresh(t, ctx, env.Pool, gid)
+	}
+	if st := queryTestState(t, &kpi.Store{Pool: env.Pool}, tid, ""); st.FlakyCommitCount14d != 0 || st.IsFlaky {
+		t.Fatalf("state = %+v, want flaky_commit_count_14d=0 is_flaky=false (fail was before the 14d boundary)", st)
+	}
 }
 
 func int64Ptr(v int64) *int64 { return &v }
-
-func insertTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repo, framework, testKey, fullTitle string) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO tests (repository, framework, test_key, file, full_title)
-		VALUES ($1, $2, $3, 'e2e/test.spec.ts', $4)
-		RETURNING id
-	`, repo, framework, testKey, fullTitle).Scan(&id); err != nil {
-		t.Fatalf("insert test %s: %v", testKey, err)
-	}
-	return id
-}
-
-func insertGroup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, s groupSeed) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO report_groups (
-			framework, name, status, repository, branch, commit_sha, gh_run_id, gh_run_attempt,
-			gh_pr_number, stage, total_duration_ms, created_at, updated_at, last_upload_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $12)
-		RETURNING id
-	`, s.Framework, s.Name, s.Status, s.Repo, s.Branch, s.Commit, s.RunID, s.Attempt,
-		s.PRNum, s.Stage, s.DurMs, s.CreatedAt).Scan(&id); err != nil {
-		t.Fatalf("insert report_group %s/%s: %v", s.Name, s.Commit, err)
-	}
-	return id
-}
-
-// insertGroupRun inserts a group and its orchestration run (same repo/commit/run/name/attempt/status; started at the group's created_at).
-func insertGroupRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, g groupSeed, failCount int, hasRetriedUnit bool) uuid.UUID {
-	t.Helper()
-	id := insertGroup(t, ctx, pool, g)
-	insertOrchRun(t, ctx, pool, orchSeed{
-		Repo: g.Repo, Commit: g.Commit, RunID: g.RunID, Name: g.Name, Attempt: g.Attempt,
-		Status: g.Status, FailCount: failCount, HasRetriedUnit: hasRetriedUnit, StartedAt: g.CreatedAt,
-	})
-	return id
-}
-
-func insertOrchRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, s orchSeed) uuid.UUID {
-	t.Helper()
-	var runID uuid.UUID
-	var terminalAt *time.Time
-	if s.Status != "in_progress" {
-		ts := s.StartedAt.Add(time.Minute)
-		terminalAt = &ts
-	}
-	passCount := 1
-	if s.FailCount > 0 {
-		passCount = 0
-	}
-	totalUnits := passCount + s.FailCount
-	pendingCount := 0
-	if s.Status == "in_progress" {
-		pendingCount = 1
-		passCount = 0
-		totalUnits = 1 + s.FailCount
-	}
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO orchestration_runs (
-			repository, commit_sha, gh_run_id, name, gh_run_attempt, framework,
-			lease_timeout_ms, idle_timeout_ms, status,
-			pending_count, completed_pass_count, completed_fail_count, total_units,
-			dispatch_units_hash, started_at, last_activity_at, terminal_at, owner_oidc_subject
-		) VALUES (
-			$1, $2, $3, $4, $5, 'playwright',
-			60000, 60000, $6,
-			$7, $8, $9, $10,
-			'\xdeadbeef'::bytea, $11, $11, $12, 'test-oidc'
-		)
-		RETURNING id
-	`, s.Repo, s.Commit, s.RunID, s.Name, s.Attempt, s.Status,
-		pendingCount, passCount, s.FailCount, totalUnits, s.StartedAt, terminalAt).Scan(&runID); err != nil {
-		t.Fatalf("insert orchestration_run %s: %v", s.Name, err)
-	}
-	if s.HasRetriedUnit {
-		if _, err := pool.Exec(ctx, `
-			INSERT INTO dispatch_units (run_id, dispatch_seq, spec_path, state, lease_count, fail_count, outcome_set_at)
-			VALUES ($1, 0, 'e2e/retried.spec.ts', 'completed_pass', 2, 1, $2)
-		`, runID, s.StartedAt.Add(time.Minute)); err != nil {
-			t.Fatalf("insert retried dispatch_unit: %v", err)
-		}
-	}
-	return runID
-}
-
-func insertReport(t *testing.T, ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID, name, platform string) uuid.UUID {
-	t.Helper()
-	var plat *string
-	if platform != "" {
-		plat = &platform
-	}
-	var id uuid.UUID
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO reports (report_group_id, name, status, platform)
-		VALUES ($1, $2, 'complete', $3)
-		RETURNING id
-	`, groupID, name, plat).Scan(&id); err != nil {
-		t.Fatalf("insert report: %v", err)
-	}
-	return id
-}
-
-func insertSuite(t *testing.T, ctx context.Context, pool *pgxpool.Pool, reportID uuid.UUID, title string) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO suites (report_id, title, file, ordinal)
-		VALUES ($1, $2, 'e2e/test.spec.ts', 0)
-		RETURNING id
-	`, reportID, title).Scan(&id); err != nil {
-		t.Fatalf("insert suite: %v", err)
-	}
-	return id
-}
-
-func insertReportSuite(t *testing.T, ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID, name, platform, suiteTitle string) uuid.UUID {
-	t.Helper()
-	return insertSuite(t, ctx, pool, insertReport(t, ctx, pool, groupID, name, platform), suiteTitle)
-}
-
-func insertCase(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suiteID, testID uuid.UUID, title, status string, retry int, project string, ordinal int) {
-	t.Helper()
-	var proj *string
-	if project != "" {
-		proj = &project
-	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO test_cases (suite_id, title, full_title, status, retry_count, project, ordinal, test_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, suiteID, title, "Suite > "+title, status, retry, proj, ordinal, testID); err != nil {
-		t.Fatalf("insert test_case %s: %v", title, err)
-	}
-}
-
-func insertCaseWithSig(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suiteID, testID, sigID uuid.UUID, title, status string, retry, ordinal int) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO test_cases (suite_id, title, full_title, status, retry_count, ordinal, test_id, signature_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, suiteID, title, "Suite > "+title, status, retry, ordinal, testID, sigID); err != nil {
-		t.Fatalf("insert test_case with sig %s: %v", title, err)
-	}
-}
 
 func mustRefresh(t *testing.T, ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) {
 	t.Helper()
@@ -2100,14 +2094,145 @@ func getRaw(t *testing.T, url string) string {
 	return string(body)
 }
 
-func getJSON[T any](t *testing.T, url string) T {
-	t.Helper()
-	raw := getRaw(t, url)
-	var out T
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		t.Fatalf("unmarshal %s: %v\nbody=%s", url, err, raw)
+var (
+	kpiOverviewOpts = kpi.AllowlistOptions{
+		DefaultWindow: kpi.Window30d,
+		DefaultSort:   kpi.SortLaneAsc,
+		AllowedSorts:  []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
 	}
-	return out
+	kpiFailuresOpts = kpi.AllowlistOptions{
+		DefaultWindow:  kpi.Window30d,
+		DefaultSort:    kpi.SortOccurrencesDesc,
+		AllowedSorts:   []string{kpi.SortCountDesc, kpi.SortOccurrencesDesc, kpi.SortRateDesc, kpi.SortTrendDesc, kpi.SortLastSeenDesc, kpi.SortNameAsc},
+		WithPagination: true,
+	}
+	kpiFlakyOpts = kpi.AllowlistOptions{
+		DefaultWindow:  kpi.Window14d,
+		DefaultSort:    kpi.SortImpactDesc,
+		AllowedSorts:   []string{kpi.SortImpactDesc, kpi.SortFlakeRateDesc, kpi.SortLastFlakyDesc, kpi.SortNameAsc, kpi.SortFlakyCommitsDesc, kpi.SortTotalRunsDesc},
+		WithPagination: true,
+	}
+	kpiListOpts = kpi.AllowlistOptions{
+		DefaultWindow:  kpi.Window30d,
+		DefaultSort:    kpi.SortCreatedDesc,
+		WithPagination: true,
+	}
+	kpiDetailOpts    = kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}
+	kpiTestStateOpts = kpi.AllowlistOptions{DefaultWindow: kpi.Window14d}
+)
+
+func failureFilters(window, repo, stage, lane string) kpi.FilterParams {
+	return kpi.ParseKPIQuery(url.Values{
+		"window": {window}, "repo": {repo}, "stage": {stage}, "lane": {lane},
+	}, time.Now().UTC(), kpiDetailOpts).Filters
+}
+
+func kpiQuery(t *testing.T, store *kpi.Store, rawQuery string, opts kpi.AllowlistOptions) (url.Values, kpi.SanitizedQuery) {
+	t.Helper()
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("parse query %q: %v", rawQuery, err)
+	}
+	return q, kpi.ParseKPIQuery(q, store.NowTime(), opts)
+}
+
+func mustKPI[T any](t *testing.T, label string, resp T, err error) T {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	return resp
+}
+
+func queryOverview(t *testing.T, store *kpi.Store, rawQuery string) kpi.OverviewResponse {
+	t.Helper()
+	q, sq := kpiQuery(t, store, rawQuery, kpiOverviewOpts)
+	resp, err := store.QueryOverview(t.Context(), sq.Filters, q.Get("metric"))
+	return mustKPI(t, "QueryOverview "+rawQuery, resp, err)
+}
+
+func queryFlakyIndex(t *testing.T, store *kpi.Store, rawQuery string) kpi.FlakyIndexResponse {
+	t.Helper()
+	q, sq := kpiQuery(t, store, rawQuery, kpiFlakyOpts)
+	resp, err := store.QueryFlakyIndex(t.Context(), sq.Filters, q.Get("state"), q.Get("q"))
+	return mustKPI(t, "QueryFlakyIndex "+rawQuery, resp, err)
+}
+
+func queryFailuresIndex(t *testing.T, store *kpi.Store, rawQuery string) kpi.FailuresIndexResponse {
+	t.Helper()
+	q, sq := kpiQuery(t, store, rawQuery, kpiFailuresOpts)
+	resp, err := store.QueryFailuresIndex(t.Context(), sq.Filters, q.Get("state"), q.Get("error_type"), q.Get("token"), q.Get("q"))
+	return mustKPI(t, "QueryFailuresIndex "+rawQuery, resp, err)
+}
+
+func queryFalseRed(t *testing.T, store *kpi.Store, rawQuery string) kpi.FalseRedResponse {
+	t.Helper()
+	q, sq := kpiQuery(t, store, rawQuery, kpiListOpts)
+	resp, err := store.QueryFalseRed(t.Context(), sq.Filters, q.Get("cause"), sq.Cursor)
+	return mustKPI(t, "QueryFalseRed "+rawQuery, resp, err)
+}
+
+func queryTriageIndex(t *testing.T, store *kpi.Store, rawQuery string) kpi.TriageIndexResponse {
+	t.Helper()
+	q, sq := kpiQuery(t, store, rawQuery, kpiListOpts)
+	resp, err := store.QueryTriageIndex(t.Context(), sq.Filters, q.Get("verdict"))
+	return mustKPI(t, "QueryTriageIndex "+rawQuery, resp, err)
+}
+
+func queryTriageGroup(t *testing.T, store *kpi.Store, groupID uuid.UUID) kpi.TriageGroupDetail {
+	t.Helper()
+	resp, err := store.QueryTriageSummaryByGroup(t.Context(), groupID)
+	return mustKPI(t, "QueryTriageSummaryByGroup "+groupID.String(), resp, err)
+}
+
+func queryMetricDetail(t *testing.T, store *kpi.Store, slug, rawQuery string) kpi.MetricDetailResponse {
+	t.Helper()
+	_, sq := kpiQuery(t, store, rawQuery, kpiDetailOpts)
+	resp, err := store.QueryMetricDetail(t.Context(), slug, sq.Filters)
+	return mustKPI(t, "QueryMetricDetail "+slug+" "+rawQuery, resp, err)
+}
+
+func queryTestDetail(t *testing.T, store *kpi.Store, testID uuid.UUID, rawQuery string) kpi.TestDetailResponse {
+	t.Helper()
+	_, sq := kpiQuery(t, store, rawQuery, kpiDetailOpts)
+	resp, err := store.QueryTestDetail(t.Context(), testID, sq.Filters)
+	return mustKPI(t, "QueryTestDetail "+testID.String()+" "+rawQuery, resp, err)
+}
+
+func queryTestState(t *testing.T, store *kpi.Store, testID uuid.UUID, rawQuery string) kpi.TestStateResponse {
+	t.Helper()
+	_, sq := kpiQuery(t, store, rawQuery, kpiTestStateOpts)
+	resp, err := store.QueryTestState(t.Context(), testID, sq.Filters)
+	return mustKPI(t, "QueryTestState "+testID.String()+" "+rawQuery, resp, err)
+}
+
+func overviewCard(t *testing.T, ov kpi.OverviewResponse, metric string) kpi.OverviewKpiCard {
+	t.Helper()
+	if ov.Cards.Data == nil {
+		t.Fatalf("overview cards panel missing: %+v", ov.Cards.Error)
+	}
+	for _, c := range ov.Cards.Data.Cards {
+		if c.Metric == metric {
+			return c
+		}
+	}
+	t.Fatalf("overview card %s missing", metric)
+	return kpi.OverviewKpiCard{}
+}
+
+func overviewWeekly(t *testing.T, ov kpi.OverviewResponse) []kpi.WeeklyTrendPoint {
+	t.Helper()
+	if ov.WeeklyTrends.Data == nil {
+		t.Fatalf("overview weekly_trends panel missing: %+v", ov.WeeklyTrends.Error)
+	}
+	return ov.WeeklyTrends.Data.Overall
+}
+
+func intOrNeg(p *int) int {
+	if p == nil {
+		return -1
+	}
+	return *p
 }
 
 func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) {
@@ -2119,6 +2244,7 @@ func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) 
 		t.Fatalf("%s = %.6f, want %.6f (tol %.6f)", label, *got, want, tol)
 	}
 }
+
 func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
@@ -2133,28 +2259,34 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 		t.Fatalf("insert signature: %v", err)
 	}
 	const repo = "mattermost/mattermost-mobile"
-	tA := insertTest(t, ctx, env.Pool, repo, "detox", "h:gc-a", "GC > a")
-	tB := insertTest(t, ctx, env.Pool, repo, "detox", "h:gc-b", "GC > b")
+	tA := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-a", "GC > a")
+	tB := testenv.InsertTest(t, env.Pool, repo, "detox", "h:gc-b", "GC > b")
 
 	seed := func(runID string, age int, platforms map[string]uuid.UUID) {
 		t.Helper()
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: "detox", Name: "detox-pr", Status: "completed", Repo: repo,
 			Branch: "pr-" + runID, Commit: "gc-sha-" + runID, RunID: runID, Attempt: "1",
 			Stage: "pr", CreatedAt: now.AddDate(0, 0, -age),
 		})
 		for platform, testID := range platforms {
-			rid := insertReport(t, ctx, env.Pool, gid, "detox-"+platform, platform)
-			sid := insertSuite(t, ctx, env.Pool, rid, "GC")
-			insertCaseWithSig(t, ctx, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
+			rid := testenv.InsertReport(t, env.Pool, gid, "detox-"+platform, platform)
+			sid := testenv.InsertSuite(t, env.Pool, rid, "GC")
+			testenv.InsertCaseWithSig(t, env.Pool, sid, testID, sigID, "fail", "failed", 0, 0)
 		}
-		mustRefresh(t, ctx, env.Pool, gid)
+		if err := kpi.RefreshGroupRollups(ctx, env.Pool, gid); err != nil {
+			t.Fatalf("refresh rollups: %v", err)
+		}
 	}
 	// G1: test A fails on both platforms. G2 (same day, later): test B fails on iOS only.
 	seed("gc-1", 1, map[string]uuid.UUID{"ios": tA, "android": tA})
 	seed("gc-2", 1, map[string]uuid.UUID{"ios": tB})
 
-	detail := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigID.String()+"?window=30d&limit=101")
+	kpiStore := &kpi.Store{Pool: env.Pool}
+	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sigID, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
 	if detail.GroupCount != 2 {
 		t.Fatalf("detail group_count = %d, want 2 (one group per run, not per platform)", detail.GroupCount)
 	}
@@ -2174,7 +2306,7 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 	if !lastSeen[tA.String()].Before(lastSeen[tB.String()]) {
 		t.Fatalf("affected test last_seen_at A=%s B=%s, want A before B (per-test, not signature-wide max)", lastSeen[tA.String()], lastSeen[tB.String()])
 	}
-	list := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
+	list := queryFailuresIndex(t, kpiStore, "window=30d")
 	if len(list.Page.Items) != 1 || list.Page.Items[0].GroupCount != 2 {
 		t.Fatalf("list failures = %+v, want 1 row with group_count 2", list.Page.Items)
 	}

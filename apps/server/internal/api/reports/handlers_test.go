@@ -130,37 +130,3 @@ func TestPublicReportHandlersRejectInvalidUTF8AndNullBytesWithoutDB(t *testing.T
 		}
 	}
 }
-
-func TestSpliceGroupedNotices_ValidJSONAndNoCacheMutation(t *testing.T) {
-	cached, err := json.Marshal(groupedResponse{
-		Total:   2,
-		Limit:   50,
-		Offset:  0,
-		Groups:  []repoGroup{{Repository: "mattermost/mattermost", RepositoryName: "mattermost", Runs: []runEntry{}}},
-		Notices: []string{},
-	})
-	if err != nil {
-		t.Fatalf("marshal groupedResponse: %v", err)
-	}
-	orig := string(cached)
-
-	// Empty notices returns cached slice untouched.
-	if same := spliceGroupedNotices(cached, nil); string(same) != orig {
-		t.Fatalf("empty notices mutated body: %s", same)
-	}
-
-	// Non-empty notices splices into a fresh slice and preserves valid JSON without mutating cached bytes.
-	notices := []string{`invalid event "bogus"; cleared`, "limit clamped to 100"}
-	spliced := spliceGroupedNotices(cached, notices)
-	if string(cached) != orig {
-		t.Fatalf("spliceGroupedNotices mutated cached slice: got %s, want %s", cached, orig)
-	}
-	var decoded groupedResponse
-	if err := json.Unmarshal(spliced, &decoded); err != nil {
-		t.Fatalf("spliced output is invalid JSON: %v (body=%s)", err, spliced)
-	}
-	if decoded.Total != 2 || decoded.Limit != 50 || len(decoded.Groups) != 1 ||
-		len(decoded.Notices) != 2 || decoded.Notices[0] != notices[0] || decoded.Notices[1] != notices[1] {
-		t.Fatalf("decoded spliced = %+v, want notices=%v", decoded, notices)
-	}
-}

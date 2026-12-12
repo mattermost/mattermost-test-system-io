@@ -119,8 +119,9 @@ func TestRenderKPIFlaky_PagerCarriesFilters(t *testing.T) {
 	resp.SearchQuery = "login"
 	resp.Filters.Sort = kpi.SortNameAsc
 	resp.Filters.Window = kpi.Window7d
+	resp.Filters.Page = 2
 	out := renderFlaky(t, resp, "repo=mattermost/desktop&state=bogus&q=stale&sort=bogus&window=9y&cursor=old")
-	for _, tc := range []struct{ rel, cursor string }{{"next", "next-cur"}, {"prev", "prev-cur"}} {
+	for _, tc := range []struct{ rel, page string }{{"next", "3"}, {"prev", "1"}} {
 		m := regexp.MustCompile(`rel="` + tc.rel + `" href="([^"]+)"`).FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("%s link missing", tc.rel)
@@ -129,7 +130,7 @@ func TestRenderKPIFlaky_PagerCarriesFilters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{"cursor": tc.cursor, "state": "new", "q": "login", "sort": "name_asc", "window": "7d", "repo": "mattermost/desktop"}
+		want := map[string]string{"page": tc.page, "cursor": "", "state": "new", "q": "login", "sort": "name_asc", "window": "7d", "repo": "mattermost/desktop"}
 		for k, v := range want {
 			if got := u.Query().Get(k); got != v {
 				t.Errorf("%s link %s = %q, want %q (%s)", tc.rel, k, got, v, u)

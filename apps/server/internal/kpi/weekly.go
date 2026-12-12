@@ -2,7 +2,6 @@ package kpi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -86,8 +85,6 @@ type WeeklyTrendPoint struct {
 	E2EP50Ms               *float64 `json:"e2e_p50_ms"`
 	E2EP90Ms               *float64 `json:"e2e_p90_ms"`
 	E2ESampleCount         *int     `json:"e2e_sample_count"`
-	RecurringFailuresCount *int     `json:"recurring_failures_count"`
-	TriageCoverageRate     *float64 `json:"triage_coverage_rate"`
 }
 
 type weeklyFlakyRateBucket struct {
@@ -101,8 +98,6 @@ type weeklyTrendInputs struct {
 	flakyByWeek    map[string]weeklyFlakyRateBucket
 	durByWeek      map[string]weeklyDurationBucket
 	falseRedByWeek map[string]weeklyPRFalseRedBucket
-	failuresByWeek map[string]int
-	triageByWeek   map[string]*float64
 }
 
 func buildWeeklyTrendPoints(metas []WeeklyBucketMeta, in weeklyTrendInputs) []WeeklyTrendPoint {
@@ -113,8 +108,6 @@ func buildWeeklyTrendPoints(metas []WeeklyBucketMeta, in weeklyTrendInputs) []We
 		fb, hasFalseRed := in.falseRedByWeek[wk]
 		db, hasDur := in.durByWeek[wk]
 		flb, hasFlaky := in.flakyByWeek[wk]
-		rfCount, hasFailures := in.failuresByWeek[wk]
-		triageRate := in.triageByWeek[wk]
 
 		hasActivity := in.activityByWeek[wk] ||
 			(hasMain && (mb.testsRun > 0 || mb.lanesTotal > 0)) ||
@@ -161,22 +154,13 @@ func buildWeeklyTrendPoints(metas []WeeklyBucketMeta, in weeklyTrendInputs) []We
 			pt.E2EP90Ms = db.p90Ms
 			pt.E2ESampleCount = intPtr(db.sampleCount)
 		}
-		if hasFailures {
-			pt.RecurringFailuresCount = intPtr(rfCount)
-		}
-		pt.TriageCoverageRate = triageRate
 
 		series = append(series, pt)
 	}
 	return series
 }
 
-// QueryWeeklyTrend returns UTC Monday-start weekly series across all KPIs with strict
-// nil semantics on empty weeks and IsPartial / "Partial week" metadata.
-func (s *Store) QueryWeeklyTrend(ctx context.Context, f FilterParams) ([]WeeklyTrendPoint, error) {
-	if s == nil || s.Pool == nil {
-		return nil, errors.New("kpi store pool is nil")
-	}
+func (s *Store) cachedWeeklyTrend(ctx context.Context, f FilterParams) ([]WeeklyTrendPoint, error) {
 	return cachedQuery(ctx, s, filterCacheKey("weekly-trend", f, ""), func(ctx context.Context) ([]WeeklyTrendPoint, error) {
 		return s.queryWeeklyTrendUncached(ctx, f)
 	})
@@ -212,14 +196,6 @@ func (s *Store) queryWeeklyTrendUncached(ctx context.Context, f FilterParams) ([
 	if err != nil {
 		return nil, err
 	}
-	weeklyFailures, err := s.queryWeeklyRecurringFailureCountsQ(ctx, s.Pool, f, weeks)
-	if err != nil {
-		return nil, err
-	}
-	weeklyTriage, err := s.queryWeeklyTriageCoverageQ(ctx, s.Pool, f, weeks)
-	if err != nil {
-		return nil, err
-	}
 
 	return buildWeeklyTrendPoints(metas, weeklyTrendInputs{
 		activityByWeek: activity,
@@ -227,8 +203,6 @@ func (s *Store) queryWeeklyTrendUncached(ctx context.Context, f FilterParams) ([
 		flakyByWeek:    weeklyFlaky,
 		durByWeek:      weeklyDur,
 		falseRedByWeek: weeklyFalseRed,
-		failuresByWeek: weeklyFailures,
-		triageByWeek:   weeklyTriage,
 	}), nil
 }
 

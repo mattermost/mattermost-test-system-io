@@ -23,7 +23,7 @@ type OverviewHealthRollup struct {
 	SummaryText   string `json:"summary_text"`
 }
 
-// OverviewKpiCard represents one graded headline KPI card on GET /api/v1/kpi/overview.
+// OverviewKpiCard represents one graded headline KPI card on the SSR /kpi page.
 type OverviewKpiCard struct {
 	Metric         string      `json:"metric"`
 	Slug           string      `json:"slug"`
@@ -172,7 +172,7 @@ type RepoPlatformRow struct {
 	FlakyTestRate    GradeResult `json:"flaky_test_rate"`
 }
 
-// OverviewResponse is the wire shape for GET /api/v1/kpi/overview.
+// OverviewResponse is the wire shape for the SSR /kpi page.
 type OverviewResponse struct {
 	ComputedAt         time.Time                              `json:"computed_at"`
 	Filters            FilterParams                           `json:"filters"`
@@ -191,7 +191,7 @@ type OverviewResponse struct {
 	PlatformComparison PanelResult[[]RepoPlatformRow]         `json:"platform_comparison,omitempty"`
 }
 
-// QueryOverview computes GET /api/v1/kpi/overview using 1 outer conditional cache/bulkhead
+// QueryOverview computes the SSR /kpi page using 1 outer conditional cache/bulkhead
 // slot and 7 concurrent 3s RunPanel sections that degrade independently without poisoning cache.
 func (s *Store) QueryOverview(
 	ctx context.Context,
@@ -229,28 +229,18 @@ func (s *Store) QueryOverview(
 	return res, nil
 }
 
-func (s *Store) panelTimeout() time.Duration {
-	if s != nil && s.PanelTimeout > 0 {
-		return s.PanelTimeout
-	}
-	return DefaultPanelTimeout
-}
-
 func (s *Store) queryOverviewUncached(
 	ctx context.Context,
 	f FilterParams,
 	highlightedMetric string,
 ) (OverviewResponse, error) {
 	refNow := s.effectiveRefNow(f)
-	timeout := s.panelTimeout()
+	timeout := DefaultPanelTimeout
 
 	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeAll)
 	if optErr != nil {
 		filterOpts = emptyFilterOptions()
 	}
-
-	trendLoader := newSharedWeeklyTrend(ctx, timeout, s.queryWeeklyTrendUncached)
-	trendLoader.slot, _ = ctx.Value(bulkheadSlotKey{store: s}).(*bulkheadSlot)
 
 	var (
 		cardsPanel     PanelResult[OverviewCardsPanel]
@@ -272,14 +262,14 @@ func (s *Store) queryOverviewUncached(
 	go func() {
 		defer wg.Done()
 		cardsPanel = RunPanel(ctx, timeout, func(pCtx context.Context) (OverviewCardsPanel, error) {
-			return s.computeOverviewCards(pCtx, f, refNow, trendLoader)
+			return s.computeOverviewCards(pCtx, f, refNow)
 		})
 	}()
 
 	go func() {
 		defer wg.Done()
 		weeklyPanel = RunPanel(ctx, timeout, func(pCtx context.Context) (OverviewWeeklyTrendsPanel, error) {
-			return s.computeOverviewWeeklyTrends(pCtx, f, filterOpts.Repos, refNow, trendLoader)
+			return s.computeOverviewWeeklyTrends(pCtx, f, filterOpts.Repos, refNow)
 		})
 	}()
 
@@ -386,24 +376,8 @@ type windowAggregateStats struct {
 	totalRunsAll     int
 }
 
-type prFalseRedQueryFn func(ctx context.Context, f FilterParams, fromDate, toDate, settledCutoff time.Time) (int, int, error)
-
-func (s *Store) queryPRFalseRedRateForDatesPool(ctx context.Context, f FilterParams, fromDate, toDate, settledCutoff time.Time) (int, int, error) {
-	return s.queryPRFalseRedRateForDates(ctx, s.Pool, f, fromDate, toDate, settledCutoff)
-}
-
 func (s *Store) queryWindowAggregateStats(
 	ctx context.Context,
-	f FilterParams,
-	fromDate, toDate, settledCutoff time.Time,
-) (windowAggregateStats, error) {
-	return s.queryWindowAggregateStatsWith(ctx, s.Pool, s.queryPRFalseRedRateForDatesPool, f, fromDate, toDate, settledCutoff)
-}
-
-func (s *Store) queryWindowAggregateStatsWith(
-	ctx context.Context,
-	q dbQuerier,
-	prFalseRedFn prFalseRedQueryFn,
 	f FilterParams,
 	fromDate, toDate, settledCutoff time.Time,
 ) (windowAggregateStats, error) {
@@ -418,7 +392,7 @@ func (s *Store) queryWindowAggregateStatsWith(
 	mWhere.WriteString(bm.appendCommonFilters("m", f, true))
 	mWhere.WriteString(appendPlatformScope(bm, "m", f.Platform))
 
-	err := q.QueryRow(ctx, `
+	err := s.Pool.QueryRow(ctx, `
 		SELECT
 			COALESCE(SUM(m.attempt1_lanes_passed) FILTER (WHERE m.stage = 'main'), 0)::integer,
 			COALESCE(SUM(m.attempt1_lanes_total) FILTER (WHERE m.stage = 'main'), 0)::integer,
@@ -446,7 +420,7 @@ func (s *Store) queryWindowAggregateStatsWith(
 	dWhere.WriteString(bd.appendCommonFilters("m", f, true))
 	dWhere.WriteString(appendPlatformScope(bd, "m", f.Platform))
 
-	err = q.QueryRow(ctx, `
+	err = s.Pool.QueryRow(ctx, `
 		SELECT
 			PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d.val),
 			COUNT(d.val)::integer
@@ -460,8 +434,8 @@ func (s *Store) queryWindowAggregateStatsWith(
 	}
 
 	// 3. Settled PR false-red rate (intrinsically PR-stage; empty when another stage is requested).
-	if (f.Stage == "" || f.Stage == "pr") && prFalseRedFn != nil {
-		falseRed, settledRed, err := prFalseRedFn(ctx, f, fromDate, toDate, settledCutoff)
+	if f.Stage == "" || f.Stage == "pr" {
+		falseRed, settledRed, err := s.queryPRFalseRedRateForDates(ctx, s.Pool, f, fromDate, toDate, settledCutoff)
 		if err != nil {
 			return out, err
 		}
@@ -470,7 +444,7 @@ func (s *Store) queryWindowAggregateStatsWith(
 	}
 
 	// 4. Flaky test rate.
-	fc, tt, _, err := s.queryFlakyRateAgg(ctx, q, f, fromDate, toDate)
+	fc, tt, _, err := s.queryFlakyRateAgg(ctx, s.Pool, f, fromDate, toDate)
 	if err != nil {
 		return out, err
 	}
@@ -480,183 +454,19 @@ func (s *Store) queryWindowAggregateStatsWith(
 	return out, nil
 }
 
-type sharedWeeklyTrend struct {
-	once      sync.Once
-	done      chan struct{}
-	parentCtx context.Context
-	slot      *bulkheadSlot
-	timeout   time.Duration
-	fetch     func(context.Context, FilterParams) ([]WeeklyTrendPoint, error)
-	points    []WeeklyTrendPoint
-	err       error
-}
-
-func newSharedWeeklyTrend(
-	parentCtx context.Context,
-	timeout time.Duration,
-	fetch func(context.Context, FilterParams) ([]WeeklyTrendPoint, error),
-) *sharedWeeklyTrend {
-	return &sharedWeeklyTrend{
-		done:      make(chan struct{}),
-		parentCtx: parentCtx,
-		timeout:   timeout,
-		fetch:     fetch,
-	}
-}
-
-func (sh *sharedWeeklyTrend) load(ctx context.Context, f FilterParams) ([]WeeklyTrendPoint, error) {
-	sh.once.Do(func() {
-		sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
-		unionFrom := sparkFrom
-		if !f.CurFromDate.IsZero() {
-			if fromDay := utcDate(f.CurFromDate); fromDay.Before(unionFrom) {
-				unionFrom = fromDay
-			}
-		}
-		unionFilter := f
-		unionFilter.CurFromDate = unionFrom
-
-		// The worker can outlive the request that started it; hold the bulkhead token until it exits.
-		if sh.slot != nil {
-			sh.slot.acquire()
-		}
-		go func() {
-			if sh.slot != nil {
-				defer sh.slot.release()
-			}
-			defer close(sh.done)
-			defer func() {
-				if r := recover(); r != nil {
-					sh.err = fmt.Errorf("shared weekly trend panic: %v", r)
-				}
-			}()
-			wCtx, cancel := context.WithTimeout(sh.parentCtx, sh.timeout)
-			defer cancel()
-			sh.points, sh.err = sh.fetch(wCtx, unionFilter)
-		}()
-	})
-	select {
-	case <-sh.done:
-		return sh.points, sh.err
-	default:
-	}
-	select {
-	case <-sh.done:
-		return sh.points, sh.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func needsW0LeftClip(f FilterParams) bool {
-	if f.CurFromDate.IsZero() {
-		return false
-	}
-	fromDay := utcDate(f.CurFromDate)
-	if !f.CurToDate.IsZero() && fromDay.After(utcDate(f.CurToDate)) {
-		return false
-	}
-	sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
-	w0 := truncateToUTCWeekMonday(fromDay)
-	return fromDay.After(sparkFrom) && fromDay.After(w0)
-}
-
-func (sh *sharedWeeklyTrend) loadOverall(ctx context.Context, f FilterParams, refNow time.Time) ([]WeeklyTrendPoint, error) {
-	unionPoints, err := sh.load(ctx, f)
-	if err != nil {
-		return nil, err
-	}
-	overall := sliceOverallTrendPoints(unionPoints, f, refNow)
-	if len(overall) > 0 && needsW0LeftClip(f) {
-		// Recompute only the left-clipped boundary week w0 so pre-window days [w0 .. CurFromDate-1] never leak into overall[0].
-		fromDay := utcDate(f.CurFromDate)
-		w0End := truncateToUTCWeekMonday(fromDay).AddDate(0, 0, 6)
-		if !f.CurToDate.IsZero() {
-			if curTo := utcDate(f.CurToDate); w0End.After(curTo) {
-				w0End = curTo
-			}
-		}
-		w0Filter := f
-		w0Filter.CurFromDate = fromDay
-		w0Filter.CurToDate = w0End
-		w0Pts, err := sh.fetch(ctx, w0Filter)
-		if err != nil {
-			return nil, err
-		}
-		if len(w0Pts) > 0 {
-			overall[0] = w0Pts[0]
-		}
-	}
-	return overall, nil
-}
-
-func sliceSparkPoints(unionPoints []WeeklyTrendPoint, curToDate time.Time) []WeeklyTrendPoint {
-	sparkFromKey := truncateToUTCWeekMonday(curToDate).AddDate(0, 0, -12*7).Format("2006-01-02")
-	sparkPoints := make([]WeeklyTrendPoint, 0, 13)
-	for _, pt := range unionPoints {
-		if pt.WeekStart >= sparkFromKey {
-			sparkPoints = append(sparkPoints, pt)
-		}
-	}
-	if len(sparkPoints) > 13 {
-		sparkPoints = sparkPoints[len(sparkPoints)-13:]
-	}
-	return sparkPoints
-}
-
-func sliceOverallTrendPoints(unionPoints []WeeklyTrendPoint, f FilterParams, refNow time.Time) []WeeklyTrendPoint {
-	sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
-	if f.CurFromDate.IsZero() {
-		return append([]WeeklyTrendPoint(nil), unionPoints...)
-	}
-	fromDay := utcDate(f.CurFromDate)
-	if !f.CurToDate.IsZero() && fromDay.After(utcDate(f.CurToDate)) {
-		return []WeeklyTrendPoint{}
-	}
-	if !fromDay.After(sparkFrom) {
-		return append([]WeeklyTrendPoint(nil), unionPoints...)
-	}
-	firstWeekKey := truncateToUTCWeekMonday(fromDay).Format("2006-01-02")
-	overall := make([]WeeklyTrendPoint, 0, len(unionPoints))
-	for _, pt := range unionPoints {
-		if pt.WeekStart >= firstWeekKey {
-			overall = append(overall, pt)
-		}
-	}
-	if len(overall) > 0 {
-		if curMetas := BuildUTCMondayWeeks(fromDay, f.CurToDate, refNow); len(curMetas) > 0 {
-			overall[0].IsPartial = curMetas[0].IsPartial
-			overall[0].BucketLabel = curMetas[0].BucketLabel
-		}
-	}
-	return overall
-}
-
 func (s *Store) computeOverviewCards(
 	ctx context.Context,
 	f FilterParams,
 	refNow time.Time,
-	trendLoader *sharedWeeklyTrend,
-) (OverviewCardsPanel, error) {
-	return s.computeOverviewCardsWith(ctx, s.Pool, s.queryPRFalseRedRateForDatesPool, f, refNow, trendLoader)
-}
-
-func (s *Store) computeOverviewCardsWith(
-	ctx context.Context,
-	q dbQuerier,
-	prFalseRedFn prFalseRedQueryFn,
-	f FilterParams,
-	refNow time.Time,
-	trendLoader *sharedWeeklyTrend,
 ) (OverviewCardsPanel, error) {
 	settledCutoff := refNow.Add(-settledAfterHours * time.Hour)
 	targets := DefaultTargets()
 
-	cur, err := s.queryWindowAggregateStatsWith(ctx, q, prFalseRedFn, f, f.CurFromDate, f.CurToDate, settledCutoff)
+	cur, err := s.queryWindowAggregateStats(ctx, f, f.CurFromDate, f.CurToDate, settledCutoff)
 	if err != nil {
 		return OverviewCardsPanel{}, err
 	}
-	prior, err := s.queryWindowAggregateStatsWith(ctx, q, prFalseRedFn, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
+	prior, err := s.queryWindowAggregateStats(ctx, f, f.PriorFromDate, f.PriorToDate, settledCutoff)
 	if err != nil {
 		return OverviewCardsPanel{}, err
 	}
@@ -678,20 +488,10 @@ func (s *Store) computeOverviewCardsWith(
 		}
 	}
 	var sparkPoints []WeeklyTrendPoint
-	if trendLoader != nil {
-		if unionPoints, wErr := trendLoader.load(sparkCtx, f); wErr == nil {
-			sparkPoints = sliceSparkPoints(unionPoints, f.CurToDate)
-		}
-	} else {
-		sparkFrom := truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
-		sparkFilter := f
-		sparkFilter.CurFromDate = sparkFrom
-		if pts, wErr := s.queryWeeklyTrendUncached(sparkCtx, sparkFilter); wErr == nil {
-			sparkPoints = pts
-			if len(sparkPoints) > 13 {
-				sparkPoints = sparkPoints[len(sparkPoints)-13:]
-			}
-		}
+	sparkFilter := f
+	sparkFilter.CurFromDate = truncateToUTCWeekMonday(f.CurToDate).AddDate(0, 0, -12*7)
+	if pts, wErr := s.cachedWeeklyTrend(sparkCtx, sparkFilter); wErr == nil {
+		sparkPoints = pts[max(0, len(pts)-13):]
 	}
 	extractSpark := func(pick func(WeeklyTrendPoint) *float64) []*float64 {
 		arr := make([]*float64, len(sparkPoints))
@@ -816,21 +616,10 @@ func (s *Store) computeOverviewWeeklyTrends(
 	f FilterParams,
 	repos []string,
 	refNow time.Time,
-	trendLoader *sharedWeeklyTrend,
 ) (OverviewWeeklyTrendsPanel, error) {
-	var overall []WeeklyTrendPoint
-	if trendLoader != nil {
-		var err error
-		overall, err = trendLoader.loadOverall(ctx, f, refNow)
-		if err != nil {
-			return OverviewWeeklyTrendsPanel{}, err
-		}
-	} else {
-		var err error
-		overall, err = s.queryWeeklyTrendUncached(ctx, f)
-		if err != nil {
-			return OverviewWeeklyTrendsPanel{}, err
-		}
+	overall, err := s.cachedWeeklyTrend(ctx, f)
+	if err != nil {
+		return OverviewWeeklyTrendsPanel{}, err
 	}
 
 	byRepo := []RepoWeeklyTrendSeries{}
@@ -892,15 +681,13 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 				flakyByWeek:    map[string]weeklyFlakyRateBucket{},
 				durByWeek:      map[string]weeklyDurationBucket{},
 				falseRedByWeek: map[string]weeklyPRFalseRedBucket{},
-				failuresByWeek: map[string]int{},
-				triageByWeek:   map[string]*float64{},
 			}
 			out[repo] = in
 		}
 		return in
 	}
 
-	// 1. Lane metrics grouped by (repository, week_start): activity, main pass, first-try, triage coverage.
+	// 1. Lane metrics grouped by (repository, week_start): activity, main pass, first-try.
 	bm := &sqlFilterBuilder{}
 	mFrom := bm.add(f.CurFromDate)
 	mTo := bm.add(f.CurToDate)
@@ -918,9 +705,7 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 		       COALESCE(SUM(m.attempt1_lanes_passed) FILTER (WHERE m.stage = 'main'), 0)::integer,
 		       COALESCE(SUM(m.attempt1_lanes_total) FILTER (WHERE m.stage = 'main'), 0)::integer,
 		       COALESCE(SUM(m.attempt1_lanes_strict_pass) FILTER (WHERE m.stage = 'main'), 0)::integer,
-		       COALESCE(SUM(m.attempt1_lanes_strict_elig) FILTER (WHERE m.stage = 'main'), 0)::integer,
-		       COALESCE(SUM(m.failed_runs_count), 0)::integer,
-		       COALESCE(SUM(m.triaged_runs_count), 0)::integer
+		       COALESCE(SUM(m.attempt1_lanes_strict_elig) FILTER (WHERE m.stage = 'main'), 0)::integer
 		  FROM kpi_daily_lane_metrics m
 		 WHERE `+mWhere.String()+`
 		 GROUP BY 1, 2
@@ -932,12 +717,11 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 
 	for mRows.Next() {
 		var repo, wk string
-		var runs, failedRuns, triagedRuns int
+		var runs int
 		var mb weeklyMainBucket
 		if err := mRows.Scan(
 			&repo, &wk, &runs,
 			&mb.firstPass, &mb.testsRun, &mb.lanesPass, &mb.lanesTotal, &mb.strictPass, &mb.strictTotal,
-			&failedRuns, &triagedRuns,
 		); err != nil {
 			return nil, err
 		}
@@ -947,9 +731,6 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 		}
 		if mb.lanesTotal > 0 || mb.testsRun > 0 {
 			in.mainByWeek[wk] = mb
-		}
-		if failedRuns > 0 {
-			in.triageByWeek[wk] = pctPtr(triagedRuns, failedRuns)
 		}
 	}
 	if err := mRows.Err(); err != nil {
@@ -1042,13 +823,6 @@ func (s *Store) queryWeeklyTrendInputsByRepoQ(
 	}
 	if err := s.queryWeeklyFlakyRatesWithRepo(ctx, q, f, weeks, true, func(repo, wk string, bkt weeklyFlakyRateBucket) {
 		ensureRepo(repo).flakyByWeek[wk] = bkt
-	}); err != nil {
-		return nil, err
-	}
-
-	// 5. Recurring failure canonical-signature counts grouped by (repository, week_start).
-	if err := s.queryWeeklyRecurringFailureCountsWithRepoQ(ctx, q, f, weeks, true, func(repo, wk string, cnt int) {
-		ensureRepo(repo).failuresByWeek[wk] = cnt
 	}); err != nil {
 		return nil, err
 	}
@@ -1451,7 +1225,7 @@ func (s *Store) computeOverviewTopFlaky(ctx context.Context, f FilterParams) (Ov
 }
 
 func (s *Store) computeOverviewTriage(ctx context.Context, f FilterParams) (OverviewTriagePanel, error) {
-	idx, err := s.queryTriageIndexUncached(ctx, f, TriageFilterAll, triageCursor{}, false)
+	idx, err := s.queryTriageIndexUncached(ctx, f, TriageFilterAll)
 	if err != nil {
 		return OverviewTriagePanel{}, err
 	}

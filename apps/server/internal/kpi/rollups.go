@@ -367,16 +367,9 @@ const staleGroupRollupsPredicate = `
 			   AND o.updated_at > g.kpi_rollups_refreshed_at)
 	)`
 
-// RefreshStaleGroupRollups sweeps unrefreshed or stale report_groups and refreshes their KPI rollups.
+// RefreshStaleGroupRollupsCount sweeps unrefreshed or stale report_groups and refreshes their KPI rollups.
 // It splits the batch between newest and oldest stale groups so a burst of new activity cannot
-// starve older pending groups indefinitely.
-func RefreshStaleGroupRollups(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) error {
-	_, err := RefreshStaleGroupRollupsCount(ctx, pool, logger, limit)
-	return err
-}
-
-// RefreshStaleGroupRollupsCount behaves like RefreshStaleGroupRollups and also returns the number
-// of stale groups successfully refreshed.
+// starve older pending groups indefinitely, and returns the number of stale groups successfully refreshed.
 func RefreshStaleGroupRollupsCount(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) (int, error) {
 	if pool == nil || limit <= 0 {
 		return 0, nil
@@ -1423,4 +1416,11 @@ func oldRollupSets(oldRows []oldGroupRollup) (map[bucketKey]struct{}, map[commit
 		}
 	}
 	return bucketSet, commitSet, deltas, oldAll, nil
+}
+
+func ensureNonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }

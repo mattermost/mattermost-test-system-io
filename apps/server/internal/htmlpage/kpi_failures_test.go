@@ -219,8 +219,9 @@ func TestRenderKPIFailures_PagerCarriesFilters(t *testing.T) {
 	resp.Filters.Sort = kpi.SortNameAsc
 	resp.Filters.Window = kpi.Window7d
 	resp.Filters.Limit = 50
+	resp.Filters.Page = 2
 	out := renderFailures(t, resp, "repo=mattermost/desktop&state=bogus&sort=bogus&window=9y&limit=50&cursor=old&token=login&error_type=UI+Timeout&q=links")
-	for _, tc := range []struct{ rel, cursor string }{{"next", fxCursorOut}, {"prev", "prev-cur"}} {
+	for _, tc := range []struct{ rel, page string }{{"next", "3"}, {"prev", "1"}} {
 		m := regexp.MustCompile(`rel="` + tc.rel + `" href="([^"]+)"`).FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("%s link missing", tc.rel)
@@ -230,7 +231,7 @@ func TestRenderKPIFailures_PagerCarriesFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := map[string]string{
-			"cursor": tc.cursor, "state": "rising", "token": "login", "error_type": "UI Timeout", "q": "links",
+			"page": tc.page, "cursor": "", "state": "rising", "token": "login", "error_type": "UI Timeout", "q": "links",
 			"sort": "name_asc", "window": "7d", "limit": "50", "repo": "mattermost/desktop",
 		}
 		for k, v := range want {

@@ -12,6 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type dbQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // Store reads pre-aggregated KPI rollups from PostgreSQL.
 type Store struct {
 	Pool *pgxpool.Pool
@@ -21,16 +26,6 @@ type Store struct {
 	E2ELanes []string
 	// CacheTTL enables singleflight + bounded TTL caching for KPI read queries when > 0.
 	CacheTTL time.Duration
-	// CacheDisabled explicitly disables both in-memory caching and HTTP response caching
-	// (Cache-Control: no-store, no ETag), distinguishing explicit TSIO_KPI_CACHE_TTL <= 0
-	// from an unset test Store.
-	CacheDisabled bool
-	// CacheMaxEntries caps cached KPI entries (default 512 when CacheTTL > 0).
-	CacheMaxEntries int
-	// QueryTimeout bounds shared singleflight SQL execution (default 10s when <= 0).
-	QueryTimeout time.Duration
-	// PanelTimeout bounds per-panel queries in multi-panel endpoints (default 3s when <= 0).
-	PanelTimeout time.Duration
 	// MaxConcurrentQueries caps uncached concurrent DB flights on the shared pool when > 0.
 	MaxConcurrentQueries int
 
@@ -117,7 +112,7 @@ const (
 	TrendWindowDays   = 14
 )
 
-// Computed test lifecycle/health states for GET /api/v1/tests/{id}/state.
+// Computed test lifecycle/health states for test state lookups.
 const (
 	TestStateFlaky = "flaky"
 	TestStateNew   = "new"
@@ -204,81 +199,11 @@ type AppFlakyCount struct {
 	Delta      *int   `json:"delta"`
 }
 
-// FlakySummary holds KPI 3 headline summary (trailing 14d, >=2 flaky commits).
-type FlakySummary struct {
-	WindowDays        int             `json:"window_days"`
-	BaselineWindowDay int             `json:"baseline_window_days"`
-	MinFlakyCommits   int             `json:"min_flaky_commits"`
-	Count             int             `json:"count"`
-	PriorCount        *int            `json:"prior_count"`
-	Delta             *int            `json:"delta"`
-	ByApp             []AppFlakyCount `json:"by_app"`
-	LaneCoverage      LaneCoverage    `json:"lane_coverage"`
-}
-
-// DurationLaneRow breaks down KPI 5 by (app, repository, lane).
-type DurationLaneRow struct {
-	App              string   `json:"app"`
-	Repository       string   `json:"repository"`
-	Lane             string   `json:"lane"`
-	P50Ms            *float64 `json:"p50_ms"`
-	P90Ms            *float64 `json:"p90_ms"`
-	SampleCount      int      `json:"sample_count"`
-	OrchestratedRuns int      `json:"orchestrated_runs"`
-	UploadOnlyRuns   int      `json:"upload_only_runs"`
-}
-
 // DurationRepoRow holds exact repository-level E2E duration percentiles for SSR scorecards.
 type DurationRepoRow struct {
 	P50Ms       *float64
 	P90Ms       *float64
 	SampleCount int
-}
-
-// E2EDurationSummary holds KPI 5 p50/p90 PR orchestrated duration metrics.
-type E2EDurationSummary struct {
-	P50Ms        *float64                   `json:"p50_ms"`
-	PriorP50Ms   *float64                   `json:"prior_p50_ms"`
-	DeltaP50Ms   *float64                   `json:"delta_p50_ms"`
-	P90Ms        *float64                   `json:"p90_ms"`
-	PriorP90Ms   *float64                   `json:"prior_p90_ms"`
-	DeltaP90Ms   *float64                   `json:"delta_p90_ms"`
-	SampleCount  int                        `json:"sample_count"`
-	ByLane       []DurationLaneRow          `json:"by_lane"`
-	ByRepo       map[string]DurationRepoRow `json:"-"`
-	LaneCoverage LaneCoverage               `json:"lane_coverage"`
-}
-
-// WeeklyPoint holds one ISO-week bucket in /kpi/summary's weekly_series.
-type WeeklyPoint struct {
-	WeekStart              string   `json:"week_start"`
-	MainTestPassRate       *float64 `json:"main_test_pass_rate"`
-	MainLanePassRate       *float64 `json:"main_lane_pass_rate"`
-	MainStrictLanePassRate *float64 `json:"main_strict_lane_pass_rate"`
-	MainTestsTotal         int      `json:"main_tests_total"`
-	MainLanesTotal         int      `json:"main_lanes_total"`
-	FlakyTestCount         int      `json:"flaky_test_count"`
-	E2EP50Ms               *float64 `json:"e2e_p50_ms"`
-	E2EP90Ms               *float64 `json:"e2e_p90_ms"`
-	E2ESampleCount         int      `json:"e2e_sample_count"`
-	PRFalseRedRate         *float64 `json:"pr_false_red_rate"`
-	RecurringFailuresCount *int     `json:"recurring_failures_count"`
-	TriageCoverageRate     *float64 `json:"triage_coverage_rate"`
-}
-
-// SummaryResponse is the wire shape for GET /api/v1/kpi/summary.
-type SummaryResponse struct {
-	ComputedAt        *time.Time                `json:"computed_at,omitempty"`
-	Notices           []string                  `json:"notices,omitempty"`
-	Filters           FilterParams              `json:"filters"`
-	LaneCoverage      LaneCoverage              `json:"lane_coverage"`
-	MainPassRate      MainPassRate              `json:"main_pass_rate"`
-	FlakyTests        FlakySummary              `json:"flaky_tests"`
-	E2EDuration       E2EDurationSummary        `json:"e2e_duration"`
-	WeeklySeries      []WeeklyPoint             `json:"weekly_series"`
-	PRFalseRed        *PRFalseRedSummary        `json:"pr_false_red"`
-	RecurringFailures *RecurringFailuresSummary `json:"recurring_failures"`
-	Triage            *TriageSummary            `json:"triage"`
 }
 
 // TriageLabelMix describes one verdict label's count and percentage share.
@@ -319,7 +244,7 @@ type TriageSummary struct {
 	PRRunCompletion        *RunCompletionSummary `json:"-"`
 }
 
-// TestStateResponse is the wire shape for GET /api/v1/tests/{id}/state.
+// TestStateResponse is the wire shape for test state lookups.
 // error_context is deliberately excluded and never queried.
 type TestStateResponse struct {
 	Notices             []string  `json:"notices,omitempty"`
@@ -382,46 +307,6 @@ type PRFalseRedReasonMix struct {
 	Total            int `json:"total"`
 }
 
-// PRFalseRedLaneRow breaks down KPI 2 by configured PR E2E lane.
-type PRFalseRedLaneRow struct {
-	App                  string   `json:"app"`
-	Repository           string   `json:"repository"`
-	Lane                 string   `json:"lane"`
-	FalseRedRate         *float64 `json:"false_red_rate"`
-	SettledRedLanes      int      `json:"settled_red_lanes"`
-	SettledFalseRedLanes int      `json:"settled_false_red_lanes"`
-	UnsettledRedLanes    int      `json:"unsettled_red_lanes"`
-	WentGreenOnRerun     int      `json:"went_green_on_rerun"`
-	FailingElsewhere     int      `json:"failing_elsewhere"`
-	Other                int      `json:"other"`
-	OrchestratedRuns     int      `json:"orchestrated_runs"`
-	UploadOnlyRuns       int      `json:"upload_only_runs"`
-}
-
-// PRFalseRedSummary holds KPI 2 headline lower-bound ("at least") metrics for GET /api/v1/kpi/summary.
-type PRFalseRedSummary struct {
-	IsLowerBound              bool                `json:"is_lower_bound"`
-	RateQualifier             string              `json:"rate_qualifier"`
-	SettledAfterHours         int                 `json:"settled_after_hours"`
-	FalseRedRate              *float64            `json:"false_red_rate"`
-	PriorFalseRedRate         *float64            `json:"prior_false_red_rate"`
-	DeltaPP                   *float64            `json:"delta_pp"`
-	SettledRedLanes           int                 `json:"settled_red_lanes"`
-	SettledFalseRedLanes      int                 `json:"settled_false_red_lanes"`
-	PriorSettledRedLanes      int                 `json:"prior_settled_red_lanes"`
-	PriorSettledFalseRedLanes int                 `json:"prior_settled_false_red_lanes"`
-	UnsettledRedLanes         int                 `json:"unsettled_red_lanes"`
-	ReasonMix                 PRFalseRedReasonMix `json:"reason_mix"`
-	ByLane                    []PRFalseRedLaneRow `json:"by_lane"`
-	LaneCoverage              LaneCoverage        `json:"lane_coverage"`
-}
-
-// ConfiguredE2ELane identifies one configured PR E2E lane.
-type ConfiguredE2ELane struct {
-	Repository string `json:"repository"`
-	Lane       string `json:"lane"`
-}
-
 // FalseRedTestRef links a failing test inside a red PR lane to /kpi/tests/{id}.
 type FalseRedTestRef struct {
 	TestID    string `json:"test_id"`
@@ -429,7 +314,7 @@ type FalseRedTestRef struct {
 	File      string `json:"file"`
 }
 
-// RedPRLaneRow represents one red PR E2E lane execution returned by GET /api/v1/kpi/prs/red and /false-red.
+// RedPRLaneRow represents one red PR E2E lane execution returned by the SSR /kpi/false-red page.
 // Author names are intentionally omitted.
 type RedPRLaneRow struct {
 	ReportGroupID                 string            `json:"report_group_id"`
@@ -461,31 +346,6 @@ type RedPRLaneRow struct {
 	FlakyTests                    []FalseRedTestRef `json:"flaky_tests,omitempty"`
 }
 
-// PRRedResponse is the wire shape for GET /api/v1/kpi/prs/red.
-type PRRedResponse struct {
-	ComputedAt                *time.Time          `json:"computed_at,omitempty"`
-	Notices                   []string            `json:"notices,omitempty"`
-	Filters                   FilterParams        `json:"filters"`
-	WindowDays                int                 `json:"window_days"`
-	SettledAfterHours         int                 `json:"settled_after_hours"`
-	IsLowerBound              bool                `json:"is_lower_bound"`
-	RateQualifier             string              `json:"rate_qualifier"`
-	FalseRedRate              *float64            `json:"false_red_rate"`
-	PriorFalseRedRate         *float64            `json:"prior_false_red_rate"`
-	DeltaPP                   *float64            `json:"delta_pp"`
-	SettledRedLanes           int                 `json:"settled_red_lanes"`
-	SettledFalseRedLanes      int                 `json:"settled_false_red_lanes"`
-	PriorSettledRedLanes      int                 `json:"prior_settled_red_lanes"`
-	PriorSettledFalseRedLanes int                 `json:"prior_settled_false_red_lanes"`
-	UnsettledRedLanes         int                 `json:"unsettled_red_lanes"`
-	StillRedLanes             int                 `json:"still_red_lanes"`
-	ReasonMix                 PRFalseRedReasonMix `json:"reason_mix"`
-	ConfiguredE2ELanes        []ConfiguredE2ELane `json:"configured_e2e_lanes"`
-	LaneCoverage              LaneCoverage        `json:"lane_coverage"`
-	Pagination                Pagination          `json:"pagination"`
-	Lanes                     []RedPRLaneRow      `json:"lanes"`
-}
-
 // RecurringFailuresSummary summarizes recurring failure counts by state.
 type RecurringFailuresSummary struct {
 	TotalSignatures    int `json:"total_signatures"`
@@ -497,7 +357,7 @@ type RecurringFailuresSummary struct {
 	TriagedCount       int `json:"triaged_count"`
 }
 
-// RecurringFailureRow represents one canonical failure signature in GET /api/v1/kpi/failures.
+// RecurringFailureRow represents one canonical failure signature in the SSR /kpi/failures.
 type RecurringFailureRow struct {
 	SignatureID          string      `json:"signature_id"`
 	Fingerprint          string      `json:"fingerprint"`
@@ -602,7 +462,7 @@ type FailureAffectedRepo struct {
 	Lanes           []string `json:"lanes"`
 }
 
-// FailureDetailResponse is the wire shape for GET /api/v1/kpi/failures/{id}.
+// FailureDetailResponse is the wire shape for the SSR /kpi/failures/{id}.
 type FailureDetailResponse struct {
 	ComputedAt             time.Time             `json:"computed_at,omitempty"`
 	Notices                []string              `json:"notices,omitempty"`
@@ -649,61 +509,4 @@ type FailureDetailResponse struct {
 	AffectedTestsLimit     int                   `json:"affected_tests_limit"`
 	AffectedRepos          []FailureAffectedRepo `json:"affected_repos"`
 	PRNumbers              []int                 `json:"pr_numbers"`
-}
-
-// TriageLabelMix describes one verdict label's count and percentage share.
-type TriageLabelMix struct {
-	Label string  `json:"label"`
-	Count int     `json:"count"`
-	Share float64 `json:"share"`
-}
-
-// RunCompletionSummary summarizes run lifecycle completion vs incomplete and timed-out runs.
-// TotalRuns == CompletedRuns + IncompleteRuns + TimedOutRuns + InProgressRuns (mutually exclusive:
-// runs with orch_status='timed_out' are counted in TimedOutRuns and subtracted from their group_status
-// bucket so timed-out runs are neither double-counted nor dropped).
-// CompletionRate = CompletedRuns / (TotalRuns - InProgressRuns) * 100 (nil when denominator is 0).
-type RunCompletionSummary struct {
-	TotalRuns      int      `json:"total_runs"`
-	CompletedRuns  int      `json:"completed_runs"`
-	IncompleteRuns int      `json:"incomplete_runs"`
-	InProgressRuns int      `json:"in_progress_runs"`
-	TimedOutRuns   int      `json:"timed_out_runs"`
-	CompletionRate *float64 `json:"completion_rate"`
-}
-
-// TriageSummary holds SEC-11520 triage coverage, verdict reuse, label mix, and run completion metrics.
-type TriageSummary struct {
-	RunCoverageRate        *float64             `json:"run_coverage_rate"`
-	TestCoverageRate       *float64             `json:"test_coverage_rate"`
-	FailedRunsCount        int                  `json:"failed_runs_count"`
-	TriagedRunsCount       int                  `json:"triaged_runs_count"`
-	FailedTestOccurrences  int                  `json:"failed_test_occurrences"`
-	TriagedTestOccurrences int                  `json:"triaged_test_occurrences"`
-	VerdictReuseRate       *float64             `json:"verdict_reuse_rate"`
-	VerdictsTotal          int                  `json:"verdicts_total"`
-	VerdictsReused         int                  `json:"verdicts_reused"`
-	LabelMix               []TriageLabelMix     `json:"label_mix"`
-	RunCompletion          RunCompletionSummary `json:"run_completion"`
-}
-
-// TestStateResponse is the wire shape for GET /api/v1/tests/{id}/state.
-// error_context is deliberately excluded and never queried.
-type TestStateResponse struct {
-	TestID              string    `json:"test_id"`
-	TestKey             string    `json:"test_key"`
-	ZephyrKey           *string   `json:"zephyr_key"`
-	File                string    `json:"file"`
-	FullTitle           string    `json:"full_title"`
-	Repository          string    `json:"repository"`
-	App                 string    `json:"app"`
-	Framework           string    `json:"framework"`
-	State               string    `json:"state"`
-	IsFlaky             bool      `json:"is_flaky"`
-	FlakyCommitCount14d int       `json:"flaky_commit_count_14d"`
-	TotalCommits        int       `json:"total_commits"`
-	TotalRuns           int       `json:"total_runs"`
-	FirstSeenAt         time.Time `json:"first_seen_at"`
-	LastSeenAt          time.Time `json:"last_seen_at"`
-	LatestVerdictLabel  *string   `json:"latest_verdict_label"`
 }

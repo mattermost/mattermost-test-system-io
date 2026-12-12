@@ -41,37 +41,6 @@ func (q *testStateMockQuerier) QueryRow(_ context.Context, sql string, args ...a
 	return testStateMockRow{vals: q.rowVals}
 }
 
-func TestClassifyTestStateWithWindowHistory_OngoingSliceNotFixed(t *testing.T) {
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	curFrom14d, _, _, _ := WindowBounds(now, TrendWindowDays)
-	olderFirstSeen := curFrom14d.Add(-25 * 24 * time.Hour)
-
-	// 2 mixed commits 20-21 days ago inside a 30d window (0 in trailing 14d) with >= 5 clean runs
-	// must NOT be classified as Fixed while the same slice is Ongoing in the selected window.
-	state, flaky := classifyTestStateWithWindowHistory(0, 2, 10, 2, 5, olderFirstSeen, curFrom14d)
-	if state != TestStateKnown || flaky {
-		t.Fatalf("ongoing in selected 30d window got (%q, %v), want (%q, false)", state, flaky, TestStateKnown)
-	}
-
-	// Single mixed commit 20 days ago (below Ongoing threshold <2) with 0 in 14d and >= 5 clean runs is Fixed.
-	state, flaky = classifyTestStateWithWindowHistory(0, 1, 10, 1, 5, olderFirstSeen, curFrom14d)
-	if state != TestStateFixed || flaky {
-		t.Fatalf("single older mixed commit got (%q, %v), want (%q, false)", state, flaky, TestStateFixed)
-	}
-
-	// 0 mixed commits in both 14d and selected window, historical > 0, runsAfter >= 5 is Fixed.
-	state, flaky = classifyTestStateWithWindowHistory(0, 0, 10, 2, 5, olderFirstSeen, curFrom14d)
-	if state != TestStateFixed || flaky {
-		t.Fatalf("fully clean window got (%q, %v), want (%q, false)", state, flaky, TestStateFixed)
-	}
-
-	// >= 2 mixed commits in trailing 14d remains Flaky.
-	state, flaky = classifyTestStateWithWindowHistory(2, 2, 10, 2, 5, olderFirstSeen, curFrom14d)
-	if state != TestStateFlaky || !flaky {
-		t.Fatalf("14d flaky got (%q, %v), want (%q, true)", state, flaky, TestStateFlaky)
-	}
-}
-
 func TestQueryTestFlakyHistoryQ_SelectedWindowGuard(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	curFrom14d, curTo, _, _ := WindowBounds(now, TrendWindowDays)

@@ -4,14 +4,11 @@
 package kpie2e
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
-	kpiapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -135,16 +132,17 @@ func TestM2a_RebuildGroupRollupsWeeklyTrendAndETag(t *testing.T) {
 		t.Fatalf("rebuilt summary = %+v, want scanned=3 rebuilt=3 failed=0 batches=2", rebuilt)
 	}
 
-	// QueryWeeklyTrend over 30d ending Nov 26:
+	// QueryOverview weekly trend over 30d ending Nov 26:
 	// - Nov 09 week: active, 50% flaky rate (1 of 2 tests)
 	// - Nov 16 week: empty -> nil metrics
 	// - Nov 23 week: active + IsPartial=true ("Partial week"), PR duration = 600000ms preserved from orchestration_json
 	store := &kpi.Store{Pool: env.Pool, Now: func() time.Time { return now }}
 	f := kpi.ParseKPIQuery(nil, now, kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}).Filters
-	trend, err := store.QueryWeeklyTrend(ctx, f)
+	ov, err := store.QueryOverview(ctx, f, "")
 	if err != nil {
-		t.Fatalf("QueryWeeklyTrend: %v", err)
+		t.Fatalf("QueryOverview: %v", err)
 	}
+	trend := overviewWeekly(t, ov)
 	byWeek := map[string]kpi.WeeklyTrendPoint{}
 	for _, pt := range trend {
 		byWeek[pt.WeekStart] = pt
@@ -155,7 +153,7 @@ func TestM2a_RebuildGroupRollupsWeeklyTrendAndETag(t *testing.T) {
 		t.Fatalf("week 2026-11-09 = %+v, want HasActivity=true FlakyTestRate=50.0", w1)
 	}
 	w2, ok := byWeek["2026-11-16"]
-	if !ok || w2.HasActivity || w2.FlakyTestRate != nil || w2.FlakyTestCount != nil || w2.RecurringFailuresCount != nil || w2.MainPassRate != nil {
+	if !ok || w2.HasActivity || w2.FlakyTestRate != nil || w2.FlakyTestCount != nil || w2.MainPassRate != nil {
 		t.Fatalf("empty week 2026-11-16 must have HasActivity=false and nil metrics, got %+v", w2)
 	}
 	w3, ok := byWeek["2026-11-23"]
@@ -167,7 +165,7 @@ func TestM2a_RebuildGroupRollupsWeeklyTrendAndETag(t *testing.T) {
 	}
 
 	// Verify QueryFlakyIndex computes weighted flaky / total tests across window (1 of 2 = 50%).
-	flakyIdx, err := store.QueryFlakyIndex(ctx, f, kpi.FlakyStateAll, "", "")
+	flakyIdx, err := store.QueryFlakyIndex(ctx, f, kpi.FlakyStateAll, "")
 	if err != nil {
 		t.Fatalf("QueryFlakyIndex: %v", err)
 	}
@@ -175,71 +173,6 @@ func TestM2a_RebuildGroupRollupsWeeklyTrendAndETag(t *testing.T) {
 		flakyIdx.Summary.FlakyRate.Value == nil || *flakyIdx.Summary.FlakyRate.Value != 50.0 {
 		t.Fatalf("QueryFlakyIndex summary = (%d, %d, %v), want (1, 2, 50.0)",
 			flakyIdx.Summary.FlakyCount, flakyIdx.Summary.TotalTested, flakyIdx.Summary.FlakyRate.Value)
-	}
-
-	// Verify /api/v1/kpi/summary emits ETag and Cache-Control max-age=60.
-	resp, err := http.Get(env.ServerURL + "/api/v1/kpi/summary")
-	if err != nil {
-		t.Fatalf("GET /api/v1/kpi/summary: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-	if resp.Header.Get("ETag") == "" {
-		t.Fatal("expected ETag header on /api/v1/kpi/summary")
-	}
-	if cc := resp.Header.Get("Cache-Control"); cc != "public, max-age=60, stale-while-revalidate=60" {
-		t.Fatalf("Cache-Control = %q, want public, max-age=60, stale-while-revalidate=60", cc)
-	}
-
-	// Verify warm-cache ETag -> 304 Not Modified and active InvalidateCache() -> 200 with new ETag.
-	cachedStore := &kpi.Store{Pool: env.Pool, CacheTTL: 60 * time.Second}
-	cachedH := &kpiapi.Handlers{Store: cachedStore}
-
-	rec1 := httptest.NewRecorder()
-	cachedH.Summary(rec1, httptest.NewRequest(http.MethodGet, "/api/v1/kpi/summary", nil))
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("cached status 1 = %d, want 200", rec1.Code)
-	}
-	etag1 := rec1.Header().Get("ETag")
-	if etag1 == "" {
-		t.Fatal("expected ETag on cached summary")
-	}
-
-	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/kpi/summary", nil)
-	req2.Header.Set("If-None-Match", etag1)
-	rec2 := httptest.NewRecorder()
-	cachedH.Summary(rec2, req2)
-	if rec2.Code != http.StatusNotModified {
-		t.Fatalf("conditional cached status = %d, want 304", rec2.Code)
-	}
-
-	cachedStore.InvalidateCache()
-	time.Sleep(2 * time.Millisecond)
-	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/kpi/summary", nil)
-	req3.Header.Set("If-None-Match", etag1)
-	rec3 := httptest.NewRecorder()
-	cachedH.Summary(rec3, req3)
-	if rec3.Code != http.StatusOK {
-		t.Fatalf("post-invalidation status = %d, want 200", rec3.Code)
-	}
-	if rec3.Header().Get("ETag") == "" || rec3.Header().Get("ETag") == etag1 {
-		t.Fatalf("expected refreshed ETag after invalidation, got %q (same as %q)", rec3.Header().Get("ETag"), etag1)
-	}
-
-	// Verify CacheDisabled=true emits Cache-Control: no-store and no ETag.
-	disabledH := &kpiapi.Handlers{Store: &kpi.Store{Pool: env.Pool, CacheDisabled: true}}
-	recDis := httptest.NewRecorder()
-	disabledH.Summary(recDis, httptest.NewRequest(http.MethodGet, "/api/v1/kpi/summary", nil))
-	if recDis.Code != http.StatusOK {
-		t.Fatalf("disabled cache status = %d, want 200", recDis.Code)
-	}
-	if cc := recDis.Header().Get("Cache-Control"); cc != "no-store" {
-		t.Fatalf("disabled Cache-Control = %q, want no-store", cc)
-	}
-	if etag := recDis.Header().Get("ETag"); etag != "" {
-		t.Fatalf("disabled ETag = %q, want empty", etag)
 	}
 
 	// Verify RefreshStaleGroupSummariesCountWithRule refreshes both summaries and KPI rollups

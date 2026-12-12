@@ -51,275 +51,6 @@ func parseTriageSummaryCost(summary string) (calls int, costUSD float64, ok bool
 	return c, rounded, true
 }
 
-type dailyTriageAgg struct {
-	totalRuns              int
-	completedRuns          int
-	incompleteRuns         int
-	inProgressRuns         int
-	failedRunsCount        int
-	triagedRunsCount       int
-	failedTestOccurrences  int
-	triagedTestOccurrences int
-	verdictsTotal          int
-	verdictsReused         int
-}
-
-type timedOutSplit struct {
-	total      int
-	completed  int
-	incomplete int
-	inProgress int
-}
-
-func (s *Store) queryTriageSummaryQ(ctx context.Context, q dbQuerier, f FilterParams) (*TriageSummary, error) {
-	agg, whereStr, whereArgs, err := queryDailyTriageAgg(ctx, q, f)
-	if err != nil {
-		return nil, err
-	}
-	toSplit, timedOutByRepo, err := queryTimedOutSplit(ctx, q, f)
-	if err != nil {
-		return nil, err
-	}
-	labelCounts, err := queryVerdictLabelMix(ctx, q, whereStr, whereArgs)
-	if err != nil {
-		return nil, err
-	}
-
-	summary := buildTriageSummary(agg, toSplit, labelCounts)
-	summary.RunCompletion.TimedOutByRepo = timedOutByRepo
-
-	switch f.Stage {
-	case "pr":
-		cp := summary.RunCompletion
-		summary.PRRunCompletion = &cp
-	case "":
-		prFilter := f
-		prFilter.Stage = "pr"
-		prAgg, _, _, err := queryDailyTriageAgg(ctx, q, prFilter)
-		if err != nil {
-			return nil, err
-		}
-		prSplit, _, err := queryTimedOutSplit(ctx, q, prFilter)
-		if err != nil {
-			return nil, err
-		}
-		prRC := computeRunCompletion(prAgg, prSplit)
-		summary.PRRunCompletion = &prRC
-	}
-	return &summary, nil
-}
-
-func queryDailyTriageAgg(ctx context.Context, q dbQuerier, f FilterParams) (dailyTriageAgg, string, []any, error) {
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-
-	var where strings.Builder
-	fmt.Fprintf(&where, "m.metric_date >= %s AND m.metric_date <= %s", fromPH, toPH)
-	where.WriteString(b.appendCommonFilters("m", f, true))
-	where.WriteString(appendPlatformScope(b, "m", f.Platform))
-
-	var agg dailyTriageAgg
-	err := q.QueryRow(ctx, `
-		SELECT
-			COALESCE(SUM(m.total_runs), 0)::integer,
-			COALESCE(SUM(m.completed_runs), 0)::integer,
-			COALESCE(SUM(m.incomplete_runs), 0)::integer,
-			COALESCE(SUM(m.in_progress_runs), 0)::integer,
-			COALESCE(SUM(m.failed_runs_count), 0)::integer,
-			COALESCE(SUM(m.triaged_runs_count), 0)::integer,
-			COALESCE(SUM(m.failed_test_occurrences), 0)::integer,
-			COALESCE(SUM(m.triaged_test_occurrences), 0)::integer,
-			COALESCE(SUM(m.verdicts_total), 0)::integer,
-			COALESCE(SUM(m.verdicts_reused), 0)::integer
-		  FROM kpi_daily_lane_metrics m
-		 WHERE `+where.String(),
-		b.args...,
-	).Scan(
-		&agg.totalRuns, &agg.completedRuns, &agg.incompleteRuns, &agg.inProgressRuns,
-		&agg.failedRunsCount, &agg.triagedRunsCount,
-		&agg.failedTestOccurrences, &agg.triagedTestOccurrences,
-		&agg.verdictsTotal, &agg.verdictsReused,
-	)
-	if err != nil {
-		return dailyTriageAgg{}, "", nil, fmt.Errorf("query triage summary: %w", err)
-	}
-	return agg, where.String(), b.args, nil
-}
-
-func queryTimedOutSplit(ctx context.Context, q dbQuerier, f FilterParams) (timedOutSplit, map[string]int, error) {
-	// Query kpi_group_rollups only for the explicit orch_status='timed_out' split
-	// so timed-out runs are neither double-counted nor dropped from completion_rate.
-	bt := &sqlFilterBuilder{}
-	tFromPH := bt.add(f.CurFromDate)
-	tToPH := bt.add(f.CurToDate)
-	var tWhere strings.Builder
-	fmt.Fprintf(&tWhere, "gr.orch_status = 'timed_out' AND gr.metric_date >= %s AND gr.metric_date <= %s", tFromPH, tToPH)
-	tWhere.WriteString(bt.appendCommonFilters("gr", f, true))
-	tWhere.WriteString(appendPlatformScope(bt, "gr", f.Platform))
-
-	var toSplit timedOutSplit
-	timedOutByRepo := map[string]int{}
-	toRows, err := q.Query(ctx, `
-		SELECT
-			gr.repository,
-			COUNT(*)::integer,
-			COUNT(*) FILTER (WHERE gr.is_completed)::integer,
-			COUNT(*) FILTER (WHERE gr.group_status = 'incomplete')::integer,
-			COUNT(*) FILTER (WHERE gr.group_status = 'in_progress')::integer
-		  FROM kpi_group_rollups gr
-		 WHERE `+tWhere.String()+`
-		 GROUP BY gr.repository
-	`, bt.args...)
-	if err != nil {
-		return timedOutSplit{}, nil, fmt.Errorf("query timed out runs split: %w", err)
-	}
-	defer toRows.Close()
-
-	for toRows.Next() {
-		var (
-			repo                      string
-			tot, comp, incomp, inProg int
-		)
-		if err := toRows.Scan(&repo, &tot, &comp, &incomp, &inProg); err != nil {
-			return timedOutSplit{}, nil, fmt.Errorf("scan timed out runs split: %w", err)
-		}
-		toSplit.total += tot
-		toSplit.completed += comp
-		toSplit.incomplete += incomp
-		toSplit.inProgress += inProg
-		if repo != "" && tot > 0 {
-			timedOutByRepo[repo] += tot
-		}
-	}
-	if err := toRows.Err(); err != nil {
-		return timedOutSplit{}, nil, fmt.Errorf("iterate timed out runs split: %w", err)
-	}
-	return toSplit, timedOutByRepo, nil
-}
-
-func queryVerdictLabelMix(ctx context.Context, q dbQuerier, where string, args []any) (map[string]int, error) {
-	rows, err := q.Query(ctx, `
-		SELECT e.key, COALESCE(SUM(e.value::bigint), 0)::integer
-		  FROM kpi_daily_lane_metrics m
-		 CROSS JOIN LATERAL jsonb_each_text(m.verdict_label_counts) AS e(key, value)
-		 WHERE `+where+`
-		 GROUP BY e.key
-	`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query verdict label mix: %w", err)
-	}
-	defer rows.Close()
-
-	counts := map[string]int{}
-	for rows.Next() {
-		var label string
-		var cnt int
-		if err := rows.Scan(&label, &cnt); err != nil {
-			return nil, fmt.Errorf("scan verdict label mix: %w", err)
-		}
-		if cnt > 0 {
-			counts[label] += cnt
-		}
-	}
-	return counts, rows.Err()
-}
-
-func computeRunCompletion(agg dailyTriageAgg, toSplit timedOutSplit) RunCompletionSummary {
-	completed := max(0, agg.completedRuns-toSplit.completed)
-	incomplete := max(0, agg.incompleteRuns-toSplit.incomplete)
-	inProgress := max(0, agg.inProgressRuns-toSplit.inProgress)
-	denom := agg.totalRuns - inProgress
-	return RunCompletionSummary{
-		TotalRuns:      agg.totalRuns,
-		CompletedRuns:  completed,
-		IncompleteRuns: incomplete,
-		InProgressRuns: inProgress,
-		TimedOutRuns:   toSplit.total,
-		CompletionRate: pctPtr(completed, denom),
-	}
-}
-
-func buildTriageSummary(agg dailyTriageAgg, toSplit timedOutSplit, rawLabels map[string]int) TriageSummary {
-	totalLabels := 0
-	for _, cnt := range rawLabels {
-		if cnt > 0 {
-			totalLabels += cnt
-		}
-	}
-	labelMix := make([]TriageLabelMix, 0, len(rawLabels))
-	for label, cnt := range rawLabels {
-		if cnt <= 0 || totalLabels <= 0 {
-			continue
-		}
-		labelMix = append(labelMix, TriageLabelMix{
-			Label: label,
-			Count: cnt,
-			Share: float64(cnt) * 100.0 / float64(totalLabels),
-		})
-	}
-	sort.Slice(labelMix, func(i, j int) bool {
-		if labelMix[i].Count != labelMix[j].Count {
-			return labelMix[i].Count > labelMix[j].Count
-		}
-		return labelMix[i].Label < labelMix[j].Label
-	})
-
-	return TriageSummary{
-		RunCoverageRate:        pctPtr(agg.triagedRunsCount, agg.failedRunsCount),
-		TestCoverageRate:       pctPtr(agg.triagedTestOccurrences, agg.failedTestOccurrences),
-		FailedRunsCount:        agg.failedRunsCount,
-		TriagedRunsCount:       agg.triagedRunsCount,
-		FailedTestOccurrences:  agg.failedTestOccurrences,
-		TriagedTestOccurrences: agg.triagedTestOccurrences,
-		VerdictReuseRate:       pctPtr(agg.verdictsReused, agg.verdictsTotal),
-		VerdictsTotal:          agg.verdictsTotal,
-		VerdictsReused:         agg.verdictsReused,
-		LabelMix:               labelMix,
-		RunCompletion:          computeRunCompletion(agg, toSplit),
-	}
-}
-
-func (s *Store) queryWeeklyTriageCoverageQ(ctx context.Context, q dbQuerier, f FilterParams, weeks []time.Time) (map[string]*float64, error) {
-	out := make(map[string]*float64, len(weeks))
-	if len(weeks) == 0 {
-		return out, nil
-	}
-
-	b := &sqlFilterBuilder{}
-	fromPH := b.add(f.CurFromDate)
-	toPH := b.add(f.CurToDate)
-
-	var where strings.Builder
-	fmt.Fprintf(&where, "m.metric_date >= %s AND m.metric_date <= %s", fromPH, toPH)
-	where.WriteString(b.appendCommonFilters("m", f, true))
-	where.WriteString(appendPlatformScope(b, "m", f.Platform))
-
-	rows, err := q.Query(ctx, `
-		SELECT
-			date_trunc('week', m.metric_date::timestamp)::date AS week_start,
-			COALESCE(SUM(m.failed_runs_count), 0)::integer,
-			COALESCE(SUM(m.triaged_runs_count), 0)::integer
-		  FROM kpi_daily_lane_metrics m
-		 WHERE `+where.String()+`
-		 GROUP BY week_start
-	`, b.args...)
-	if err != nil {
-		return nil, fmt.Errorf("query weekly triage coverage: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var ws time.Time
-		var failedRuns, triagedRuns int
-		if err := rows.Scan(&ws, &failedRuns, &triagedRuns); err != nil {
-			return nil, fmt.Errorf("scan weekly triage coverage: %w", err)
-		}
-		out[ws.UTC().Format("2006-01-02")] = pctPtr(triagedRuns, failedRuns)
-	}
-	return out, rows.Err()
-}
-
 // TriageReasonCount aggregates how many verdicts used a given rule/source reason.
 type TriageReasonCount struct {
 	Reason string `json:"reason"`
@@ -564,28 +295,20 @@ func (s *Store) queryTriageSummaryByGroupUncached(ctx context.Context, groupID u
 	return d, nil
 }
 
-// OverturnRatePlaceholder describes the planned AI triage overturn rate tracking tile.
-type OverturnRatePlaceholder struct {
-	Tracked     bool   `json:"tracked"`
-	Label       string `json:"label"`
-	Description string `json:"description"`
-}
-
-// TriageIndexSummary holds the 5 summary tiles on GET /api/v1/kpi/triage.
+// TriageIndexSummary holds the 5 summary tiles on the SSR /kpi/triage.
 type TriageIndexSummary struct {
-	TotalVerdicts        int                     `json:"total_verdicts"`
-	TriagedPRs           int                     `json:"triaged_prs"`
-	UnblockedCount       int                     `json:"unblocked_count"`
-	BlockedCount         int                     `json:"blocked_count"`
-	NeedsReviewCount     int                     `json:"needs_review_count"`
-	ConflictCount        int                     `json:"conflict_count"`
-	ConflictVerdictCount int                     `json:"conflict_verdict_count"`
-	LowConfidenceCount   int                     `json:"low_confidence_count"`
-	ReusedCount          int                     `json:"reused_count"`
-	ReuseRate            *float64                `json:"reuse_rate"`
-	TotalAICostUSD       *float64                `json:"total_ai_cost_usd,omitempty"`
-	AICallsCount         int                     `json:"ai_calls_count,omitempty"`
-	OverturnRate         OverturnRatePlaceholder `json:"overturn_rate"`
+	TotalVerdicts        int      `json:"total_verdicts"`
+	TriagedPRs           int      `json:"triaged_prs"`
+	UnblockedCount       int      `json:"unblocked_count"`
+	BlockedCount         int      `json:"blocked_count"`
+	NeedsReviewCount     int      `json:"needs_review_count"`
+	ConflictCount        int      `json:"conflict_count"`
+	ConflictVerdictCount int      `json:"conflict_verdict_count"`
+	LowConfidenceCount   int      `json:"low_confidence_count"`
+	ReusedCount          int      `json:"reused_count"`
+	ReuseRate            *float64 `json:"reuse_rate"`
+	TotalAICostUSD       *float64 `json:"total_ai_cost_usd,omitempty"`
+	AICallsCount         int      `json:"ai_calls_count,omitempty"`
 }
 
 // TriageConflict captures opposite AI triage outcomes for the same (repository, pr, canonical_signature_id).
@@ -617,7 +340,7 @@ type TriageConfidenceDist struct {
 	Unscored int `json:"unscored"`
 }
 
-// TriageIndexResponse is the wire shape for GET /api/v1/kpi/triage.
+// TriageIndexResponse is the wire shape for the SSR /kpi/triage.
 type TriageIndexResponse struct {
 	ComputedAt             time.Time                      `json:"computed_at"`
 	Filters                FilterParams                   `json:"filters"`
@@ -634,19 +357,12 @@ type TriageIndexResponse struct {
 	Page                   CursorPage[PRTriageVerdictRow] `json:"page"`
 }
 
-type triageCursor struct {
-	CreatedAt time.Time `json:"c"`
-	ID        string    `json:"i"`
-	Dir       string    `json:"dir,omitempty"`
-}
-
-// QueryTriageIndex computes GET /api/v1/kpi/triage with keyset pagination,
-// conflict detection, UTC Monday weekly stacked bars, confidence distribution, and OverturnRate placeholder.
+// QueryTriageIndex computes the SSR /kpi/triage with page-numbered pagination,
+// conflict detection, UTC Monday weekly stacked bars, and confidence distribution.
 func (s *Store) QueryTriageIndex(
 	ctx context.Context,
 	f FilterParams,
 	verdictFilter string,
-	rawCursor string,
 ) (TriageIndexResponse, error) {
 	if s == nil || s.Pool == nil {
 		return TriageIndexResponse{}, errors.New("kpi store pool is nil")
@@ -662,17 +378,8 @@ func (s *Store) QueryTriageIndex(
 		[]string{TriageFilterAll, TriageFilterUnblocked, TriageFilterBlocked, TriageFilterNeedsReview},
 		nil, &notices)
 
-	cur, hasCur := DecodeCursorPermissive(rawCursor, func(c triageCursor) bool {
-		_, err := uuid.Parse(c.ID)
-		return err == nil && !c.CreatedAt.IsZero() && isValidCursorDir(c.Dir)
-	}, &notices)
-	cursorKey := ""
-	if hasCur {
-		cursorKey = rawCursor
-	}
-
-	res, err := cachedQuery(ctx, s, filterCacheKey("triage-index", f, verdictFilter+":"+cursorKey), func(ctx context.Context) (TriageIndexResponse, error) {
-		return s.queryTriageIndexUncached(ctx, f, verdictFilter, cur, hasCur)
+	res, err := cachedQuery(ctx, s, filterCacheKey("triage-index", f, verdictFilter), func(ctx context.Context) (TriageIndexResponse, error) {
+		return s.queryTriageIndexUncached(ctx, f, verdictFilter)
 	})
 	if err != nil {
 		return TriageIndexResponse{}, err
@@ -688,8 +395,6 @@ func (s *Store) queryTriageIndexUncached(
 	ctx context.Context,
 	f FilterParams,
 	verdictFilter string,
-	cur triageCursor,
-	hasCur bool,
 ) (TriageIndexResponse, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
@@ -802,14 +507,7 @@ func (s *Store) queryTriageIndexUncached(
 	refNow := s.effectiveRefNow(f)
 	agg := aggregateTriageIndexRows(allRows, BuildUTCMondayWeeks(f.CurFromDate, f.CurToDate, refNow))
 	filtered, needsReviewCount, conflictVerdictCount, lowConfidenceCount := filterAndFlagTriageRows(allRows, agg.isConflictKey, verdictFilter)
-	page := sliceCursorPage(
-		filtered, hasCur, hasCur && cur.Dir == cursorDirPrev, f.Limit,
-		func(r PRTriageVerdictRow) bool { return triageRowBeforeCursor(r, cur) },
-		func(r PRTriageVerdictRow) bool { return triageRowAfterCursor(r, cur) },
-		func(r PRTriageVerdictRow, dir string) triageCursor {
-			return triageCursor{CreatedAt: r.CreatedAt, ID: r.ID, Dir: dir}
-		},
-	)
+	page := pageOf(filtered, f.Page, f.Limit)
 	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeTriage)
 	if optErr != nil {
 		filterOpts = emptyFilterOptions()
@@ -835,11 +533,6 @@ func (s *Store) queryTriageIndexUncached(
 			ReuseRate:            pctPtr(agg.reusedCount, len(allRows)),
 			TotalAICostUSD:       agg.totalAICostUSD,
 			AICallsCount:         agg.aiCallsCount,
-			OverturnRate: OverturnRatePlaceholder{
-				Tracked:     false,
-				Label:       "Not tracked yet",
-				Description: "Override tracking planned",
-			},
 		},
 		Conflicts:              agg.conflicts,
 		WeeklyCounts:           agg.weeklyOut,
@@ -1076,14 +769,6 @@ func triageRowMatchesVerdict(r PRTriageVerdictRow, verdictFilter string) bool {
 	default:
 		return true
 	}
-}
-
-func triageRowAfterCursor(r PRTriageVerdictRow, cur triageCursor) bool {
-	return r.CreatedAt.Before(cur.CreatedAt) || (r.CreatedAt.Equal(cur.CreatedAt) && r.ID < cur.ID)
-}
-
-func triageRowBeforeCursor(r PRTriageVerdictRow, cur triageCursor) bool {
-	return r.CreatedAt.After(cur.CreatedAt) || (r.CreatedAt.Equal(cur.CreatedAt) && r.ID > cur.ID)
 }
 
 func mapToSortedReasons(m map[string]int) []TriageReasonCount {

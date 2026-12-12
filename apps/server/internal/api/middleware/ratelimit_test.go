@@ -28,7 +28,7 @@ func TestIPRateLimiter_BurstRefillAndBoundedMap(t *testing.T) {
 	// 3 requests consume the burst cleanly.
 	for i := range 3 {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/kpi/summary", nil)
+		req := httptest.NewRequest(http.MethodGet, "/kpi", nil)
 		req.RemoteAddr = "192.0.2.10:12345"
 		okH.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -41,7 +41,7 @@ func TestIPRateLimiter_BurstRefillAndBoundedMap(t *testing.T) {
 
 	// 4th immediate request is rejected with 429 JSON + headers.
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/kpi/summary", nil)
+	req := httptest.NewRequest(http.MethodGet, "/kpi", nil)
 	req.RemoteAddr = "192.0.2.10:12346"
 	okH.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTooManyRequests {

@@ -40,13 +40,13 @@ func triageSeededIndex(now time.Time) kpi.TriageIndexResponse {
 	}
 	return kpi.TriageIndexResponse{
 		ComputedAt:    now.Add(-5 * time.Minute),
-		Filters:       kpi.FilterParams{Window: kpi.Window30d, Limit: 25, Repo: "mattermost/mattermost"},
+		Filters:       kpi.FilterParams{Window: kpi.Window30d, Page: 2, Limit: 25, Repo: "mattermost/mattermost"},
 		FilterOptions: kpi.FilterOptions{Repos: []string{"mattermost/mattermost"}},
 		VerdictFilter: kpi.TriageFilterBlocked,
 		SampleSize:    10,
 		Summary: kpi.TriageIndexSummary{
 			TotalVerdicts: 10, TriagedPRs: 1, UnblockedCount: 6, BlockedCount: 3, NeedsReviewCount: 2, ReusedCount: 1,
-			TotalAICostUSD: &cost, OverturnRate: kpi.OverturnRatePlaceholder{Label: "Not tracked yet", Description: "needs follow-up runs"},
+			TotalAICostUSD: &cost,
 		},
 		UnblockReasons: []kpi.TriageReasonCount{{Reason: "flaky", Count: 4}, {Reason: "rules", Count: 2}, {Reason: "ai", Count: 1}},
 		BlockReasons:   []kpi.TriageReasonCount{{Reason: "OWNED_BY_PR", Count: 3}},
@@ -93,8 +93,6 @@ func TestRenderKPITriage_Seeded(t *testing.T) {
 		"High confidence (≥ 85%)",
 		"60%",
 		"2 need review (low confidence, conflicting verdicts, or an unclear outcome) · 1 reused (10%)",
-		"Not tracked yet",
-		"Share of unblocked runs that later turned out to be real failures. Not measured yet.",
 		"Same failure, opposite verdicts",
 		"PR #701 · Web &amp; Server",
 		"View verdict &rarr;",
@@ -128,8 +126,8 @@ func TestRenderKPITriage_Seeded(t *testing.T) {
 		"data-kpi-filter=\"limit\"",
 		"<option value=\"25\" selected>",
 		"name=\"verdict\" value=\"blocked\"",
-		"rel=\"next\" href=\"/kpi/triage?cursor=next-cursor&amp;",
-		"rel=\"prev\" href=\"/kpi/triage?cursor=prev-cursor&amp;",
+		"rel=\"next\" href=\"/kpi/triage?",
+		"rel=\"prev\" href=\"/kpi/triage?",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("triage index missing %q", want)
@@ -143,12 +141,12 @@ func TestRenderKPITriage_Seeded(t *testing.T) {
 	if !strings.Contains(out, "&lt;script&gt;alert(1)&lt;/script&gt;") {
 		t.Error("untrusted text must be rendered escaped")
 	}
-	for _, rel := range []string{"next", "prev"} {
+	for rel, page := range map[string]string{"next": "page=3", "prev": "page=1"} {
 		m := regexp.MustCompile(`rel="` + rel + `" href="([^"]+)"`).FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("missing %s pager link", rel)
 		}
-		for _, key := range []string{"repo=mattermost%2Fmattermost", "verdict=blocked", "limit=25", "window=30d"} {
+		for _, key := range []string{page, "repo=mattermost%2Fmattermost", "verdict=blocked", "limit=25", "window=30d"} {
 			if !strings.Contains(m[1], key) {
 				t.Errorf("%s pager link %q must keep %q", rel, m[1], key)
 			}

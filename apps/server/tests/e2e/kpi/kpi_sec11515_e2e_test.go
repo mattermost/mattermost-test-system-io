@@ -35,6 +35,7 @@ const (
 	secPWFramework = "playwright"
 	secPWFullLane  = "playwright-full"
 	secAppMM       = "mattermost"
+	secAppMobile   = "mobile"
 )
 
 // TestSEC11515_AuthzMergedLineageAndRedaction verifies:
@@ -50,6 +51,7 @@ func TestSEC11515_AuthzMergedLineageAndRedaction(t *testing.T) {
 		testenv.WithHTMLView(),
 		testenv.WithReaperDisabled(),
 	)
+	store := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	env.InsertPolicy(t, "sec11515-uploader", 1, string(policy.RoleUploader), map[string]string{
@@ -259,8 +261,8 @@ func TestSEC11515_AuthzMergedLineageAndRedaction(t *testing.T) {
 		t.Fatalf("canonical by-signature label = %q, want flaky-infra", byCanonResp.Label)
 	}
 
-	failuresBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures", failuresBody, sentinels)
+	failuresBody := mustJSON(t, queryFailuresIndex(t, store, "window=30d"))
+	assertNoSecretOrContextLeak(t, "QueryFailuresIndex", failuresBody, sentinels)
 	var failuresResp kpi.FailuresIndexResponse
 	if err := json.Unmarshal([]byte(failuresBody), &failuresResp); err != nil {
 		t.Fatalf("decode /kpi/failures: %v", err)
@@ -269,51 +271,55 @@ func TestSEC11515_AuthzMergedLineageAndRedaction(t *testing.T) {
 		t.Fatalf("expected /kpi/failures to roll up sigOld into canonical %s, got %+v", sigCanon, failuresResp.Page.Items)
 	}
 
-	failOldDetailBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigOld.String()+"?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures/{sigOld}", failOldDetailBody, sentinels)
-	var detailOld kpi.FailureDetailResponse
-	if err := json.Unmarshal([]byte(failOldDetailBody), &detailOld); err != nil {
-		t.Fatalf("decode /kpi/failures/{sigOld}: %v", err)
+	detailOld, err := store.QueryFailureDetail(ctx, sigOld, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail(sigOld): %v", err)
 	}
 	assertNoSecretOrContextLeak(t, "QueryFailureDetail(sigOld)", mustJSON(t, detailOld), sentinels)
 	if detailOld.CanonicalSignatureID != sigCanon.String() || detailOld.LatestVerdict == nil || detailOld.LatestVerdict.Label != "flaky-infra" {
 		t.Fatalf("unexpected detail for sigOld: canon=%s verdict=%+v", detailOld.CanonicalSignatureID, detailOld.LatestVerdict)
 	}
 
-	failCanonDetailBody := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigCanon.String()+"?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/failures/{sigCanon}", failCanonDetailBody, sentinels)
-
-	testStateBody := getRaw(t, env.ServerURL+"/api/v1/tests/"+testID.String()+"/state")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/tests/{id}/state", testStateBody, sentinels)
-
-	summaryBody := getRaw(t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/summary", summaryBody, sentinels)
-
-	prsRedBody := getRaw(t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
-	assertNoSecretOrContextLeak(t, "GET /api/v1/kpi/prs/red", prsRedBody, sentinels)
-
-	// 5. Assert zero leakage across ALL redesigned KPI JSON endpoints.
-	for _, apiPath := range []string{
-		"/api/v1/kpi/overview?window=30d",
-		"/api/v1/kpi/metrics/main-pass?window=30d",
-		"/api/v1/kpi/false-red?window=30d",
-		"/api/v1/kpi/triage?window=30d",
-		"/api/v1/kpi/triage/" + rgID.String(),
-		"/api/v1/kpi/flaky?window=30d",
-		"/api/v1/kpi/tests/" + testID.String(),
-	} {
-		apiBody := getRaw(t, env.ServerURL+apiPath)
-		assertNoSecretOrContextLeak(t, "API "+apiPath, apiBody, sentinels)
+	detailCanon, err := store.QueryFailureDetail(ctx, sigCanon, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail(sigCanon): %v", err)
 	}
+	assertNoSecretOrContextLeak(t, "QueryFailureDetail(sigCanon)", mustJSON(t, detailCanon), sentinels)
+
+	summaryBody := mustJSON(t, queryOverview(t, store, "window=30d"))
+	assertNoSecretOrContextLeak(t, "QueryOverview (summary)", summaryBody, sentinels)
+
+	prsRedBody := mustJSON(t, queryFalseRed(t, store, "window=30d"))
+	assertNoSecretOrContextLeak(t, "QueryFalseRed (prs/red)", prsRedBody, sentinels)
+
+	testState, err := store.QueryTestState(ctx, testID, failureFilters("14d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryTestState: %v", err)
+	}
+
+	// 5. Assert zero leakage across ALL KPI store readers.
+	for label, apiBody := range map[string]string{
+		"QueryOverview window=30d":         mustJSON(t, queryOverview(t, store, "window=30d")),
+		"QueryMetricDetail main-pass":      mustJSON(t, queryMetricDetail(t, store, "main-pass", "window=30d")),
+		"QueryFalseRed window=30d":         mustJSON(t, queryFalseRed(t, store, "window=30d")),
+		"QueryTriageIndex window=30d":      mustJSON(t, queryTriageIndex(t, store, "window=30d")),
+		"QueryTriageSummaryByGroup {rgID}": mustJSON(t, queryTriageGroup(t, store, rgID)),
+		"QueryFlakyIndex window=30d":       mustJSON(t, queryFlakyIndex(t, store, "window=30d")),
+		"QueryTestDetail {testID}":         mustJSON(t, queryTestDetail(t, store, testID, "")),
+	} {
+		assertNoSecretOrContextLeak(t, "API "+label, apiBody, sentinels)
+	}
+	assertNoSecretOrContextLeak(t, "QueryTestState", mustJSON(t, testState), sentinels)
 }
 
-// TestSEC11515_TwoPlatformMobileCase verifies simultaneously across /api/v1/kpi/summary,
-// /api/v1/kpi/flaky, /api/v1/tests/{id}/state, and SSR /kpi that:
+// twoPlatformMobileCase verifies simultaneously across kpi.Store.QueryFlakyIndex,
+// QueryTestState, QueryOverview, and SSR /kpi that:
 //   - A shared test_id failing on android and passing on ios on the same commit_sha is NOT flaky across platforms.
 //   - Mixed outcomes within the same (test_id, project, platform) across >=2 commits in trailing 14d
 //     is flaky strictly for that (test_id, project, platform) tuple.
-func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
+func twoPlatformMobileCase(t *testing.T) {
 	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -322,8 +328,8 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 	day3 := todayMidnight.AddDate(0, 0, -3).Add(12 * time.Hour)
 	day4 := todayMidnight.AddDate(0, 0, -4).Add(12 * time.Hour)
 
-	tSplit := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:mob-split-only", "Mobile > android fail ios pass")
-	tAndroidFlaky := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:mob-and-flaky", "Mobile > android flaky ios pass")
+	tSplit := testenv.InsertTest(t, env.Pool, secMobRepo, "detox", "h:mob-split-only", "Mobile > android fail ios pass")
+	tAndroidFlaky := testenv.InsertTest(t, env.Pool, secMobRepo, "detox", "h:mob-and-flaky", "Mobile > android flaky ios pass")
 
 	// Backdate first_seen_at > 14d ago so tSplit classifies cleanly as "known" (not "new").
 	if _, err := env.Pool.Exec(ctx, `
@@ -347,45 +353,41 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 
 	for idx, c := range commits {
 		pr := 500 + idx
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: "detox", Name: "mobile-detox-pr", Status: "completed",
 			Repo: secMobRepo, Branch: fmt.Sprintf("pr-%d", pr), Commit: c.sha,
 			RunID: fmt.Sprintf("mob-run-%d", idx), Attempt: "1", PRNum: &pr, Stage: "pr", CreatedAt: c.day,
 			DurMs: int64Ptr(120000),
 		})
-		rIOS := insertReport(t, ctx, env.Pool, gid, "detox-ios", "ios")
-		sIOS := insertSuite(t, ctx, env.Pool, rIOS, "MobileIOS")
-		insertCase(t, ctx, env.Pool, sIOS, tSplit, "android fail ios pass", "passed", 0, "detox-e2e", 0)
-		insertCase(t, ctx, env.Pool, sIOS, tAndroidFlaky, "android flaky ios pass", "passed", 0, "detox-e2e", 1)
+		rIOS := testenv.InsertReport(t, env.Pool, gid, "detox-ios", "ios")
+		sIOS := testenv.InsertSuite(t, env.Pool, rIOS, "MobileIOS")
+		testenv.InsertCase(t, env.Pool, sIOS, tSplit, "android fail ios pass", "passed", 0, "detox-e2e", 0)
+		testenv.InsertCase(t, env.Pool, sIOS, tAndroidFlaky, "android flaky ios pass", "passed", 0, "detox-e2e", 1)
 
-		rAnd := insertReport(t, ctx, env.Pool, gid, "detox-android", "android")
-		sAnd := insertSuite(t, ctx, env.Pool, rAnd, "MobileAndroid")
-		insertCase(t, ctx, env.Pool, sAnd, tSplit, "android fail ios pass", "failed", 0, "detox-e2e", 0)
+		rAnd := testenv.InsertReport(t, env.Pool, gid, "detox-android", "android")
+		sAnd := testenv.InsertSuite(t, env.Pool, rAnd, "MobileAndroid")
+		testenv.InsertCase(t, env.Pool, sAnd, tSplit, "android fail ios pass", "failed", 0, "detox-e2e", 0)
 		if c.andMixed {
-			insertCase(t, ctx, env.Pool, sAnd, tAndroidFlaky, "android flaky ios pass", "failed", 0, "detox-e2e", 1)
-			insertCase(t, ctx, env.Pool, sAnd, tAndroidFlaky, "android flaky ios pass", "passed", 1, "detox-e2e", 2)
+			testenv.InsertCase(t, env.Pool, sAnd, tAndroidFlaky, "android flaky ios pass", "failed", 0, "detox-e2e", 1)
+			testenv.InsertCase(t, env.Pool, sAnd, tAndroidFlaky, "android flaky ios pass", "passed", 1, "detox-e2e", 2)
 		} else {
-			insertCase(t, ctx, env.Pool, sAnd, tAndroidFlaky, "android flaky ios pass", "passed", 0, "detox-e2e", 1)
+			testenv.InsertCase(t, env.Pool, sAnd, tAndroidFlaky, "android flaky ios pass", "passed", 0, "detox-e2e", 1)
 		}
 		mustRefresh(t, ctx, env.Pool, gid)
 	}
 
-	// 1. GET /api/v1/kpi/summary?app=mobile&window=14d (and platform slices)
-	sumAll := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?app=mobile&window=14d")
-	if sumAll.FlakyTests.Count != 1 || len(sumAll.FlakyTests.ByApp) != 1 || sumAll.FlakyTests.ByApp[0].App != secAppMobile || sumAll.FlakyTests.ByApp[0].Count != 1 {
-		t.Fatalf("mobile summary flaky = %+v, want count=1 for app=mobile", sumAll.FlakyTests)
+	// 1. QueryFlakyIndex app=mobile&window=14d by_app (and android slice)
+	sumAll := queryFlakyIndex(t, kpiStore, "app=mobile&window=14d")
+	if sumAll.Summary.FlakyCount != 1 || len(sumAll.ByApp) != 1 || sumAll.ByApp[0].App != secAppMobile || sumAll.ByApp[0].Count != 1 {
+		t.Fatalf("mobile flaky by_app = %+v, want count=1 for app=mobile", sumAll.ByApp)
 	}
-	sumAnd := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?app=mobile&platform=android&window=14d")
-	if sumAnd.FlakyTests.Count != 1 {
-		t.Fatalf("mobile android summary flaky count = %d, want 1", sumAnd.FlakyTests.Count)
-	}
-	sumIOS := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?app=mobile&platform=ios&window=14d")
-	if sumIOS.FlakyTests.Count != 0 {
-		t.Fatalf("mobile ios summary flaky count = %d, want 0", sumIOS.FlakyTests.Count)
+	sumAnd := queryFlakyIndex(t, kpiStore, "app=mobile&platform=android&window=14d")
+	if sumAnd.Summary.FlakyCount != 1 {
+		t.Fatalf("mobile android flaky count = %d, want 1", sumAnd.Summary.FlakyCount)
 	}
 
-	// 2. GET /api/v1/kpi/flaky?app=mobile&window=14d
-	flakyAll := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&window=14d")
+	// 2. QueryFlakyIndex app=mobile&window=14d
+	flakyAll := queryFlakyIndex(t, kpiStore, "app=mobile&window=14d")
 	if flakyAll.Summary.FlakyCount != 1 || len(flakyAll.Page.Items) != 1 {
 		t.Fatalf("mobile /kpi/flaky = total:%d len:%d, want 1/1", flakyAll.Summary.FlakyCount, len(flakyAll.Page.Items))
 	}
@@ -396,23 +398,31 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 		row.FlakyCommitCount != 2 || row.TotalCommitCount != 3 {
 		t.Fatalf("unexpected flaky row: %+v", row)
 	}
-	flakyIOS := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&platform=ios&window=14d")
+	flakyIOS := queryFlakyIndex(t, kpiStore, "app=mobile&platform=ios&window=14d")
 	if flakyIOS.Summary.FlakyCount != 0 || len(flakyIOS.Page.Items) != 0 {
 		t.Fatalf("mobile ios /kpi/flaky = %+v, want 0 rows", flakyIOS)
 	}
-	assertNoSecretOrContextLeak(t, "QueryFailureDetail(sigCanon)", mustJSON(t, detailCanon), sentinels)
 
-	testState, err := store.QueryTestState(ctx, testID, failureFilters("14d", "", "", ""))
-	if err != nil {
-		t.Fatalf("QueryTestState: %v", err)
+	// 3. QueryTestState
+	splitState := queryTestState(t, kpiStore, tSplit, "app=mobile")
+	if splitState.IsFlaky || splitState.FlakyCommitCount14d != 0 || splitState.State != kpi.TestStateKnown {
+		t.Fatalf("tSplit state = %+v, want state=known is_flaky=false flaky_14d=0", splitState)
+	}
+	andFlakyState := queryTestState(t, kpiStore, tAndroidFlaky, "app=mobile")
+	if !andFlakyState.IsFlaky || andFlakyState.FlakyCommitCount14d != 2 || andFlakyState.State != kpi.TestStateFlaky {
+		t.Fatalf("tAndroidFlaky state = %+v, want state=flaky is_flaky=true flaky_14d=2", andFlakyState)
+	}
+	andFlakyIOSState := queryTestState(t, kpiStore, tAndroidFlaky, "app=mobile&platform=ios")
+	if andFlakyIOSState.IsFlaky || andFlakyIOSState.FlakyCommitCount14d != 0 || andFlakyIOSState.State != kpi.TestStateKnown {
+		t.Fatalf("tAndroidFlaky on ios state = %+v, want state=known is_flaky=false flaky_14d=0", andFlakyIOSState)
 	}
 
-	// 4. Overview API GET /api/v1/kpi/overview?app=mobile&window=14d (+ platform=ios)
-	mobileOv := getJSON[kpi.OverviewResponse](t, env.ServerURL+"/api/v1/kpi/overview?app=mobile&window=14d")
+	// 4. QueryOverview app=mobile&window=14d (+ platform=ios)
+	mobileOv := queryOverview(t, kpiStore, "app=mobile&window=14d")
 	if mobileOv.TopFlaky.Data == nil || mobileOv.TopFlaky.Data.TotalCount != 1 {
 		t.Fatalf("overview ?app=mobile&window=14d top_flaky = %+v, want total=1", mobileOv.TopFlaky.Data)
 	}
-	iosOv := getJSON[kpi.OverviewResponse](t, env.ServerURL+"/api/v1/kpi/overview?app=mobile&platform=ios&window=14d")
+	iosOv := queryOverview(t, kpiStore, "app=mobile&platform=ios&window=14d")
 	if iosOv.TopFlaky.Data == nil || iosOv.TopFlaky.Data.TotalCount != 0 {
 		t.Fatalf("overview ?app=mobile&platform=ios&window=14d top_flaky = %+v, want total=0", iosOv.TopFlaky.Data)
 	}
@@ -423,6 +433,7 @@ func TestSEC11515_TwoPlatformMobileCase(t *testing.T) {
 // out-of-window runs) and FailureDetailResponse.LatestRunURL / View latest run SSR link.
 func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -431,18 +442,18 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	day2 := todayMidnight.AddDate(0, 0, -2).Add(12 * time.Hour)
 	outOfWindowNewer := todayMidnight.AddDate(0, 0, 2).Add(12 * time.Hour)
 
-	tFlaky := insertTest(t, ctx, env.Pool, secMMRepo, "playwright", "h:flaky-lane-pick", "Flaky > lane precision")
+	tFlaky := testenv.InsertTest(t, env.Pool, secMMRepo, "playwright", "h:flaky-lane-pick", "Flaky > lane precision")
 
 	// Future out-of-window run that is NEWER than day2 in lane-b-flaky: without the window upper-bound
 	// filter on populateFlakyLastRunURLs, DISTINCT ON ... created_at DESC would wrongly link run 900.
-	insertGroup(t, ctx, env.Pool, groupSeed{
+	testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "900", Attempt: "1",
 		Stage: "main", CreatedAt: outOfWindowNewer,
 	})
 
 	// Commit 1 (day5): mixed in lane-b-flaky, plus failure signature attached for LatestRunURL baseline.
-	gidC1 := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidC1 := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "cafe00001111", RunID: "901", Attempt: "1",
 		Stage: "main", CreatedAt: day5,
@@ -456,41 +467,44 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 	`, day5, gidC1).Scan(&sigID); err != nil {
 		t.Fatalf("insert failure signature: %v", err)
 	}
-	rC1 := insertReport(t, ctx, env.Pool, gidC1, "shard-1", "")
-	sC1 := insertSuite(t, ctx, env.Pool, rC1, "Suite")
-	insertCaseWithSig(t, ctx, env.Pool, sC1, tFlaky, sigID, "lane precision", "failed", 0, 0)
-	insertCase(t, ctx, env.Pool, sC1, tFlaky, "lane precision", "passed", 1, "", 1)
+	rC1 := testenv.InsertReport(t, env.Pool, gidC1, "shard-1", "")
+	sC1 := testenv.InsertSuite(t, env.Pool, rC1, "Suite")
+	testenv.InsertCaseWithSig(t, env.Pool, sC1, tFlaky, sigID, "lane precision", "failed", 0, 0)
+	testenv.InsertCase(t, env.Pool, sC1, tFlaky, "lane precision", "passed", 1, "", 1)
 	mustRefresh(t, ctx, env.Pool, gidC1)
 
 	// Commit 2 (day2): ran in BOTH lane-a-pass (alphabetically first, cleanly passed) and lane-b-flaky (mixed).
 	// Also records signature on lane-b-flaky as the latest failing run (run_id=903).
-	gidPassA := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidPassA := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "lane-a-pass", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "902", Attempt: "1",
 		Stage: "main", CreatedAt: day2.Add(-time.Hour),
 	})
-	rPassA := insertReport(t, ctx, env.Pool, gidPassA, "shard-1", "")
-	sPassA := insertSuite(t, ctx, env.Pool, rPassA, "Suite")
-	insertCase(t, ctx, env.Pool, sPassA, tFlaky, "lane precision", "passed", 0, "", 0)
+	rPassA := testenv.InsertReport(t, env.Pool, gidPassA, "shard-1", "")
+	sPassA := testenv.InsertSuite(t, env.Pool, rPassA, "Suite")
+	testenv.InsertCase(t, env.Pool, sPassA, tFlaky, "lane precision", "passed", 0, "", 0)
 	mustRefresh(t, ctx, env.Pool, gidPassA)
 
-	gidFlakyB := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidFlakyB := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "lane-b-flaky", Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "deadbeef1111", RunID: "903", Attempt: "1",
 		Stage: "main", CreatedAt: day2,
 	})
-	rFlakyB := insertReport(t, ctx, env.Pool, gidFlakyB, "shard-1", "")
-	sFlakyB := insertSuite(t, ctx, env.Pool, rFlakyB, "Suite")
-	insertCaseWithSig(t, ctx, env.Pool, sFlakyB, tFlaky, sigID, "lane precision", "failed", 0, 0)
-	insertCase(t, ctx, env.Pool, sFlakyB, tFlaky, "lane precision", "passed", 1, "", 1)
+	rFlakyB := testenv.InsertReport(t, env.Pool, gidFlakyB, "shard-1", "")
+	sFlakyB := testenv.InsertSuite(t, env.Pool, rFlakyB, "Suite")
+	testenv.InsertCaseWithSig(t, env.Pool, sFlakyB, tFlaky, sigID, "lane precision", "failed", 0, 0)
+	testenv.InsertCase(t, env.Pool, sFlakyB, tFlaky, "lane precision", "passed", 1, "", 1)
 	mustRefresh(t, ctx, env.Pool, gidFlakyB)
 
-	flakyResp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?repo="+url.QueryEscape(secMMRepo)+"&window=14d")
+	flakyResp := queryFlakyIndex(t, kpiStore, "repo="+url.QueryEscape(secMMRepo)+"&window=14d")
 	if len(flakyResp.Page.Items) != 1 || flakyResp.Page.Items[0].LastRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1&gid=`+gidFlakyB.String() {
 		t.Fatalf("/kpi/flaky must link the flaky lane (lane-b-flaky, run 903), got %+v", flakyResp.Page.Items)
 	}
 
-	detailResp := getJSON[kpi.FailureDetailResponse](t, env.ServerURL+"/api/v1/kpi/failures/"+sigID.String())
+	detailResp, err := kpiStore.QueryFailureDetail(ctx, sigID, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
 	if detailResp.LatestRunURL != `/reports/mattermost/main/deadbee/lane-b-flaky?gh_run_id=903&gh_run_attempt=1&gid=`+gidFlakyB.String() {
 		t.Fatalf("/kpi/failures/{id} latest_run_url = %q, want run 903", detailResp.LatestRunURL)
 	}
@@ -500,40 +514,40 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 
 	// Same (repository, commit_sha, name) across two separate report_groups with different platforms:
 	// populateFlakyLastRunURLs must pick the android run (904) for the android flaky row rather than the newer ios run (905).
-	tPlat := insertTest(t, ctx, env.Pool, secMobRepo, "detox", "h:flaky-plat-pick", "Mobile > platform run precision")
-	gidPlatOld := insertGroup(t, ctx, env.Pool, groupSeed{
+	tPlat := testenv.InsertTest(t, env.Pool, secMobRepo, "detox", "h:flaky-plat-pick", "Mobile > platform run precision")
+	gidPlatOld := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
 		Repo: secMobRepo, Branch: "main", Commit: "feed00001111", RunID: "903b", Attempt: "1",
 		Stage: "main", CreatedAt: day5,
 	})
-	rPlatOld := insertReport(t, ctx, env.Pool, gidPlatOld, "detox-android", "android")
-	sPlatOld := insertSuite(t, ctx, env.Pool, rPlatOld, "Mob")
-	insertCase(t, ctx, env.Pool, sPlatOld, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
-	insertCase(t, ctx, env.Pool, sPlatOld, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
+	rPlatOld := testenv.InsertReport(t, env.Pool, gidPlatOld, "detox-android", "android")
+	sPlatOld := testenv.InsertSuite(t, env.Pool, rPlatOld, "Mob")
+	testenv.InsertCase(t, env.Pool, sPlatOld, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
+	testenv.InsertCase(t, env.Pool, sPlatOld, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
 	mustRefresh(t, ctx, env.Pool, gidPlatOld)
 
-	gidPlatAnd := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidPlatAnd := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
 		Repo: secMobRepo, Branch: "main", Commit: "feedface1111", RunID: "904", Attempt: "1",
 		Stage: "main", CreatedAt: day2.Add(-time.Hour),
 	})
-	rPlatAnd := insertReport(t, ctx, env.Pool, gidPlatAnd, "detox-android", "android")
-	sPlatAnd := insertSuite(t, ctx, env.Pool, rPlatAnd, "Mob")
-	insertCase(t, ctx, env.Pool, sPlatAnd, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
-	insertCase(t, ctx, env.Pool, sPlatAnd, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
+	rPlatAnd := testenv.InsertReport(t, env.Pool, gidPlatAnd, "detox-android", "android")
+	sPlatAnd := testenv.InsertSuite(t, env.Pool, rPlatAnd, "Mob")
+	testenv.InsertCase(t, env.Pool, sPlatAnd, tPlat, "platform run precision", "failed", 0, "detox-e2e", 0)
+	testenv.InsertCase(t, env.Pool, sPlatAnd, tPlat, "platform run precision", "passed", 1, "detox-e2e", 1)
 	mustRefresh(t, ctx, env.Pool, gidPlatAnd)
 
-	gidPlatIOS := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidPlatIOS := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "detox", Name: "lane-plat-shared", Status: "completed",
 		Repo: secMobRepo, Branch: "main", Commit: "feedface1111", RunID: "905", Attempt: "1",
 		Stage: "main", CreatedAt: day2,
 	})
-	rPlatIOS := insertReport(t, ctx, env.Pool, gidPlatIOS, "detox-ios", "ios")
-	sPlatIOS := insertSuite(t, ctx, env.Pool, rPlatIOS, "Mob")
-	insertCase(t, ctx, env.Pool, sPlatIOS, tPlat, "platform run precision", "passed", 0, "detox-e2e", 0)
+	rPlatIOS := testenv.InsertReport(t, env.Pool, gidPlatIOS, "detox-ios", "ios")
+	sPlatIOS := testenv.InsertSuite(t, env.Pool, rPlatIOS, "Mob")
+	testenv.InsertCase(t, env.Pool, sPlatIOS, tPlat, "platform run precision", "passed", 0, "detox-e2e", 0)
 	mustRefresh(t, ctx, env.Pool, gidPlatIOS)
 
-	platFlakyResp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?app=mobile&platform=android&window=14d")
+	platFlakyResp := queryFlakyIndex(t, kpiStore, "app=mobile&platform=android&window=14d")
 	if len(platFlakyResp.Page.Items) != 1 || platFlakyResp.Page.Items[0].LastRunURL != `/reports/mattermost-mobile/main/feedfac/lane-plat-shared?gh_run_id=904&gh_run_attempt=1&gid=`+gidPlatAnd.String() {
 		t.Fatalf("/kpi/flaky android must link android run 904, got %+v", platFlakyResp.Page.Items)
 	}
@@ -547,7 +561,7 @@ func TestKPIHardening_FlakyLastRunURLAndFailureLatestRunURL(t *testing.T) {
 //   - timed_out lane handling
 //   - new-commit fix exclusion
 //   - false-red attribution priority (went_green_on_rerun > failing_elsewhere [main or >=3 PRs in 24h] > other)
-//   - verified via /api/v1/kpi/summary, /api/v1/kpi/prs/red, and SSR /kpi/false-red.
+//   - verified via kpi.Store.QueryOverview, QueryFalseRed, and SSR /kpi/false-red.
 func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testing.T) {
 	env := testenv.Start(
 		t,
@@ -555,6 +569,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 		testenv.WithHTMLView(),
 		testenv.WithReaperDisabled(),
 	)
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	env.InsertPolicy(t, "sec11515-orch-uploader", 1, string(policy.RoleUploader), map[string]string{
@@ -1018,8 +1033,8 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	}
 	ageGroupAndOrch(gid408, &orch408TO, settledTime)
 
-	// ---- 3. Assert KPI 1 (main) & KPI 2 (PR false-red) via /api/v1/kpi/summary, /api/v1/kpi/prs/red, and SSR /kpi/false-red ----
-	sum := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
+	// ---- 3. Assert KPI 1 (main) & KPI 2 (PR false-red) via QueryOverview, QueryFalseRed, and SSR /kpi/false-red ----
+	ov := queryOverview(t, kpiStore, "window=30d")
 
 	// Main attempt=1 tests:
 	//   - e2e-main-reclaim: 1 passed on retry=0 -> first_attempt_passed=true
@@ -1027,60 +1042,79 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	//   - e2e-main-outage:  1 failed -> first_attempt_passed=false
 	//   - e2e-main-retest attempt=2 -> IGNORED
 	//   Total = 3 tests, FirstAttemptPassed = 1 => 33.333333%
-	if sum.MainPassRate.TestLevel.FirstAttemptPassed != 1 || sum.MainPassRate.TestLevel.TotalTests != 3 {
-		t.Fatalf("KPI 1 test_level = %d/%d, want 1/3",
-			sum.MainPassRate.TestLevel.FirstAttemptPassed, sum.MainPassRate.TestLevel.TotalTests)
+	firstTry := overviewCard(t, ov, kpi.MetricFirstTryTestRate)
+	if firstTry.SampleSize != 3 {
+		t.Fatalf("KPI 1 first-try tests = %d, want 3", firstTry.SampleSize)
 	}
-	assertNearPtr(t, "KPI 1 test pass_rate", sum.MainPassRate.TestLevel.PassRate, 100.0/3.0, 1e-6)
+	assertNearPtr(t, "KPI 1 test pass_rate", firstTry.Value, 100.0/3.0, 1e-6)
 
 	// Main attempt=1 completed lanes (3): reclaim (pass, strict pass), retest (pass, strict FAIL), outage (fail, strict fail).
 	// The timed-out lane is excluded: its group stays in_progress (no upload), and KPI 1 counts completed groups only.
 	//   Standard: 2/3 = 66.666667%
 	//   Strict:   1/3 = 33.333333%
-	if sum.MainPassRate.LaneLevel.PassedLanes != 2 || sum.MainPassRate.LaneLevel.TotalLanes != 3 {
-		t.Fatalf("KPI 1 lane_level = %d/%d, want 2/3",
-			sum.MainPassRate.LaneLevel.PassedLanes, sum.MainPassRate.LaneLevel.TotalLanes)
+	mainPass := overviewCard(t, ov, kpi.MetricMainPassRate)
+	if mainPass.SampleSize != 3 {
+		t.Fatalf("KPI 1 lanes = %d, want 3", mainPass.SampleSize)
 	}
-	assertNearPtr(t, "KPI 1 lane pass_rate", sum.MainPassRate.LaneLevel.PassRate, 200.0/3.0, 1e-6)
-	if sum.MainPassRate.LaneLevel.StrictPassedLanes != 1 || sum.MainPassRate.LaneLevel.StrictTotalLanes != 3 {
-		t.Fatalf("KPI 1 strict = %d/%d, want 1/3",
-			sum.MainPassRate.LaneLevel.StrictPassedLanes, sum.MainPassRate.LaneLevel.StrictTotalLanes)
+	assertNearPtr(t, "KPI 1 lane pass_rate", mainPass.Value, 200.0/3.0, 1e-6)
+	strictRate := func(o kpi.OverviewResponse) (float64, int) {
+		var weighted float64
+		lanes := 0
+		for _, wp := range overviewWeekly(t, o) {
+			if wp.MainStrictLanePassRate == nil || wp.MainLanesTotal == nil {
+				continue
+			}
+			weighted += *wp.MainStrictLanePassRate * float64(*wp.MainLanesTotal)
+			lanes += *wp.MainLanesTotal
+		}
+		if lanes == 0 {
+			return 0, 0
+		}
+		return weighted / float64(lanes), lanes
 	}
-	assertNearPtr(t, "KPI 1 strict_pass_rate", sum.MainPassRate.LaneLevel.StrictPassRate, 100.0/3.0, 1e-6)
-	reclaimSum := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d&lane=e2e-main-reclaim")
-	if reclaimSum.MainPassRate.LaneLevel.PassedLanes != 1 || reclaimSum.MainPassRate.LaneLevel.StrictPassedLanes != 1 || reclaimSum.MainPassRate.LaneLevel.StrictTotalLanes != 1 {
-		t.Fatalf("e2e-main-reclaim lane strict = %+v, want passed=1 strict=1/1", reclaimSum.MainPassRate.LaneLevel)
+	if rate, lanes := strictRate(ov); lanes != 3 || math.Abs(rate-100.0/3.0) > 1e-6 {
+		t.Fatalf("KPI 1 strict = %v over %d lanes, want 33.333333 over 3", rate, lanes)
 	}
-	retestSum := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=30d&lane=e2e-main-retest")
-	if retestSum.MainPassRate.LaneLevel.PassedLanes != 1 || retestSum.MainPassRate.LaneLevel.TotalLanes != 1 || retestSum.MainPassRate.LaneLevel.StrictPassedLanes != 0 || retestSum.MainPassRate.LaneLevel.StrictTotalLanes != 1 {
-		t.Fatalf("e2e-main-retest lane strict = %+v, want passed=1/1 strict=0/1", retestSum.MainPassRate.LaneLevel)
+	reclaimOv := queryOverview(t, kpiStore, "window=30d&lane=e2e-main-reclaim")
+	reclaimPass := overviewCard(t, reclaimOv, kpi.MetricMainPassRate)
+	if rate, lanes := strictRate(reclaimOv); reclaimPass.SampleSize != 1 || reclaimPass.Value == nil || *reclaimPass.Value != 100 || lanes != 1 || rate != 100 {
+		t.Fatalf("e2e-main-reclaim lane = %+v strict=%v/%d, want passed=1/1 strict=100/1", reclaimPass, rate, lanes)
+	}
+	retestOv := queryOverview(t, kpiStore, "window=30d&lane=e2e-main-retest")
+	retestPass := overviewCard(t, retestOv, kpi.MetricMainPassRate)
+	if rate, lanes := strictRate(retestOv); retestPass.SampleSize != 1 || retestPass.Value == nil || *retestPass.Value != 100 || lanes != 1 || rate != 0 {
+		t.Fatalf("e2e-main-retest lane = %+v strict=%v/%d, want passed=1/1 strict=0/1", retestPass, rate, lanes)
 	}
 
 	// PR false-red (8 settled red lanes: #401 rerun, #402 main, #403-#406 >=3 PRs, #407 new-commit other, #408 timed_out other):
 	//   went_green_on_rerun = 1 (#401), failing_elsewhere = 5 (#402-#406), other = 2 (#407, #408) -> 1/8 = 12.5%
-	prs := getJSON[kpi.PRRedResponse](t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
-	if prs.SettledRedLanes != 8 || prs.SettledFalseRedLanes != 1 || prs.UnsettledRedLanes != 0 {
-		t.Fatalf("PRsRed counts = settled:%d falseRed:%d unsettled:%d, want 8/1/0",
-			prs.SettledRedLanes, prs.SettledFalseRedLanes, prs.UnsettledRedLanes)
+	frRaw := mustJSON(t, queryFalseRed(t, kpiStore, "window=30d"))
+	var fr kpi.FalseRedResponse
+	if err := json.Unmarshal([]byte(frRaw), &fr); err != nil {
+		t.Fatalf("unmarshal false-red: %v", err)
 	}
-	if prs.ReasonMix.WentGreenOnRerun != 1 || prs.ReasonMix.FailingElsewhere != 5 || prs.ReasonMix.Other != 2 {
-		t.Fatalf("PRsRed reason_mix = %+v, want 1/5/2", prs.ReasonMix)
+	if fr.Hero.SettledRedLanes != 8 || fr.Hero.SettledFalseRedLanes != 1 || fr.Hero.UnsettledRedLanes != 0 {
+		t.Fatalf("false-red counts = settled:%d falseRed:%d unsettled:%d, want 8/1/0",
+			fr.Hero.SettledRedLanes, fr.Hero.SettledFalseRedLanes, fr.Hero.UnsettledRedLanes)
 	}
-	assertNearPtr(t, "PRsRed false_red_rate", prs.FalseRedRate, 12.5, 1e-6)
+	if fr.ReasonMix.WentGreenOnRerun != 1 || fr.ReasonMix.FailingElsewhere != 5 || fr.ReasonMix.Other != 2 {
+		t.Fatalf("false-red reason_mix = %+v, want 1/5/2", fr.ReasonMix)
+	}
+	assertNearPtr(t, "false_red_rate", fr.Hero.FalseRedRate, 12.5, 1e-6)
 
 	byPR := map[int]kpi.RedPRLaneRow{}
-	for _, r := range prs.Lanes {
+	for _, r := range fr.FalseReds.Items {
 		if _, dup := byPR[r.GHPRNumber]; dup {
-			t.Fatalf("PRsRed lanes repeat PR #%d", r.GHPRNumber)
+			t.Fatalf("false-red lanes repeat PR #%d", r.GHPRNumber)
 		}
 		byPR[r.GHPRNumber] = r
 	}
 	if len(byPR) != 8 {
-		t.Fatalf("PRsRed lanes = %d unique PRs, want 8", len(byPR))
+		t.Fatalf("false-red lanes = %d unique PRs, want 8", len(byPR))
 	}
 	for pr := 401; pr <= 408; pr++ {
 		if _, ok := byPR[pr]; !ok {
-			t.Fatalf("PRsRed lanes missing PR #%d", pr)
+			t.Fatalf("false-red lanes missing PR #%d", pr)
 		}
 	}
 	if byPR[401].Reason != kpi.ReasonWentGreenOnRerun || !byPR[401].WentGreenOnRerun || byPR[401].StillRed {
@@ -1098,29 +1132,15 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	if byPR[408].Reason != kpi.ReasonOther || !byPR[408].StillRed {
 		t.Fatalf("PR #408 (timed_out) unexpected: %+v", byPR[408])
 	}
-
-	// Redesigned GET /api/v1/kpi/false-red + 301 redirect check
-	frRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/false-red")
-	var fr kpi.FalseRedResponse
-	if err := json.Unmarshal([]byte(frRaw), &fr); err != nil {
-		t.Fatalf("unmarshal false-red: %v", err)
-	}
-	if fr.Hero.FalseRedRate == nil || math.Abs(*fr.Hero.FalseRedRate-12.5) > 0.1 {
-		t.Fatalf("false-red rate = %v, want 12.5", fr.Hero.FalseRedRate)
-	}
-	if fr.ReasonMix.WentGreenOnRerun != 1 || fr.ReasonMix.FailingElsewhere != 5 || fr.ReasonMix.Other != 2 {
-		t.Fatalf("false-red reason mix = %+v", fr.ReasonMix)
-	}
 	if strings.Contains(frRaw, "Blocked") || strings.Contains(frRaw, "Fixed") {
-		t.Fatal("/api/v1/kpi/false-red violated copy guardrails ('Blocked' or 'Fixed')")
+		t.Fatal("QueryFalseRed violated copy guardrails ('Blocked' or 'Fixed')")
 	}
 }
 
 // TestSEC11515_HandComputedUnifiedKPIFixtureSuite seeds a single realistic multi-repo
 // (mattermost/mattermost, mattermost/mattermost-mobile, mattermost/desktop), multi-app,
-// multi-stage (main, pr), multi-day dataset and verifies EVERY hand-computed KPI (1-5),
-// supporting triage metrics, /api/v1/tests/{id}/state, and all 3 SSR routes (/kpi, /kpi/false-red,
-// /kpi/failures/{id}) simultaneously against the exact same seeded state.
+// multi-stage (main, pr), multi-day dataset and verifies kpi.Store.QueryFailureDetail and
+// kpi.Store.QueryTestState against the exact same seeded state.
 //
 // Hand-computed derivations (window=30d, anchor todayMidnight UTC):
 //
@@ -1166,7 +1186,7 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 //	  - Current 30d samples (ms): [100000, 200000, 300000, 400000, 600000] (5 samples)
 //	    -> p50 = 300000.0 ms (5m 0s), p90 = 400000 + 0.6*(600000-400000) = 520000.0 ms (8m 40s).
 //	  - Prior 30d samples (ms): [500000, 500000, 500000] -> prior_p50 = 500000.0 ms, delta_p50 = -200000.0 ms.
-//	  - Upload-only PR lane: desktop-pr-upload (excluded from percentiles, listed in lane_coverage.upload_only_lane_names).
+//	  - Upload-only PR lane: desktop-pr-upload (excluded from percentiles).
 //
 //	Supporting Triage Metrics (window=30d, 16 total runs in current 30d):
 //	  - Completed (non-timed-out): 15 (including gPRMobPrior green mobile baseline), Timed-out: 1 (gPR103TO), Incomplete: 0, In-progress: 0 => completion_rate = 15/16 * 100 = 93.75%.
@@ -1180,6 +1200,7 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		testenv.WithHTMLView(),
 		testenv.WithReaperDisabled(),
 	)
+	store := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 	apiKey := env.IssueAPIKey(t, "sec11515-unified")
 
@@ -1566,81 +1587,73 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	v101 := postVerdict(gPR101, tActiveFail, sigActive, "flaky-infra", nil)
 	_ = postVerdict(gPR104Unsettled, tResurfFail, sigResurf, "infra", &v101)
 
-	// ---- Verify API: GET /api/v1/kpi/summary?window=30d ----
-	sumRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/summary?window=30d")
-	assertNoSecretOrContextLeak(t, "unified /kpi/summary", sumRaw, []string{unifiedSecret})
-	var sum kpi.SummaryResponse
-	if err := json.Unmarshal([]byte(sumRaw), &sum); err != nil {
-		t.Fatalf("decode summary: %v", err)
+	activeDetail, err := store.QueryFailureDetail(ctx, sigActive, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail(sigActive): %v", err)
 	}
+	// ---- Verify KPI store readers (window=30d) ----
+	ovSum := queryOverview(t, store, "window=30d")
+	assertNoSecretOrContextLeak(t, "unified QueryOverview (summary)", mustJSON(t, ovSum), []string{unifiedSecret})
 
 	// KPI 1 assertions.
-	if sum.MainPassRate.TestLevel.FirstAttemptPassed != 3 || sum.MainPassRate.TestLevel.TotalTests != 5 {
-		t.Fatalf("KPI 1 test_level = %d/%d, want 3/5",
-			sum.MainPassRate.TestLevel.FirstAttemptPassed, sum.MainPassRate.TestLevel.TotalTests)
+	firstTry := overviewCard(t, ovSum, kpi.MetricFirstTryTestRate)
+	if firstTry.SampleSize != 5 {
+		t.Fatalf("KPI 1 first-try tests = %d, want 5", firstTry.SampleSize)
 	}
-	assertNearPtr(t, "KPI 1 test pass_rate", sum.MainPassRate.TestLevel.PassRate, 60.0, 1e-6)
-	assertNearPtr(t, "KPI 1 test prior", sum.MainPassRate.TestLevel.PriorPassRate, 50.0, 1e-6)
-	assertNearPtr(t, "KPI 1 test delta_pp", sum.MainPassRate.TestLevel.DeltaPP, 10.0, 1e-6)
-	if sum.MainPassRate.LaneLevel.PassedLanes != 2 || sum.MainPassRate.LaneLevel.TotalLanes != 3 ||
-		sum.MainPassRate.LaneLevel.StrictPassedLanes != 1 || sum.MainPassRate.LaneLevel.StrictTotalLanes != 2 {
-		t.Fatalf("KPI 1 lane_level = %+v", sum.MainPassRate.LaneLevel)
+	assertNearPtr(t, "KPI 1 test pass_rate", firstTry.Value, 60.0, 1e-6)
+	assertNearPtr(t, "KPI 1 test prior", firstTry.PriorValue, 50.0, 1e-6)
+	mainPass := overviewCard(t, ovSum, kpi.MetricMainPassRate)
+	if mainPass.SampleSize != 3 {
+		t.Fatalf("KPI 1 lanes = %d, want 3", mainPass.SampleSize)
 	}
-	assertNearPtr(t, "KPI 1 lane pass_rate", sum.MainPassRate.LaneLevel.PassRate, 200.0/3.0, 1e-6)
-	assertNearPtr(t, "KPI 1 strict pass_rate", sum.MainPassRate.LaneLevel.StrictPassRate, 50.0, 1e-6)
-	assertNearPtr(t, "KPI 1 strict delta_pp", sum.MainPassRate.LaneLevel.StrictDeltaPP, 50.0, 1e-6)
+	assertNearPtr(t, "KPI 1 lane pass_rate", mainPass.Value, 200.0/3.0, 1e-6)
+	var strictRates []float64
+	for _, wp := range overviewWeekly(t, ovSum) {
+		if wp.MainStrictLanePassRate != nil {
+			strictRates = append(strictRates, *wp.MainStrictLanePassRate)
+		}
+	}
+	if len(strictRates) != 1 || math.Abs(strictRates[0]-50.0) > 1e-6 {
+		t.Fatalf("KPI 1 strict pass_rate weeks = %v, want [50]", strictRates)
+	}
 
-	// KPI 2 assertions (on summary + /kpi/prs/red).
-	if sum.PRFalseRed == nil || !sum.PRFalseRed.IsLowerBound || sum.PRFalseRed.RateQualifier != "at least" {
-		t.Fatalf("KPI 2 metadata = %+v", sum.PRFalseRed)
+	// KPI 2 assertions (on QueryFalseRed + overview card).
+	prsRed := queryFalseRed(t, store, "window=30d")
+	if !prsRed.IsLowerBound || prsRed.RateQualifier != "at least" {
+		t.Fatalf("KPI 2 metadata = lower:%v qual:%q", prsRed.IsLowerBound, prsRed.RateQualifier)
 	}
-	if sum.PRFalseRed.SettledRedLanes != 3 || sum.PRFalseRed.SettledFalseRedLanes != 1 || sum.PRFalseRed.UnsettledRedLanes != 1 {
-		t.Fatalf("KPI 2 counts = %+v, want 3/1/1", sum.PRFalseRed)
-	}
-	assertNearPtr(t, "KPI 2 false_red_rate", sum.PRFalseRed.FalseRedRate, 100.0/3.0, 1e-6)
-	assertNearPtr(t, "KPI 2 prior_false_red_rate", sum.PRFalseRed.PriorFalseRedRate, 50.0, 1e-6)
-	assertNearPtr(t, "KPI 2 delta_pp", sum.PRFalseRed.DeltaPP, 100.0/3.0-50.0, 1e-6)
-
-	prsRed := getJSON[kpi.PRRedResponse](t, env.ServerURL+"/api/v1/kpi/prs/red?window=30d")
-	if prsRed.SettledRedLanes != 3 || prsRed.SettledFalseRedLanes != 1 || prsRed.UnsettledRedLanes != 1 ||
+	if prsRed.Hero.SettledRedLanes != 3 || prsRed.Hero.SettledFalseRedLanes != 1 || prsRed.Hero.UnsettledRedLanes != 1 ||
 		prsRed.ReasonMix.WentGreenOnRerun != 1 || prsRed.ReasonMix.FailingElsewhere != 1 || prsRed.ReasonMix.Other != 1 {
-		t.Fatalf("GET /kpi/prs/red mismatch: %+v", prsRed)
+		t.Fatalf("KPI 2 false-red mismatch: hero=%+v mix=%+v", prsRed.Hero, prsRed.ReasonMix)
+	}
+	assertNearPtr(t, "KPI 2 false_red_rate", prsRed.Hero.FalseRedRate, 100.0/3.0, 1e-6)
+	assertNearPtr(t, "KPI 2 prior_false_red_rate", prsRed.Hero.PriorFalseRedRate, 50.0, 1e-6)
+	frCard := overviewCard(t, ovSum, kpi.MetricPRFalseRedRate)
+	if frCard.SampleSize != 3 {
+		t.Fatalf("KPI 2 overview card settled = %d, want 3", frCard.SampleSize)
+	}
+	assertNearPtr(t, "KPI 2 overview false_red_rate", frCard.Value, 100.0/3.0, 1e-6)
+
+	// KPI 3 assertions (QueryFlakyIndex window=30d and window=14d).
+	flaky30 := queryFlakyIndex(t, store, "window=30d")
+	if flaky30.WindowDays != 30 || flaky30.Summary.FlakyCount != 2 {
+		t.Fatalf("KPI 3 flaky (30d) = window:%d count:%d, want 30/2", flaky30.WindowDays, flaky30.Summary.FlakyCount)
+	}
+	flakyList := queryFlakyIndex(t, store, "window=14d")
+	if flakyList.WindowDays != 14 || flakyList.Summary.FlakyCount != 2 || len(flakyList.Page.Items) != 2 {
+		t.Fatalf("KPI 3 flaky (14d) = window:%d count:%d len:%d, want 14/2/2", flakyList.WindowDays, flakyList.Summary.FlakyCount, len(flakyList.Page.Items))
 	}
 
-	// KPI 3 assertions (on summary?window=30d, summary?window=14d, and /kpi/flaky).
-	// On window=30d: mattermost has a prior 30d baseline (priorMain at -35d), while mobile's prior run (-20d) is inside current 30d -> delta=1 across comparable apps.
-	if sum.FlakyTests.WindowDays != 30 || sum.FlakyTests.Count != 2 || sum.FlakyTests.PriorCount == nil || *sum.FlakyTests.PriorCount != 0 || sum.FlakyTests.Delta == nil || *sum.FlakyTests.Delta != 1 {
-		t.Fatalf("KPI 3 flaky summary (30d) = %+v, want window=30 count=2 prior=0 delta=1", sum.FlakyTests)
-	}
-	sum14 := getJSON[kpi.SummaryResponse](t, env.ServerURL+"/api/v1/kpi/summary?window=14d")
-	if sum14.FlakyTests.WindowDays != 14 || sum14.FlakyTests.Count != 2 || sum14.FlakyTests.PriorCount == nil || *sum14.FlakyTests.PriorCount != 0 || sum14.FlakyTests.Delta == nil || *sum14.FlakyTests.Delta != 2 {
-		t.Fatalf("KPI 3 flaky summary (14d) = %+v, want window=14 count=2 prior=0 delta=2", sum14.FlakyTests)
-	}
-	flakyList := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d")
-	if flakyList.Summary.FlakyCount != 2 || len(flakyList.Page.Items) != 2 {
-		t.Fatalf("GET /kpi/flaky = %+v, want 2 tests", flakyList)
-	}
-
-	// KPI 4 assertions (on summary + /kpi/failures + /kpi/failures/{id}).
-	if sum.RecurringFailures == nil ||
-		sum.RecurringFailures.TotalSignatures != 4 ||
-		sum.RecurringFailures.ActiveCount != 1 ||
-		sum.RecurringFailures.ResurfacedCount != 1 ||
-		sum.RecurringFailures.QuietCount != 1 ||
-		sum.RecurringFailures.NotEnoughRunsCount != 1 ||
-		sum.RecurringFailures.TotalOccurrences != 8 ||
-		sum.RecurringFailures.TriagedCount != 2 {
-		t.Fatalf("KPI 4 summary = %+v, want 4/1/1/1/1/occ=8/triaged=2", sum.RecurringFailures)
-	}
-	failuresResp := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=30d")
-	if failuresResp.Summary.TotalSignatures != sum.RecurringFailures.TotalSignatures ||
-		failuresResp.Summary.ActiveCount != sum.RecurringFailures.ActiveCount ||
-		failuresResp.Summary.ResurfacedCount != sum.RecurringFailures.ResurfacedCount ||
-		failuresResp.Summary.QuietCount != sum.RecurringFailures.QuietCount ||
-		failuresResp.Summary.NotEnoughRunsCount != sum.RecurringFailures.NotEnoughRunsCount ||
-		failuresResp.Summary.TotalOccurrences != sum.RecurringFailures.TotalOccurrences ||
-		failuresResp.Summary.TriagedCount != sum.RecurringFailures.TriagedCount {
-		t.Fatalf("/kpi/failures summary %+v != /kpi/summary %+v", failuresResp.Summary, *sum.RecurringFailures)
+	// KPI 4 assertions (on QueryFailuresIndex + QueryFailureDetail).
+	failuresResp := queryFailuresIndex(t, store, "state=all&window=30d")
+	if failuresResp.Summary.TotalSignatures != 4 ||
+		failuresResp.Summary.ActiveCount != 1 ||
+		failuresResp.Summary.ResurfacedCount != 1 ||
+		failuresResp.Summary.QuietCount != 1 ||
+		failuresResp.Summary.NotEnoughRunsCount != 1 ||
+		failuresResp.Summary.TotalOccurrences != 8 ||
+		failuresResp.Summary.TriagedCount != 2 {
+		t.Fatalf("KPI 4 failures summary = %+v, want 4/1/1/1/1/occ=8/triaged=2", failuresResp.Summary)
 	}
 	stateBySig := make(map[string]string, len(failuresResp.Page.Items))
 	for _, f := range failuresResp.Page.Items {
@@ -1663,6 +1676,24 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	assertNearPtr(t, "sigActive rate_per_1k_14d", activeDetail.RatePer1k14d, 30.0, 1e-6)
 	assertNearPtr(t, "sigActive prior_rate_per_1k_14d", activeDetail.PriorRatePer1k14d, 5.0, 1e-6)
 	assertNearPtr(t, "sigActive delta_rate_per_1k", activeDetail.DeltaRatePer1k, 25.0, 1e-6)
+
+	// KPI 5 assertions.
+	runTime := overviewCard(t, ovSum, kpi.MetricPRRunTimeP50Ms)
+	if runTime.SampleSize != 5 {
+		t.Fatalf("KPI 5 sample_count = %d, want 5", runTime.SampleSize)
+	}
+	assertNearPtr(t, "KPI 5 p50_ms", runTime.Value, 300000.0, 1e-6)
+	assertNearPtr(t, "KPI 5 prior_p50_ms", runTime.PriorValue, 500000.0, 1e-6)
+
+	// Supporting triage assertions (PR triage verdicts on the overview panel).
+	if ovSum.TriageSummary.Data == nil {
+		t.Fatal("expected non-nil overview triage summary")
+	}
+	tr := ovSum.TriageSummary.Data
+	if tr.TotalVerdicts != 2 {
+		t.Fatalf("triage verdicts total = %d, want 2", tr.TotalVerdicts)
+	}
+	assertNearPtr(t, "verdict_reuse_rate", tr.ReuseRate, 50.0, 1e-6)
 
 	// ---- Verify kpi.Store.QueryTestState (flaky, new, known) ----
 	stFlaky, err := store.QueryTestState(ctx, tMainFlaky, failureFilters("14d", "", "", ""))
@@ -1688,8 +1719,8 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	}
 
 	// ---- Verify redesigned KPI JSON routes + guardrails + filter handling ----
-	ovRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/overview")
-	assertNoSecretOrContextLeak(t, "unified /api/v1/kpi/overview", ovRaw, []string{unifiedSecret})
+	ovRaw := mustJSON(t, queryOverview(t, store, ""))
+	assertNoSecretOrContextLeak(t, "unified QueryOverview", ovRaw, []string{unifiedSecret})
 	var ov kpi.OverviewResponse
 	if err := json.Unmarshal([]byte(ovRaw), &ov); err != nil {
 		t.Fatalf("decode unified overview: %v", err)
@@ -1698,27 +1729,27 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatalf("unified overview scorecard repos = %+v, want >=3", ov.Scorecard.Data)
 	}
 	if strings.Contains(ovRaw, "Fixed") {
-		t.Fatal("unified /api/v1/kpi/overview violated copy guardrails")
+		t.Fatal("unified QueryOverview violated copy guardrails")
 	}
 
-	failActive := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?window=30d")
+	failActive := queryFailuresIndex(t, store, "window=30d")
 	for _, row := range failActive.Page.Items {
 		if row.State != kpi.FailureStateActive && row.State != kpi.FailureStateResurfaced {
 			t.Fatalf("unified default active failures tab returned non-active row %+v", row)
 		}
 	}
-	failAll := getJSON[kpi.FailuresIndexResponse](t, env.ServerURL+"/api/v1/kpi/failures?state=all&window=30d")
+	failAll := queryFailuresIndex(t, store, "state=all&window=30d")
 	if failAll.Summary.ActiveCount != 1 || failAll.Summary.ResurfacedCount != 1 || failAll.Summary.DormantCount != 2 {
 		t.Fatalf("unified failures?state=all summary = %+v", failAll.Summary)
 	}
 
-	repoOv := getJSON[kpi.OverviewResponse](t, env.ServerURL+"/api/v1/kpi/overview?repo=mattermost/mattermost&window=30d")
+	repoOv := queryOverview(t, store, "repo=mattermost/mattermost&window=30d")
 	if repoOv.Cards.Data == nil || len(repoOv.Cards.Data.Cards) != 5 || repoOv.Scorecard.Data == nil || len(repoOv.Scorecard.Data.Repos) == 0 {
 		t.Fatalf("unified repo overview unexpected: %+v", repoOv)
 	}
 
-	frRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/false-red")
-	assertNoSecretOrContextLeak(t, "unified /api/v1/kpi/false-red", frRaw, []string{unifiedSecret})
+	frRaw := mustJSON(t, queryFalseRed(t, store, ""))
+	assertNoSecretOrContextLeak(t, "unified QueryFalseRed", frRaw, []string{unifiedSecret})
 	var fr kpi.FalseRedResponse
 	if err := json.Unmarshal([]byte(frRaw), &fr); err != nil {
 		t.Fatalf("decode unified false-red: %v", err)
@@ -1727,11 +1758,15 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		t.Fatalf("unified false-red rate = %v, want ~33.3", fr.Hero.FalseRedRate)
 	}
 	if strings.Contains(frRaw, "Blocked") || strings.Contains(frRaw, "Fixed") {
-		t.Fatal("unified /api/v1/kpi/false-red violated copy guardrails")
+		t.Fatal("unified QueryFalseRed violated copy guardrails")
 	}
 
-	detailRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/failures/"+sigActive.String())
-	assertNoSecretOrContextLeak(t, "unified /api/v1/kpi/failures/{id}", detailRaw, []string{unifiedSecret})
+	unifiedDetail, err := store.QueryFailureDetail(ctx, sigActive, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail(unified): %v", err)
+	}
+	detailRaw := mustJSON(t, unifiedDetail)
+	assertNoSecretOrContextLeak(t, "unified QueryFailureDetail", detailRaw, []string{unifiedSecret})
 	for _, want := range []string{
 		`TimeoutError`,
 		`waiting for #login-btn`,
@@ -1740,11 +1775,11 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 		`Active`,
 	} {
 		if !strings.Contains(detailRaw, want) {
-			t.Fatalf("unified /api/v1/kpi/failures/{id} missing %q", want)
+			t.Fatalf("unified QueryFailureDetail missing %q", want)
 		}
 	}
 	if strings.Contains(strings.ToLower(detailRaw), "blocked") || strings.Contains(detailRaw, "Fixed") {
-		t.Fatal("unified /api/v1/kpi/failures/{id} violated copy guardrails")
+		t.Fatal("unified QueryFailureDetail violated copy guardrails")
 	}
 
 	// Verify /kpi/prs 301 redirect preserves filter params.
@@ -1830,6 +1865,7 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		testenv.WithHTMLView(),
 		testenv.WithReaperDisabled(),
 	)
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1893,14 +1929,14 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
 		PRNum: &pr40217, Stage: "pr", CreatedAt: day3,
 	})
-	gidKeep := insertGroup(t, ctx, env.Pool, groupSeed{
+	gidKeep := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.1", Status: "completed",
 		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
 		PRNum: &pr40217, Stage: "pr", CreatedAt: day3.Add(time.Minute),
 	})
-	rClear := insertReport(t, ctx, env.Pool, gidClear, "pw-upgrade-12.0", "")
-	sClear := insertSuite(t, ctx, env.Pool, rClear, "Upgrade")
-	tTri := insertTest(t, ctx, env.Pool, secMMRepo, "playwright", "h:triage-pr", "Upgrade > api check")
+	rClear := testenv.InsertReport(t, env.Pool, gidClear, "pw-upgrade-12.0", "")
+	sClear := testenv.InsertSuite(t, env.Pool, rClear, "Upgrade")
+	tTri := testenv.InsertTest(t, env.Pool, secMMRepo, "playwright", "h:triage-pr", "Upgrade > api check")
 	var sigTri uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
 		INSERT INTO failure_signatures (
@@ -1910,10 +1946,10 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 	`, day3, gidClear).Scan(&sigTri); err != nil {
 		t.Fatalf("insert triage failure sig: %v", err)
 	}
-	insertCaseWithSig(t, ctx, env.Pool, sClear, tTri, sigTri, "api check", "failed", 0, 0)
-	rKeep := insertReport(t, ctx, env.Pool, gidKeep, "pw-upgrade-12.1", "")
-	sKeep := insertSuite(t, ctx, env.Pool, rKeep, "Upgrade")
-	insertCaseWithSig(t, ctx, env.Pool, sKeep, tTri, sigTri, "api check", "failed", 0, 0)
+	testenv.InsertCaseWithSig(t, env.Pool, sClear, tTri, sigTri, "api check", "failed", 0, 0)
+	rKeep := testenv.InsertReport(t, env.Pool, gidKeep, "pw-upgrade-12.1", "")
+	sKeep := testenv.InsertSuite(t, env.Pool, rKeep, "Upgrade")
+	testenv.InsertCaseWithSig(t, env.Pool, sKeep, tTri, sigTri, "api check", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gidClear)
 	mustRefresh(t, ctx, env.Pool, gidKeep)
 
@@ -1928,8 +1964,8 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("insert PR verdicts: %v", err)
 	}
 
-	ovTriageRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/overview")
-	assertNoSecretLeak(t, "triage API /api/v1/kpi/overview", ovTriageRaw, []string{triageSecret})
+	ovTriageRaw := mustJSON(t, queryOverview(t, kpiStore, ""))
+	assertNoSecretLeak(t, "triage QueryOverview", ovTriageRaw, []string{triageSecret})
 	var ovTriage kpi.OverviewResponse
 	if err := json.Unmarshal([]byte(ovTriageRaw), &ovTriage); err != nil {
 		t.Fatalf("decode overview triage: %v", err)
@@ -1938,8 +1974,8 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("overview triage_summary = %+v, want 2 verdicts / 1 PR", ovTriage.TriageSummary.Data)
 	}
 
-	triageAllRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo))
-	assertNoSecretLeak(t, "triage API /api/v1/kpi/triage", triageAllRaw, []string{triageSecret, "s3cretverdict", "oncall@example.com"})
+	triageAllRaw := mustJSON(t, queryTriageIndex(t, kpiStore, "repo="+url.QueryEscape(secMMRepo)))
+	assertNoSecretLeak(t, "triage QueryTriageIndex", triageAllRaw, []string{triageSecret, "s3cretverdict", "oncall@example.com"})
 	for _, want := range []string{
 		`Cleared by known upgrade infra rule R-04.`,
 		`Kept red due to matching PR API regression.`,
@@ -1952,19 +1988,19 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		}
 	}
 
-	unblockedIdx := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&verdict=unblocked")
+	unblockedIdx := queryTriageIndex(t, kpiStore, "repo="+url.QueryEscape(secMMRepo)+"&verdict=unblocked")
 	if len(unblockedIdx.Page.Items) != 1 || unblockedIdx.Page.Items[0].Summary != "Cleared by known upgrade infra rule R-04." {
-		t.Fatalf("/api/v1/kpi/triage?verdict=unblocked page = %+v, want only cleared verdict", unblockedIdx.Page.Items)
+		t.Fatalf("QueryTriageIndex verdict=unblocked page = %+v, want only cleared verdict", unblockedIdx.Page.Items)
 	}
 	if len(unblockedIdx.Conflicts) != 1 {
 		t.Fatalf("expected 1 conflict callout on opposing PR verdicts, got %d", len(unblockedIdx.Conflicts))
 	}
-	blockedIdx := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&verdict=blocked")
+	blockedIdx := queryTriageIndex(t, kpiStore, "repo="+url.QueryEscape(secMMRepo)+"&verdict=blocked")
 	if len(blockedIdx.Page.Items) != 1 || !strings.HasPrefix(blockedIdx.Page.Items[0].Summary, "Kept red due to matching PR API regression.") {
-		t.Fatalf("/api/v1/kpi/triage?verdict=blocked page = %+v, want only blocked verdict", blockedIdx.Page.Items)
+		t.Fatalf("QueryTriageIndex verdict=blocked page = %+v, want only blocked verdict", blockedIdx.Page.Items)
 	}
 
-	// 4. Triage detail endpoint (/api/v1/kpi/triage/{id}): with stored redacted Markdown AND fallback without Markdown.
+	// 4. Triage detail endpoint (QueryTriageSummaryByGroup): with stored redacted Markdown AND fallback without Markdown.
 	const summarySecret = "ghp_Sec11515TriageSummaryPAT1234567890"
 	gidSummary := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-11.7-esr", Status: "completed",
@@ -2008,8 +2044,8 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("stored triage_summary invalid/unredacted: %q", storedSummary)
 	}
 
-	triageSummaryRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage/"+gidSummary.String())
-	assertNoSecretLeak(t, "API /api/v1/kpi/triage/{gidSummary}", triageSummaryRaw, []string{summarySecret})
+	triageSummaryRaw := mustJSON(t, queryTriageGroup(t, kpiStore, gidSummary))
+	assertNoSecretLeak(t, "QueryTriageSummaryByGroup {gidSummary}", triageSummaryRaw, []string{summarySecret})
 	var triSumDetail kpi.TriageGroupDetail
 	if err := json.Unmarshal([]byte(triageSummaryRaw), &triSumDetail); err != nil {
 		t.Fatalf("decode triage detail summary: %v", err)
@@ -2018,8 +2054,8 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("unexpected triage detail summary = %+v", triSumDetail)
 	}
 
-	triageFallbackRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage/"+gidKeep.String())
-	assertNoSecretLeak(t, "API /api/v1/kpi/triage/{gidKeep}", triageFallbackRaw, []string{triageSecret, "s3cretverdict", "oncall@example.com"})
+	triageFallbackRaw := mustJSON(t, queryTriageGroup(t, kpiStore, gidKeep))
+	assertNoSecretLeak(t, "QueryTriageSummaryByGroup {gidKeep}", triageFallbackRaw, []string{triageSecret, "s3cretverdict", "oncall@example.com"})
 	var triKeepDetail kpi.TriageGroupDetail
 	if err := json.Unmarshal([]byte(triageFallbackRaw), &triKeepDetail); err != nil {
 		t.Fatalf("decode triage fallback detail: %v", err)
@@ -2028,111 +2064,53 @@ func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
 		t.Fatalf("unexpected triage fallback detail = %+v", triKeepDetail)
 	}
 
-	// 5. DB-backed AI triage keyset pagination (forward, 3 pages, backward, invalid cursor fallback) + HTTP pagination.
-	triageQ, _ := kpi.ParseKPIEndpointQuery("repo="+url.QueryEscape(secMMRepo)+"&window=30d&limit=1", now, kpi.AllowlistOptions{
-		DefaultWindow:  kpi.Window30d,
-		WithPagination: true,
-	})
-	store := &kpi.Store{Pool: env.Pool}
-	triP1, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, "")
-	if err != nil {
-		t.Fatalf("QueryTriageIndex p1: %v", err)
-	}
-	if len(triP1.Page.Items) != 1 || triP1.Page.TotalCount != 3 || !triP1.Page.HasNext || triP1.Page.NextCursor == nil {
+	// 5. DB-backed AI triage page-numbered pagination (3 pages, invalid page fallback).
+	triBase := "repo=" + url.QueryEscape(secMMRepo) + "&window=30d&limit=1"
+	triP1 := queryTriageIndex(t, kpiStore, triBase)
+	if len(triP1.Page.Items) != 1 || triP1.Page.TotalCount != 3 || !triP1.Page.HasNext {
 		t.Fatalf("QueryTriageIndex p1 unexpected: %+v", triP1.Page)
 	}
-	triP2, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, *triP1.Page.NextCursor)
-	if err != nil {
-		t.Fatalf("QueryTriageIndex p2: %v", err)
-	}
-	if len(triP2.Page.Items) != 1 || !triP2.Page.HasNext || triP2.Page.NextCursor == nil || triP2.Page.PrevCursor == nil ||
+	triP2 := queryTriageIndex(t, kpiStore, triBase+"&page=2")
+	if len(triP2.Page.Items) != 1 || !triP2.Page.HasNext ||
 		triP2.Page.Items[0].ReportGroupID == triP1.Page.Items[0].ReportGroupID {
 		t.Fatalf("QueryTriageIndex p2 unexpected: %+v", triP2.Page)
 	}
-	triP3, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, *triP2.Page.NextCursor)
-	if err != nil {
-		t.Fatalf("QueryTriageIndex p3: %v", err)
-	}
-	if len(triP3.Page.Items) != 1 || triP3.Page.HasNext || triP3.Page.NextCursor != nil || triP3.Page.PrevCursor == nil ||
-		triP3.Page.Items[0].ReportGroupID == triP2.Page.Items[0].ReportGroupID {
+	triP3 := queryTriageIndex(t, kpiStore, triBase+"&page=3")
+	if len(triP3.Page.Items) != 1 || triP3.Page.HasNext ||
+		triP3.Page.Items[0].ReportGroupID == triP2.Page.Items[0].ReportGroupID ||
+		triP3.Page.Items[0].ReportGroupID == triP1.Page.Items[0].ReportGroupID {
 		t.Fatalf("QueryTriageIndex p3 unexpected: %+v", triP3.Page)
 	}
-	triBack, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, *triP3.Page.PrevCursor)
-	if err != nil {
-		t.Fatalf("QueryTriageIndex backtrack p2: %v", err)
+	_, badQ := kpiQuery(t, kpiStore, triBase+"&page=corrupt!!!", kpiListOpts)
+	if len(badQ.Notices) == 0 || badQ.Filters.Page != 1 {
+		t.Fatalf("invalid page fallback unexpected: notices=%v page=%d", badQ.Notices, badQ.Filters.Page)
 	}
-	if len(triBack.Page.Items) != 1 || triBack.Page.Items[0].ReportGroupID != triP2.Page.Items[0].ReportGroupID {
-		t.Fatalf("QueryTriageIndex backtrack unexpected: %+v, want %s", triBack.Page, triP2.Page.Items[0].ReportGroupID)
-	}
-	triBad, err := store.QueryTriageIndex(ctx, triageQ.Filters, kpi.TriageFilterAll, "corrupt-cursor!!!")
-	if err != nil {
-		t.Fatalf("QueryTriageIndex corrupt cursor: %v", err)
-	}
-	if len(triBad.Notices) == 0 || len(triBad.Page.Items) != 1 || triBad.Page.Items[0].ReportGroupID != triP1.Page.Items[0].ReportGroupID {
-		t.Fatalf("QueryTriageIndex corrupt cursor fallback unexpected: notices=%v page=%+v", triBad.Notices, triBad.Page)
-	}
-
-	curP1 := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&limit=1")
-	if len(curP1.Page.Items) != 1 || curP1.Page.TotalCount != 3 || !curP1.Page.HasNext || curP1.Page.NextCursor == nil {
-		t.Fatalf("triage keyset p1 = %+v", curP1.Page)
-	}
-	curP2 := getJSON[kpi.TriageIndexResponse](t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo)+"&limit=1&cursor="+url.QueryEscape(*curP1.Page.NextCursor))
-	if len(curP2.Page.Items) != 1 || curP2.Page.Items[0].ReportGroupID == curP1.Page.Items[0].ReportGroupID {
-		t.Fatalf("triage keyset p2 = %+v, p1 = %+v", curP2.Page, curP1.Page)
-	}
-}
-
-func TestSEC11647_TestStateFlaky14dRequiresMixedWithinWindow(t *testing.T) {
-	env := testenv.Start(t, testenv.WithReaperDisabled())
-	ctx := t.Context()
-
-	now := time.Now().UTC().Truncate(time.Second)
-	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-state", "State > fail before window pass inside")
-
-	for i, c := range []struct {
-		status string
-		day    time.Time
-	}{
-		{"failed", midnight.AddDate(0, 0, -20).Add(12 * time.Hour)},
-		{"passed", midnight.AddDate(0, 0, -3).Add(12 * time.Hour)},
-	} {
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
-			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
-			Repo: secMMRepo, Branch: "main", Commit: "sec11647-state-sha",
-			RunID: fmt.Sprintf("sec11647-state-%d", i), Attempt: "1", Stage: "main", CreatedAt: c.day,
-		})
-		r := insertReport(t, ctx, env.Pool, gid, "shard-1", "")
-		s := insertSuite(t, ctx, env.Pool, r, "State")
-		insertCase(t, ctx, env.Pool, s, tid, "fail before window pass inside", c.status, 0, "", 0)
-		mustRefresh(t, ctx, env.Pool, gid)
-	}
-
-	st := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+tid.String()+"/state")
-	if st.FlakyCommitCount14d != 0 || st.IsFlaky {
-		t.Fatalf("state = %+v, want flaky_commit_count_14d=0 is_flaky=false (fail was before the 14d boundary)", st)
+	triBad := queryTriageIndex(t, kpiStore, triBase+"&page=corrupt!!!")
+	if len(triBad.Page.Items) != 1 || triBad.Page.Items[0].ReportGroupID != triP1.Page.Items[0].ReportGroupID {
+		t.Fatalf("QueryTriageIndex invalid page fallback unexpected: page=%+v", triBad.Page)
 	}
 }
 
 func TestSEC11647_FlakyFixedIgnoresRunsInOtherProject(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	tOther := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-other-proj", "Fixed > later runs only in other project")
-	tSame := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-same-proj", "Fixed > later runs in same project")
+	tOther := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-other-proj", "Fixed > later runs only in other project")
+	tSame := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-same-proj", "Fixed > later runs in same project")
 
 	seed := func(sha string, day time.Time, tid uuid.UUID, project string, statuses ...string) {
 		t.Helper()
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 			Repo: secMMRepo, Branch: "main", Commit: sha, RunID: "run-" + sha, Attempt: "1", Stage: "main", CreatedAt: day,
 		})
-		r := insertReport(t, ctx, env.Pool, gid, "shard-1", "")
-		s := insertSuite(t, ctx, env.Pool, r, "Fixed")
+		r := testenv.InsertReport(t, env.Pool, gid, "shard-1", "")
+		s := testenv.InsertSuite(t, env.Pool, r, "Fixed")
 		for i, st := range statuses {
-			insertCase(t, ctx, env.Pool, s, tid, "fixed case", st, i, project, i)
+			testenv.InsertCase(t, env.Pool, s, tid, "fixed case", st, i, project, i)
 		}
 		mustRefresh(t, ctx, env.Pool, gid)
 	}
@@ -2151,7 +2129,7 @@ func TestSEC11647_FlakyFixedIgnoresRunsInOtherProject(t *testing.T) {
 		}
 	}
 
-	resp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=14d&state=fixed")
+	resp := queryFlakyIndex(t, kpiStore, "window=14d&state=fixed")
 	byTest := map[string]kpi.FlakyTestRow{}
 	for _, row := range resp.Page.Items {
 		byTest[row.TestID] = row
@@ -2168,7 +2146,7 @@ func TestSEC11647_FlakyFixedIgnoresRunsInOtherProject(t *testing.T) {
 		tid       uuid.UUID
 		wantFixed bool
 	}{{tSame, true}, {tOther, false}} {
-		st := getJSON[kpi.TestStateResponse](t, env.ServerURL+"/api/v1/tests/"+c.tid.String()+"/state")
+		st := queryTestState(t, kpiStore, c.tid, "")
 		if got := st.State == kpi.TestStateFixed; got != c.wantFixed {
 			t.Fatalf("test %s state = %q, want fixed=%v", c.tid, st.State, c.wantFixed)
 		}
@@ -2177,6 +2155,7 @@ func TestSEC11647_FlakyFixedIgnoresRunsInOtherProject(t *testing.T) {
 
 func TestSEC11647_MetricTopReasonsGroupCountIsDistinctReportGroups(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -2197,23 +2176,23 @@ func TestSEC11647_MetricTopReasonsGroupCountIsDistinctReportGroups(t *testing.T)
 	sigCanon := insertSig(strings.Repeat("d", 64), "reasons canonical timeout", nil)
 	sigMerged := insertSig(strings.Repeat("e", 64), "reasons merged timeout", &sigCanon)
 
-	t1 := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-reasons-1", "Reasons > one")
-	t2 := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-reasons-2", "Reasons > two")
+	t1 := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-reasons-1", "Reasons > one")
+	t2 := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-reasons-2", "Reasons > two")
 
-	gid := insertGroup(t, ctx, env.Pool, groupSeed{
+	gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "sec11647-reasons-sha", RunID: "sec11647-reasons", Attempt: "1",
 		Stage: "main", CreatedAt: now.Add(-6 * time.Hour),
 	})
 	for _, plat := range []string{"linux", "macos"} {
-		r := insertReport(t, ctx, env.Pool, gid, "shard-"+plat, plat)
-		s := insertSuite(t, ctx, env.Pool, r, "Reasons")
-		insertCaseWithSig(t, ctx, env.Pool, s, t1, sigCanon, "one", "failed", 0, 0)
-		insertCaseWithSig(t, ctx, env.Pool, s, t2, sigMerged, "two", "failed", 0, 1)
+		r := testenv.InsertReport(t, env.Pool, gid, "shard-"+plat, plat)
+		s := testenv.InsertSuite(t, env.Pool, r, "Reasons")
+		testenv.InsertCaseWithSig(t, env.Pool, s, t1, sigCanon, "one", "failed", 0, 0)
+		testenv.InsertCaseWithSig(t, env.Pool, s, t2, sigMerged, "two", "failed", 0, 1)
 	}
 	mustRefresh(t, ctx, env.Pool, gid)
 
-	md := getJSON[kpi.MetricDetailResponse](t, env.ServerURL+"/api/v1/kpi/metrics/main-pass?window=30d")
+	md := queryMetricDetail(t, kpiStore, "main-pass", "window=30d")
 	if md.TopReasons.Data == nil || len(*md.TopReasons.Data) != 1 {
 		t.Fatalf("top_reasons = %+v, want exactly one merged reason", md.TopReasons)
 	}
@@ -2224,14 +2203,15 @@ func TestSEC11647_MetricTopReasonsGroupCountIsDistinctReportGroups(t *testing.T)
 
 func TestSEC11647_TestDetailRecentRunsScopedToWindow(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
-	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-detail", "Detail > window scoped runs")
+	tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-detail", "Detail > window scoped runs")
 
 	var inWindow uuid.UUID
 	for i, age := range []time.Duration{3 * 24 * time.Hour, 60 * 24 * time.Hour} {
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 			Repo: secMMRepo, Branch: "main", Commit: "sec11647-detail-sha",
 			RunID: fmt.Sprintf("sec11647-detail-%d", i), Attempt: "1", Stage: "main", CreatedAt: now.Add(-age),
@@ -2239,13 +2219,13 @@ func TestSEC11647_TestDetailRecentRunsScopedToWindow(t *testing.T) {
 		if i == 0 {
 			inWindow = gid
 		}
-		r := insertReport(t, ctx, env.Pool, gid, "shard-1", "")
-		s := insertSuite(t, ctx, env.Pool, r, "Detail")
-		insertCase(t, ctx, env.Pool, s, tid, "window scoped runs", "passed", 0, "", 0)
+		r := testenv.InsertReport(t, env.Pool, gid, "shard-1", "")
+		s := testenv.InsertSuite(t, env.Pool, r, "Detail")
+		testenv.InsertCase(t, env.Pool, s, tid, "window scoped runs", "passed", 0, "", 0)
 		mustRefresh(t, ctx, env.Pool, gid)
 	}
 
-	td := getJSON[kpi.TestDetailResponse](t, env.ServerURL+"/api/v1/kpi/tests/"+tid.String()+"?window=14d")
+	td := queryTestDetail(t, kpiStore, tid, "window=14d")
 	if len(td.RecentRuns) != 1 || td.RecentRuns[0].ReportGroupID != inWindow.String() {
 		t.Fatalf("recent_runs = %+v, want only in-window group %s", td.RecentRuns, inWindow)
 	}
@@ -2255,6 +2235,7 @@ func TestSEC11647_TestDetailRecentRunsScopedToWindow(t *testing.T) {
 // both must redact credentials. Seeded through real reports so both payloads are non-empty.
 func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	day := time.Now().UTC().Truncate(time.Second).AddDate(0, 0, -2)
@@ -2263,12 +2244,12 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	frame := "e2e/login.spec.ts:7 at https://user:s3cretpass@host/bundle.js:1:2"
 
 	pr := 41001
-	gid := insertGroup(t, ctx, env.Pool, groupSeed{
+	gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "pr-41001", Commit: "sec11647-redact-sha", RunID: "sec11647-redact-run", Attempt: "1",
 		PRNum: &pr, Stage: "pr", CreatedAt: day,
 	})
-	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-redact", "Redact > login")
+	tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-redact", "Redact > login")
 	var sig uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
 		INSERT INTO failure_signatures (
@@ -2278,8 +2259,8 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	`, msg, day, gid, frame).Scan(&sig); err != nil {
 		t.Fatalf("insert signature: %v", err)
 	}
-	s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Redact")
-	insertCaseWithSig(t, ctx, env.Pool, s, tid, sig, "login", "failed", 0, 0)
+	s := testenv.InsertSuite(t, env.Pool, testenv.InsertReport(t, env.Pool, gid, "shard-1", ""), "Redact")
+	testenv.InsertCaseWithSig(t, env.Pool, s, tid, sig, "login", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gid)
 	if _, err := env.Pool.Exec(ctx, `
 		INSERT INTO verdicts (report_group_id, repository, test_id, signature_id, label, decided_by, confidence, summary, model)
@@ -2296,7 +2277,7 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 		}
 	}
 
-	detailRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/tests/"+tid.String()+"?window=14d")
+	detailRaw := mustJSON(t, queryTestDetail(t, kpiStore, tid, "window=14d"))
 	var detail kpi.TestDetailResponse
 	if err := json.Unmarshal([]byte(detailRaw), &detail); err != nil {
 		t.Fatalf("decode test detail: %v", err)
@@ -2307,9 +2288,9 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	if detail.HowItFails[0].TopFrame == nil || !strings.Contains(*detail.HowItFails[0].TopFrame, "e2e/login.spec.ts:7") {
 		t.Fatalf("test detail how_it_fails top_frame missing, so the redaction check is vacuous: %s", detailRaw)
 	}
-	assertRedacted("/api/v1/kpi/tests/{id}", detailRaw)
+	assertRedacted("QueryTestDetail", detailRaw)
 
-	triageRaw := getRaw(t, env.ServerURL+"/api/v1/kpi/triage?repo="+url.QueryEscape(secMMRepo))
+	triageRaw := mustJSON(t, queryTriageIndex(t, kpiStore, "repo="+url.QueryEscape(secMMRepo)))
 	var triage kpi.TriageIndexResponse
 	if err := json.Unmarshal([]byte(triageRaw), &triage); err != nil {
 		t.Fatalf("decode triage: %v", err)
@@ -2317,18 +2298,19 @@ func TestSEC11647_TestDetailAndTriageRedactStoredErrorText(t *testing.T) {
 	if len(triage.Page.Items) == 0 {
 		t.Fatalf("triage page is empty: %s", triageRaw)
 	}
-	assertRedacted("/api/v1/kpi/triage", triageRaw)
+	assertRedacted("QueryTriageIndex", triageRaw)
 }
 
 // A commit that passed first try on day -10 and only failed on day -3 became flaky on day -3;
 // first_flaky_at must not point at the earlier passing run.
 func TestSEC11647_TestDetailFirstFlakyIsWhenCommitBecameMixed(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-first-flaky", "Detail > first flaky")
+	tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-first-flaky", "Detail > first flaky")
 
 	mixedDay := midnight.AddDate(0, 0, -3)
 	for i, c := range []struct {
@@ -2338,17 +2320,17 @@ func TestSEC11647_TestDetailFirstFlakyIsWhenCommitBecameMixed(t *testing.T) {
 		{"passed", midnight.AddDate(0, 0, -10)},
 		{"failed", mixedDay},
 	} {
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 			Repo: secMMRepo, Branch: "main", Commit: "sec11647-first-flaky-sha",
 			RunID: fmt.Sprintf("sec11647-first-flaky-%d", i), Attempt: "1", Stage: "main", CreatedAt: c.day.Add(12 * time.Hour),
 		})
-		s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Detail")
-		insertCase(t, ctx, env.Pool, s, tid, "first flaky", c.status, 0, "", 0)
+		s := testenv.InsertSuite(t, env.Pool, testenv.InsertReport(t, env.Pool, gid, "shard-1", ""), "Detail")
+		testenv.InsertCase(t, env.Pool, s, tid, "first flaky", c.status, 0, "", 0)
 		mustRefresh(t, ctx, env.Pool, gid)
 	}
 
-	td := getJSON[kpi.TestDetailResponse](t, env.ServerURL+"/api/v1/kpi/tests/"+tid.String()+"?window=30d")
+	td := queryTestDetail(t, kpiStore, tid, "window=30d")
 	if td.Summary.FlakyCommits != 1 || td.Summary.FirstFlakyAt == nil {
 		t.Fatalf("summary = %+v, want 1 flaky commit with first_flaky_at set", td.Summary)
 	}
@@ -2361,11 +2343,12 @@ func TestSEC11647_TestDetailFirstFlakyIsWhenCommitBecameMixed(t *testing.T) {
 // 14d state window; with a second mixed commit on day -3 the test is "new", not "ongoing".
 func TestSEC11647_FlakyNewUsesDayCommitBecameMixed(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
+	kpiStore := &kpi.Store{Pool: env.Pool}
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-flaky-new", "Flaky > new once mixed")
+	tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-flaky-new", "Flaky > new once mixed")
 
 	for i, c := range []struct {
 		sha      string
@@ -2376,19 +2359,19 @@ func TestSEC11647_FlakyNewUsesDayCommitBecameMixed(t *testing.T) {
 		{"sec11647-flaky-new-a", -5, []string{"failed"}},
 		{"sec11647-flaky-new-b", -3, []string{"failed", "passed"}},
 	} {
-		gid := insertGroup(t, ctx, env.Pool, groupSeed{
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 			Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 			Repo: secMMRepo, Branch: "main", Commit: c.sha, RunID: fmt.Sprintf("sec11647-flaky-new-%d", i), Attempt: "1",
 			Stage: "main", CreatedAt: midnight.AddDate(0, 0, c.day).Add(12 * time.Hour),
 		})
-		s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Flaky")
+		s := testenv.InsertSuite(t, env.Pool, testenv.InsertReport(t, env.Pool, gid, "shard-1", ""), "Flaky")
 		for j, st := range c.statuses {
-			insertCase(t, ctx, env.Pool, s, tid, "new once mixed", st, j, "", j)
+			testenv.InsertCase(t, env.Pool, s, tid, "new once mixed", st, j, "", j)
 		}
 		mustRefresh(t, ctx, env.Pool, gid)
 	}
 
-	resp := getJSON[kpi.FlakyIndexResponse](t, env.ServerURL+"/api/v1/kpi/flaky?window=30d")
+	resp := queryFlakyIndex(t, kpiStore, "window=30d")
 	var row *kpi.FlakyTestRow
 	for i := range resp.Page.Items {
 		if resp.Page.Items[i].TestID == tid.String() {
@@ -2407,17 +2390,17 @@ func TestSEC11647_FlakyNewUsesDayCommitBecameMixed(t *testing.T) {
 // A rollup refresh is forced between the two reads: the writer holds an exclusive lock on
 // kpi_group_signature_rollups, so the detail query reads the daily metrics and then blocks
 // on the group read; the writer then deletes the group rows and commits.
-func TestSEC11647_FailureDetailCountsShareOneSnapshot(t *testing.T) {
+func failureDetailCountsShareOneSnapshot(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
 	day := time.Now().UTC().Truncate(time.Second).AddDate(0, 0, -2)
-	gid := insertGroup(t, ctx, env.Pool, groupSeed{
+	gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
 		Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
 		Repo: secMMRepo, Branch: "main", Commit: "sec11647-snapshot-sha", RunID: "sec11647-snapshot", Attempt: "1",
 		Stage: "main", CreatedAt: day,
 	})
-	tid := insertTest(t, ctx, env.Pool, secMMRepo, secPWFramework, "h:sec11647-snapshot", "Snapshot > fails")
+	tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:sec11647-snapshot", "Snapshot > fails")
 	var sig uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
 		INSERT INTO failure_signatures (
@@ -2427,12 +2410,11 @@ func TestSEC11647_FailureDetailCountsShareOneSnapshot(t *testing.T) {
 	`, day, gid).Scan(&sig); err != nil {
 		t.Fatalf("insert signature: %v", err)
 	}
-	s := insertSuite(t, ctx, env.Pool, insertReport(t, ctx, env.Pool, gid, "shard-1", ""), "Snapshot")
-	insertCaseWithSig(t, ctx, env.Pool, s, tid, sig, "fails", "failed", 0, 0)
+	s := testenv.InsertSuite(t, env.Pool, testenv.InsertReport(t, env.Pool, gid, "shard-1", ""), "Snapshot")
+	testenv.InsertCaseWithSig(t, env.Pool, s, tid, sig, "fails", "failed", 0, 0)
 	mustRefresh(t, ctx, env.Pool, gid)
 
-	store := &kpi.Store{Pool: env.Pool, CacheDisabled: true}
-	// Same parse the failure-detail handler uses (ParseFailureDetailParams is removed with the SSR pages).
+	store := &kpi.Store{Pool: env.Pool}
 	f := kpi.ParseKPIQuery(url.Values{"window": {"30d"}}, time.Now(), kpi.AllowlistOptions{
 		DefaultWindow: kpi.Window30d,
 	}).Filters

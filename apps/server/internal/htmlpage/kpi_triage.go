@@ -194,8 +194,6 @@ func kpiTriageTiles(s kpi.TriageIndexSummary, resp kpi.TriageIndexResponse) []KP
 			Meta: kpiTriageReasonLine(resp.BlockReasons, "No block reasons recorded")},
 		{Title: "High confidence (≥ 85%)", Value: kpiTriageShare(above85, total), Sub: kpiInt(above85) + " " + pluralWord(above85, "verdict", "verdicts"),
 			Meta: meta},
-		{Title: "Overturn rate", Value: kpiDash, Meta: s.OverturnRate.Label,
-			Extra: "Share of unblocked runs that later turned out to be real failures. Not measured yet."},
 	}
 }
 
@@ -353,11 +351,7 @@ func BuildKPITriagePage(site SiteInfo, resp kpi.TriageIndexResponse, q url.Value
 	page.Rows = buildKPITriageVerdictViews(persist, resp.Page.Items, now)
 	total := resp.Page.TotalCount
 	page.RowsTotal = kpiInt(len(page.Rows)) + " of " + kpiInt(total) + " " + pluralWord(total, "verdict", "verdicts")
-	next := ""
-	if resp.Page.HasNext {
-		next = derefString(resp.Page.NextCursor)
-	}
-	page.Pager = kpiCursorPager(kpiTriagePath, qq, derefString(resp.Page.PrevCursor), next)
+	page.Pager = kpiPagePager(kpiTriagePath, qq, resp.Filters.Page, resp.Page.HasNext)
 	return page
 }
 
@@ -476,7 +470,7 @@ func (h *Handler) ServeKPITriage(w http.ResponseWriter, r *http.Request) {
 	}
 	kpiSyncQuery(q, sq.Filters)
 
-	resp, err := h.KPI.QueryTriageIndex(ctx, sq.Filters, q.Get("verdict"), sq.Cursor)
+	resp, err := h.KPI.QueryTriageIndex(ctx, sq.Filters, q.Get("verdict"))
 	if err != nil {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi triage failed", "failed to load AI triage", err)
 		return

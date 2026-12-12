@@ -365,11 +365,7 @@ func BuildKPIFailuresPage(site SiteInfo, resp kpi.FailuresIndexResponse, q url.V
 	total := resp.Page.TotalCount
 	page.Rows = kpiFailuresRows(resp.Page.Items, persist, now)
 	page.TotalText = kpiInt(len(page.Rows)) + " of " + kpiInt(total) + " failure " + pluralWord(total, "pattern", "patterns")
-	next := ""
-	if resp.Page.HasNext {
-		next = derefString(resp.Page.NextCursor)
-	}
-	page.Pager = kpiCursorPager(kpiFailuresPath, qq, derefString(resp.Page.PrevCursor), next)
+	page.Pager = kpiPagePager(kpiFailuresPath, qq, resp.Filters.Page, resp.Page.HasNext)
 	return page
 }
 
@@ -399,7 +395,7 @@ func (h *Handler) ServeKPIFailures(w http.ResponseWriter, r *http.Request) {
 	}
 	kpiSyncQuery(q, sq.Filters)
 
-	resp, err := h.KPI.QueryFailuresIndex(ctx, sq.Filters, q.Get("state"), q.Get("error_type"), q.Get("token"), q.Get("q"), sq.Cursor)
+	resp, err := h.KPI.QueryFailuresIndex(ctx, sq.Filters, q.Get("state"), q.Get("error_type"), q.Get("token"), q.Get("q"))
 	if err != nil {
 		handleKPIHTMLError(w, h.Logger, "htmlpage kpi failures failed", "failed to load failure patterns", err)
 		return

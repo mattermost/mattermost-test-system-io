@@ -1,8 +1,10 @@
 package kpi
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,49 +108,103 @@ func (r *triageMockRows) Scan(dest ...any) error {
 	return nil
 }
 
-func TestScanPRTriageVerdictRow_ReadsTextTriageSummaryColumn(t *testing.T) {
+func TestScanPRTriageVerdictRow(t *testing.T) {
 	conf := 0.91
 	created := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	rows := &triageMockRows{
-		data: [][]any{
-			{
-				"v-1", "rg-1", "Run summary\nAI calls: 2 ($0.0143)\nDone.",
-				"mattermost/mattermost", 40217, "e2e-1", "abcdef1234567",
-				"refs/pull/40217/head", "", "100", "1",
-				"test title", "sig-1", "TimeoutError", "waiting for selector",
-				"flaky", "ai", "flaky", &conf, "claude",
-				"flaky on main", "https://triage.example/1", false, created,
-			},
-			{
-				"v-2", "rg-2", "",
-				"mattermost/mattermost", 40218, "e2e-1", "abcdef1234567",
-				"refs/pull/40218/head", "", "101", "1",
-				"test title 2", "sig-2", "Error", "boom",
-				"kept_red", "ai", "adjudicator_blame", (*float64)(nil), "claude",
-				"pr regression", "https://triage.example/2", true, created,
-			},
-		},
+	for _, tc := range []struct {
+		name  string
+		data  []any
+		check func(*testing.T, PRTriageVerdictRow)
+	}{
+		{"text summary carries cost", []any{
+			"v-1", "rg-1", "Run summary\nAI calls: 2 ($0.0143)\nDone.",
+			"mattermost/mattermost", 40217, "e2e-1", "abcdef1234567",
+			"refs/pull/40217/head", "", "100", "1",
+			"test title", "sig-1", "TimeoutError", "waiting for selector",
+			"flaky", "ai", "flaky", &conf, "claude",
+			"flaky on main", "https://triage.example/1", false, created,
+		}, func(t *testing.T, r PRTriageVerdictRow) {
+			if !r.HasWorkflowSummary || r.AICostUSD == nil || math.Abs(*r.AICostUSD-0.0143) > 1e-6 || r.aiCallsCount != 2 {
+				t.Fatalf("summary/cost = (has=%v cost=%v calls=%d)", r.HasWorkflowSummary, r.AICostUSD, r.aiCallsCount)
+			}
+		}},
+		{"empty summary on reused blocked verdict", []any{
+			"v-2", "rg-2", "",
+			"mattermost/mattermost", 40218, "e2e-1", "abcdef1234567",
+			"refs/pull/40218/head", "", "101", "1",
+			"test title 2", "sig-2", "Error", "boom",
+			"kept_red", "ai", "adjudicator_blame", (*float64)(nil), "claude",
+			"pr regression", "https://triage.example/2", true, created,
+		}, func(t *testing.T, r PRTriageVerdictRow) {
+			if r.HasWorkflowSummary || r.AICostUSD != nil || !r.Reused || r.Outcome != triageOutcomeBlocked {
+				t.Fatalf("row = %+v", r)
+			}
+		}},
+		{"invalid cost keeps row and JSON", []any{
+			"v-1", "rg-1", "Run summary\nAI calls: 2 ($" + strings.Repeat("9", 305) + ")\nDone.",
+			"mattermost/mattermost", 40217, "e2e-1", "abcdef1234567",
+			"refs/pull/40217/head", "", "100", "1",
+			"test title", "sig-1", "TimeoutError", "waiting for selector",
+			"flaky", "ai", "flaky", &conf, "claude",
+			"flaky on main", "https://triage.example/1", false, created,
+		}, func(t *testing.T, r PRTriageVerdictRow) {
+			if !r.HasWorkflowSummary || r.AICostUSD != nil || r.Label != "flaky" {
+				t.Fatalf("row = has_summary:%v cost:%v label:%q, want summary kept, cost omitted, verdict kept", r.HasWorkflowSummary, r.AICostUSD, r.Label)
+			}
+			if _, err := json.Marshal(r); err != nil {
+				t.Fatalf("json.Marshal(row): %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := &triageMockRows{data: [][]any{tc.data}}
+			if !rows.Next() {
+				t.Fatal("expected row")
+			}
+			r, err := scanPRTriageVerdictRow(rows)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			tc.check(t, r)
+		})
 	}
+}
 
-	if !rows.Next() {
-		t.Fatal("expected row 1")
+func TestParseTriageSummaryCost_RejectsOutOfRangeAmounts(t *testing.T) {
+	tests := []struct {
+		name      string
+		summary   string
+		wantOK    bool
+		wantCalls int
+		wantCost  float64
+	}{
+		{"valid four decimals", "AI calls: 2 ($0.0143)", true, 2, 0.0143},
+		{"rounds to four decimals", "AI calls: 1 ($0.123456)", true, 1, 0.1235},
+		{"305 digit amount", "AI calls: 2 ($" + strings.Repeat("9", 305) + ")", false, 0, 0},
+		{"above the cap", "AI calls: 2 ($1000000001)", false, 0, 0},
+		{"no cost line", "nothing here", false, 0, 0},
 	}
-	r1, err := scanPRTriageVerdictRow(rows)
-	if err != nil {
-		t.Fatalf("scan row 1: %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, cost, ok := parseTriageSummaryCost(tc.summary)
+			if ok != tc.wantOK || calls != tc.wantCalls || math.Abs(cost-tc.wantCost) > 1e-9 {
+				t.Fatalf("parseTriageSummaryCost = (%d, %v, %v), want (%d, %v, %v)", calls, cost, ok, tc.wantCalls, tc.wantCost, tc.wantOK)
+			}
+		})
 	}
-	if !r1.HasWorkflowSummary || r1.AICostUSD == nil || math.Abs(*r1.AICostUSD-0.0143) > 1e-6 || r1.aiCallsCount != 2 {
-		t.Fatalf("row 1 summary/cost = (has=%v cost=%v calls=%d)", r1.HasWorkflowSummary, r1.AICostUSD, r1.aiCallsCount)
-	}
+}
 
-	if !rows.Next() {
-		t.Fatal("expected row 2")
+func TestAggregateTriageIndexRows_OverflowingCostTotalIsOmitted(t *testing.T) {
+	huge := math.MaxFloat64
+	rows := []PRTriageVerdictRow{
+		{ID: "a", ReportGroupID: "g1", Repository: "r", PRNumber: 1, AICostUSD: &huge, aiCallsCount: 1},
+		{ID: "b", ReportGroupID: "g2", Repository: "r", PRNumber: 1, AICostUSD: &huge, aiCallsCount: 1},
 	}
-	r2, err := scanPRTriageVerdictRow(rows)
-	if err != nil {
-		t.Fatalf("scan row 2: %v", err)
+	agg := aggregateTriageIndexRows(rows, nil)
+	if agg.totalAICostUSD != nil {
+		t.Fatalf("totalAICostUSD = %v, want nil for an overflowing sum", *agg.totalAICostUSD)
 	}
-	if r2.HasWorkflowSummary || r2.AICostUSD != nil || !r2.Reused || r2.Outcome != triageOutcomeBlocked {
-		t.Fatalf("row 2 = %+v", r2)
+	if _, err := json.Marshal(agg.totalAICostUSD); err != nil {
+		t.Fatalf("json.Marshal(total): %v", err)
 	}
 }

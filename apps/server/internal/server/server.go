@@ -145,9 +145,8 @@ func Build(d Deps) chi.Router {
 	}
 	artifactsH := &artifactapi.Handlers{Pool: d.Pool, Store: d.Store, PresignTTL: d.PresignTTL}
 	verdictsH := &verdictsapi.Handlers{
-		Store:     &verdicts.Store{Pool: d.Pool},
-		Logger:    d.Logger,
-		AuthzMode: authzMode,
+		Store:  &verdicts.Store{Pool: d.Pool},
+		Logger: d.Logger,
 	}
 	wsH := &wsapi.Handler{Hub: d.Hub}
 	authH := &authapi.Handlers{

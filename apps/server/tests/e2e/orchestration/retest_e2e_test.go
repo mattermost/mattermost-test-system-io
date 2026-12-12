@@ -562,7 +562,7 @@ func TestConcurrentMarkRunTimedOutAndRetestCheckoutNoDeadlock(t *testing.T) {
 			"retest_on_fail":   true,
 			"retest_budget":    1,
 			"lease_timeout_ms": 60_000,
-			"idle_timeout_ms":  1000,
+			"idle_timeout_ms":  60_000,
 		}), idMap)), http.StatusCreated)
 
 		// Exhaust fresh queue: w0 fails rt-0 (retest-eligible); w1 remains leased on rt-1

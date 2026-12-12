@@ -9,8 +9,6 @@ package authze2e
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -69,15 +67,10 @@ func sessionFor(t *testing.T, env *testenv.Env, role string) creds {
 	if err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
-	// Insert directly: session.Manager.Issue binds its ip arg as text against
-	// an inet column and fails on a real Postgres.
-	tok := session.TokenPrefix + uuid.NewString()
-	sum := sha256.Sum256([]byte(tok))
-	_, err = env.Pool.Exec(context.Background(),
-		`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '1 hour')`,
-		hex.EncodeToString(sum[:]), uid)
+	mgr := &session.Manager{Pool: env.Pool, TTL: time.Hour}
+	tok, _, err := mgr.Issue(context.Background(), uid, "", "authz-e2e")
 	if err != nil {
-		t.Fatalf("insert session: %v", err)
+		t.Fatalf("issue session: %v", err)
 	}
 	return creds{cookie: tok}
 }

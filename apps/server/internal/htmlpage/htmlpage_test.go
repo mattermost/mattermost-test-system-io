@@ -309,3 +309,40 @@ func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
 		t.Fatal("Sign in link must not use the POST-only /start route")
 	}
 }
+
+func TestComputeTotalPagesCapsAtMaxHTMLPage(t *testing.T) {
+	cases := []struct {
+		total     int
+		limit     int
+		wantPages int
+	}{
+		{0, 50, 1},
+		{50000, 50, maxHTMLPage},
+		{50001, 50, maxHTMLPage},
+		{100000, 50, maxHTMLPage},
+	}
+	for _, tc := range cases {
+		gotPages := computeTotalPages(tc.total, tc.limit)
+		if gotPages != tc.wantPages {
+			t.Fatalf("computeTotalPages(%d, %d) = %d, want %d",
+				tc.total, tc.limit, gotPages, tc.wantPages)
+		}
+	}
+
+	// At Page == maxHTMLPage, RenderHome disables Next and never emits page=1001.
+	html, err := RenderHome(HomePage{
+		Title:      "Test System IO",
+		Page:       maxHTMLPage,
+		TotalPages: maxHTMLPage,
+		RowStart:   (maxHTMLPage-1)*50 + 1,
+		ShowEnd:    maxHTMLPage * 50,
+		Total:      50050,
+		StaticRuns: []HomeRunRow{{RowNum: 1, Href: "/reports/r/x", Name: "run", Region: "home-static"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(html), "page=1001") {
+		t.Fatal("rendered pagination must not emit link to page=1001")
+	}
+}

@@ -1281,7 +1281,7 @@ func postJSONWithAuth(t *testing.T, url, headerName, headerValue string, body an
 	return resp.StatusCode, out
 }
 
-func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []string) {
+func assertNoSecretLeak(t *testing.T, label, body string, sentinels []string) {
 	t.Helper()
 	for _, s := range sentinels {
 		if strings.Contains(body, s) {
@@ -1291,8 +1291,143 @@ func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []s
 	if strings.Contains(body, "error_context") {
 		t.Fatalf("%s leaked error_context field/string", label)
 	}
+}
+
+func assertNoSecretOrContextLeak(t *testing.T, label, body string, sentinels []string) {
+	t.Helper()
+	assertNoSecretLeak(t, label, body, sentinels)
 	if strings.Contains(body, "[REDACTED]") {
 		t.Fatalf("%s leaked [REDACTED] error_context placeholder", label)
+	}
+}
+
+// TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts verifies:
+//   - A terminal orchestration run with 0 dispatch units and uploaded reports delegates to SPA fallback
+//     instead of rendering "No spec files dispatched", while an in_progress run with 0 units still renders SSR.
+func TestKPIHardening_EmptyDispatchFallbackAndPRTriageVerdicts(t *testing.T) {
+	env := testenv.Start(
+		t,
+		testenv.WithHTMLView(),
+		testenv.WithReaperDisabled(),
+	)
+	ctx := t.Context()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	day3 := todayMidnight.AddDate(0, 0, -3).Add(10 * time.Hour)
+
+	// 1. Terminal timed_out orchestration run with 0 dispatch_units + uploaded report -> falls back to SPA.
+	shaTerm := "d555a37768e7c14b2fa335fba58e956b3fcf7f23"
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO orchestration_runs (
+			repository, commit_sha, gh_run_id, name, gh_run_attempt, branch, framework,
+			lease_timeout_ms, idle_timeout_ms, status, abandoned_count, total_units,
+			dispatch_units_hash, started_at, last_activity_at, terminal_at, owner_oidc_subject
+		) VALUES (
+			$1, $2, '45847818582', 'cypress-full-enterprise', '1', 'pr-40409', 'cypress',
+			60000, 60000, 'timed_out', 421, 421, '\x00'::bytea, $3, $3, $3, 'test-owner'
+		)
+	`, secMMRepo, shaTerm, day3); err != nil {
+		t.Fatalf("insert terminal empty orchestration run: %v", err)
+	}
+	pr40409 := 40409
+	gidTerm := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "cypress", Name: "cypress-full-enterprise", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40409", Commit: shaTerm, RunID: "45847818582", Attempt: "1",
+		PRNum: &pr40409, Stage: "pr", CreatedAt: day3,
+	})
+	rTerm := testenv.InsertReport(t, env.Pool, gidTerm, "cypress-full-enterprise", "")
+	sTerm := testenv.InsertSuite(t, env.Pool, rTerm, "Enterprise")
+	tTerm := testenv.InsertTest(t, env.Pool, secMMRepo, "cypress", "h:term-fallback", "Enterprise > passes")
+	testenv.InsertCase(t, env.Pool, sTerm, tTerm, "passes", "passed", 0, "", 0)
+
+	// 2. Active in_progress orchestration run with 0 dispatch_units -> keeps SSR live dispatch view.
+	shaLive := "aaaa111122223333444455556666777788889999"
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO orchestration_runs (
+			repository, commit_sha, gh_run_id, name, gh_run_attempt, branch, framework,
+			lease_timeout_ms, idle_timeout_ms, status, pending_count, total_units,
+			dispatch_units_hash, started_at, last_activity_at, owner_oidc_subject
+		) VALUES (
+			$1, $2, '45847818599', 'cypress-live-empty', '1', 'pr-40410', 'cypress',
+			60000, 60000, 'in_progress', 10, 10, '\x00'::bytea, $3, $3, 'test-owner'
+		)
+	`, secMMRepo, shaLive, now.Add(-time.Minute)); err != nil {
+		t.Fatalf("insert live empty orchestration run: %v", err)
+	}
+
+	termHTML := getRaw(t, env.ServerURL+"/reports/mattermost/pr-40409/d555a37/cypress-full-enterprise?gh_run_id=45847818582&gh_run_attempt=1")
+	if !strings.Contains(termHTML, `<div id="root">`) || strings.Contains(termHTML, "No spec files dispatched") {
+		t.Fatalf("terminal empty orchestration run with uploaded report must fall back to SPA, got %q", termHTML[:min(len(termHTML), 250)])
+	}
+	liveHTML := getRaw(t, env.ServerURL+"/reports/mattermost/pr-40410/aaaa111/cypress-live-empty?gh_run_id=45847818599&gh_run_attempt=1")
+	if !strings.Contains(liveHTML, "No spec files dispatched") {
+		t.Fatal("in_progress orchestration run with 0 dispatch units should keep SSR dispatch view")
+	}
+
+	shaTri := "8ef4397d64000000000000000000000000000000"
+	pr40217 := 40217
+	gidClear := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-12.0", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
+		PRNum: &pr40217, Stage: "pr", CreatedAt: day3,
+	})
+	rClear := testenv.InsertReport(t, env.Pool, gidClear, "pw-upgrade-12.0", "")
+	sClear := testenv.InsertSuite(t, env.Pool, rClear, "Upgrade")
+	tTri := testenv.InsertTest(t, env.Pool, secMMRepo, "playwright", "h:triage-pr", "Upgrade > api check")
+	var sigTri uuid.UUID
+	if err := env.Pool.QueryRow(ctx, `
+		INSERT INTO failure_signatures (
+			fingerprint, algo_version, error_class, normalized_message, first_seen_at, first_seen_report_group_id
+		) VALUES ('fp:triage-ui-check', 2, 'AssertionError', 'expected upgrade ready', $1, $2)
+		RETURNING id
+	`, day3, gidClear).Scan(&sigTri); err != nil {
+		t.Fatalf("insert triage failure sig: %v", err)
+	}
+	testenv.InsertCaseWithSig(t, env.Pool, sClear, tTri, sigTri, "api check", "failed", 0, 0)
+	mustRefresh(t, ctx, env.Pool, gidClear)
+
+	const summarySecret = "ghp_Sec11515TriageSummaryPAT1234567890"
+	gidSummary := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "playwright-full-enterprise-upgrade-from-release-11.7-esr", Status: "completed",
+		Repo: secMMRepo, Branch: "pr-40217", Commit: shaTri, RunID: "44785881637", Attempt: "1",
+		PRNum: &pr40217, Stage: "pr", CreatedAt: day3.Add(2 * time.Minute),
+	})
+	rSum := testenv.InsertReport(t, env.Pool, gidSummary, "pw-upgrade-11.7", "")
+	sSum := testenv.InsertSuite(t, env.Pool, rSum, "Upgrade")
+	testenv.InsertCaseWithSig(t, env.Pool, sSum, tTri, sigTri, "api check", "failed", 0, 0)
+	mustRefresh(t, ctx, env.Pool, gidSummary)
+
+	triageKey := env.IssueAPIKey(t, "triage-summary-e2e")
+	mdSummary := "## E2E Triage Summary\n\n| Test | Label |\n| --- | --- |\n| `Upgrade > api check` | **flaky** |\n\nAuth: " + summarySecret + "\n"
+	sumCode, sumResp := postJSONWithAuth(t, env.ServerURL+"/api/v1/verdicts", "X-API-Key", triageKey, map[string]any{
+		"repository":      secMMRepo,
+		"report_group_id": gidSummary.String(),
+		"triage_summary":  mdSummary,
+		"verdicts": []any{
+			map[string]any{
+				"test_id":      tTri.String(),
+				"signature_id": sigTri.String(),
+				"label":        "flaky",
+				"decided_by":   "ai",
+				"confidence":   0.95,
+				"summary":      "Real prod label flaky triaged during CI.",
+				"model":        "claude-sonnet",
+				"triage_url":   "https://github.com/mattermost/mattermost/actions/runs/46067058066",
+			},
+		},
+	})
+	if sumCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/verdicts with triage_summary status = %d: %s", sumCode, sumResp)
+	}
+	assertNoSecretLeak(t, "POST /api/v1/verdicts (triage_summary)", string(sumResp), []string{summarySecret})
+
+	var storedSummary string
+	if err := env.Pool.QueryRow(ctx, `SELECT COALESCE(triage_summary, '') FROM report_groups WHERE id = $1`, gidSummary).Scan(&storedSummary); err != nil {
+		t.Fatalf("query stored report_groups.triage_summary: %v", err)
+	}
+	if !strings.Contains(storedSummary, "## E2E Triage Summary") || strings.Contains(storedSummary, summarySecret) {
+		t.Fatalf("stored triage_summary invalid/unredacted: %q", storedSummary)
 	}
 }
 

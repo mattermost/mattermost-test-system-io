@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -14,7 +15,10 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
-const failureHistoryMaxDays = 365
+const (
+	failureHistoryMaxDays         = 365
+	maxFailureDetailAffectedTests = 100
+)
 
 // canonicalRootExprSQL resolves the canonical signature UUID from a terminal sig_up row:
 // - acyclic root (merged_into_id IS NULL): cur_id
@@ -36,27 +40,33 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	if s == nil || s.Pool == nil {
 		return FailureDetailResponse{}, errors.New("kpi store pool is nil")
 	}
+	return cachedQueryConditional(ctx, s, filterCacheKey("faildetail", f, sigID.String()), func(ctx context.Context) (FailureDetailResponse, bool, error) {
+		return s.queryFailureDetailUncached(ctx, sigID, f)
+	})
+}
+
+func (s *Store) queryFailureDetailUncached(ctx context.Context, sigID uuid.UUID, f FilterParams) (FailureDetailResponse, bool, error) {
 
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	})
 	if err != nil {
-		return FailureDetailResponse{}, fmt.Errorf("begin failure detail read tx: %w", err)
+		return FailureDetailResponse{}, false, fmt.Errorf("begin failure detail read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	fam, found, err := s.loadSignatureFamilyByID(ctx, tx, sigID)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 	if !found {
-		return FailureDetailResponse{}, ErrNotFound
+		return FailureDetailResponse{}, false, ErrNotFound
 	}
 
 	firstSeen, err := s.loadFailureFirstSeen(ctx, tx, fam.FirstSeenAt, fam.FirstSeenGroupID)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 
 	curToDay := utcDayNum(f.CurToDate)
@@ -65,7 +75,7 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 
 	metrics, err := s.loadDailySignatureMetrics(ctx, tx, fam.MemberIDs, historyFrom, f.CurToDate, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 
 	acc := newSigAccum(nil)
@@ -87,7 +97,7 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	// platform and keeps no group membership, so summing it double counts groups.
 	groupStats, err := s.loadFailureGroupStats(ctx, tx, memberToCanon, historyFrom, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 	gs := groupStats[fam.CanonicalID]
 	if gs == nil {
@@ -110,7 +120,7 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	testList := mapKeysUUID(acc.historyTestIDs)
 	execRows, err := s.loadDailyTestExecutions(ctx, tx, testList, historyFrom, f.CurToDate, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 
 	runsByDay, testWinRuns, testWinFails, repoTestWinRuns := aggregateDetailExecs(execRows, curFromDay, curToDay)
@@ -119,7 +129,7 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	if hasScopeFilters(f) {
 		scopedFirst, err := s.loadScopedFirstSeenDays(ctx, tx, memberToCanon, f.CurToDate, f)
 		if err != nil {
-			return FailureDetailResponse{}, err
+			return FailureDetailResponse{}, false, err
 		}
 		if d, ok := scopedFirst[fam.CanonicalID]; ok {
 			firstSeenBoundDay = &d
@@ -133,12 +143,13 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 	windowTestList := mapKeysUUID(acc.windowTestIDs)
 	affectedTests, err := s.loadAffectedTestsMetadata(ctx, tx, windowTestList, testGroupCount, testWinRuns, testWinFails, gs.testLastSeen)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
 	latestVerdict, err := s.loadLatestFailureVerdict(ctx, tx, fam.MemberIDs, f)
 	if err != nil {
-		return FailureDetailResponse{}, err
+		return FailureDetailResponse{}, false, err
 	}
+	latestRunURL, shouldCache := s.resolveFailureLatestRunURL(ctx, tx, sigID, fam.MemberIDs, f)
 
 	var lastSeenPtr *time.Time
 	if acc.hasLastSeen {
@@ -177,12 +188,13 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 		AffectedRuns7d:       rates.affectedRuns7d,
 		LastSeenAt:           lastSeenPtr,
 		FirstSeen:            firstSeen,
+		LatestRunURL:         latestRunURL,
 		LatestVerdict:        latestVerdict,
 		DailySeries:          buildFailureDailySeries(f, acc, winRunsByDay),
 		AffectedTests:        affectedTests,
 		AffectedRepos:        buildAffectedRepos(repoAccums, repoTestWinRuns),
 		PRNumbers:            sortedSetInts(acc.prs),
-	}, nil
+	}, shouldCache, nil
 }
 
 type canonicalSigInfo struct {
@@ -664,26 +676,83 @@ func (s *Store) loadFailureFirstSeen(ctx context.Context, q dbQuerier, firstSeen
 	fs.ReportGroupID = &gidStr
 
 	var (
-		repo, lane, branch, commitSHA string
-		prNum                         *int
+		repo, lane, rawBranch, runGroup, commitSHA, ghRunID, ghRunAttempt string
+		prNum                                                             *int
 	)
 	err := q.QueryRow(ctx, `
-		SELECT repository, name, branch, commit_sha, gh_pr_number
+		SELECT repository, name, COALESCE(branch, ''), COALESCE(run_group, ''), commit_sha,
+		       COALESCE(gh_run_id, ''), COALESCE(gh_run_attempt, ''), gh_pr_number
 		  FROM report_groups
 		 WHERE id = $1
-	`, *groupID).Scan(&repo, &lane, &branch, &commitSHA, &prNum)
+	`, *groupID).Scan(&repo, &lane, &rawBranch, &runGroup, &commitSHA, &ghRunID, &ghRunAttempt, &prNum)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fs, nil
 	}
 	if err != nil {
 		return FailureFirstSeen{}, fmt.Errorf("load first_seen report_group: %w", err)
 	}
+	branch := stripBranchRefPrefix(rawBranch)
 	fs.Repository = &repo
 	fs.Lane = &lane
 	fs.Branch = &branch
 	fs.CommitSHA = &commitSHA
 	fs.GHPRNumber = prNum
+	fs.RunURL = appendGroupIDParam(buildRunURL(repo, rawBranch, commitSHA, lane, runGroup, ghRunID, ghRunAttempt), groupID.String())
 	return fs, nil
+}
+
+func (s *Store) resolveFailureLatestRunURL(
+	ctx context.Context,
+	q dbQuerier,
+	sigID uuid.UUID,
+	memberIDs []uuid.UUID,
+	f FilterParams,
+) (string, bool) {
+	u, err := s.loadFailureLatestRunURL(ctx, q, memberIDs, f)
+	if err != nil {
+		slog.Default().Warn("kpi failure detail latest run url lookup failed",
+			slog.String("signature_id", sigID.String()),
+			slog.String("error", err.Error()),
+		)
+		return "", false
+	}
+	return u, true
+}
+
+func (s *Store) loadFailureLatestRunURL(ctx context.Context, q dbQuerier, memberIDs []uuid.UUID, f FilterParams) (string, error) {
+	if len(memberIDs) == 0 {
+		return "", nil
+	}
+	b := &sqlFilterBuilder{}
+	sigPH := b.add(memberIDs)
+	fromPH := b.add(failureHistoryStart(f))
+	toPH := b.add(f.CurToDate)
+	where := fmt.Sprintf(
+		"gs.signature_id = ANY(%s) AND gs.occurrence_count > 0 AND gs.metric_date >= %s AND gs.metric_date <= %s%s",
+		sigPH, fromPH, toPH, b.appendSignatureExecFilters("gs", f),
+	)
+
+	var groupID, repo, lane, rawBranch, runGroup, commitSHA, ghRunID, ghRunAttempt string
+	err := q.QueryRow(ctx, `
+		SELECT rg.id::text, rg.repository, rg.name, COALESCE(rg.branch, ''), COALESCE(rg.run_group, ''),
+		       rg.commit_sha, COALESCE(rg.gh_run_id, ''), COALESCE(rg.gh_run_attempt, '')
+		  FROM kpi_group_signature_rollups gs
+		  JOIN report_groups rg ON rg.id = gs.report_group_id
+		 WHERE `+where+`
+		 ORDER BY gs.last_seen_at DESC, rg.created_at DESC
+		 LIMIT 1
+	`, b.args...).Scan(&groupID, &repo, &lane, &rawBranch, &runGroup, &commitSHA, &ghRunID, &ghRunAttempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load latest failure run url: %w", err)
+	}
+	u := appendGroupIDParam(buildRunURL(repo, rawBranch, commitSHA, lane, runGroup, ghRunID, ghRunAttempt), groupID)
+	if u == "/" {
+		return "", nil
+	}
+	return u, nil
 }
 
 func hasScopeFilters(f FilterParams) bool {
@@ -938,11 +1007,27 @@ func (s *Store) loadAffectedTestsMetadata(
 	if len(testIDs) == 0 {
 		return []FailureAffectedTest{}, nil
 	}
+	selected := testIDs
+	if len(selected) > maxFailureDetailAffectedTests {
+		selected = append([]uuid.UUID(nil), testIDs...)
+		sort.Slice(selected, func(i, j int) bool {
+			gi, gj := groupCounts[selected[i]], groupCounts[selected[j]]
+			if gi != gj {
+				return gi > gj
+			}
+			ri, rj := runCounts[selected[i]], runCounts[selected[j]]
+			if ri != rj {
+				return ri > rj
+			}
+			return selected[i].String() < selected[j].String()
+		})
+		selected = selected[:maxFailureDetailAffectedTests]
+	}
 	rows, err := q.Query(ctx, `
 		SELECT id, test_key, zephyr_key, file, full_title, repository, framework
 		  FROM tests
 		 WHERE id = ANY($1)
-	`, testIDs)
+	`, selected)
 	if err != nil {
 		return nil, fmt.Errorf("load affected tests metadata: %w", err)
 	}

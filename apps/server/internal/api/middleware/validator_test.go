@@ -447,6 +447,32 @@ func TestValidatorMaxBytesError(t *testing.T) {
 	}
 }
 
+func TestValidatorRejectsMalformedRawQueryBeforeDefaults(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	h := v.Middleware(1024)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/reports?repository=%ZZ", http.StatusBadRequest},
+		{"/api/v1/reports/grouped?repository=%ZZ", http.StatusBadRequest},
+		{"/api/v1/reports?repository=mattermost/desktop", http.StatusNoContent},
+		{"/api/v1/reports/grouped?repository=mattermost/desktop", http.StatusNoContent},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testHost+tc.path, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("%s status = %d, want %d (body=%s)", tc.path, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+}
+
 func TestValidatorLogOnly(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {

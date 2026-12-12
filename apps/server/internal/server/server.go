@@ -80,6 +80,7 @@ type Deps struct {
 
 	// HTTP wiring
 	CORSAllowedOrigins []string
+	KPIE2ELanes        []string
 	OpenAPISpecPath    string // path to openapi.yaml (absolute or relative to cwd); mounts the spec + swagger UI
 	// OpenAPIValidator validates /api/v1 requests when set (nil disables validation).
 	OpenAPIValidator                  *apimw.OpenAPIValidator

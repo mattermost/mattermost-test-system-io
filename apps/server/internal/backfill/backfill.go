@@ -258,6 +258,7 @@ type reportRow struct {
 }
 
 func (r *runner) casesBatch(ctx context.Context) (int, error) {
+	s3Enrich := !r.opts.SkipS3 && r.store != nil
 	rows, err := r.pool.Query(ctx, `
 		SELECT r.id, r.report_group_id, g.repository, g.framework, r.created_at
 		FROM reports r
@@ -266,9 +267,23 @@ func (r *runner) casesBatch(ctx context.Context) (int, error) {
 		  AND ($2::text = '' OR g.repository = $2)
 		  AND ($3::timestamptz IS NULL OR r.created_at >= $3)
 		  AND ($4::timestamptz IS NULL OR r.created_at < $4)
+		  AND ($6::boolean OR EXISTS (
+		      SELECT 1 FROM suites s JOIN test_cases tc ON tc.suite_id = s.id
+		      WHERE s.report_id = r.id
+		        AND (tc.test_id IS NULL
+		             OR (tc.signature_id IS NULL
+		                 AND tc.status NOT IN ('passed', 'flaky', 'skipped', 'pending'))
+		             OR ($7::boolean
+		                 AND EXISTS (SELECT 1 FROM report_json_files rjf WHERE rjf.report_id = r.id)
+		                 AND ((NULLIF(tc.error_stack, '') IS NULL
+		                       AND tc.status NOT IN ('passed', 'flaky', 'skipped', 'pending'))
+		                      OR (g.framework IN ('playwright', '')
+		                          AND (NULLIF(tc.project, '') IS NULL
+		                               OR tc.tags = '[]'::jsonb
+		                               OR tc.annotations = '[]'::jsonb)))))))
 		ORDER BY r.id
 		LIMIT $5
-	`, r.sum.LastReportID, r.opts.Repository, r.opts.Since, r.opts.Until, r.opts.BatchSize)
+	`, r.sum.LastReportID, r.opts.Repository, r.opts.Since, r.opts.Until, r.opts.BatchSize, r.opts.Force, s3Enrich)
 	if err != nil {
 		return 0, fmt.Errorf("select reports: %w", err)
 	}
@@ -323,10 +338,6 @@ func (r *runner) backfillReport(ctx context.Context, rep reportRow) error {
 	if err != nil {
 		return err
 	}
-	if !needsBackfill(cases, r.opts.Force, !r.opts.SkipS3 && r.store != nil, rep.Framework) {
-		r.sum.ReportsSkipped++
-		return nil
-	}
 	ext, err := r.loadExtracted(ctx, rep)
 	if err != nil {
 		return err
@@ -345,23 +356,6 @@ func (r *runner) backfillReport(ctx context.Context, rep reportRow) error {
 	r.sum.CasesUpdated += len(p.dirty)
 	r.sum.CasesEnrichedFromS3 += p.enriched
 	return nil
-}
-
-func needsBackfill(cases []dbCase, force, s3Enrich bool, framework string) bool {
-	if force {
-		return len(cases) > 0
-	}
-	for _, c := range cases {
-		if c.TestID == nil || (c.SignatureID == nil && teststatus.IsFail(c.Status)) {
-			return true
-		}
-		if s3Enrich && ((teststatus.IsFail(c.Status) && deref(c.ErrorStack) == "") ||
-			((framework == "playwright" || framework == "") &&
-				(deref(c.Project) == "" || emptyJSON(c.Tags) || emptyJSON(c.Annotations)))) {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *runner) loadCases(ctx context.Context, reportID uuid.UUID) ([]dbCase, error) {
@@ -384,8 +378,8 @@ func (r *runner) loadCases(ctx context.Context, reportID uuid.UUID) ([]dbCase, e
 	return cases, nil
 }
 
-// loadExtracted re-parses the report's S3 JSON files. If any object is missing
-// (or oversized) the whole report falls back to DB-only fields, so surviving
+// loadExtracted re-parses the report's S3 JSON files. If any object is missing,
+// oversized or parses to no suites, the whole report falls back to DB-only fields, so surviving
 // files (e.g. firefox) are never matched onto rows from the lost one (e.g.
 // chromium). Any other store error aborts the run so a transient outage never
 // advances the checkpoint past unread reports.
@@ -415,14 +409,17 @@ func (r *runner) loadExtracted(ctx context.Context, rep reportRow) ([]extCase, e
 		if err != nil {
 			return nil, fmt.Errorf("read s3 %s: %w", key, err)
 		}
-		r.sum.S3FilesParsed++
 		s, _, _ := ingest.Extract(rep.Framework, body, &seq)
 		if len(s) == 0 {
 			s, _, _ = ingest.Extract("", body, &seq)
 		}
 		if len(s) == 0 {
-			r.opts.Logger.Warn("s3 json yielded no suites", "report_id", rep.ID, "object_key", key)
+			r.sum.S3FilesMissing++
+			r.opts.Logger.Warn("s3 json yielded no suites; using DB fields only for this report",
+				"report_id", rep.ID, "object_key", key)
+			return nil, nil
 		}
+		r.sum.S3FilesParsed++
 		suites = append(suites, s...)
 	}
 	var out []extCase

@@ -205,6 +205,45 @@ WHERE indexrelid = '<name>'::regclass;
 -- indisvalid false -> DROP INDEX CONCURRENTLY <name>; then retry
 ```
 
+## Recovering from a failed migration
+
+Migrations that alter `test_cases` set `lock_timeout = '5s'`, so a long
+transaction on that table makes the migration fail instead of queueing uploads
+behind it. PostgreSQL rolls the failed migration back, but golang-migrate leaves
+`schema_migrations` at the failed version with `dirty = true`. Until that is
+cleared, `tsioctl db migrate` and every task that starts with
+`TSIO_DB_AUTO_MIGRATE=true` fail with `Dirty database version N. Fix and force
+version.` That includes tasks of the previous release, so an ECS rollback or
+scale-out does not start either. Tasks that are already running keep serving.
+
+1. Confirm the state: `tsioctl db status` prints e.g. `version=35 dirty=true`.
+2. Find the session holding the lock. Wait for it to finish, or end it with
+   `SELECT pg_terminate_backend(<pid>);` if it is safe to kill:
+
+   ```sql
+   SELECT l.pid, l.mode, a.state, now() - a.xact_start AS xact_age, a.query
+   FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+   WHERE l.relation = 'test_cases'::regclass AND l.granted;
+   ```
+
+3. Check the schema, then set the version to the last migration that is fully
+   applied. If the check does not match, stop and fix the schema by hand first.
+
+   | Dirty version | Check | Expect | Set version to |
+   |---|---|---|---|
+   | 35 | `SELECT to_regclass('public.tests');` | NULL (rolled back) | 34 |
+   | 36 | `SELECT conname, convalidated FROM pg_constraint WHERE conname IN ('test_cases_test_id_fkey', 'test_cases_signature_id_fkey');` | 2 rows, `convalidated = f` | 35 |
+
+   ```sql
+   UPDATE schema_migrations SET version = <version>, dirty = false;
+   ```
+
+   When 36 failed, never set 34: 35 is already applied, and replaying it fails
+   with `relation "tests" already exists` and leaves 35 dirty.
+
+4. Re-run `tsioctl db migrate` (or redeploy) and confirm `tsioctl db status`
+   prints `version=36 dirty=false`.
+
 ## Rollback
 
 ### Production (automatic)

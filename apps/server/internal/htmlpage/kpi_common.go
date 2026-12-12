@@ -34,21 +34,6 @@ type KPIFilterOption struct {
 	Selected bool
 }
 
-// KPIChartBar represents a single vertical bar in an inline SVG chart.
-type KPIChartBar struct {
-	Label      string
-	FullDate   string
-	ValueText  string
-	TestRuns   int
-	RateText   string
-	Tooltip    string
-	X          int
-	Y          int
-	Width      int
-	Height     int
-	ColorClass string
-}
-
 func repoMatchesParam(repo, param string) bool {
 	if param == "" {
 		return false

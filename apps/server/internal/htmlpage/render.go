@@ -149,21 +149,35 @@ type layoutData struct {
 	Site           SiteInfo
 	IsKPI          bool
 	ShowLiveStatus bool
+	Title          string
+	Content        template.HTML
 	Home           *HomePage
 	Repo           *RepoPage
 	Run            *RunPage
-	KPIOverview    *KPIOverviewPage
-	KPIMetric      *KPIMetricPage
-	KPIFalseRed    *KPIFalseRedPage
-	KPIFlaky       *KPIFlakyPage
-	KPITestDetail  *KPITestDetailPage
-	KPIFailures    *KPIFailuresPage
-	KPIFailure     *KPIFailureDetailPage
-	KPITriageIndex *KPITriagePage
-	KPITriage      *KPITriageDetailPage
 	CSS            template.CSS
 	ThemeJS        template.JS
 	PageJS         template.JS
+}
+
+// KPIPageBase holds the fields every KPI page shares with the layout.
+type KPIPageBase struct {
+	Site    SiteInfo
+	Title   string
+	Chrome  KPIChrome
+	Notices []string
+}
+
+func (b KPIPageBase) kpiBase() KPIPageBase { return b }
+
+type kpiPage interface{ kpiBase() KPIPageBase }
+
+func renderLayout(data layoutData) ([]byte, error) {
+	data.CSS, data.ThemeJS = styleAsset, themeAsset
+	var buf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // RenderHomeLiveRows renders the live rows HTML fragment.
@@ -186,204 +200,25 @@ func RenderRunDispatchLive(live RunDispatchLive) ([]byte, error) {
 
 // RenderHome renders the home page HTML.
 func RenderHome(page HomePage) ([]byte, error) {
-	data := layoutData{
-		Site:           page.Site,
-		ShowLiveStatus: true,
-		Home:           &page,
-		CSS:            styleAsset,
-		ThemeJS:        themeAsset,
-		PageJS:         homeAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return renderLayout(layoutData{Site: page.Site, ShowLiveStatus: true, Home: &page, PageJS: homeAsset})
 }
 
 // RenderRepo renders the repo page HTML.
 func RenderRepo(page RepoPage) ([]byte, error) {
-	data := layoutData{
-		Site:           page.Site,
-		ShowLiveStatus: true,
-		Repo:           &page,
-		CSS:            styleAsset,
-		ThemeJS:        themeAsset,
-		PageJS:         repoAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return renderLayout(layoutData{Site: page.Site, ShowLiveStatus: true, Repo: &page, PageJS: repoAsset})
 }
 
 // RenderRun renders the consolidated run page.
 func RenderRun(page RunPage) ([]byte, error) {
-	data := layoutData{
-		Site:           page.Site,
-		ShowLiveStatus: true,
-		Run:            &page,
-		CSS:            styleAsset,
-		ThemeJS:        themeAsset,
-		PageJS:         runAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return renderLayout(layoutData{Site: page.Site, ShowLiveStatus: true, Run: &page, PageJS: runAsset})
 }
 
-// RenderKPIOverview renders the KPI overview page HTML.
-func RenderKPIOverview(page KPIOverviewPage) ([]byte, error) {
-	data := layoutData{
-		Site:        page.Site,
-		IsKPI:       true,
-		KPIOverview: &page,
-		CSS:         styleAsset,
-		ThemeJS:     themeAsset,
-		PageJS:      kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+// RenderKPI renders a KPI page: the named content template, then the shared layout.
+func RenderKPI(content string, page kpiPage) ([]byte, error) {
+	var body bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&body, content, page); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIMetric renders a KPI metric detail page HTML.
-func RenderKPIMetric(page KPIMetricPage) ([]byte, error) {
-	data := layoutData{
-		Site:      page.Site,
-		IsKPI:     true,
-		KPIMetric: &page,
-		CSS:       styleAsset,
-		ThemeJS:   themeAsset,
-		PageJS:    kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIFalseRed renders the KPI PR false-red page HTML.
-func RenderKPIFalseRed(page KPIFalseRedPage) ([]byte, error) {
-	data := layoutData{
-		Site:        page.Site,
-		IsKPI:       true,
-		KPIFalseRed: &page,
-		CSS:         styleAsset,
-		ThemeJS:     themeAsset,
-		PageJS:      kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIFlaky renders the KPI flaky tests page HTML.
-func RenderKPIFlaky(page KPIFlakyPage) ([]byte, error) {
-	data := layoutData{
-		Site:     page.Site,
-		IsKPI:    true,
-		KPIFlaky: &page,
-		CSS:      styleAsset,
-		ThemeJS:  themeAsset,
-		PageJS:   kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPITestDetail renders the KPI test detail page HTML.
-func RenderKPITestDetail(page KPITestDetailPage) ([]byte, error) {
-	data := layoutData{
-		Site:          page.Site,
-		IsKPI:         true,
-		KPITestDetail: &page,
-		CSS:           styleAsset,
-		ThemeJS:       themeAsset,
-		PageJS:        kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIFailures renders the KPI failure patterns index page HTML.
-func RenderKPIFailures(page KPIFailuresPage) ([]byte, error) {
-	data := layoutData{
-		Site:        page.Site,
-		IsKPI:       true,
-		KPIFailures: &page,
-		CSS:         styleAsset,
-		ThemeJS:     themeAsset,
-		PageJS:      kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPIFailureDetail renders the KPI failure signature detail page HTML.
-func RenderKPIFailureDetail(page KPIFailureDetailPage) ([]byte, error) {
-	data := layoutData{
-		Site:       page.Site,
-		IsKPI:      true,
-		KPIFailure: &page,
-		CSS:        styleAsset,
-		ThemeJS:    themeAsset,
-		PageJS:     kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPITriage renders the KPI AI triage index page HTML.
-func RenderKPITriage(page KPITriagePage) ([]byte, error) {
-	data := layoutData{
-		Site:           page.Site,
-		IsKPI:          true,
-		KPITriageIndex: &page,
-		CSS:            styleAsset,
-		ThemeJS:        themeAsset,
-		PageJS:         kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// RenderKPITriageDetail renders the AI triage run detail page HTML.
-func RenderKPITriageDetail(page KPITriageDetailPage) ([]byte, error) {
-	data := layoutData{
-		Site:      page.Site,
-		IsKPI:     true,
-		KPITriage: &page,
-		CSS:       styleAsset,
-		ThemeJS:   themeAsset,
-		PageJS:    kpiAsset,
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	b := page.kpiBase()
+	return renderLayout(layoutData{Site: b.Site, IsKPI: true, Title: b.Title, Content: template.HTML(body.String()), PageJS: kpiAsset}) //nolint:gosec // G203: html/template output
 }

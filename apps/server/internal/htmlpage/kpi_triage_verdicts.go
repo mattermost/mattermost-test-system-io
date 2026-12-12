@@ -93,7 +93,7 @@ func buildKPITriageVerdictViews(
 		}
 		errText := strings.TrimSpace(v.ErrorMessage)
 		if errText != "" {
-			_, _, errText = classifyAndSummarizeFailure(errClassPtr, errText)
+			_, _, errText = kpi.ClassifyAndSummarizeFailure(errClassPtr, errText)
 		} else if errClassPtr != nil {
 			errText = *errClassPtr
 		}

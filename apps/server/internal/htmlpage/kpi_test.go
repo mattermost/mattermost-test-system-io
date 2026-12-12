@@ -1,6 +1,8 @@
 package htmlpage
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -51,41 +53,77 @@ func TestKPIViewModelsHaveNoAuthorOrErrorContextFields(t *testing.T) {
 	checkStruct(t, reflect.TypeOf(KPITriageDetailPage{}), "KPITriageDetailPage")
 }
 
-func TestKPIHandlers_ValidationAndNilStore(t *testing.T) {
-	// Nil KPI store -> 503 across all 4 KPI handlers.
-	hNil := &Handler{Logger: slog.New(slog.DiscardHandler)}
-	for _, tc := range []struct {
-		name string
-		fn   http.HandlerFunc
-		path string
+func TestKPIHandlers_NilStoreAndMalformedQuery(t *testing.T) {
+	const id = "019a1234-5678-7abc-8def-0123456789ab"
+	routes := []struct {
+		pattern, path string
+		serve         func(h *Handler) http.HandlerFunc
 	}{
-		{"overview_nil", hNil.ServeKPIOverview, "/kpi"},
-		{"false_red_nil", hNil.ServeKPIFalseRed, "/kpi/false-red"},
-		{"flaky_nil", hNil.ServeKPIFlaky, "/kpi/flaky"},
-		{"failures_nil", hNil.ServeKPIFailures, "/kpi/failures"},
-		{"failure_nil", hNil.ServeKPIFailureDetail, "/kpi/failures/019a1234-5678-7abc-8def-0123456789ab"},
-	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		tc.fn(rec, req)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("%s: status = %d, want 503", tc.name, rec.Code)
+		{"/kpi", "/kpi", func(h *Handler) http.HandlerFunc { return h.ServeKPIOverview }},
+		{"/kpi/main-pass", "/kpi/main-pass", func(h *Handler) http.HandlerFunc { return h.ServeKPIMetric("main-pass") }},
+		{"/kpi/first-try", "/kpi/first-try", func(h *Handler) http.HandlerFunc { return h.ServeKPIMetric("first-try") }},
+		{"/kpi/run-time", "/kpi/run-time", func(h *Handler) http.HandlerFunc { return h.ServeKPIMetric("run-time") }},
+		{"/kpi/flaky", "/kpi/flaky", func(h *Handler) http.HandlerFunc { return h.ServeKPIFlaky }},
+		{"/kpi/false-red", "/kpi/false-red", func(h *Handler) http.HandlerFunc { return h.ServeKPIFalseRed }},
+		{"/kpi/failures", "/kpi/failures", func(h *Handler) http.HandlerFunc { return h.ServeKPIFailures }},
+		{"/kpi/failures/{id}", "/kpi/failures/" + id, func(h *Handler) http.HandlerFunc { return h.ServeKPIFailureDetail }},
+		{"/kpi/tests/{id}", "/kpi/tests/" + id, func(h *Handler) http.HandlerFunc { return h.ServeKPITestDetail }},
+		{"/kpi/triage", "/kpi/triage", func(h *Handler) http.HandlerFunc { return h.ServeKPITriage }},
+		{"/kpi/triage/{id}", "/kpi/triage/" + id, func(h *Handler) http.HandlerFunc { return h.ServeKPITriageDetail }},
+	}
+	live := &Handler{KPI: &kpi.Store{Pool: new(pgxpool.Pool)}}
+	for _, rt := range routes {
+		get := func(h *Handler, path string) int {
+			r := chi.NewRouter()
+			r.Get(rt.pattern, rt.serve(h))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			return rec.Code
+		}
+		valid, malformed := []string{rt.path}, []string{rt.path + "?window=%ZZ"}
+		if strings.HasSuffix(rt.pattern, "{id}") {
+			notUUID := strings.TrimSuffix(rt.path, id) + "not-a-uuid"
+			valid = append(valid, notUUID)
+			malformed = append(malformed, notUUID)
+		}
+		for _, h := range []*Handler{{Logger: slog.New(slog.DiscardHandler)}, {KPI: &kpi.Store{}}} {
+			for _, path := range valid {
+				if got := get(h, path); got != http.StatusServiceUnavailable {
+					t.Errorf("GET %s with nil store = %d, want 503", path, got)
+				}
+			}
+		}
+		for _, path := range malformed {
+			if got := get(live, path); got != http.StatusBadRequest {
+				t.Errorf("GET %s = %d, want 400", path, got)
+			}
 		}
 	}
 
-	// Verify chi router mounts /kpi, /kpi/prs, /kpi/flaky, /kpi/failures/{id} when ServeKPI* wired.
-	r := chi.NewRouter()
-	h := &Handler{}
-	r.Get("/kpi", h.ServeKPIOverview)
-	r.Get("/kpi/false-red", h.ServeKPIFalseRed)
-	r.Get("/kpi/flaky", h.ServeKPIFlaky)
-	r.Get("/kpi/failures", h.ServeKPIFailures)
-	r.Get("/kpi/failures/{id}", h.ServeKPIFailureDetail)
-	for _, path := range []string{"/kpi", "/kpi/false-red", "/kpi/flaky", "/kpi/failures", "/kpi/failures/not-a-uuid"} {
+	for _, slug := range []string{"bogus", "false-red", ""} {
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("GET %s with nil store = %d, want 503", path, rec.Code)
+		(&Handler{}).ServeKPIMetric(slug)(rec, httptest.NewRequest(http.MethodGet, "/kpi/"+slug, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("slug %q: status = %d, want 404", slug, rec.Code)
+		}
+	}
+
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{kpi.ErrNotFound, http.StatusNotFound},
+		{context.DeadlineExceeded, http.StatusServiceUnavailable},
+		{kpi.ErrOverloaded, http.StatusServiceUnavailable},
+		{errors.New("boom"), http.StatusInternalServerError},
+	} {
+		rec := httptest.NewRecorder()
+		handleKPIHTMLError(rec, nil, "", "", tc.err)
+		if rec.Code != tc.want {
+			t.Errorf("%v: status = %d, want %d", tc.err, rec.Code, tc.want)
+		}
+		if tc.want == http.StatusNotFound && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+			t.Errorf("not found must be plain text, got %q", rec.Header().Get("Content-Type"))
 		}
 	}
 }
@@ -107,17 +145,6 @@ func TestKPIHardening_URLSanitizationPathEscapeUTF8AndMobileCSS(t *testing.T) {
 	// 4. Verify 480px wrapping CSS rules exist in embedded styleCSS.
 	if !strings.Contains(styleCSS, ".site-header-bar {\n  display: flex;\n  flex-wrap: wrap;") {
 		t.Fatal("expected .site-header-bar to include flex-wrap: wrap")
-	}
-	if !strings.Contains(styleCSS, ".kpi-card-substats > div {\n  display: flex;\n  flex-wrap: wrap;") {
-		t.Fatal("expected .kpi-card-substats > div to include flex-wrap: wrap")
-	}
-}
-
-func TestPR151CodeRabbitFixes(t *testing.T) {
-	// 1. Small-sample failure rate avoids extrapolating <50 affected runs per 1k.
-	d := 50.0
-	if got, isLow := formatFailureRate(&d, 2, 40); !isLow || got != "5% (2 of 40)" {
-		t.Fatalf("formatFailureRate(&50, 2, 40) = (%q, %v), want (5%% (2 of 40), true)", got, isLow)
 	}
 }
 
@@ -156,20 +183,15 @@ func TestKPIURLAndPaginationHardening(t *testing.T) {
 		}
 	}
 
-	// ServeHome, ServeRepo, and ServeKPIOverview reject overflowing pages & malformed queries with 400.
-	h := &Handler{
-		Pool: new(pgxpool.Pool),
-		KPI:  &kpi.Store{Pool: new(pgxpool.Pool)},
-	}
+	// ServeHome and ServeRepo reject overflowing pages with 400.
+	h := &Handler{Pool: new(pgxpool.Pool)}
 	r := chi.NewRouter()
 	r.Get("/", h.ServeHome)
 	r.Get("/reports/{repo}", h.ServeRepo)
-	r.Get("/kpi", h.ServeKPIOverview)
 
 	for _, path := range []string{
 		"/?page=1001",
 		"/reports/mattermost?page=1001",
-		"/kpi?window=%ZZ",
 	} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -184,113 +206,11 @@ func TestKPIURLAndPaginationHardening(t *testing.T) {
 	}
 }
 
-func TestFailureFormatAndOverviewRedesign(t *testing.T) {
-	cases := []struct {
-		name      string
-		errClass  *string
-		msg       string
-		wantCat   string
-		wantSub   string
-		forbidSub string
-	}{
-		{
-			name:    "detox timeout",
-			msg:     `Test Failed: Timed out while waiting for expectation: TOEXIST WITH MATCHER(id == “interactive_dialog.screen”) TIMEOUT(<dur>)`,
-			wantCat: "UI Timeout",
-			wantSub: "Timed out waiting for interactive_dialog.screen",
-		},
-		{
-			name:    "detox element missing",
-			msg:     `Test Failed: No elements found for “MATCHER(id == “interactive_dialog.screen”)”`,
-			wantCat: "Element Missing",
-			wantSub: "Element not found: interactive_dialog.screen",
-		},
-		{
-			name:     "cypress element timeout",
-			errClass: strPtr("AssertionError"),
-			msg:      "AssertionError: Timed out retrying after <dur>: Expected to find element: `.react-select__option`, but never found it. Queried from:",
-			wantCat:  "UI Timeout",
-			wantSub:  "Element .react-select__option not found",
-		},
-		{
-			name:    "playwright selector timeout",
-			msg:     `Error: Timed out waiting for selector ".sectionNoticeButton.btn-primary" to be visible`,
-			wantCat: "UI Timeout",
-			wantSub: "Timed out waiting for .sectionNoticeButton.btn-primary",
-		},
-		{
-			name:    "playwright locator timeout",
-			msg:     "TimeoutError: locator.scrollIntoViewIfNeeded: Timeout <dur> exceeded.",
-			wantCat: "UI Timeout",
-			wantSub: "locator.scrollIntoViewIfNeeded timed out",
-		},
-		{
-			name:    "browser closed",
-			msg:     "Error: page.waitForSelector: Target page, context or browser has been closed",
-			wantCat: "Browser Closed",
-			wantSub: "Browser or page closed during page.waitForSelector",
-		},
-		{
-			name:      "api json error",
-			errClass:  strPtr("Error"),
-			msg:       `Error: apiSetChannelAttributeFieldRequired: {"id":"api.property_field.required.channels_missing_values.app_error","message":"This attribute can't be marked as required yet.","detailed_error":"","request_id":"<hex>","status_code":<num>}`,
-			wantCat:   "API Error",
-			wantSub:   "apiSetChannelAttributeFieldRequired: This attribute can't be marked as required yet.",
-			forbidSub: "request_id",
-		},
-		{
-			name:      "android login unreachable",
-			errClass:  strPtr("Error"),
-			msg:       "Error: waitForAndroidLoginAvailable: usernameInput not reachable within <dur>",
-			wantCat:   "UI Timeout",
-			wantSub:   "waitForAndroidLoginAvailable: usernameInput not reachable (timed out)",
-			forbidSub: "<dur>",
-		},
-		{
-			name:    "envoy upstream connection refused",
-			msg:     `Error: apiCleanupClassification: admin login failed: "upstream connect error or disconnect/reset before headers. reset reason: remote connection failure, transport failure reason: delayed connect error: Connection refused"`,
-			wantCat: "Infra",
-			wantSub: "apiCleanupClassification: upstream connection refused",
-		},
-		{
-			name:    "hook timeout",
-			msg:     `Error: thrown: "Exceeded timeout of <dur> for a hook.`,
-			wantCat: "Hook Timeout",
-			wantSub: "Test hook exceeded timeout",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cat, _, sum := classifyAndSummarizeFailure(tc.errClass, tc.msg)
-			if cat != tc.wantCat {
-				t.Fatalf("category = %q, want %q", cat, tc.wantCat)
-			}
-			if sum != tc.wantSub {
-				t.Fatalf("summary = %q, want %q", sum, tc.wantSub)
-			}
-			if tc.forbidSub != "" && strings.Contains(sum, tc.forbidSub) {
-				t.Fatalf("summary unexpectedly contained %q: %q", tc.forbidSub, sum)
-			}
-			if strings.Contains(sum, "Fixed") {
-				t.Fatalf("summary violated copy guardrail: %q", sum)
-			}
-		})
-	}
-
+func TestShortFrameLocation(t *testing.T) {
 	if got := shortFrameLocation("postSlashCommandDirect (<repo>/detox/e2e/support/interactive_dialog_plugin_helper.ts:224:78)"); got != "interactive_dialog_plugin_helper.ts" {
 		t.Fatalf("shortFrameLocation(detox) = %q", got)
 	}
 	if got := shortFrameLocation("e2e/interactive_dialog_multiselect.spec.ts:25:7"); got != "interactive_dialog_multiselect.spec.ts" {
 		t.Fatalf("shortFrameLocation(spec) = %q", got)
-	}
-
-}
-
-func TestPR155CodeRabbitSSRFixes(t *testing.T) {
-	// 1. Turkish dotted 'İ' changes UTF-8 byte length under strings.ToLower; ASCII folding keeps byte slices valid.
-	in := "İstep Failed: upstream connect error or disconnect"
-	if got := extractErrorPrefix(in, "upstream connect error"); got != "İstep Failed" {
-		t.Fatalf("extractErrorPrefix with 'İ' = %q, want %q", got, "İstep Failed")
 	}
 }

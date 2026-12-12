@@ -2,9 +2,7 @@ package htmlpage
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -94,11 +92,8 @@ type KPIFailureRepoRow struct {
 
 // KPIFailureDetailPage is the view model for GET /kpi/failures/{id}.
 type KPIFailureDetailPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome   KPIChrome
-	Notices  []string
 	BackHref string
 
 	Hero      KPIFailureHero
@@ -128,7 +123,7 @@ func kpiFailureDaily(series []kpi.FailureDailyPoint, label, windowLbl string) (B
 	tbl := KPITrendTable{Caption: "Daily failure activity counts", Headers: []string{"Date", "Occurrences", "Test runs"}}
 	observed := slices.ContainsFunc(series, func(p kpi.FailureDailyPoint) bool { return p.OccurrenceCount > 0 || p.AffectedTestRuns > 0 })
 	if !observed {
-		return BarChart(nil, nil, false, ""), tbl
+		return BarChart(nil, nil, ""), tbl
 	}
 	labels := make([]string, len(series))
 	vals := make([]*float64, len(series))
@@ -138,7 +133,7 @@ func kpiFailureDaily(series []kpi.FailureDailyPoint, label, windowLbl string) (B
 		vals[i] = &v
 		tbl.Rows = append(tbl.Rows, KPITrendRow{Label: labels[i], Cells: []string{kpiInt(p.OccurrenceCount), kpiInt(p.AffectedTestRuns)}})
 	}
-	chart := BarChart(labels, []ChartSeries{{Label: "Occurrences", Class: "kpi-series-1", Values: vals}}, false, "")
+	chart := BarChart(labels, []ChartSeries{{Label: "Occurrences", Class: "kpi-series-1", Values: vals}}, "")
 	chart.Title = "Daily failure occurrences for " + label + ", " + windowLbl
 	return chart, tbl
 }
@@ -253,14 +248,11 @@ func BuildKPIFailureDetailPage(site SiteInfo, resp kpi.FailureDetailResponse, q 
 
 	summary := kpiFailureSummaryText(resp.ShortSummary, resp.NormalizedMessage)
 	page := KPIFailureDetailPage{
-		Site:     site,
-		Title:    summary + " · KPIs · Test System IO",
-		Chrome:   buildKPIChrome(path, qq, nil, nil, resp.ComputedAt, now),
-		Notices:  slices.Clone(notices),
-		BackHref: kpiQueryWith(kpiFailuresPath, persist),
-		Tests:    kpiFailureTests(resp.AffectedTests, persist, now),
-		Repos:    kpiFailureRepos(resp.AffectedRepos),
-		TestsSub: "Tests that hit this failure signature, " + windowLbl,
+		KPIPageBase: KPIPageBase{Site: site, Title: summary + " · KPIs · Test System IO", Chrome: buildKPIChrome(path, qq, nil, nil, resp.ComputedAt, now), Notices: slices.Clone(notices)},
+		BackHref:    kpiQueryWith(kpiFailuresPath, persist),
+		Tests:       kpiFailureTests(resp.AffectedTests, persist, now),
+		Repos:       kpiFailureRepos(resp.AffectedRepos),
+		TestsSub:    "Tests that hit this failure signature, " + windowLbl,
 	}
 	if len(resp.MergedSignatureIDs) > 1 {
 		page.Notices = append(page.Notices, fmt.Sprintf("This pattern combines %d merged error signatures into one canonical group.", len(resp.MergedSignatureIDs)))
@@ -318,56 +310,18 @@ func BuildKPIFailureDetailPage(site SiteInfo, resp kpi.FailureDetailResponse, q 
 	return page
 }
 
-func writeKPIFailureDetailError(w http.ResponseWriter, logger *slog.Logger, err error) {
-	if errors.Is(err, kpi.ErrNotFound) {
-		http.Error(w, "failure signature not found", http.StatusNotFound)
-		return
-	}
-	handleKPIHTMLError(w, logger, "htmlpage kpi failure detail failed", "failed to load failure signature", err)
-}
-
 // ServeKPIFailureDetail serves GET /kpi/failures/{id}.
 func (h *Handler) ServeKPIFailureDetail(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	sigID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
-	if err != nil {
-		http.Error(w, "invalid failure signature id", http.StatusBadRequest)
-		return
-	}
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{DefaultWindow: kpi.Window30d})
-	if sq.Filters.Repo != "" {
-		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-	}
-	kpiSyncQuery(q, sq.Filters)
-
-	resp, err := h.KPI.QueryFailureDetail(ctx, sigID, sq.Filters)
-	if err != nil {
-		writeKPIFailureDetailError(w, h.Logger, err)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	html, err := RenderKPIFailureDetail(BuildKPIFailureDetailPage(h.Site, resp, q, notices, now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi failure detail render failed", slog.String("error", err.Error()))
+	h.serveKPI(w, r, "failure detail", "failed to load failure signature", kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		sigID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+		if err != nil {
+			http.Error(w, "invalid failure signature id", http.StatusBadRequest)
+			return nil, false, nil
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
+		resp, err := h.KPI.QueryFailureDetail(ctx, sigID, sq.Filters)
+		if err != nil {
+			return nil, false, err
+		}
+		return kpiRendered(RenderKPI("kpi-failure-content", BuildKPIFailureDetailPage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+	})
 }

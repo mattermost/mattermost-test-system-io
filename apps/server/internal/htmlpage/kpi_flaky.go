@@ -2,7 +2,6 @@ package htmlpage
 
 import (
 	"context"
-	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -71,11 +70,8 @@ type KPIFlakyRow struct {
 
 // KPIFlakyPage is the view model for GET /kpi/flaky.
 type KPIFlakyPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome   KPIChrome
-	Notices  []string
 	Subtitle string
 
 	Rate   KPIFlakyRate
@@ -105,19 +101,6 @@ func kpiFlakyAllowedSorts() []string {
 	out := make([]string, len(kpiFlakySorts))
 	for i, o := range kpiFlakySorts {
 		out[i] = o.Value
-	}
-	return out
-}
-
-func kpiFlakyHidden(q url.Values, skip string) []KPIHiddenParam {
-	var out []KPIHiddenParam
-	for _, k := range kpiFlakyFormParams {
-		if k == skip {
-			continue
-		}
-		if v := q.Get(k); v != "" {
-			out = append(out, KPIHiddenParam{Name: k, Value: v})
-		}
 	}
 	return out
 }
@@ -175,7 +158,7 @@ func kpiFlakyChart(series []kpi.WeeklyTrendPoint, scope, windowLbl string) (Line
 		labels[i] = kpiWeeklyLabel(pt)
 		vals[i] = pt.FlakyTestRate
 		cell := kpiDash
-		if v, ok := kpiFinite(pt.FlakyTestRate); ok {
+		if v, ok := finite(pt.FlakyTestRate); ok {
 			cell = kpiNum1(v) + "%"
 		}
 		tbl.Rows = append(tbl.Rows, KPITrendRow{Label: labels[i], Cells: []string{cell}})
@@ -247,17 +230,14 @@ func BuildKPIFlakyPage(site SiteInfo, resp kpi.FlakyIndexResponse, q url.Values,
 	days := kpiInt(kpiNonZero(s.StateWindowDays, 14))
 
 	page := KPIFlakyPage{
-		Site:        site,
-		Title:       "Flaky tests · KPIs · Test System IO",
-		Chrome:      buildKPIChrome(kpiFlakyPath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now),
-		Notices:     notices,
+		KPIPageBase: KPIPageBase{Site: site, Title: "Flaky tests · KPIs · Test System IO", Chrome: buildKPIChrome(kpiFlakyPath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now), Notices: notices},
 		Subtitle:    "Tests that failed and passed on retry within the same commit, " + windowLbl + ".",
 		Rate:        kpiFlakyRate(s, windowLbl),
 		TableSub:    "Ranked by CI impact by default. State counts use " + days + "-day windows.",
 		Path:        kpiFlakyPath,
 		SearchQuery: resp.SearchQuery,
-		SearchHides: kpiFlakyHidden(qq, "q"),
-		SortHides:   kpiFlakyHidden(qq, "sort"),
+		SearchHides: kpiHiddenInputs(qq, kpiFlakyFormParams, "q"),
+		SortHides:   kpiHiddenInputs(qq, kpiFlakyFormParams, "sort"),
 		ClearQuery:  kpiQueryWith(kpiFlakyPath, qq, "q", ""),
 		EmptyQuery:  resp.SearchQuery != "",
 	}
@@ -310,46 +290,16 @@ func BuildKPIFlakyPage(site SiteInfo, resp kpi.FlakyIndexResponse, q url.Values,
 
 // ServeKPIFlaky serves GET /kpi/flaky.
 func (h *Handler) ServeKPIFlaky(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
+	h.serveKPI(w, r, "flaky", "failed to load flaky tests", kpi.AllowlistOptions{
 		DefaultWindow:  kpi.Window14d,
 		DefaultSort:    kpi.SortImpactDesc,
 		AllowedSorts:   kpiFlakyAllowedSorts(),
 		WithPagination: true,
-	})
-	if sq.Filters.Repo != "" {
-		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-	}
-	kpiSyncQuery(q, sq.Filters)
-
-	resp, err := h.KPI.QueryFlakyIndex(ctx, sq.Filters, q.Get("state"), q.Get("q"))
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi flaky failed", "failed to load flaky tests", err)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	html, err := RenderKPIFlaky(BuildKPIFlakyPage(h.Site, resp, q, notices, now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi flaky render failed", slog.String("error", err.Error()))
+	}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		resp, err := h.KPI.QueryFlakyIndex(ctx, sq.Filters, q.Get("state"), q.Get("q"))
+		if err != nil {
+			return nil, false, err
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
+		return kpiRendered(RenderKPI("kpi-flaky-content", BuildKPIFlakyPage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+	})
 }

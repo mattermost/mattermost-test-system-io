@@ -55,8 +55,6 @@ type ChartFrame struct {
 	Title      string
 	PlotLeft   float64
 	PlotRight  float64
-	PlotTop    float64
-	PlotBottom float64
 	AxisLabelX float64
 	XLabelY    float64
 	YTicks     []ChartTick
@@ -91,7 +89,7 @@ type ChartBar struct {
 	Title string
 }
 
-// BarChartData is server-computed geometry for a grouped or stacked bar chart.
+// BarChartData is server-computed geometry for a stacked bar chart.
 type BarChartData struct {
 	ChartFrame
 	Bars  []ChartBar
@@ -182,8 +180,6 @@ func newChartFrame(s chartScale, step float64, labels []string, n int, xAt func(
 		ViewBox:    chartViewBox(chartW, chartH),
 		PlotLeft:   chartPadL,
 		PlotRight:  chartW - chartPadR,
-		PlotTop:    chartPadT,
-		PlotBottom: chartH - chartPadB,
 		AxisLabelX: chartPadL - 6,
 		XLabelY:    chartH - chartPadB + 16,
 	}
@@ -321,13 +317,37 @@ func LineChart(labels []string, series []ChartSeries, target *float64, unit stri
 	return out
 }
 
-// BarChart builds grouped (stacked=false) or stacked bars. Nil values draw no bar; negative
-// values extend below the zero baseline.
-func BarChart(labels []string, series []ChartSeries, stacked bool, unit string) BarChartData {
+// BarChart builds stacked bars from non-negative values. Nil values draw no bar.
+func BarChart(labels []string, series []ChartSeries, unit string) BarChartData {
 	n := chartLen(labels, series)
-	lo, hi, found := math.Inf(1), math.Inf(-1), false
+	hi, found := 0.0, false
 	for i := 0; i < n; i++ {
-		var pos, neg float64
+		var sum float64
+		for _, s := range series {
+			if i >= len(s.Values) {
+				continue
+			}
+			if v, ok := finite(s.Values[i]); ok {
+				found, sum = true, sum+v
+			}
+		}
+		hi = math.Max(hi, sum)
+	}
+	if !found {
+		return BarChartData{ChartFrame: ChartFrame{ViewBox: chartViewBox(chartW, chartH), Empty: true}}
+	}
+	scale, step := niceScale(0, hi)
+	if unit == "" && step < 1 {
+		step = 1
+		scale = chartScale{lo: math.Floor(scale.lo), hi: math.Ceil(scale.hi)}
+	}
+	slot := (chartW - chartPadL - chartPadR) / float64(max(n, 1))
+	center := func(i int) float64 { return round1(chartPadL + (float64(i)+0.5)*slot) }
+	out := BarChartData{ChartFrame: newChartFrame(scale, step, labels, n, center, series), BaseY: scale.y(0)}
+	bw := slot * chartBarFill
+	for i := 0; i < n; i++ {
+		var from float64
+		x0 := round1(chartPadL + float64(i)*slot + (slot-bw)/2)
 		for _, s := range series {
 			if i >= len(s.Values) {
 				continue
@@ -336,66 +356,15 @@ func BarChart(labels []string, series []ChartSeries, stacked bool, unit string) 
 			if !ok {
 				continue
 			}
-			found = true
-			if !stacked {
-				lo, hi = math.Min(lo, v), math.Max(hi, v)
-				continue
-			}
-			if v >= 0 {
-				pos += v
-			} else {
-				neg += v
-			}
-			lo, hi = math.Min(lo, neg), math.Max(hi, pos)
-		}
-	}
-	if !found {
-		return BarChartData{ChartFrame: ChartFrame{ViewBox: chartViewBox(chartW, chartH), Empty: true}}
-	}
-	scale, step := niceScale(lo, hi)
-	if unit == "" && step < 1 {
-		step = 1
-		scale = chartScale{lo: math.Floor(scale.lo), hi: math.Ceil(scale.hi)}
-	}
-	slot := (chartW - chartPadL - chartPadR) / float64(max(n, 1))
-	center := func(i int) float64 { return round1(chartPadL + (float64(i)+0.5)*slot) }
-	out := BarChartData{ChartFrame: newChartFrame(scale, step, labels, n, center, series), BaseY: scale.y(0)}
-	inner := slot * chartBarFill
-	bw := inner
-	if !stacked {
-		bw = inner / float64(len(series))
-	}
-	for i := 0; i < n; i++ {
-		var pos, neg float64
-		for si, s := range series {
-			if i >= len(s.Values) {
-				continue
-			}
-			v, ok := finite(s.Values[i])
-			if !ok {
-				continue
-			}
-			from := 0.0
-			x0 := chartPadL + float64(i)*slot + (slot-inner)/2
-			switch {
-			case !stacked:
-				x0 += float64(si) * bw
-			case v >= 0:
-				from, pos = pos, pos+v
-			default:
-				from, neg = neg, neg+v
-			}
-			top, bottom := scale.y(math.Max(from, from+v)), scale.y(math.Min(from, from+v))
+			top, bottom := scale.y(from+v), scale.y(from)
+			from += v
 			h := round1(bottom - top)
-			if v != 0 && h < 1 {
+			if v > 0 && h < 1 {
 				// A non-zero value must stay visible next to much larger ones.
-				if v > 0 {
-					top = bottom - 1
-				}
-				h = 1
+				top, h = bottom-1, 1
 			}
 			out.Bars = append(out.Bars, ChartBar{
-				X: round1(x0), Y: top, W: round1(bw), H: h,
+				X: x0, Y: top, W: round1(bw), H: h,
 				Class: s.Class, Title: chartPointTitle(chartLabel(labels, i), s.Label, v, unit),
 			})
 		}

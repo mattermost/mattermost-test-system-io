@@ -173,22 +173,18 @@ type KPIFlakyItem struct {
 
 // KPITriageView is the AI triage summary panel.
 type KPITriageView struct {
-	Subtitle   string
-	HasData    bool
-	Unblocked  string
-	Blocked    string
-	Attention  string
-	DecidedBy  string
-	DetailHref string
+	Subtitle  string
+	HasData   bool
+	Unblocked string
+	Blocked   string
+	Attention string
+	DecidedBy string
 }
 
 // KPIOverviewPage is the view model for GET /kpi.
 type KPIOverviewPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome    KPIChrome
-	Notices   []string
 	Subtitle  string
 	WindowLbl string
 
@@ -277,13 +273,6 @@ func kpiNum1(v float64) string {
 	return strconv.FormatFloat(r, 'f', -1, 64)
 }
 
-func kpiFinite(p *float64) (float64, bool) {
-	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
-		return 0, false
-	}
-	return *p, true
-}
-
 func kpiInt(n int) string {
 	s := strconv.Itoa(n)
 	neg := strings.HasPrefix(s, "-")
@@ -305,7 +294,7 @@ func kpiIf(cond bool, a, b string) string {
 }
 
 func kpiDuration(v *float64) string {
-	f, ok := kpiFinite(v)
+	f, ok := finite(v)
 	if !ok {
 		return kpiDash
 	}
@@ -316,7 +305,7 @@ func kpiDuration(v *float64) string {
 }
 
 func kpiGradeValue(g kpi.GradeResult, unit string) string {
-	if _, ok := kpiFinite(g.Value); !ok {
+	if _, ok := finite(g.Value); !ok {
 		return kpiDash
 	}
 	if unit == kpi.UnitMs {
@@ -329,7 +318,7 @@ func kpiNormalizeDisplay(display string, v *float64) string {
 	if v == nil {
 		return kpiDash
 	}
-	if _, ok := kpiFinite(v); !ok {
+	if _, ok := finite(v); !ok {
 		return kpiDash
 	}
 	t := strings.TrimSpace(display)
@@ -411,7 +400,7 @@ func kpiBarLayout(value *float64, t kpi.TargetSpec, metric string) (fill, target
 	if t.Unit == kpi.UnitMs && th <= 0 {
 		th = 1
 	}
-	if v, ok := kpiFinite(value); ok {
+	if v, ok := finite(value); ok {
 		fill = clamp(v / scaleMax * 100)
 	}
 	return fill, clamp(th / scaleMax * 100)
@@ -485,13 +474,13 @@ func buildOverviewCard(c kpi.OverviewKpiCard, persist url.Values) KPIOverviewCar
 		FillClass:  kpiFillClass(c.Grade.Status),
 	}
 	out.FillW, out.TargetX = kpiBarLayout(c.Value, c.Target, c.Metric)
-	finite := 0
+	points := 0
 	for _, p := range c.Sparkline {
-		if _, ok := kpiFinite(p); ok {
-			finite++
+		if _, ok := finite(p); ok {
+			points++
 		}
 	}
-	if finite >= kpiSparkMinPoints {
+	if points >= kpiSparkMinPoints {
 		out.Spark = Sparkline(c.Sparkline)
 		out.Spark.Title = c.Title + " trend"
 		out.HasSpark = true
@@ -543,7 +532,7 @@ func kpiWeeklyValue(pt kpi.WeeklyTrendPoint, metric string) *float64 {
 	case kpi.MetricFlakyTestRate:
 		return pt.FlakyTestRate
 	case kpi.MetricPRRunTimeP50Ms:
-		if v, ok := kpiFinite(pt.E2EP50Ms); ok {
+		if v, ok := finite(pt.E2EP50Ms); ok {
 			m := v / 60_000
 			return &m
 		}
@@ -562,7 +551,7 @@ func kpiWeeklyLabel(pt kpi.WeeklyTrendPoint) string {
 
 func kpiHasValue(pts []kpi.WeeklyTrendPoint, metric string) bool {
 	return slices.ContainsFunc(pts, func(pt kpi.WeeklyTrendPoint) bool {
-		_, ok := kpiFinite(kpiWeeklyValue(pt, metric))
+		_, ok := finite(kpiWeeklyValue(pt, metric))
 		return ok
 	})
 }
@@ -666,7 +655,7 @@ func buildOverviewTrend(p *kpi.OverviewWeeklyTrendsPanel, meta kpiMetricMeta, re
 		row := KPITrendRow{Label: xLabels[j]}
 		for _, s := range chartSeries {
 			cell := kpiDash
-			if v, ok := kpiFinite(s.Values[j]); ok {
+			if v, ok := finite(s.Values[j]); ok {
 				cell = kpiNum1(v) + unitSuffix
 			}
 			row.Cells = append(row.Cells, cell)
@@ -691,8 +680,8 @@ func kpiMoMDirection(metric string, cur, prior *kpi.OverviewMoMCell) string {
 	if cur == nil || cur.SampleSize < kpi.DefaultMinSampleSize || prior.SampleSize < kpi.DefaultMinSampleSize {
 		return "Not enough data"
 	}
-	c, ok1 := kpiFinite(cur.Value)
-	p, ok2 := kpiFinite(prior.Value)
+	c, ok1 := finite(cur.Value)
+	p, ok2 := finite(prior.Value)
 	if !ok1 || !ok2 {
 		return "No prior period"
 	}
@@ -788,10 +777,10 @@ func buildOverviewMoM(months []kpi.OverviewMoMRow, cards []kpi.OverviewKpiCard) 
 }
 
 func kpiAffectedPct(affected, rate *float64) string {
-	if v, ok := kpiFinite(affected); ok {
+	if v, ok := finite(affected); ok {
 		return kpiNum1(v) + "% of test runs"
 	}
-	if v, ok := kpiFinite(rate); ok {
+	if v, ok := finite(rate); ok {
 		return kpiNum1(v/10) + "% of test runs"
 	}
 	return kpiDash
@@ -812,8 +801,8 @@ func kpiTriageReason(r string) string {
 	return t
 }
 
-func buildOverviewTriage(d *kpi.OverviewTriagePanel, link string) KPITriageView {
-	v := KPITriageView{Subtitle: "Automated PR failure verdicts", DetailHref: link}
+func buildOverviewTriage(d *kpi.OverviewTriagePanel) KPITriageView {
+	v := KPITriageView{Subtitle: "Automated PR failure verdicts"}
 	if d == nil {
 		return v
 	}
@@ -880,14 +869,11 @@ func BuildKPIOverviewPage(site SiteInfo, resp kpi.OverviewResponse, q url.Values
 	}
 
 	page := KPIOverviewPage{
-		Site:      site,
-		Title:     "KPIs · Test System IO",
-		Chrome:    buildKPIChrome(kpiOverviewPath, q, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now),
-		Notices:   notices,
-		WindowLbl: kpiWindowLabel(window),
-		Subtitle:  "Five KPIs, each graded against a target.",
-		CardsErr:  kpiPanelErr("KPI Summary Cards", resp.Cards.Error, retry),
-		Rollup:    buildOverviewRollup(resp.Cards.Data, window),
+		KPIPageBase: KPIPageBase{Site: site, Title: "KPIs · Test System IO", Chrome: buildKPIChrome(kpiOverviewPath, q, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now), Notices: notices},
+		WindowLbl:   kpiWindowLabel(window),
+		Subtitle:    "Five KPIs, each graded against a target.",
+		CardsErr:    kpiPanelErr("KPI Summary Cards", resp.Cards.Error, retry),
+		Rollup:      buildOverviewRollup(resp.Cards.Data, window),
 	}
 	if resp.SampleSize > 0 {
 		page.Subtitle += " Based on " + kpiInt(resp.SampleSize) + " " + pluralWord(resp.SampleSize, "run", "runs") + " in the " + page.WindowLbl + "."
@@ -1000,6 +986,6 @@ func BuildKPIOverviewPage(site SiteInfo, resp kpi.OverviewResponse, q url.Values
 
 	page.TriageErr = kpiPanelErr("AI triage verdicts", resp.TriageSummary.Error, retry)
 	page.TriageLink = kpiQueryWith("/kpi/triage", persist)
-	page.Triage = buildOverviewTriage(resp.TriageSummary.Data, page.TriageLink)
+	page.Triage = buildOverviewTriage(resp.TriageSummary.Data)
 	return page
 }

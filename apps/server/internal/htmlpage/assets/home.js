@@ -74,51 +74,8 @@
     location.href = location.pathname + (q ? '?' + q : '');
   }
 
-  function selectedRepository() {
-    if (repoSelect) return repoSelect.value || '';
-    return new URLSearchParams(location.search).get('repository') || '';
-  }
-
-  function selectedBranchFilter() {
-    if (branchSelect) return branchSelect.value || '';
-    return new URLSearchParams(location.search).get('branch_filter') || '';
-  }
-
-  function selectedEvent() {
-    if (eventSelect) return eventSelect.value || '';
-    return new URLSearchParams(location.search).get('event') || '';
-  }
-
-  function selectedStatus() {
-    if (statusSelect) return statusSelect.value || '';
-    return new URLSearchParams(location.search).get('status') || '';
-  }
-
-  function selectedCause() {
-    if (causeSelect) return causeSelect.value || '';
-    return new URLSearchParams(location.search).get('cause') || '';
-  }
-
-  function selectedLane() {
-    return new URLSearchParams(location.search).get('lane') || '';
-  }
-
   function liveFragmentURL() {
-    var params = new URLSearchParams();
-    var repo = selectedRepository();
-    var branch = selectedBranchFilter();
-    var event = selectedEvent();
-    var status = selectedStatus();
-    var cause = selectedCause();
-    var lane = selectedLane();
-    if (repo) params.set('repository', repo);
-    if (branch) params.set('branch_filter', branch);
-    if (event) params.set('event', event);
-    if (status) params.set('status', status);
-    if (cause) params.set('cause', cause);
-    if (lane) params.set('lane', lane);
-    var q = params.toString();
-    return q ? '/reports/fragment/home-live?' + q : '/reports/fragment/home-live';
+    return '/reports/fragment/home-live' + location.search;
   }
 
   if (repoSelect) {

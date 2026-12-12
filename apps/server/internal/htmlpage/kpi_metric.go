@@ -2,8 +2,6 @@ package htmlpage
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -90,11 +88,8 @@ type KPIMetricRun struct {
 
 // KPIMetricPage is the view model for GET /kpi/{main-pass,first-try,run-time}.
 type KPIMetricPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome         KPIChrome
-	Notices        []string
 	Heading        string
 	BackHref       string
 	Subtitle       string
@@ -280,12 +275,9 @@ func BuildKPIMetricPage(site SiteInfo, resp kpi.MetricDetailResponse, slug strin
 		heading = h.Title
 	}
 	page := KPIMetricPage{
-		Site:     site,
-		Title:    heading + " · KPIs · Test System IO",
-		Chrome:   buildKPIChrome(path, q, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now),
-		Notices:  notices,
-		Heading:  heading,
-		BackHref: kpiQueryWith(kpiOverviewPath, persist),
+		KPIPageBase: KPIPageBase{Site: site, Title: heading + " · KPIs · Test System IO", Chrome: buildKPIChrome(path, q, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now), Notices: notices},
+		Heading:     heading,
+		BackHref:    kpiQueryWith(kpiOverviewPath, persist),
 	}
 
 	if scope := kpiMetricScope(resp.Filters); scope != "" {
@@ -387,51 +379,14 @@ func (h *Handler) ServeKPIMetric(slug string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		if h.KPI == nil || h.KPI.Pool == nil {
-			http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-		defer cancel()
-
-		q, err := parseRawQuery(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		now := h.KPI.NowTime()
-		sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{DefaultWindow: kpi.Window30d})
-		if sq.Filters.Repo != "" {
-			h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-		}
-		kpiSyncQuery(q, sq.Filters)
-
-		resp, err := h.KPI.QueryMetricDetail(ctx, canonSlug, sq.Filters)
-		if err != nil {
-			if errors.Is(err, kpi.ErrNotFound) {
-				http.NotFound(w, r)
-				return
+		h.serveKPI(w, r, "metric", "failed to load kpi metric", kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+			resp, err := h.KPI.QueryMetricDetail(ctx, canonSlug, sq.Filters)
+			if err != nil {
+				return nil, false, err
 			}
-			handleKPIHTMLError(w, h.Logger, "htmlpage kpi metric detail failed", "failed to load kpi metric", err)
-			return
-		}
-		notices := slices.Clone(sq.Notices)
-		for _, n := range resp.Notices {
-			kpi.AppendNoticeUnique(&notices, n)
-		}
-		html, err := RenderKPIMetric(BuildKPIMetricPage(h.Site, resp, canonSlug, q, notices, now))
-		if err != nil {
-			if h.Logger != nil {
-				h.Logger.Warn("htmlpage kpi metric render failed", slog.String("error", err.Error()))
-			}
-			http.Error(w, "failed to render page", http.StatusInternalServerError)
-			return
-		}
-		if resp.Degraded {
-			writeHTML(w, html)
-			return
-		}
-		writeKPIHTML(w, html)
+			html, cacheable, err := kpiRendered(RenderKPI("kpi-metric-content", BuildKPIMetricPage(h.Site, resp, canonSlug, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+			return html, cacheable && !resp.Degraded, err
+		})
 	}
 }
 

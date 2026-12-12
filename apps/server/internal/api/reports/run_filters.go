@@ -27,13 +27,6 @@ type RunFilterParams struct {
 	E2ELanes []string
 }
 
-// ParseRunFilterParams parses and validates event, status, cause, and lane against allowlists.
-// Unknown values safely fall back to empty string (no errors/500s).
-func ParseRunFilterParams(q url.Values) RunFilterParams {
-	f, _ := ParseRunFilterParamsWithNotices(q)
-	return f
-}
-
 // ParseRunFilterParamsWithNotices parses event, status, cause, and lane against allowlists,
 // returning safe fallback values alongside descriptive notices for unrecognized inputs.
 func ParseRunFilterParamsWithNotices(q url.Values) (RunFilterParams, []string) {

@@ -307,7 +307,13 @@ func cleanPrefixBeforeJSON(before string) string {
 }
 
 func extractErrorPrefix(raw, marker string) string {
-	idx := strings.Index(strings.ToLower(raw), marker)
+	idx := -1
+	for i := 0; i+len(marker) <= len(raw); i++ {
+		if strings.EqualFold(raw[i:i+len(marker)], marker) {
+			idx = i
+			break
+		}
+	}
 	if idx <= 0 {
 		return ""
 	}

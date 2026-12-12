@@ -61,7 +61,7 @@ func renderFlaky(t *testing.T, resp kpi.FlakyIndexResponse, rawQuery string) str
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPIFlaky(BuildKPIFlakyPage(SiteInfo{}, resp, q, nil, now))
+	out, err := RenderKPI("kpi-flaky-content", BuildKPIFlakyPage(SiteInfo{}, resp, q, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPIFlaky: %v", err)
 	}
@@ -101,44 +101,86 @@ func TestRenderKPIFlaky_Seeded(t *testing.T) {
 	}
 }
 
-func TestRenderKPIFlaky_QueryEchoEscaped(t *testing.T) {
-	resp := flakySeededResponse()
-	resp.SearchQuery = `"><script>alert(1)</script>`
-	out := renderFlaky(t, resp, "q="+url.QueryEscape(resp.SearchQuery))
-	if strings.Contains(out, "<script>alert(1)") {
-		t.Fatal("search query echoed unescaped")
+func TestRenderKPIIndex_QueryEchoEscaped(t *testing.T) {
+	const q = `"><script>alert(1)</script>`
+	const escaped = `value="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"`
+	raw := "q=" + url.QueryEscape(q)
+	failures := func() kpi.FailuresIndexResponse {
+		r := failuresSeeded()
+		r.SearchQuery, r.TokenFilter, r.ErrorTypeFilter = q, "", ""
+		return r
 	}
-	if !strings.Contains(out, `value="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"`) {
-		t.Fatalf("escaped search value missing in input")
+	for _, tc := range []struct {
+		name, want string
+		render     func() string
+	}{
+		{"flaky", escaped, func() string { r := flakySeededResponse(); r.SearchQuery = q; return renderFlaky(t, r, raw) }},
+		{"failures", escaped, func() string { return renderFailures(t, failures(), raw) }},
+		{"failures empty", "No failure patterns matched", func() string {
+			r := failures()
+			r.Page = kpi.CursorPage[kpi.RecurringFailureRow]{}
+			return renderFailures(t, r, raw)
+		}},
+	} {
+		out := tc.render()
+		if strings.Contains(out, "<script>alert(1)") {
+			t.Errorf("%s: search query echoed unescaped", tc.name)
+		}
+		if !strings.Contains(out, tc.want) {
+			t.Errorf("%s: missing %q", tc.name, tc.want)
+		}
 	}
 }
 
-func TestRenderKPIFlaky_PagerCarriesFilters(t *testing.T) {
-	resp := flakySeededResponse()
-	resp.StateFilter = kpi.FlakyStateNew
-	resp.SearchQuery = "login"
-	resp.Filters.Sort = kpi.SortNameAsc
-	resp.Filters.Window = kpi.Window7d
-	resp.Filters.Page = 2
-	out := renderFlaky(t, resp, "repo=mattermost/desktop&state=bogus&q=stale&sort=bogus&window=9y&cursor=old")
-	for _, tc := range []struct{ rel, page string }{{"next", "3"}, {"prev", "1"}} {
-		m := regexp.MustCompile(`rel="` + tc.rel + `" href="([^"]+)"`).FindStringSubmatch(out)
-		if m == nil {
-			t.Fatalf("%s link missing", tc.rel)
-		}
-		u, err := url.Parse(html.UnescapeString(m[1]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]string{"page": tc.page, "cursor": "", "state": "new", "q": "login", "sort": "name_asc", "window": "7d", "repo": "mattermost/desktop"}
-		for k, v := range want {
-			if got := u.Query().Get(k); got != v {
-				t.Errorf("%s link %s = %q, want %q (%s)", tc.rel, k, got, v, u)
+func TestRenderKPIIndex_PagerCarriesFilters(t *testing.T) {
+	flaky := flakySeededResponse()
+	flaky.StateFilter = kpi.FlakyStateNew
+	flaky.SearchQuery = "login"
+	flaky.Filters.Sort = kpi.SortNameAsc
+	flaky.Filters.Window = kpi.Window7d
+	flaky.Filters.Page = 2
+	failures := failuresSeeded()
+	failures.StateFilter = kpi.FailuresTabRising
+	failures.Filters.Sort = kpi.SortNameAsc
+	failures.Filters.Window = kpi.Window7d
+	failures.Filters.Limit = 50
+	failures.Filters.Page = 2
+	failuresOut := renderFailures(t, failures, "repo=mattermost/desktop&state=bogus&sort=bogus&window=9y&limit=50&cursor=old&token=login&error_type=UI+Timeout&q=links")
+	for _, tc := range []struct {
+		path, out string
+		want      map[string]string
+	}{
+		{"/kpi/flaky", renderFlaky(t, flaky, "repo=mattermost/desktop&state=bogus&q=stale&sort=bogus&window=9y&cursor=old"),
+			map[string]string{"cursor": "", "state": "new", "q": "login", "sort": "name_asc", "window": "7d", "repo": "mattermost/desktop"}},
+		{"/kpi/failures", failuresOut, map[string]string{
+			"cursor": "", "state": "rising", "token": "login", "error_type": "UI Timeout", "q": "links",
+			"sort": "name_asc", "window": "7d", "limit": "50", "repo": "mattermost/desktop",
+		}},
+	} {
+		for _, rel := range []struct{ rel, page string }{{"next", "3"}, {"prev", "1"}} {
+			m := regexp.MustCompile(`rel="` + rel.rel + `" href="([^"]+)"`).FindStringSubmatch(tc.out)
+			if m == nil {
+				t.Fatalf("%s %s link missing", tc.path, rel.rel)
+			}
+			u, err := url.Parse(html.UnescapeString(m[1]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := u.Query().Get("page"); got != rel.page {
+				t.Errorf("%s %s link page = %q, want %q (%s)", tc.path, rel.rel, got, rel.page, u)
+			}
+			for k, v := range tc.want {
+				if got := u.Query().Get(k); got != v {
+					t.Errorf("%s %s link %s = %q, want %q (%s)", tc.path, rel.rel, k, got, v, u)
+				}
+			}
+			if u.Path != tc.path {
+				t.Errorf("%s %s link path = %q", tc.path, rel.rel, u.Path)
 			}
 		}
-		if u.Path != "/kpi/flaky" {
-			t.Errorf("%s link path = %q", tc.rel, u.Path)
-		}
+	}
+	if !strings.Contains(failuresOut, `name="state" value="rising"`) || !strings.Contains(failuresOut, `name="error_type" value="UI Timeout"`) {
+		t.Error("sort/search/limit forms must carry the active filters as hidden inputs")
 	}
 }
 

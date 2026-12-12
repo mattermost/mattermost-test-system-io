@@ -8,13 +8,6 @@
 
 {{template "kpi-chrome" .Chrome}}
 
-{{if .Banner}}
-<div class="kpi-banner" role="status">
-  <p>Looking for PR E2E? It is now split three ways: this page, <a href="{{.Banner.TriageHref}}" class="kpi-inline-link">AI triage</a>, and the red PR runs list in <a href="{{.Banner.ReportsHref}}" class="kpi-inline-link">Reports</a>.</p>
-  <button type="button" class="kpi-btn" data-kpi-dismiss>Dismiss</button>
-</div>
-{{end}}
-
 {{if or .Scope .CauseLabel}}
 <p class="kpi-muted-text kpi-metric-scope">
   {{if .Scope}}Scoped to {{.Scope}} &middot; <a href="{{.ClearScopeHref}}" class="kpi-inline-link">Clear scope</a>{{end}}

@@ -105,7 +105,7 @@ func renderOverview(t *testing.T, resp kpi.OverviewResponse, rawQuery string) st
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPIOverview(BuildKPIOverviewPage(SiteInfo{}, resp, q, nil, now))
+	out, err := RenderKPI("kpi-overview-content", BuildKPIOverviewPage(SiteInfo{}, resp, q, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPIOverview: %v", err)
 	}

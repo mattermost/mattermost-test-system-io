@@ -319,25 +319,6 @@ func Build(d Deps) chi.Router {
 		webHandler = webH
 	}
 
-	redirectPRs := func(w http.ResponseWriter, r *http.Request) {
-		target := "/kpi/false-red"
-		if r.URL != nil && r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		http.SetCookie(w, &http.Cookie{
-			Name:     "tsio_kpi_from",
-			Value:    "prs",
-			Path:     "/",
-			MaxAge:   60,
-			SameSite: http.SameSiteLaxMode,
-			Secure:   r.TLS != nil,
-		})
-		http.Redirect(w, r, target, http.StatusMovedPermanently)
-	}
-	r.Get("/kpi/prs", redirectPRs)
-	r.Get("/kpi/prs/", redirectPRs)
-
 	if d.HTMLViewEnabled && d.Pool != nil {
 		htmlH := &htmlpage.Handler{
 			Pool: d.Pool,

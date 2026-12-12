@@ -144,13 +144,6 @@
   });
 
   document.addEventListener('click', function (e) {
-    var btn = e.target && e.target.closest ? e.target.closest('button[data-kpi-dismiss]') : null;
-    if (!btn) return;
-    var box = btn.closest('.kpi-banner');
-    if (box) box.remove();
-  });
-
-  document.addEventListener('click', function (e) {
     var t = e.target && e.target.closest ? e.target : null;
     if (!t) return;
     var opener = t.closest('button[data-kpi-dialog-open]');

@@ -1,18 +1,11 @@
 package htmlpage
 
 import (
-	"context"
-	"errors"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
@@ -68,7 +61,7 @@ func triageSeededIndex(now time.Time) kpi.TriageIndexResponse {
 func renderTriageIndex(t *testing.T, resp kpi.TriageIndexResponse, q url.Values) string {
 	t.Helper()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPITriage(BuildKPITriagePage(SiteInfo{}, resp, q, nil, now))
+	out, err := RenderKPI("kpi-triage-index-content", BuildKPITriagePage(SiteInfo{}, resp, q, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPITriage: %v", err)
 	}
@@ -235,7 +228,7 @@ func TestRenderKPITriageDetail_Seeded(t *testing.T) {
 	if !strings.Contains(detail.TriageSummary, trEvilScript) {
 		t.Fatal("fixture must carry the script before escaping")
 	}
-	out, err := RenderKPITriageDetail(BuildKPITriageDetailPage(SiteInfo{}, detail, url.Values{"repo": {"mattermost/mattermost"}}, nil, now))
+	out, err := RenderKPI("kpi-triage-content", BuildKPITriageDetailPage(SiteInfo{}, detail, url.Values{"repo": {"mattermost/mattermost"}}, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPITriageDetail: %v", err)
 	}
@@ -250,8 +243,7 @@ func TestRenderKPITriageDetail_Seeded(t *testing.T) {
 		"aria-label=\"Breadcrumb\"",
 		"aria-current=\"page\">playwright-full-enterprise</span>",
 		"AI Triage Summary",
-		"<div class=\"kpi-triage-md\"><h4>Triage Summary</h4>",
-		"<table class=\"kpi-table kpi-triage-md-table\">",
+		"<pre class=\"kpi-triage-summary\">## Triage Summary\n| Spec | Result |",
 		"&lt;script&gt;alert(1)&lt;/script&gt;",
 		"Recorded Verdicts",
 		"<caption class=\"kpi-sr-only\">Recorded verdicts for this triage group</caption>",
@@ -279,7 +271,7 @@ func TestRenderKPITriageDetail_Seeded(t *testing.T) {
 func TestRenderKPITriageDetail_EmptySummaryAndVerdicts(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	detail := kpi.TriageGroupDetail{ReportGroupID: trGroupID, Repository: "mattermost/mattermost", CreatedAt: now.Add(-time.Hour), TriageURL: "javascript:alert(1)"}
-	out, err := RenderKPITriageDetail(BuildKPITriageDetailPage(SiteInfo{}, detail, url.Values{}, nil, now))
+	out, err := RenderKPI("kpi-triage-content", BuildKPITriageDetailPage(SiteInfo{}, detail, url.Values{}, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPITriageDetail: %v", err)
 	}
@@ -294,130 +286,18 @@ func TestRenderKPITriageDetail_EmptySummaryAndVerdicts(t *testing.T) {
 	}
 }
 
-func TestKPITriageHandlers_Errors(t *testing.T) {
-	for _, h := range []*Handler{{}, {KPI: &kpi.Store{}}} {
-		for name, fn := range map[string]http.HandlerFunc{"index": h.ServeKPITriage, "detail": h.ServeKPITriageDetail} {
-			rec := httptest.NewRecorder()
-			fn(rec, httptest.NewRequest(http.MethodGet, "/kpi/triage/"+trGroupID, nil))
-			if rec.Code != http.StatusServiceUnavailable {
-				t.Errorf("%s nil store: status = %d, want 503", name, rec.Code)
-			}
-		}
+func TestRenderKPITriageDetail_SummaryEscaped(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	detail := kpi.TriageGroupDetail{ReportGroupID: trGroupID, Repository: "mattermost/mattermost", CreatedAt: now.Add(-time.Hour), TriageSummary: "Summary " + trEvilScript}
+	out, err := RenderKPI("kpi-triage-content", BuildKPITriageDetailPage(SiteInfo{}, detail, url.Values{}, nil, now))
+	if err != nil {
+		t.Fatalf("RenderKPITriageDetail: %v", err)
 	}
-
-	h := &Handler{KPI: &kpi.Store{Pool: new(pgxpool.Pool)}}
-	router := chi.NewRouter()
-	router.Get("/kpi/triage", h.ServeKPITriage)
-	router.Get("/kpi/triage/{id}", h.ServeKPITriageDetail)
-	for _, path := range []string{"/kpi/triage?window=%ZZ", "/kpi/triage/not-a-uuid", "/kpi/triage/" + trGroupID + "?window=%ZZ"} {
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET %s: status = %d, want 400", path, rec.Code)
-		}
+	html := string(out)
+	if !strings.Contains(html, `<pre class="kpi-triage-summary">Summary &lt;script&gt;alert(1)&lt;/script&gt;</pre>`) {
+		t.Errorf("triage summary must render escaped inside <pre>:\n%s", html)
 	}
-
-	for _, tc := range []struct {
-		err  error
-		want int
-	}{
-		{kpi.ErrNotFound, http.StatusNotFound},
-		{context.DeadlineExceeded, http.StatusServiceUnavailable},
-		{kpi.ErrOverloaded, http.StatusServiceUnavailable},
-		{errors.New("boom"), http.StatusInternalServerError},
-	} {
-		rec := httptest.NewRecorder()
-		writeKPITriageDetailError(rec, nil, tc.err)
-		if rec.Code != tc.want {
-			t.Errorf("%v: status = %d, want %d", tc.err, rec.Code, tc.want)
-		}
-	}
-}
-
-func TestRenderSafeTriageMarkdown(t *testing.T) {
-	ms := string(renderSafeTriageMarkdown("### Triage Overview\n> Automated PR gate\n\n| Test | Verdict |\n| --- | --- |\n| `login.spec.ts` | **flaky** [PR](https://github.com/mattermost/mattermost/pull/1) |\n\n- Check [bad](javascript:alert(1))\n- <script>alert(1)</script>\n\n<details>\n<summary>Reasoning</summary>\n\nRetry passed on clean agent.\n\n</details>"))
-	for _, want := range []string{
-		`<h5>Triage Overview</h5>`,
-		`<blockquote>Automated PR gate</blockquote>`,
-		`<table class="kpi-table kpi-triage-md-table">`,
-		`<caption class="kpi-sr-only">Table from triage summary</caption>`,
-		`<th scope="col">Test</th>`,
-		`<code>login.spec.ts</code>`,
-		`<strong>flaky</strong>`,
-		`<a href="https://github.com/mattermost/mattermost/pull/1"`,
-		`<details class="kpi-triage-details">`,
-		`<summary>Reasoning</summary>`,
-		`&lt;script&gt;alert(1)&lt;/script&gt;`,
-	} {
-		if !strings.Contains(ms, want) {
-			t.Errorf("missing %q in:\n%s", want, ms)
-		}
-	}
-	for _, forbid := range []string{`<script>`, `href="javascript:`} {
-		if strings.Contains(ms, forbid) {
-			t.Errorf("must not contain %q", forbid)
-		}
-	}
-
-	// # H1, #### H4, #hashtag and a multiline <summary> must not loop forever.
-	edge := string(renderSafeTriageMarkdown("# H1 Title\n#### H4 Sub\n#hashtag line\n<details>\n<summary>\nmultiline summary\n</summary>\n</details>"))
-	for _, want := range []string{`<h4>H1 Title</h4>`, `<h5>H4 Sub</h5>`, `<p>#hashtag line</p>`, `<p>&lt;summary&gt; multiline summary &lt;/summary&gt;</p>`} {
-		if !strings.Contains(edge, want) {
-			t.Errorf("edge missing %q in:\n%s", want, edge)
-		}
-	}
-
-	// Single-line details keep their body; a /kpi/ href with a control char is rejected; tags fold ASCII case only.
-	inline := string(renderSafeTriageMarkdown("<details><summary>Title</summary>inline body</details>\n[bad](/kpi/foo\tbar)\n<DETAILS>\n<SUMMARY>İnfo</SUMMARY>\nbody\n</DETAILS>"))
-	for _, want := range []string{`<summary>Title</summary>`, `<p>inline body</p>`, `<summary>İnfo</summary>`, `<p>body</p>`} {
-		if !strings.Contains(inline, want) {
-			t.Errorf("inline missing %q in:\n%s", want, inline)
-		}
-	}
-	if strings.Contains(inline, `href="/kpi/foo`) {
-		t.Errorf("/kpi/ href with control char must be rejected: %s", inline)
-	}
-
-	hrefRe := regexp.MustCompile(`href="([^"]*)"`)
-	for _, tc := range []struct{ name, md string }{
-		{"mixed-case javascript", "[x](JaVaScRiPt:alert(1))"},
-		{"leading-space javascript", "[x]( javascript:alert(1))"},
-		{"entity-encoded javascript", "[x](&#106;avascript:alert(1))"},
-		{"data uri", "[x](data:text/html,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)"},
-		{"vbscript", "[x](vbscript:msgbox(1))"},
-		{"protocol-relative", "[x](//evil.com/path)"},
-		{"quote in href", "[x](https://ok.example/a\"onmouseover=\"alert(1))"},
-		{"raw img onerror", "<img src=x onerror=alert(1)>"},
-		{"raw svg onload", "<svg onload=alert(1)>"},
-	} {
-		got := string(renderSafeTriageMarkdown(tc.md))
-		low := strings.ToLower(got)
-		for _, forbid := range []string{"<img", "<svg", "<script", `onmouseover="`, `onerror="`, `onload="`} {
-			if strings.Contains(low, forbid) {
-				t.Errorf("%s: must not contain %q in:\n%s", tc.name, forbid, got)
-			}
-		}
-		for _, m := range hrefRe.FindAllStringSubmatch(got, -1) {
-			h := strings.ToLower(m[1])
-			safe := strings.HasPrefix(h, "https://") || strings.HasPrefix(h, "http://") || (strings.HasPrefix(h, "/") && !strings.HasPrefix(h, "//"))
-			if !safe {
-				t.Errorf("%s: unsafe href %q in:\n%s", tc.name, m[1], got)
-			}
-		}
-	}
-	for _, md := range []string{"<img src=x onerror=alert(1)>", "<svg onload=alert(1)>"} {
-		if got := string(renderSafeTriageMarkdown(md)); !strings.Contains(got, "&lt;") {
-			t.Errorf("raw tag must be escaped, got %s", got)
-		}
-	}
-
-	// The cell budget is shared across tables so a huge summary cannot bloat the page.
-	table := "| c1 | c2 | c3 | c4 |\n|---|---|---|---|\n" + strings.Repeat("| a | b | c | d |\n", 600)
-	multi := string(renderSafeTriageMarkdown(table + "\n" + table))
-	if got := strings.Count(multi, "<th>") + strings.Count(multi, "<td>"); got > maxTriageTableCells {
-		t.Errorf("rendered %d cells, limit %d", got, maxTriageTableCells)
-	}
-	if !strings.Contains(multi, "Table truncated to display limit.") {
-		t.Error("missing truncation notice")
+	if strings.Contains(html, trEvilScript) {
+		t.Error("triage summary must not emit a raw <script>")
 	}
 }

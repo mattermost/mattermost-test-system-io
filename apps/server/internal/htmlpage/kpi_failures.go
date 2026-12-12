@@ -2,7 +2,6 @@ package htmlpage
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -86,11 +85,8 @@ type KPIFailuresRow struct {
 
 // KPIFailuresPage is the view model for GET /kpi/failures.
 type KPIFailuresPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome   KPIChrome
-	Notices  []string
 	Subtitle string
 
 	Cards  []KPIFailuresCard
@@ -118,19 +114,6 @@ func kpiFailuresAllowedSorts() []string {
 	out := []string{kpi.SortCountDesc}
 	for _, o := range kpiFailuresSorts {
 		out = append(out, o.Value)
-	}
-	return out
-}
-
-func kpiFailuresHidden(q url.Values, skip string) []KPIHiddenParam {
-	var out []KPIHiddenParam
-	for _, k := range kpiFailuresFormParams {
-		if k == skip {
-			continue
-		}
-		if v := q.Get(k); v != "" {
-			out = append(out, KPIHiddenParam{Name: k, Value: v})
-		}
 	}
 	return out
 }
@@ -300,18 +283,15 @@ func BuildKPIFailuresPage(site SiteInfo, resp kpi.FailuresIndexResponse, q url.V
 	persist := kpiPersistentQuery(qq)
 	s := resp.Summary
 	page := KPIFailuresPage{
-		Site:        site,
-		Title:       "Failure patterns · KPIs · Test System IO",
-		Chrome:      buildKPIChrome(kpiFailuresPath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now),
-		Notices:     notices,
+		KPIPageBase: KPIPageBase{Site: site, Title: "Failure patterns · KPIs · Test System IO", Chrome: buildKPIChrome(kpiFailuresPath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now), Notices: notices},
 		Subtitle:    "Test failures grouped by error signature so one root cause shows up as one row, " + kpiWindowLabel(window) + ".",
 		Cards:       kpiFailuresCards(s),
 		Causes:      kpiFailuresCauses(resp.SharedRootCauses, resp.TokenFilter, qq),
 		Path:        kpiFailuresPath,
 		SearchQuery: resp.SearchQuery,
-		SearchHides: kpiFailuresHidden(qq, "q"),
-		SortHides:   kpiFailuresHidden(qq, "sort"),
-		LimitHides:  kpiFailuresHidden(qq, "limit"),
+		SearchHides: kpiHiddenInputs(qq, kpiFailuresFormParams, "q"),
+		SortHides:   kpiHiddenInputs(qq, kpiFailuresFormParams, "sort"),
+		LimitHides:  kpiHiddenInputs(qq, kpiFailuresFormParams, "limit"),
 		ClearQuery:  kpiQueryWith(kpiFailuresPath, qq, "q", ""),
 		EmptyQuery:  resp.SearchQuery != "",
 		Limits:      kpiLimitOptions(resp.Filters.Limit),
@@ -371,50 +351,20 @@ func BuildKPIFailuresPage(site SiteInfo, resp kpi.FailuresIndexResponse, q url.V
 
 // ServeKPIFailures serves GET /kpi/failures.
 func (h *Handler) ServeKPIFailures(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
+	h.serveKPI(w, r, "failures", "failed to load failure patterns", kpi.AllowlistOptions{
 		DefaultWindow:  kpi.Window30d,
 		DefaultSort:    kpi.SortOccurrencesDesc,
 		AllowedSorts:   kpiFailuresAllowedSorts(),
 		WithPagination: true,
-	})
-	if sq.Filters.Repo != "" {
-		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-	}
-	kpiSyncQuery(q, sq.Filters)
-
-	resp, err := h.KPI.QueryFailuresIndex(ctx, sq.Filters, q.Get("state"), q.Get("error_type"), q.Get("token"), q.Get("q"))
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi failures failed", "failed to load failure patterns", err)
-		return
-	}
-	if next := kpiFailuresRedirectState(q, resp.Summary); next != "" {
-		redirectKPIFailuresState(w, r, q, next)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	html, err := RenderKPIFailures(BuildKPIFailuresPage(h.Site, resp, q, notices, now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi failures render failed", slog.String("error", err.Error()))
+	}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		resp, err := h.KPI.QueryFailuresIndex(ctx, sq.Filters, q.Get("state"), q.Get("error_type"), q.Get("token"), q.Get("q"))
+		if err != nil {
+			return nil, false, err
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
+		if next := kpiFailuresRedirectState(q, resp.Summary); next != "" {
+			redirectKPIFailuresState(w, r, q, next)
+			return nil, false, nil
+		}
+		return kpiRendered(RenderKPI("kpi-failures-content", BuildKPIFailuresPage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+	})
 }

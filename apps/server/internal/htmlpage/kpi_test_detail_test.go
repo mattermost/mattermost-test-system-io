@@ -1,8 +1,6 @@
 package htmlpage
 
 import (
-	"context"
-	"errors"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
@@ -72,7 +67,7 @@ func renderTestDetail(t *testing.T, resp kpi.TestDetailResponse, rawQuery string
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPITestDetail(BuildKPITestDetailPage(SiteInfo{}, resp, q, nil, tdOrigin, now))
+	out, err := RenderKPI("kpi-test-detail-content", BuildKPITestDetailPage(SiteInfo{}, resp, q, nil, tdOrigin, now))
 	if err != nil {
 		t.Fatalf("RenderKPITestDetail: %v", err)
 	}
@@ -216,40 +211,6 @@ func TestBuildKPITestDetailPage_NoZephyrNoRuns(t *testing.T) {
 	}
 	if strings.Contains(out, "Latest report") {
 		t.Error("latest report button rendered without runs")
-	}
-}
-
-func TestServeKPITestDetail_Errors(t *testing.T) {
-	rec := httptest.NewRecorder()
-	(&Handler{}).ServeKPITestDetail(rec, httptest.NewRequest(http.MethodGet, "/kpi/tests/"+tdTestID, nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("no store: status = %d, want 503", rec.Code)
-	}
-
-	router := chi.NewRouter()
-	router.Get("/kpi/tests/{id}", (&Handler{KPI: &kpi.Store{Pool: new(pgxpool.Pool)}}).ServeKPITestDetail)
-	for _, path := range []string{"/kpi/tests/not-a-uuid", "/kpi/tests/" + tdTestID + "?window=%ZZ"} {
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET %s: status = %d, want 400", path, rec.Code)
-		}
-	}
-
-	for _, tc := range []struct {
-		err  error
-		want int
-	}{
-		{kpi.ErrNotFound, http.StatusNotFound},
-		{context.DeadlineExceeded, http.StatusServiceUnavailable},
-		{kpi.ErrOverloaded, http.StatusServiceUnavailable},
-		{errors.New("boom"), http.StatusInternalServerError},
-	} {
-		rec := httptest.NewRecorder()
-		writeKPITestDetailError(rec, nil, tc.err)
-		if rec.Code != tc.want {
-			t.Errorf("%v: status = %d, want %d", tc.err, rec.Code, tc.want)
-		}
 	}
 }
 

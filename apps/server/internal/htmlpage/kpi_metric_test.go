@@ -1,8 +1,6 @@
 package htmlpage
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -73,7 +71,7 @@ func renderMetric(t *testing.T, resp kpi.MetricDetailResponse, slug, rawQuery st
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPIMetric(BuildKPIMetricPage(SiteInfo{}, resp, slug, q, nil, now))
+	out, err := RenderKPI("kpi-metric-content", BuildKPIMetricPage(SiteInfo{}, resp, slug, q, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPIMetric: %v", err)
 	}
@@ -193,22 +191,6 @@ func TestRenderKPIMetric_Scope(t *testing.T) {
 		if !strings.Contains(strings.ReplaceAll(html, "&middot;", "·"), w) {
 			t.Errorf("scoped page missing %q", w)
 		}
-	}
-}
-
-func TestServeKPIMetric_UnknownSlug404(t *testing.T) {
-	h := &Handler{}
-	for _, slug := range []string{"bogus", "false-red", ""} {
-		rec := httptest.NewRecorder()
-		h.ServeKPIMetric(slug)(rec, httptest.NewRequest(http.MethodGet, "/kpi/"+slug, nil))
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("slug %q: status = %d, want 404", slug, rec.Code)
-		}
-	}
-	rec := httptest.NewRecorder()
-	h.ServeKPIMetric("main-pass")(rec, httptest.NewRequest(http.MethodGet, "/kpi/main-pass", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("no store: status = %d, want 503", rec.Code)
 	}
 }
 

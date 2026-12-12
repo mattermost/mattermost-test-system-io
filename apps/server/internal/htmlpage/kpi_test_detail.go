@@ -2,8 +2,6 @@ package htmlpage
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -109,21 +107,17 @@ type KPITestJira struct {
 
 // KPITestDetailPage is the view model for GET /kpi/tests/{id}.
 type KPITestDetailPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome   KPIChrome
-	Notices  []string
 	BackHref string
 
-	Hero      KPITestHero
-	Tiles     []KPITestTile
-	Strip     KPITestStrip
-	Failures  []KPITestFailure
-	Lanes     []KPITestLane
-	Runs      []KPITestRun
-	Jira      KPITestJira
-	HasReport bool
+	Hero     KPITestHero
+	Tiles    []KPITestTile
+	Strip    KPITestStrip
+	Failures []KPITestFailure
+	Lanes    []KPITestLane
+	Runs     []KPITestRun
+	Jira     KPITestJira
 }
 
 func kpiTestState(state string, isFlaky bool) (class, label string) {
@@ -322,7 +316,7 @@ func kpiJiraSummary(resp kpi.TestDetailResponse) string {
 func kpiJiraBody(resp kpi.TestDetailResponse, failures []KPITestFailure, reportURL string) string {
 	s := resp.Summary
 	rate := "N/A"
-	if v, ok := kpiFinite(s.FlakeRate); ok {
+	if v, ok := finite(s.FlakeRate); ok {
 		rate = kpiNum1(v) + "%"
 	}
 	lines := []string{"Test: " + resp.FullTitle}
@@ -373,15 +367,12 @@ func BuildKPITestDetailPage(site SiteInfo, resp kpi.TestDetailResponse, q url.Va
 
 	title := nonEmpty(resp.FullTitle, resp.TestKey)
 	page := KPITestDetailPage{
-		Site:     site,
-		Title:    title + " · KPIs · Test System IO",
-		Chrome:   buildKPIChrome(path, qq, nil, nil, resp.ComputedAt, now),
-		Notices:  slices.Clone(notices),
-		BackHref: kpiQueryWith("/kpi/flaky", persist),
-		Strip:    kpiTestStrip(resp.RunHistory),
-		Failures: kpiTestFailures(resp.HowItFails, persist),
-		Lanes:    kpiTestLanes(resp.WhereItFlakes),
-		Runs:     kpiTestRuns(resp.RecentRuns, now),
+		KPIPageBase: KPIPageBase{Site: site, Title: title + " · KPIs · Test System IO", Chrome: buildKPIChrome(path, qq, nil, nil, resp.ComputedAt, now), Notices: slices.Clone(notices)},
+		BackHref:    kpiQueryWith("/kpi/flaky", persist),
+		Strip:       kpiTestStrip(resp.RunHistory),
+		Failures:    kpiTestFailures(resp.HowItFails, persist),
+		Lanes:       kpiTestLanes(resp.WhereItFlakes),
+		Runs:        kpiTestRuns(resp.RecentRuns, now),
 	}
 
 	where := friendlyRepoName(resp.Repository) + " · " + resp.Framework
@@ -446,58 +437,23 @@ func kpiRequestOrigin(r *http.Request) string {
 	return safeExternalURL(&origin)
 }
 
-func writeKPITestDetailError(w http.ResponseWriter, logger *slog.Logger, err error) {
-	if errors.Is(err, kpi.ErrNotFound) {
-		http.Error(w, "test not found", http.StatusNotFound)
-		return
-	}
-	handleKPIHTMLError(w, logger, "htmlpage kpi test detail failed", "failed to load test detail", err)
-}
-
 // ServeKPITestDetail serves GET /kpi/tests/{id}.
 func (h *Handler) ServeKPITestDetail(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	testID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
-	if err != nil {
-		http.Error(w, "invalid test id", http.StatusBadRequest)
-		return
-	}
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{DefaultWindow: kpi.Window30d})
-	if sq.Filters.Repo != "" {
-		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-	}
-	kpiSyncQuery(q, sq.Filters)
-
-	resp, err := h.KPI.QueryTestDetail(ctx, testID, sq.Filters)
-	if err != nil {
-		writeKPITestDetailError(w, h.Logger, err)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	html, err := RenderKPITestDetail(BuildKPITestDetailPage(h.Site, resp, q, notices, kpiRequestOrigin(r), now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi test detail render failed", slog.String("error", err.Error()))
+	h.serveKPI(w, r, "test detail", "failed to load test detail", kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		testID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+		if err != nil {
+			http.Error(w, "invalid test id", http.StatusBadRequest)
+			return nil, false, nil
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	// The Jira body embeds the request origin; keep shared caches from serving one scheme's copy for another.
-	w.Header().Set("Vary", "X-Forwarded-Proto")
-	writeKPIHTML(w, html)
+		resp, err := h.KPI.QueryTestDetail(ctx, testID, sq.Filters)
+		if err != nil {
+			return nil, false, err
+		}
+		html, cacheable, err := kpiRendered(RenderKPI("kpi-test-detail-content", BuildKPITestDetailPage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), kpiRequestOrigin(r), now)))
+		if err == nil {
+			// The Jira body embeds the request origin; keep shared caches from serving one scheme's copy for another.
+			w.Header().Set("Vary", "X-Forwarded-Proto")
+		}
+		return html, cacheable, err
+	})
 }

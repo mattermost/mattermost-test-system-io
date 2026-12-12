@@ -113,7 +113,7 @@ func TestLineChartGeometry(t *testing.T) {
 			}
 			for _, l := range got.Lines {
 				for _, p := range l.Points {
-					if p.Y < got.PlotTop || p.Y > got.PlotBottom || p.X < got.PlotLeft || p.X > got.PlotRight {
+					if p.Y < chartPadT || p.Y > (chartH-chartPadB) || p.X < got.PlotLeft || p.X > got.PlotRight {
 						t.Fatalf("point outside plot: %+v", p)
 					}
 				}
@@ -121,7 +121,7 @@ func TestLineChartGeometry(t *testing.T) {
 			if got.HasTarget != (tc.target != nil) {
 				t.Fatalf("HasTarget = %v", got.HasTarget)
 			}
-			if got.HasTarget && (got.TargetY < got.PlotTop || got.TargetY > got.PlotBottom) {
+			if got.HasTarget && (got.TargetY < chartPadT || got.TargetY > (chartH-chartPadB)) {
 				t.Fatalf("TargetY %v outside plot", got.TargetY)
 			}
 		})
@@ -134,8 +134,8 @@ func TestLineChartSinglePointCenteredNoSegment(t *testing.T) {
 	if strings.Contains(l.Path, "L") {
 		t.Fatalf("single point must not draw a segment: %q", l.Path)
 	}
-	if l.Points[0].X != 570 {
-		t.Fatalf("x = %v, want centered 570", l.Points[0].X)
+	if mid := (got.PlotLeft + got.PlotRight) / 2; l.Points[0].X != mid {
+		t.Fatalf("x = %v, want centered %v", l.Points[0].X, mid)
 	}
 	if l.Points[0].Title != "Jan 2 · a: 5%" {
 		t.Fatalf("title = %q", l.Points[0].Title)
@@ -169,7 +169,6 @@ func TestBarChartGeometry(t *testing.T) {
 	tests := []struct {
 		name      string
 		series    []ChartSeries
-		stacked   bool
 		wantEmpty bool
 		wantBars  int
 		lastTick  string
@@ -180,18 +179,13 @@ func TestBarChartGeometry(t *testing.T) {
 		{name: "single bar", series: []ChartSeries{{Values: []*float64{fp(4)}}}, wantBars: 1, lastTick: "4"},
 		{name: "zero values", series: []ChartSeries{{Values: []*float64{fp(0), fp(0)}}}, wantBars: 2, lastTick: "1"},
 		{
-			name: "grouped", wantBars: 4, lastTick: "4",
-			series: []ChartSeries{{Values: []*float64{fp(1), fp(2)}}, {Values: []*float64{fp(3), fp(4)}}},
-		},
-		{
-			name: "stacked sums into domain", stacked: true, wantBars: 4, lastTick: "10",
+			name: "stacked sums into domain", wantBars: 4, lastTick: "10",
 			series: []ChartSeries{{Values: []*float64{fp(4), fp(2)}}, {Values: []*float64{fp(6), fp(3)}}},
 		},
-		{name: "negative", series: []ChartSeries{{Values: []*float64{fp(-3), fp(2)}}}, wantBars: 2, lastTick: "2"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := BarChart([]string{"a", "b", "c"}, tc.series, tc.stacked, "")
+			got := BarChart([]string{"a", "b", "c"}, tc.series, "")
 			if got.Empty != tc.wantEmpty {
 				t.Fatalf("Empty = %v", got.Empty)
 			}
@@ -208,7 +202,7 @@ func TestBarChartGeometry(t *testing.T) {
 				t.Fatalf("last tick %q, want %q", last, tc.lastTick)
 			}
 			for _, b := range got.Bars {
-				if b.H < 0 || b.Y < got.PlotTop || b.Y+b.H > got.PlotBottom+0.2 {
+				if b.H < 0 || b.Y < chartPadT || b.Y+b.H > (chartH-chartPadB)+0.2 {
 					t.Fatalf("bar outside plot: %+v", b)
 				}
 			}
@@ -218,7 +212,7 @@ func TestBarChartGeometry(t *testing.T) {
 
 func TestBarChartCountsUseIntegerTicks(t *testing.T) {
 	for _, v := range []float64{0, 1, 2} {
-		got := BarChart([]string{"a"}, []ChartSeries{{Values: []*float64{fp(v)}}}, false, "")
+		got := BarChart([]string{"a"}, []ChartSeries{{Values: []*float64{fp(v)}}}, "")
 		for _, tick := range got.YTicks {
 			if strings.Contains(tick.Label, ".") {
 				t.Errorf("max %v: non-integer y tick %q", v, tick.Label)
@@ -228,7 +222,7 @@ func TestBarChartCountsUseIntegerTicks(t *testing.T) {
 }
 
 func TestBarChartTinyNonZeroStaysVisible(t *testing.T) {
-	got := BarChart([]string{"a", "b", "c"}, []ChartSeries{{Values: []*float64{fp(1), fp(5000), fp(0)}}}, false, "")
+	got := BarChart([]string{"a", "b", "c"}, []ChartSeries{{Values: []*float64{fp(1), fp(5000), fp(0)}}}, "")
 	if got.Bars[0].H < 1 {
 		t.Fatalf("count 1 next to 5000 must be visible: %+v", got.Bars[0])
 	}
@@ -241,23 +235,13 @@ func TestBarChartTinyNonZeroStaysVisible(t *testing.T) {
 }
 
 func TestBarChartStackedBarsTouch(t *testing.T) {
-	got := BarChart([]string{"a"}, []ChartSeries{{Values: []*float64{fp(4)}}, {Values: []*float64{fp(6)}}}, true, "")
+	got := BarChart([]string{"a"}, []ChartSeries{{Values: []*float64{fp(4)}}, {Values: []*float64{fp(6)}}}, "")
 	lower, upper := got.Bars[0], got.Bars[1]
 	if math.Abs((upper.Y+upper.H)-lower.Y) > 0.11 {
 		t.Fatalf("stack gap: lower=%+v upper=%+v", lower, upper)
 	}
 	if lower.X != upper.X || lower.W != upper.W {
 		t.Fatalf("stacked bars must share x/width")
-	}
-}
-
-func TestBarChartNegativeBelowBaseline(t *testing.T) {
-	got := BarChart([]string{"a", "b"}, []ChartSeries{{Values: []*float64{fp(-3), fp(2)}}}, false, "")
-	if got.Bars[0].Y < got.BaseY-0.11 {
-		t.Fatalf("negative bar must start at baseline: %+v base=%v", got.Bars[0], got.BaseY)
-	}
-	if got.Bars[1].Y+got.Bars[1].H > got.BaseY+0.11 {
-		t.Fatalf("positive bar must end at baseline: %+v base=%v", got.Bars[1], got.BaseY)
 	}
 }
 
@@ -319,7 +303,7 @@ func TestChartDateLabel(t *testing.T) {
 func TestChartPartialsRender(t *testing.T) {
 	line := LineChart([]string{"Jan 2", "Jan 9"}, []ChartSeries{{Label: "Main", Class: "kpi-series-1", Values: []*float64{fp(90), nil}}}, fp(95), "%")
 	line.Title = "Main pass rate"
-	bar := BarChart([]string{"Jan 2"}, []ChartSeries{{Label: "Fail", Class: "kpi-series-2", Values: []*float64{fp(3)}}}, true, "")
+	bar := BarChart([]string{"Jan 2"}, []ChartSeries{{Label: "Fail", Class: "kpi-series-2", Values: []*float64{fp(3)}}}, "")
 	bar.Title = "Failures"
 	spark := Sparkline([]*float64{fp(1), fp(2)})
 	spark.Title = "Trend"

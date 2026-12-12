@@ -2,10 +2,7 @@ package htmlpage
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"html/template"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -72,11 +69,8 @@ type KPITriageConfRow struct {
 
 // KPITriagePage is the view model for GET /kpi/triage.
 type KPITriagePage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome         KPIChrome
-	Notices        []string
 	Subtitle       string
 	Scope          string
 	ClearScopeHref string
@@ -112,11 +106,8 @@ type KPITriageBadge struct {
 
 // KPITriageDetailPage is the view model for GET /kpi/triage/{report_group_id}.
 type KPITriageDetailPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome      KPIChrome
-	Notices     []string
 	Breadcrumbs []Crumb
 	BackHref    string
 
@@ -128,7 +119,7 @@ type KPITriageDetailPage struct {
 	RunHref     string
 	TriageURL   string
 
-	Summary    template.HTML
+	Summary    string
 	HasSummary bool
 	Verdicts   []KPITriageVerdictView
 }
@@ -255,7 +246,7 @@ func kpiTriageWeekly(weeks []kpi.TriageWeeklyCount, title string) (BarChartData,
 	if anyOther {
 		series = append(series, ChartSeries{Label: "Other", Class: "kpi-series-other", Values: other})
 	}
-	chart := BarChart(labels, series, true, "")
+	chart := BarChart(labels, series, "")
 	chart.Title = title
 	return chart, table, !chart.Empty
 }
@@ -309,15 +300,12 @@ func BuildKPITriagePage(site SiteInfo, resp kpi.TriageIndexResponse, q url.Value
 	sampleWindow := kpiWindowLabel(window)
 
 	page := KPITriagePage{
-		Site:           site,
-		Title:          "AI triage · KPIs · Test System IO",
-		Chrome:         buildKPIChrome(kpiTriagePath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now),
-		Notices:        slices.Clone(notices),
+		KPIPageBase:    KPIPageBase{Site: site, Title: "AI triage · KPIs · Test System IO", Chrome: buildKPIChrome(kpiTriagePath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now), Notices: slices.Clone(notices)},
 		Subtitle:       "How often AI unblocks or blocks red PR runs, and where verdicts need review, " + sampleWindow + ".",
 		Scope:          scope,
 		ClearScopeHref: kpiQueryWith(kpiTriagePath, qq, "repo", "", "platform", "", "lane", ""),
 		Path:           kpiTriagePath,
-		LimitHides:     kpiHiddenParamsWith(qq, "verdict"),
+		LimitHides:     kpiHiddenInputs(qq, append(slices.Clone(kpiPersistentParams), "verdict"), ""),
 		Limits:         kpiLimitOptions(resp.Filters.Limit),
 	}
 	if resp.SampleSize > 0 {
@@ -422,10 +410,7 @@ func BuildKPITriageDetailPage(site SiteInfo, detail kpi.TriageGroupDetail, q url
 	backHref := kpiQueryWith(kpiTriagePath, persist)
 
 	return KPITriageDetailPage{
-		Site:    site,
-		Title:   lane + " · AI triage · KPIs · Test System IO",
-		Chrome:  buildKPIChrome(path, qq, nil, nil, detail.ComputedAt, now),
-		Notices: slices.Clone(notices),
+		KPIPageBase: KPIPageBase{Site: site, Title: lane + " · AI triage · KPIs · Test System IO", Chrome: buildKPIChrome(path, qq, nil, nil, detail.ComputedAt, now), Notices: slices.Clone(notices)},
 		Breadcrumbs: []Crumb{
 			{Label: "KPIs", Href: kpiQueryWith(kpiPathOverview, persist)},
 			{Label: "AI triage", Href: backHref},
@@ -439,7 +424,7 @@ func BuildKPITriageDetailPage(site SiteInfo, detail kpi.TriageGroupDetail, q url
 		RecordedRel: recRel,
 		RunHref:     safeRunHref(detail.RunURL),
 		TriageURL:   safeExternalURL(&triageURL),
-		Summary:     renderSafeTriageMarkdown(detail.TriageSummary),
+		Summary:     detail.TriageSummary,
 		HasSummary:  strings.TrimSpace(detail.TriageSummary) != "",
 		Verdicts:    buildKPITriageVerdictViews(persist, detail.Verdicts, now),
 	}
@@ -447,93 +432,32 @@ func BuildKPITriageDetailPage(site SiteInfo, detail kpi.TriageGroupDetail, q url
 
 // ServeKPITriage serves GET /kpi/triage.
 func (h *Handler) ServeKPITriage(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
+	h.serveKPI(w, r, "triage", "failed to load AI triage", kpi.AllowlistOptions{
 		DefaultWindow:  kpi.Window30d,
 		DefaultSort:    kpi.SortCreatedDesc,
 		WithPagination: true,
-	})
-	if sq.Filters.Repo != "" {
-		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-	}
-	kpiSyncQuery(q, sq.Filters)
-
-	resp, err := h.KPI.QueryTriageIndex(ctx, sq.Filters, q.Get("verdict"))
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi triage failed", "failed to load AI triage", err)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	html, err := RenderKPITriage(BuildKPITriagePage(h.Site, resp, q, notices, now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi triage render failed", slog.String("error", err.Error()))
+	}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		resp, err := h.KPI.QueryTriageIndex(ctx, sq.Filters, q.Get("verdict"))
+		if err != nil {
+			return nil, false, err
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
-}
-
-func writeKPITriageDetailError(w http.ResponseWriter, logger *slog.Logger, err error) {
-	if errors.Is(err, kpi.ErrNotFound) {
-		http.Error(w, "triage run not found", http.StatusNotFound)
-		return
-	}
-	handleKPIHTMLError(w, logger, "htmlpage kpi triage detail failed", "failed to load triage summary", err)
+		return kpiRendered(RenderKPI("kpi-triage-index-content", BuildKPITriagePage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+	})
 }
 
 // ServeKPITriageDetail serves GET /kpi/triage/{id}.
 func (h *Handler) ServeKPITriageDetail(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	groupID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
-	if err != nil {
-		http.Error(w, "invalid report group id", http.StatusBadRequest)
-		return
-	}
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{DefaultWindow: kpi.Window30d})
-	kpiSyncQuery(q, sq.Filters)
-	q.Set("window", nonEmpty(sq.Filters.Window, kpi.Window30d))
-
-	detail, err := h.KPI.QueryTriageSummaryByGroup(ctx, groupID)
-	if err != nil {
-		writeKPITriageDetailError(w, h.Logger, err)
-		return
-	}
-	html, err := RenderKPITriageDetail(BuildKPITriageDetailPage(h.Site, detail, q, sq.Notices, now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi triage detail render failed", slog.String("error", err.Error()))
+	h.serveKPI(w, r, "triage detail", "failed to load triage summary", kpi.AllowlistOptions{DefaultWindow: kpi.Window30d}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		groupID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+		if err != nil {
+			http.Error(w, "invalid report group id", http.StatusBadRequest)
+			return nil, false, nil
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	writeKPIHTML(w, html)
+		q.Set("window", nonEmpty(sq.Filters.Window, kpi.Window30d))
+		detail, err := h.KPI.QueryTriageSummaryByGroup(ctx, groupID)
+		if err != nil {
+			return nil, false, err
+		}
+		return kpiRendered(RenderKPI("kpi-triage-content", BuildKPITriageDetailPage(h.Site, detail, q, sq.Notices, now)))
+	})
 }

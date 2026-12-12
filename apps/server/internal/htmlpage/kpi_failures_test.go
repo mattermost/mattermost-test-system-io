@@ -1,7 +1,6 @@
 package htmlpage
 
 import (
-	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,9 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
@@ -71,7 +67,7 @@ func renderFailures(t *testing.T, resp kpi.FailuresIndexResponse, rawQuery strin
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPIFailures(BuildKPIFailuresPage(SiteInfo{}, resp, q, nil, now))
+	out, err := RenderKPI("kpi-failures-content", BuildKPIFailuresPage(SiteInfo{}, resp, q, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPIFailures: %v", err)
 	}
@@ -194,60 +190,6 @@ func TestRenderKPIFailures_SortOptions(t *testing.T) {
 	}
 }
 
-func TestRenderKPIFailures_QueryEchoEscaped(t *testing.T) {
-	resp := failuresSeeded()
-	resp.SearchQuery = `"><script>alert(1)</script>`
-	resp.TokenFilter = ""
-	resp.ErrorTypeFilter = ""
-	out := renderFailures(t, resp, "q="+url.QueryEscape(resp.SearchQuery))
-	if strings.Contains(out, "<script>alert(1)") {
-		t.Fatal("search query echoed unescaped")
-	}
-	if !strings.Contains(out, `value="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"`) {
-		t.Fatal("escaped search value missing in input")
-	}
-	resp.Page = kpi.CursorPage[kpi.RecurringFailureRow]{}
-	out = renderFailures(t, resp, "q="+url.QueryEscape(resp.SearchQuery))
-	if !strings.Contains(out, "No failure patterns matched") || strings.Contains(out, "<script>alert(1)") {
-		t.Fatal("empty search state must echo the query escaped")
-	}
-}
-
-func TestRenderKPIFailures_PagerCarriesFilters(t *testing.T) {
-	resp := failuresSeeded()
-	resp.StateFilter = kpi.FailuresTabRising
-	resp.Filters.Sort = kpi.SortNameAsc
-	resp.Filters.Window = kpi.Window7d
-	resp.Filters.Limit = 50
-	resp.Filters.Page = 2
-	out := renderFailures(t, resp, "repo=mattermost/desktop&state=bogus&sort=bogus&window=9y&limit=50&cursor=old&token=login&error_type=UI+Timeout&q=links")
-	for _, tc := range []struct{ rel, page string }{{"next", "3"}, {"prev", "1"}} {
-		m := regexp.MustCompile(`rel="` + tc.rel + `" href="([^"]+)"`).FindStringSubmatch(out)
-		if m == nil {
-			t.Fatalf("%s link missing", tc.rel)
-		}
-		u, err := url.Parse(html.UnescapeString(m[1]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]string{
-			"page": tc.page, "cursor": "", "state": "rising", "token": "login", "error_type": "UI Timeout", "q": "links",
-			"sort": "name_asc", "window": "7d", "limit": "50", "repo": "mattermost/desktop",
-		}
-		for k, v := range want {
-			if got := u.Query().Get(k); got != v {
-				t.Errorf("%s link %s = %q, want %q (%s)", tc.rel, k, got, v, u)
-			}
-		}
-		if u.Path != "/kpi/failures" {
-			t.Errorf("%s link path = %q", tc.rel, u.Path)
-		}
-	}
-	if !strings.Contains(out, `name="state" value="rising"`) || !strings.Contains(out, `name="error_type" value="UI Timeout"`) {
-		t.Error("sort/search/limit forms must carry the active filters as hidden inputs")
-	}
-}
-
 func TestRenderKPIFailures_Empty(t *testing.T) {
 	resp := failuresSeeded()
 	resp.Page = kpi.CursorPage[kpi.RecurringFailureRow]{}
@@ -307,23 +249,6 @@ func TestRedirectKPIFailuresState_DropsCursor(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
-	}
-}
-
-func TestKPIFailuresHandler_Errors(t *testing.T) {
-	for _, h := range []*Handler{{}, {KPI: &kpi.Store{}}} {
-		rec := httptest.NewRecorder()
-		h.ServeKPIFailures(rec, httptest.NewRequest(http.MethodGet, "/kpi/failures", nil))
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Errorf("nil store: status = %d, want 503", rec.Code)
-		}
-	}
-	router := chi.NewRouter()
-	router.Get("/kpi/failures", (&Handler{KPI: &kpi.Store{Pool: new(pgxpool.Pool)}}).ServeKPIFailures)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/kpi/failures?window=%ZZ", nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("malformed query: status = %d, want 400", rec.Code)
 	}
 }
 

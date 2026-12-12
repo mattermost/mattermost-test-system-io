@@ -245,7 +245,7 @@
     <span class="kpi-panel-subtitle">Summary written by the AI triage run for this pull request</span>
   </header>
   {{if .HasSummary}}
-  <div class="kpi-triage-md">{{.Summary}}</div>
+  <pre class="kpi-triage-summary">{{.Summary}}</pre>
   {{else}}
   <p class="kpi-card-empty">No Markdown workflow summary stored for this run. Individual recorded verdicts are listed below.</p>
   {{end}}

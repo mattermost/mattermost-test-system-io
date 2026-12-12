@@ -1,17 +1,10 @@
 package htmlpage
 
 import (
-	"context"
-	"errors"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 )
@@ -87,7 +80,7 @@ func renderFailureDetail(t *testing.T, resp kpi.FailureDetailResponse, rawQuery 
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	out, err := RenderKPIFailureDetail(BuildKPIFailureDetailPage(SiteInfo{}, resp, q, nil, now))
+	out, err := RenderKPI("kpi-failure-content", BuildKPIFailureDetailPage(SiteInfo{}, resp, q, nil, now))
 	if err != nil {
 		t.Fatalf("RenderKPIFailureDetail: %v", err)
 	}
@@ -193,41 +186,8 @@ func TestRenderKPIFailureDetail_SmallSampleAndEmptyDaily(t *testing.T) {
 			t.Errorf("must not contain %q", forbid)
 		}
 	}
-}
-
-func TestKPIFailureDetailHandler_Errors(t *testing.T) {
-	rec := httptest.NewRecorder()
-	(&Handler{}).ServeKPIFailureDetail(rec, httptest.NewRequest(http.MethodGet, "/kpi/failures/"+fxSigID, nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("no store: status = %d, want 503", rec.Code)
-	}
-
-	router := chi.NewRouter()
-	router.Get("/kpi/failures/{id}", (&Handler{KPI: &kpi.Store{Pool: new(pgxpool.Pool)}}).ServeKPIFailureDetail)
-	for _, path := range []string{"/kpi/failures/not-a-uuid", "/kpi/failures/" + fxSigID + "?window=%ZZ"} {
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET %s: status = %d, want 400", path, rec.Code)
-		}
-	}
-
-	for _, tc := range []struct {
-		err  error
-		want int
-	}{
-		{kpi.ErrNotFound, http.StatusNotFound},
-		{context.DeadlineExceeded, http.StatusServiceUnavailable},
-		{kpi.ErrOverloaded, http.StatusServiceUnavailable},
-		{errors.New("boom"), http.StatusInternalServerError},
-	} {
-		rec := httptest.NewRecorder()
-		writeKPIFailureDetailError(rec, nil, tc.err)
-		if rec.Code != tc.want {
-			t.Errorf("%v: status = %d, want %d", tc.err, rec.Code, tc.want)
-		}
-		if tc.want == http.StatusNotFound && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
-			t.Errorf("not found must be plain text, got %q", rec.Header().Get("Content-Type"))
-		}
+	d := 50.0
+	if got, isLow := formatFailureRate(&d, 2, 40); !isLow || got != "5% (2 of 40)" {
+		t.Fatalf("formatFailureRate(&50, 2, 40) = (%q, %v), want (5%% (2 of 40), true)", got, isLow)
 	}
 }

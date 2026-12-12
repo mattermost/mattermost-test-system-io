@@ -2,7 +2,6 @@ package htmlpage
 
 import (
 	"context"
-	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -16,8 +15,6 @@ import (
 
 const (
 	kpiFalseRedPath  = "/kpi/false-red"
-	kpiFromPRsCookie = "tsio_kpi_from"
-	kpiFromPRsValue  = "prs"
 	kpiFalseRedLanes = "/reports?event=pr&status=failed"
 )
 
@@ -32,12 +29,6 @@ var (
 		{kpi.CausePRSpecific, "PR-specific", "Only this PR is failing, so it is likely a real problem in the change", "kpi-fr-pr", false},
 	}
 )
-
-// KPIFalseRedBanner is the notice shown when the page was reached through the legacy /kpi/prs 301.
-type KPIFalseRedBanner struct {
-	TriageHref  string
-	ReportsHref string
-}
 
 // KPIFalseRedHero is the graded hero card and the definition aside.
 type KPIFalseRedHero struct {
@@ -125,13 +116,9 @@ type KPIFalseRedTestRow struct {
 
 // KPIFalseRedPage is the view model for GET /kpi/false-red.
 type KPIFalseRedPage struct {
-	Site  SiteInfo
-	Title string
+	KPIPageBase
 
-	Chrome   KPIChrome
-	Notices  []string
 	Subtitle string
-	Banner   *KPIFalseRedBanner
 	BackHref string
 
 	Scope          string
@@ -182,9 +169,12 @@ func kpiLimitOptions(limit int) []KPIFilterOption {
 	return out
 }
 
-func kpiHiddenParamsWith(q url.Values, extra string) []KPIHiddenParam {
+func kpiHiddenInputs(q url.Values, keys []string, skip string) []KPIHiddenParam {
 	var out []KPIHiddenParam
-	for _, k := range append(slices.Clone(kpiPersistentParams), extra) {
+	for _, k := range keys {
+		if k == skip {
+			continue
+		}
 		if v := q.Get(k); v != "" {
 			out = append(out, KPIHiddenParam{Name: k, Value: v})
 		}
@@ -332,7 +322,7 @@ func kpiFalseRedTests(items []kpi.FalseRedTestSummary, persist url.Values) []KPI
 
 // BuildKPIFalseRedPage maps a FalseRedResponse into the page view model. q is the request query
 // already synced to the sanitized scope filters; window, cause and limit are synced here.
-func BuildKPIFalseRedPage(site SiteInfo, resp kpi.FalseRedResponse, q url.Values, notices []string, fromPRs bool, now time.Time) KPIFalseRedPage {
+func BuildKPIFalseRedPage(site SiteInfo, resp kpi.FalseRedResponse, q url.Values, notices []string, now time.Time) KPIFalseRedPage {
 	qq := url.Values{}
 	for k, v := range q {
 		qq[k] = slices.Clone(v)
@@ -354,17 +344,14 @@ func BuildKPIFalseRedPage(site SiteInfo, resp kpi.FalseRedResponse, q url.Values
 	persist := kpiPersistentQuery(qq)
 
 	page := KPIFalseRedPage{
-		Site:           site,
-		Title:          "PR false-red rate · KPIs · Test System IO",
-		Chrome:         buildKPIChrome(kpiFalseRedPath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now),
-		Notices:        slices.Clone(notices),
+		KPIPageBase:    KPIPageBase{Site: site, Title: "PR false-red rate · KPIs · Test System IO", Chrome: buildKPIChrome(kpiFalseRedPath, qq, resp.FilterOptions.Repos, resp.FilterOptions.Platforms, resp.ComputedAt, now), Notices: slices.Clone(notices)},
 		Subtitle:       "PR runs that went E2E red, then passed on rerun with no code change, " + kpiWindowLabel(window) + ".",
 		Scope:          kpiMetricScope(resp.Filters),
 		ClearScopeHref: kpiQueryWith(kpiFalseRedPath, qq, "repo", "", "platform", "", "lane", ""),
 		ClearCauseHref: kpiQueryWith(kpiFalseRedPath, qq, "cause", ""),
 		BackHref:       kpiQueryWith(kpiOverviewPath, persist),
 		Path:           kpiFalseRedPath,
-		LimitHides:     kpiHiddenParamsWith(qq, "cause"),
+		LimitHides:     kpiHiddenInputs(qq, append(slices.Clone(kpiPersistentParams), "cause"), ""),
 		FlakyHref:      kpiQueryWith("/kpi/flaky", persist),
 		Hero:           kpiFalseRedHero(resp),
 		ByRepo:         kpiFalseRedRepoRows(resp.ByRepo, persist),
@@ -374,9 +361,6 @@ func BuildKPIFalseRedPage(site SiteInfo, resp kpi.FalseRedResponse, q url.Values
 	}
 	if resp.SampleSize > 0 {
 		page.Subtitle += " Based on " + kpiInt(resp.SampleSize) + " " + pluralWord(resp.SampleSize, "run", "runs") + "."
-	}
-	if fromPRs {
-		page.Banner = &KPIFalseRedBanner{TriageHref: kpiQueryWith("/kpi/triage", persist), ReportsHref: kpiFalseRedLanes}
 	}
 	if resp.CauseFilter != "" {
 		page.CauseLabel = kpiFalseRedReasonLabel(resp.CauseFilter)
@@ -399,75 +383,17 @@ func BuildKPIFalseRedPage(site SiteInfo, resp kpi.FalseRedResponse, q url.Values
 	return page
 }
 
-func kpiFromPRsRequested(r *http.Request, q url.Values) (show, hasCookie bool) {
-	if c, err := r.Cookie(kpiFromPRsCookie); err == nil && c.Value == kpiFromPRsValue {
-		return true, true
-	}
-	return q.Get("from") == kpiFromPRsValue, false
-}
-
-func clearKPIFromPRsCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     kpiFromPRsCookie,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   r.TLS != nil,
-	})
-}
-
 // ServeKPIFalseRed serves GET /kpi/false-red.
 func (h *Handler) ServeKPIFalseRed(w http.ResponseWriter, r *http.Request) {
-	if h.KPI == nil || h.KPI.Pool == nil {
-		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
-	defer cancel()
-
-	q, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
+	h.serveKPI(w, r, "false-red", "failed to load false-red rate", kpi.AllowlistOptions{
 		DefaultWindow:  kpi.Window30d,
 		DefaultSort:    kpi.SortCreatedDesc,
 		WithPagination: true,
-	})
-	if sq.Filters.Repo != "" {
-		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
-	}
-	kpiSyncQuery(q, sq.Filters)
-
-	resp, err := h.KPI.QueryFalseRed(ctx, sq.Filters, q.Get("cause"), sq.Cursor)
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi false-red failed", "failed to load false-red rate", err)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	fromPRs, hasCookie := kpiFromPRsRequested(r, q)
-	html, err := RenderKPIFalseRed(BuildKPIFalseRedPage(h.Site, resp, q, notices, fromPRs, now))
-	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi false-red render failed", slog.String("error", err.Error()))
+	}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		resp, err := h.KPI.QueryFalseRed(ctx, sq.Filters, q.Get("cause"), sq.Cursor)
+		if err != nil {
+			return nil, false, err
 		}
-		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	if hasCookie {
-		clearKPIFromPRsCookie(w, r)
-	}
-	if fromPRs {
-		writeHTML(w, html)
-		return
-	}
-	// The banner depends on tsio_kpi_from; a cached banner-less copy must not answer the redirect.
-	w.Header().Set("Vary", "Cookie")
-	writeKPIHTML(w, html)
+		return kpiRendered(RenderKPI("kpi-false-red-content", BuildKPIFalseRedPage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+	})
 }

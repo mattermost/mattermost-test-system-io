@@ -1,8 +1,6 @@
 package htmlpage
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -63,11 +61,10 @@ func TestRenderKPIFalseRed(t *testing.T) {
 	q := url.Values{"repo": {"mattermost/mattermost"}, "cause": {"flaky_rerun"}, "limit": {"25"}}
 
 	tests := []struct {
-		name    string
-		resp    kpi.FalseRedResponse
-		fromPRs bool
-		want    []string
-		forbid  []string
+		name   string
+		resp   kpi.FalseRedResponse
+		want   []string
+		forbid []string
 	}{
 		{
 			name: "populated",
@@ -111,12 +108,6 @@ func TestRenderKPIFalseRed(t *testing.T) {
 			forbid: []string{`<script>alert(1)</script>`, `evil.example`, `phish.example`, `class="kpi-banner"`, `(lower bound)`, `settled (>24h)`, `(minimum estimate)`},
 		},
 		{
-			name:    "banner when arriving from prs",
-			resp:    frSeededResponse(now),
-			fromPRs: true,
-			want:    []string{`class="kpi-banner" role="status"`, `Looking for PR E2E?`, `href="/kpi/triage?`, `href="/reports?event=pr&amp;status=failed"`, `<button type="button" class="kpi-btn" data-kpi-dismiss>`},
-		},
-		{
 			name: "empty",
 			resp: kpi.FalseRedResponse{Filters: kpi.FilterParams{Window: kpi.Window30d}},
 			want: []string{
@@ -130,8 +121,8 @@ func TestRenderKPIFalseRed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			page := BuildKPIFalseRedPage(SiteInfo{}, tc.resp, q, nil, tc.fromPRs, now)
-			out, err := RenderKPIFalseRed(page)
+			page := BuildKPIFalseRedPage(SiteInfo{}, tc.resp, q, nil, now)
+			out, err := RenderKPI("kpi-false-red-content", page)
 			if err != nil {
 				t.Fatalf("RenderKPIFalseRed: %v", err)
 			}
@@ -155,7 +146,7 @@ func TestBuildKPIFalseRedPageLinksAndMix(t *testing.T) {
 	resp := frSeededResponse(now)
 	q := url.Values{"repo": {"mattermost/mattermost"}, "cause": {"flaky_rerun"}, "limit": {"50"}, "from": {"prs"}, "cursor": {"old"}}
 	resp.Filters.Limit = 50
-	page := BuildKPIFalseRedPage(SiteInfo{}, resp, q, nil, true, now)
+	page := BuildKPIFalseRedPage(SiteInfo{}, resp, q, nil, now)
 
 	t.Run("filters survive pagination and drop from", func(t *testing.T) {
 		for _, href := range []string{page.Pager.NextHref, page.Pager.PrevHref} {
@@ -217,40 +208,5 @@ func TestKPIFalseRedReasonLabel(t *testing.T) {
 		if got := kpiFalseRedReasonLabel(tc.in); got != tc.want {
 			t.Errorf("kpiFalseRedReasonLabel(%q) = %q, want %q", tc.in, got, tc.want)
 		}
-	}
-}
-
-func TestKPIFromPRsBannerSignal(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		target     string
-		cookie     string
-		wantShow   bool
-		wantCookie bool
-	}{
-		{"neither", "/kpi/false-red", "", false, false},
-		{"query", "/kpi/false-red?from=prs", "", true, false},
-		{"other query value", "/kpi/false-red?from=x", "", false, false},
-		{"cookie", "/kpi/false-red", "prs", true, true},
-		{"other cookie value", "/kpi/false-red", "x", false, false},
-		{"both", "/kpi/false-red?from=prs", "prs", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
-			if tc.cookie != "" {
-				req.AddCookie(&http.Cookie{Name: kpiFromPRsCookie, Value: tc.cookie})
-			}
-			show, hasCookie := kpiFromPRsRequested(req, req.URL.Query())
-			if show != tc.wantShow || hasCookie != tc.wantCookie {
-				t.Fatalf("kpiFromPRsRequested = (%v, %v), want (%v, %v)", show, hasCookie, tc.wantShow, tc.wantCookie)
-			}
-		})
-	}
-
-	rec := httptest.NewRecorder()
-	clearKPIFromPRsCookie(rec, httptest.NewRequest(http.MethodGet, "/kpi/false-red", nil))
-	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != kpiFromPRsCookie || cookies[0].MaxAge >= 0 || cookies[0].Path != "/" || cookies[0].SameSite != http.SameSiteLaxMode {
-		t.Fatalf("clear cookie = %+v, want expired %s on / with SameSite=Lax", cookies, kpiFromPRsCookie)
 	}
 }

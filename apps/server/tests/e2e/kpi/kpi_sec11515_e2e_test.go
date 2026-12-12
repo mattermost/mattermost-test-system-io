@@ -1781,19 +1781,6 @@ func TestSEC11515_HandComputedUnifiedKPIFixtureSuite(t *testing.T) {
 	if strings.Contains(strings.ToLower(detailRaw), "blocked") || strings.Contains(detailRaw, "Fixed") {
 		t.Fatal("unified QueryFailureDetail violated copy guardrails")
 	}
-
-	// Verify /kpi/prs 301 redirect preserves filter params.
-	noRedir := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	redirResp, rerr := noRedir.Get(env.ServerURL + "/kpi/prs?app=mattermost&window=14d") //nolint:gosec
-	if rerr != nil {
-		t.Fatalf("GET /kpi/prs redirect: %v", rerr)
-	}
-	_ = redirResp.Body.Close()
-	if redirResp.StatusCode != http.StatusMovedPermanently || redirResp.Header.Get("Location") != "/kpi/false-red?app=mattermost&window=14d" {
-		t.Fatalf("GET /kpi/prs redirect = (%d, %q)", redirResp.StatusCode, redirResp.Header.Get("Location"))
-	}
 }
 
 func postJSONStatus(t *testing.T, url, bearer string, body any) (int, []byte) {

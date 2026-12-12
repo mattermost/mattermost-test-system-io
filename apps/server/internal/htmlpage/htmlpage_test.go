@@ -316,6 +316,21 @@ func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
 	}
 }
 
+func TestHomeJSLiveFragmentURLUsesFullPageQuery(t *testing.T) {
+	start := strings.Index(homeJS, "function liveFragmentURL()")
+	if start < 0 {
+		t.Fatal("liveFragmentURL not found in home.js")
+	}
+	body := homeJS[start:]
+	if end := strings.Index(body, "\n  }\n"); end >= 0 {
+		body = body[:end]
+	}
+	const want = "return '/reports/fragment/home-live' + location.search;"
+	if !strings.Contains(body, want) || strings.Contains(body, "URLSearchParams") {
+		t.Errorf("liveFragmentURL must forward the page's full query unchanged (%s), got:\n%s", want, body)
+	}
+}
+
 func TestServeHomeAndRepoRejectOverflowingPage(t *testing.T) {
 	h := &Handler{
 		Pool: new(pgxpool.Pool),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -52,16 +53,20 @@ type homeRequestParams struct {
 }
 
 func parseHomeRequestParams(rawQ string) (homeRequestParams, error) {
-	q, rawNotices := kpi.ParseRawQueryPermissive(rawQ)
-	limit := 50
-	offset := 0
-	if p := q.Get("page"); p != "" {
+	params := parseHomeFilterParams(rawQ)
+	params.limit = 50
+	if p := params.query.Get("page"); p != "" {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 1 || n > maxHTMLPage {
 			return homeRequestParams{}, errors.New("invalid page")
 		}
-		offset = (n - 1) * limit
+		params.offset = (n - 1) * params.limit
 	}
+	return params, nil
+}
+
+func parseHomeFilterParams(rawQ string) homeRequestParams {
+	q, rawNotices := kpi.ParseRawQueryPermissive(rawQ)
 	repoFilter, branchF, repoBranchNotices := reports.ParseRepositoryAndBranchFiltersWithNotices(q)
 	repository := repoFilter.Value()
 	branchFilter := branchF.Value()
@@ -77,14 +82,12 @@ func parseHomeRequestParams(rawQ string) (homeRequestParams, error) {
 		kpi.AppendNoticeUnique(&notices, n)
 	}
 	return homeRequestParams{
-		limit:        limit,
-		offset:       offset,
 		repository:   repository,
 		branchFilter: branchFilter,
 		runFilters:   runFilters,
 		notices:      notices,
 		query:        q,
-	}, nil
+	}
 }
 
 // ServeHome serves GET / and /reports.
@@ -225,18 +228,14 @@ func (h *Handler) ServeHomeLiveFragment(w http.ResponseWriter, r *http.Request) 
 	if r.URL != nil {
 		rawQ = r.URL.RawQuery
 	}
-	q, _ := kpi.ParseRawQueryPermissive(rawQ)
-	repoFilter, branchF, _ := reports.ParseRepositoryAndBranchFiltersWithNotices(q)
-	repository := repoFilter.Value()
-	branchFilter := branchF.Value()
-	if repository != "" {
-		if options, err := reports.LoadBranchFilterOptions(r.Context(), h.Pool, repository); err == nil {
-			branchFilter = reports.ResolveBranchFilter(branchFilter, options)
+	params := parseHomeFilterParams(rawQ)
+	if params.repository != "" {
+		if options, err := reports.LoadBranchFilterOptions(r.Context(), h.Pool, params.repository); err == nil {
+			params.branchFilter = reports.ResolveBranchFilter(params.branchFilter, options)
 		}
 	}
-	runFilters := reports.ParseRunFilterParams(q)
-	runFilters.E2ELanes = h.KPIE2ELanes
-	rows, err := BuildHomeLiveRowsWithRuleFiltered(r.Context(), h.Pool, repository, branchFilter, runFilters, h.StatusRule)
+	params.runFilters.E2ELanes = h.KPIE2ELanes
+	rows, err := BuildHomeLiveRowsWithRuleFiltered(r.Context(), h.Pool, params.repository, params.branchFilter, params.runFilters, h.StatusRule)
 	if err != nil {
 		if h.Logger != nil {
 			h.Logger.Warn("htmlpage home live fragment failed", slog.String("error", err.Error()))
@@ -390,52 +389,72 @@ func (h *Handler) ServeRunDispatchLiveFragment(w http.ResponseWriter, r *http.Re
 
 // ServeKPIOverview serves GET /kpi.
 func (h *Handler) ServeKPIOverview(w http.ResponseWriter, r *http.Request) {
+	h.serveKPI(w, r, "overview", "failed to load kpi overview", kpi.AllowlistOptions{
+		DefaultWindow: kpi.Window30d,
+		DefaultSort:   kpi.SortLaneAsc,
+		AllowedSorts:  []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
+	}, func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error) {
+		resp, err := h.KPI.QueryOverview(ctx, sq.Filters, q.Get("metric"))
+		if err != nil {
+			return nil, false, err
+		}
+		html, cacheable, err := kpiRendered(RenderKPI("kpi-overview-content", BuildKPIOverviewPage(h.Site, resp, q, kpiMergeNotices(sq.Notices, resp.Notices), now)))
+		return html, cacheable && !resp.Degraded, err
+	})
+}
+
+var errKPIRender = errors.New("kpi render failed")
+
+func (h *Handler) serveKPI(w http.ResponseWriter, r *http.Request, name, userMsg string, opts kpi.AllowlistOptions, run func(ctx context.Context, sq kpi.SanitizedQuery, q url.Values, now time.Time) ([]byte, bool, error)) {
 	if h.KPI == nil || h.KPI.Pool == nil {
 		http.Error(w, "kpi pages unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	q, err := parseRawQuery(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), kpiQueryTimeout)
 	defer cancel()
 
-	rawQ, err := parseRawQuery(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
 	now := h.KPI.NowTime()
-	sq := kpi.ParseKPIQuery(rawQ, now, kpi.AllowlistOptions{
-		DefaultWindow: kpi.Window30d,
-		DefaultSort:   kpi.SortLaneAsc,
-		AllowedSorts:  []string{kpi.SortLaneAsc, kpi.SortPassRateAsc, kpi.SortPassRateDesc, kpi.SortDurationDesc, kpi.SortDurationAsc},
-	})
-	q := rawQ
+	sq := kpi.ParseKPIQuery(q, now, opts)
 	if sq.Filters.Repo != "" {
 		h.KPI.ValidateRepoFilter(ctx, &sq.Filters, &sq.Notices)
 	}
 	kpiSyncQuery(q, sq.Filters)
 
-	resp, err := h.KPI.QueryOverview(ctx, sq.Filters, q.Get("metric"))
-	if err != nil {
-		handleKPIHTMLError(w, h.Logger, "htmlpage kpi overview failed", "failed to load kpi overview", err)
-		return
-	}
-	notices := slices.Clone(sq.Notices)
-	for _, n := range resp.Notices {
-		kpi.AppendNoticeUnique(&notices, n)
-	}
-	html, err := RenderKPIOverview(BuildKPIOverviewPage(h.Site, resp, q, notices, now))
-	if err != nil {
+	html, cacheable, err := run(ctx, sq, q, now)
+	switch {
+	case errors.Is(err, errKPIRender):
 		if h.Logger != nil {
-			h.Logger.Warn("htmlpage kpi overview render failed", slog.String("error", err.Error()))
+			h.Logger.Warn("htmlpage kpi "+name+" render failed", slog.String("error", err.Error()))
 		}
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
-		return
-	}
-	if resp.Degraded {
+	case err != nil:
+		handleKPIHTMLError(w, h.Logger, "htmlpage kpi "+name+" failed", userMsg, err)
+	case html == nil:
+	case cacheable:
+		writeKPIHTML(w, html)
+	default:
 		writeHTML(w, html)
-		return
 	}
-	writeKPIHTML(w, html)
+}
+
+func kpiRendered(html []byte, err error) ([]byte, bool, error) {
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %w", errKPIRender, err)
+	}
+	return html, true, nil
+}
+
+func kpiMergeNotices(base, extra []string) []string {
+	out := slices.Clone(base)
+	for _, n := range extra {
+		kpi.AppendNoticeUnique(&out, n)
+	}
+	return out
 }
 
 func parseRawQuery(r *http.Request) (url.Values, error) {
@@ -450,6 +469,10 @@ func parseRawQuery(r *http.Request) (url.Values, error) {
 }
 
 func handleKPIHTMLError(w http.ResponseWriter, logger *slog.Logger, logMsg, userMsg string, err error) {
+	if errors.Is(err, kpi.ErrNotFound) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, kpi.ErrOverloaded) {
 		if logger != nil {
 			logger.Warn(logMsg+" (overloaded/timeout)", slog.String("error", err.Error()))

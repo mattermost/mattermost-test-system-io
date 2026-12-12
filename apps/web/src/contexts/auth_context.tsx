@@ -17,8 +17,8 @@ interface AuthContextValue {
   loading: boolean;
   /** Redirect to GitHub OAuth login */
   login: () => void;
-  /** Logout and clear session */
-  logout: () => Promise<void>;
+  /** Logout; resolves true only when the server confirmed revocation (user is then cleared) */
+  logout: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -30,41 +30,35 @@ async function tryRefresh(): Promise<boolean> {
       method: 'POST',
       credentials: 'include',
     });
-    return response.ok;
+    // 409: another tab rotated the shared cookie moments ago; the browser now holds the new one.
+    return response.ok || response.status === 409;
   } catch {
     return false;
   }
 }
 
-/** Fetch user info, auto-refreshing if the access token is expired. */
+/** Fetch user info, auto-refreshing if the access token is expired and a refresh token is present. */
 async function fetchUserWithRefresh(): Promise<AuthUser | null> {
   try {
     let response = await fetch(`${API_URL}/auth/me`, {
       credentials: 'include',
     });
+    if (!response.ok) return null;
 
-    // If access token expired, try refreshing
-    if (response.status === 401 || (response.ok && !(await response.clone().json()).user)) {
-      // Only try refresh if we got a non-error response with null user
-      // (expired access token) — not on hard 401s from other causes
-    }
+    const data = await response.json();
+    if (data.user) return data.user;
+    if (!data.can_refresh) return null;
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data.user) return data.user;
-    }
-
-    // Access token might be expired — try refresh
+    // Access token expired but a refresh token exists — rotate session and retry /auth/me.
     const refreshed = await tryRefresh();
     if (!refreshed) return null;
 
-    // Retry /auth/me with the new access token
     response = await fetch(`${API_URL}/auth/me`, {
       credentials: 'include',
     });
     if (response.ok) {
-      const data = await response.json();
-      return data.user || null;
+      const retryData = await response.json();
+      return retryData.user || null;
     }
 
     return null;
@@ -96,18 +90,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.href = `${API_URL}/auth/github`;
   }, []);
 
+  const reconcileAfterFailedLogout = useCallback(async () => {
+    try {
+      // Reconcile local UI state directly without calling /auth/refresh.
+      const meResp = await fetch(`${API_URL}/auth/me`, {
+        credentials: 'include',
+      });
+      if (!meResp.ok) return;
+      const meData = await meResp.json();
+      setUser(meData.user || null);
+    } catch {
+      // Keep current user state if reconciliation fails.
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     try {
-      await fetch(`${API_URL}/auth/logout`, {
+      const response = await fetch(`${API_URL}/auth/logout`, {
         method: 'POST',
         credentials: 'include',
       });
+      if (!response.ok) {
+        await reconcileAfterFailedLogout();
+        return false;
+      }
     } catch {
-      // Ignore errors
+      await reconcileAfterFailedLogout();
+      return false;
     }
     setUser(null);
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
-  }, []);
+    return true;
+  }, [reconcileAfterFailedLogout]);
 
   return (
     <AuthContext.Provider value={{ user, loading, login, logout }}>{children}</AuthContext.Provider>

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/mattermost/mattermost-test-system-io/apps/server/migrations"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
@@ -42,17 +41,12 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 		}
 	}
 
-	downSQL, err := migrations.FS.ReadFile("000034_run_context.down.sql")
-	if err != nil {
-		t.Fatalf("read down migration: %v", err)
-	}
-	upSQL, err := migrations.FS.ReadFile("000034_run_context.up.sql")
-	if err != nil {
-		t.Fatalf("read up migration: %v", err)
-	}
-	if _, err := env.Pool.Exec(t.Context(), string(downSQL)); err != nil {
-		t.Fatalf("exec down migration: %v", err)
-	}
+	down38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.down.sql")
+	up38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.up.sql")
+	downSQL := testenv.ReadMigration(t, "000034_run_context.down.sql")
+	upSQL := testenv.ReadMigration(t, "000034_run_context.up.sql")
+	env.MustExec(t, down38SQL)
+	env.MustExec(t, downSQL)
 
 	// Seed pre-000034 report_groups rows and verify backfill SQL classifies every case.
 	type seedRow struct {
@@ -85,9 +79,8 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 		}
 	}
 
-	if _, err := env.Pool.Exec(t.Context(), string(upSQL)); err != nil {
-		t.Fatalf("re-exec up migration: %v", err)
-	}
+	env.MustExec(t, upSQL)
+	env.MustExec(t, up38SQL)
 
 	for _, s := range seeds {
 		var gotStage string

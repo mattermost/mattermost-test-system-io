@@ -6,6 +6,8 @@ package kpie2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,24 +22,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/session"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
+func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	down39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.down.sql")
-	up39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.up.sql")
-	upSQL := testenv.ReadMigration(t, "000038_kpi_rollups.up.sql")
-	downSQL := testenv.ReadMigration(t, "000038_kpi_rollups.down.sql")
+	down40SQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.down.sql")
+	up40SQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.up.sql")
+	upSQL := testenv.ReadMigration(t, "000039_kpi_rollups.up.sql")
+	downSQL := testenv.ReadMigration(t, "000039_kpi_rollups.down.sql")
 	if strings.Contains(strings.ToUpper(upSQL+downSQL), "CONCURRENTLY") {
-		t.Fatal("000038 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
+		t.Fatal("000039 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
-	// 000038 must add no index to test_cases or suites: compare their index inventory without and with it.
+	// 000039 must add no index to test_cases or suites: compare their index inventory without and with it.
 	rawIndexes := func() []string {
 		t.Helper()
 		rows, err := env.Pool.Query(ctx, `
@@ -83,16 +86,16 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 
 	assertRegclass(true)
 
-	env.MustExec(t, down39SQL)
+	env.MustExec(t, down40SQL)
 	env.MustExec(t, downSQL)
 	assertRegclass(false)
 	without := rawIndexes()
 
 	env.MustExec(t, upSQL)
-	env.MustExec(t, up39SQL)
+	env.MustExec(t, up40SQL)
 	assertRegclass(true)
 	if with := rawIndexes(); !slices.Equal(without, with) {
-		t.Fatalf("000038 changed test_cases/suites indexes:\nwithout: %v\nwith:    %v", without, with)
+		t.Fatalf("000039 changed test_cases/suites indexes:\nwithout: %v\nwith:    %v", without, with)
 	}
 	for _, def := range rawIndexes() {
 		for _, banned := range []string{"kpi", "test_id", "signature_id"} {
@@ -129,6 +132,7 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	now := time.Now().UTC()
 
 	apiKey := env.IssueAPIKey(t, "kpi-lifecycle")
+	adminTok := adminSession(t, env)
 	sigFP := strings.Repeat("a", 64)
 
 	var sigID uuid.UUID
@@ -321,7 +325,7 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 
 	// 5. DELETE /api/v1/reports/{id} recomputes daily and commit rollups cleanly.
-	if status := doReq(t, ctx, http.MethodDelete, env.ServerURL+"/api/v1/reports/"+gid.String(), apiKey, nil); status != http.StatusNoContent {
+	if status := doDelete(t, ctx, env.ServerURL+"/api/v1/reports/"+gid.String(), adminTok); status != http.StatusNoContent {
 		t.Fatalf("delete status = %d, want 204", status)
 	}
 
@@ -333,7 +337,7 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 
 	// Deleting a missing group returns 404.
-	if status := doReq(t, ctx, http.MethodDelete, env.ServerURL+"/api/v1/reports/"+uuid.NewString(), apiKey, nil); status != http.StatusNotFound {
+	if status := doDelete(t, ctx, env.ServerURL+"/api/v1/reports/"+uuid.NewString(), adminTok); status != http.StatusNotFound {
 		t.Fatalf("delete missing status = %d, want 404", status)
 	}
 }
@@ -344,6 +348,7 @@ func TestKPI_ConcurrentDeleteVsVerdictRefreshLeavesZeroOrphans(t *testing.T) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	now := time.Now().UTC()
 	apiKey := env.IssueAPIKey(t, "kpi-delete-race")
+	adminTok := adminSession(t, env)
 
 	var sigID uuid.UUID
 	if err := env.Pool.QueryRow(ctx, `
@@ -413,7 +418,7 @@ func TestKPI_ConcurrentDeleteVsVerdictRefreshLeavesZeroOrphans(t *testing.T) {
 	if len(supParsed.Verdicts) != 1 || supParsed.Verdicts[0].SupersededID == nil {
 		t.Fatalf("expected 1 superseded verdict with superseded_id != nil, got %s", string(supBody))
 	}
-	if status := doReq(t, ctx, http.MethodDelete, env.ServerURL+"/api/v1/reports/"+detGID.String(), apiKey, nil); status != http.StatusNoContent {
+	if status := doDelete(t, ctx, env.ServerURL+"/api/v1/reports/"+detGID.String(), adminTok); status != http.StatusNoContent {
 		t.Fatalf("deterministic delete status = %d, want 204", status)
 	}
 	assertUnknownGroupBadRequest := func(raw []byte) error {
@@ -514,7 +519,7 @@ func TestKPI_ConcurrentDeleteVsVerdictRefreshLeavesZeroOrphans(t *testing.T) {
 				time.Sleep(time.Duration((idx%4)+1) * time.Millisecond)
 			}
 			req, _ := http.NewRequestWithContext(raceCtx, http.MethodDelete, env.ServerURL+"/api/v1/reports/"+groupID.String(), nil)
-			req.Header.Set("X-API-Key", apiKey)
+			req.AddCookie(&http.Cookie{Name: session.CookieName, Value: adminTok})
 			resp, err := client.Do(req)
 			if err != nil {
 				errCh <- fmt.Errorf("delete %s: %w", groupID, err)
@@ -556,6 +561,42 @@ func countRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table stri
 		t.Fatalf("count %s: %v", table, err)
 	}
 	return n
+}
+
+// adminSession inserts an admin user with a live session and returns its token; API keys cannot delete reports.
+func adminSession(t *testing.T, env *testenv.Env) string {
+	t.Helper()
+	var uid uuid.UUID
+	if err := env.Pool.QueryRow(context.Background(),
+		`INSERT INTO users (github_id, github_login, role) VALUES ($1, $2, 'admin') RETURNING id`,
+		time.Now().UnixNano(), "kpi-admin-"+uuid.NewString()[:8]).Scan(&uid); err != nil {
+		t.Fatalf("insert admin user: %v", err)
+	}
+	tok := session.TokenPrefix + uuid.NewString()
+	sum := sha256.Sum256([]byte(tok))
+	if _, err := env.Pool.Exec(context.Background(),
+		`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '1 hour')`,
+		hex.EncodeToString(sum[:]), uid); err != nil {
+		t.Fatalf("insert admin session: %v", err)
+	}
+	return tok
+}
+
+func doDelete(t *testing.T, ctx context.Context, url, sessionTok string) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		t.Fatalf("new DELETE %s: %v", url, err)
+	}
+	req.AddCookie(&http.Cookie{Name: session.CookieName, Value: sessionTok})
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("DELETE %s: %v", url, err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }
 
 // doReq sends an authenticated request and returns the status code; body may be nil.

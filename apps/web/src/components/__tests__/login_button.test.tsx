@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { LoginButton } from '../login_button';
 import { AuthProvider, useAuth } from '@/contexts/auth_context';
@@ -16,8 +16,14 @@ function renderButton() {
   return render(
     <AuthProvider>
       <LoginButton />
+      <LoadingProbe />
     </AuthProvider>
   );
+}
+
+function LoadingProbe() {
+  const { loading } = useAuth();
+  return loading ? null : <span data-testid="loaded" />;
 }
 
 function LoginTrigger() {
@@ -52,10 +58,10 @@ describe('LoginButton', () => {
   ])('%s', async (_name, cfg, shown) => {
     config = cfg;
     renderButton();
+    await screen.findByTestId('loaded');
     if (shown) {
       expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     } else {
-      await waitFor(() => expect(fetch).toHaveBeenCalled());
       expect(screen.queryByRole('button')).toBeNull();
     }
   });
@@ -65,8 +71,10 @@ describe('LoginButton', () => {
     render(
       <AuthProvider>
         <LoginTrigger />
+        <LoadingProbe />
       </AuthProvider>
     );
+    await screen.findByTestId('loaded');
     fireEvent.click(screen.getByRole('button', { name: 'go' }));
     expect(window.location.href).toBe(`${API_URL}/auth/login`);
   });

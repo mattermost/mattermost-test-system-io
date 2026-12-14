@@ -336,7 +336,7 @@ func (c Config) validateEntra() error {
 	if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
 		return errors.New("TSIO_ENTRA_REDIRECT_URL must be https unless the host is localhost or 127.0.0.1")
 	}
-	if _, err := entra.ParseCredential([]byte(c.EntraClientCertPEM)); err != nil {
+	if _, err := entra.ParseCredential([]byte(c.EntraClientCertPEM)); err != nil && !errors.Is(err, entra.ErrCertificateExpired) {
 		return fmt.Errorf("TSIO_ENTRA_CLIENT_CERT_PEM: %w", err)
 	}
 	return nil

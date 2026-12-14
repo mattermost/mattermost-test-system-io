@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -318,5 +319,25 @@ func TestVerifyIDTokenStalledJWKSTimesOut(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("verification took %s, want under 1s", elapsed)
+	}
+}
+
+func TestParseCredentialExpiry(t *testing.T) {
+	bundle := func(notBefore, notAfter time.Time, certKey, pemKey *rsa.PrivateKey) []byte {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "tsio-test"}, NotBefore: notBefore, NotAfter: notAfter}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &certKey.PublicKey, certKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(pemKey)})...)
+	}
+	key := genKey(t)
+	now := time.Now()
+	if _, err := ParseCredential(bundle(now.Add(-48*time.Hour), now.Add(-time.Hour), key, key)); !errors.Is(err, ErrCertificateExpired) {
+		t.Fatalf("expired err = %v, want ErrCertificateExpired", err)
+	}
+	if _, err := ParseCredential(bundle(now.Add(-time.Hour), now.Add(time.Hour), key, genKey(t))); err == nil || errors.Is(err, ErrCertificateExpired) {
+		t.Fatalf("mismatched err = %v, want non-expiry error", err)
 	}
 }

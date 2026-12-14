@@ -429,7 +429,7 @@ Before deploying with Entra enabled:
 
 #### 5.5 Certificate rotation
 
-The server refuses to start when the configured certificate is expired, so rotate before expiry (at least 30 days ahead).
+The server logs a warning at startup when the certificate expires within 30 days. Once it is expired, Entra sign-in is disabled with an error log naming `TSIO_ENTRA_CLIENT_CERT_PEM` while reads and CI keep working, so rotate before expiry (at least 30 days ahead).
 
 1. Generate a new pair (5.2) and send the new public certificate to IT. Entra accepts several certificates on one registration, so keep the old one.
 2. Confirm IT has uploaded it and note the new thumbprint.
@@ -443,7 +443,11 @@ Open a PR that removes the `tenantId` and `clientId` values from `infra/lib/conf
 
 #### 5.7 Break-glass: immediate offboarding
 
-Removing a user's assignment in Entra stops new sign-ins, but existing sessions live until expiry (12h by default). To cut access immediately, run against the production database. Find the user first:
+Removing a user's assignment in Entra stops new sign-ins, but existing sessions live until expiry (12h by default). To cut access immediately, do these in order:
+
+1. Ask IT to remove the user's assignment (or block sign-in for the account) and wait for confirmation. This stops new sessions; revoking first would let the user sign in again before the assignment is gone.
+2. Wait about 5 minutes so any sign-in already in progress finishes (the login flow cookie lives 10 minutes at most; waiting the full 10 is safest).
+3. Run against the production database. Find the user first:
 
 ```sql
 SELECT id, email, role FROM users WHERE lower(email) = lower('person@example.com');
@@ -456,7 +460,7 @@ DELETE FROM refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE us
 COMMIT;
 ```
 
-Also ask IT to remove the user's assignment, otherwise the user can sign in again.
+4. Run the revoke transaction once more after 10 minutes, or check that `SELECT count(*) FROM sessions WHERE user_id = '<user-id>' AND revoked_at IS NULL AND expires_at > now()` returns 0.
 
 ## Prerequisites
 

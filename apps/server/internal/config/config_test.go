@@ -419,7 +419,7 @@ func TestValidateEntra(t *testing.T) {
 		{"tenant uppercase guid", func(c *Config) { c.EntraTenantID = "ABCDEF12-2222-3333-4444-555555555555" }, "TSIO_ENTRA_TENANT_ID"},
 		{"http remote redirect", func(c *Config) { c.EntraRedirectURL = "http://tsio.example/cb" }, "TSIO_ENTRA_REDIRECT_URL"},
 		{"relative redirect", func(c *Config) { c.EntraRedirectURL = "/cb" }, "TSIO_ENTRA_REDIRECT_URL"},
-		{"expired cert", func(c *Config) { c.EntraClientCertPEM = expired }, "expired"},
+		{"expired cert", func(c *Config) { c.EntraClientCertPEM = expired }, ""},
 		{"mismatched cert and key", func(c *Config) { c.EntraClientCertPEM = mismatched }, "TSIO_ENTRA_CLIENT_CERT_PEM"},
 		{"garbage cert", func(c *Config) { c.EntraClientCertPEM = "nope" }, "TSIO_ENTRA_CLIENT_CERT_PEM"},
 	}

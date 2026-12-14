@@ -38,6 +38,10 @@ const (
 	assertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 )
 
+// ErrCertificateExpired is wrapped by ParseCredential when the certificate is
+// past its NotAfter.
+var ErrCertificateExpired = errors.New("entra: certificate expired")
+
 // Config is the static configuration of one Entra app registration.
 type Config struct {
 	TenantID    string
@@ -92,8 +96,8 @@ func Endpoints(tenantID string) oidc.ProviderConfig {
 }
 
 // ParseCredential reads a PEM bundle holding the certificate and its RSA
-// private key, and rejects a mismatched pair or a certificate outside its
-// validity window.
+// private key, and rejects a mismatched pair or a certificate not yet valid.
+// An expired certificate yields an error wrapping ErrCertificateExpired.
 func ParseCredential(pemBytes []byte) (*Credential, error) {
 	pair, err := tls.X509KeyPair(pemBytes, pemBytes)
 	if err != nil {
@@ -112,7 +116,7 @@ func ParseCredential(pemBytes []byte) (*Credential, error) {
 		return nil, fmt.Errorf("entra: certificate not valid before %s", cert.NotBefore.UTC().Format(time.RFC3339))
 	}
 	if !now.Before(cert.NotAfter) {
-		return nil, fmt.Errorf("entra: certificate expired at %s", cert.NotAfter.UTC().Format(time.RFC3339))
+		return nil, fmt.Errorf("%w at %s", ErrCertificateExpired, cert.NotAfter.UTC().Format(time.RFC3339))
 	}
 	sum := sha256.Sum256(cert.Raw)
 	return &Credential{cert: cert, key: key, x5t: base64.RawURLEncoding.EncodeToString(sum[:])}, nil

@@ -193,7 +193,12 @@ describe("Infrastructure", () => {
     }
 
     test("is off when Entra is unset", () => {
-      for (const t of [templates.stagingApp, templates.productionApp]) {
+      const unset = createTemplates({
+        ...testConfig,
+        staging: { ...testConfig.staging, entra: undefined },
+        production: { ...testConfig.production, entra: undefined },
+      });
+      for (const t of [unset.stagingApp, unset.productionApp]) {
         const body = containerDefinition(t);
         expect(body).not.toContain("TSIO_ENTRA_");
         expect(body).not.toContain("TSIO_CORS_ALLOWED_ORIGINS");

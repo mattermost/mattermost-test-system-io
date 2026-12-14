@@ -41,10 +41,13 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 		}
 	}
 
+	down39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.down.sql")
+	up39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.up.sql")
 	down38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.down.sql")
 	up38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.up.sql")
 	downSQL := testenv.ReadMigration(t, "000034_run_context.down.sql")
 	upSQL := testenv.ReadMigration(t, "000034_run_context.up.sql")
+	env.MustExec(t, down39SQL)
 	env.MustExec(t, down38SQL)
 	env.MustExec(t, downSQL)
 
@@ -81,6 +84,7 @@ func TestRunContext_MigrationBackfillAndAppsSeed(t *testing.T) {
 
 	env.MustExec(t, upSQL)
 	env.MustExec(t, up38SQL)
+	env.MustExec(t, up39SQL)
 
 	for _, s := range seeds {
 		var gotStage string

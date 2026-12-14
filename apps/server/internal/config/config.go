@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/entra"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
@@ -52,13 +54,21 @@ type Config struct {
 	GitHubOAuthClientSecret string `env:"TSIO_GITHUB_OAUTH_CLIENT_SECRET,unset"`
 	GitHubOAuthRedirectURL  string `env:"TSIO_GITHUB_OAUTH_REDIRECT_URL"`
 
+	// Microsoft Entra ID sign-in. Enabled when any TSIO_ENTRA_* is set; then all
+	// four are required. The credential is a PEM bundle holding the client
+	// certificate and its RSA private key.
+	EntraTenantID      string `env:"TSIO_ENTRA_TENANT_ID"`
+	EntraClientID      string `env:"TSIO_ENTRA_CLIENT_ID"`
+	EntraRedirectURL   string `env:"TSIO_ENTRA_REDIRECT_URL"`
+	EntraClientCertPEM string `env:"TSIO_ENTRA_CLIENT_CERT_PEM,unset"`
+
 	GitHubActionsOIDCIssuer string `env:"TSIO_GITHUB_ACTIONS_OIDC_ISSUER" envDefault:"https://token.actions.githubusercontent.com"`
 	// Empty audience disables aud-claim validation. Production MUST set this
 	// to the server's expected audience to prevent cross-service token replay.
 	GitHubActionsOIDCAudience string `env:"TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE" envDefault:""`
 
 	SessionSecret       string        `env:"TSIO_SESSION_SECRET,required,unset"`
-	SessionTTL          time.Duration `env:"TSIO_SESSION_TTL" envDefault:"720h"`
+	SessionTTL          time.Duration `env:"TSIO_SESSION_TTL" envDefault:"12h"`
 	RefreshTokenTTL     time.Duration `env:"TSIO_REFRESH_TOKEN_TTL" envDefault:"720h"`
 	APIKeyRotationGrace time.Duration `env:"TSIO_APIKEY_ROTATION_GRACE" envDefault:"24h"`
 
@@ -291,6 +301,43 @@ func (c Config) validate() error {
 		if c.GitHubOAuthClientID != "" {
 			return errors.New("TSIO_GITHUB_OAUTH_CLIENT_ID must be empty when TSIO_ENVIRONMENT is production or staging")
 		}
+	}
+	return c.validateEntra()
+}
+
+func (c Config) validateEntra() error {
+	settings := []struct{ name, value string }{
+		{"TSIO_ENTRA_TENANT_ID", c.EntraTenantID},
+		{"TSIO_ENTRA_CLIENT_ID", c.EntraClientID},
+		{"TSIO_ENTRA_REDIRECT_URL", c.EntraRedirectURL},
+		{"TSIO_ENTRA_CLIENT_CERT_PEM", c.EntraClientCertPEM},
+	}
+	var missing []string
+	for _, s := range settings {
+		if s.value == "" {
+			missing = append(missing, s.name)
+		}
+	}
+	if len(missing) == len(settings) {
+		return nil
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("TSIO_ENTRA_* must be set together; missing %v", missing)
+	}
+	if id, err := uuid.Parse(c.EntraTenantID); err != nil || id.String() != c.EntraTenantID {
+		// Lowercase only: the pinned issuer and the tid check compare exactly, and Entra emits lowercase.
+		return fmt.Errorf("TSIO_ENTRA_TENANT_ID %q must be a lowercase tenant GUID", c.EntraTenantID)
+	}
+	u, err := url.Parse(c.EntraRedirectURL)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("TSIO_ENTRA_REDIRECT_URL %q must be an absolute URL", c.EntraRedirectURL)
+	}
+	loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
+	if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
+		return errors.New("TSIO_ENTRA_REDIRECT_URL must be https unless the host is localhost or 127.0.0.1")
+	}
+	if _, err := entra.ParseCredential([]byte(c.EntraClientCertPEM)); err != nil {
+		return fmt.Errorf("TSIO_ENTRA_CLIENT_CERT_PEM: %w", err)
 	}
 	return nil
 }

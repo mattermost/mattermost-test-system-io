@@ -47,20 +47,20 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	}
 	rows.Close()
 
-	down39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.down.sql")
-	up39SQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.up.sql")
-	down38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.down.sql")
-	up38SQL := testenv.ReadMigration(t, "000038_kpi_rollups.up.sql")
-	down37SQL := testenv.ReadMigration(t, "000037_verdicts.down.sql")
-	up37SQL := testenv.ReadMigration(t, "000037_verdicts.up.sql")
+	down40SQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.down.sql")
+	up40SQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.up.sql")
+	down39SQL := testenv.ReadMigration(t, "000039_kpi_rollups.down.sql")
+	up39SQL := testenv.ReadMigration(t, "000039_kpi_rollups.up.sql")
+	down38SQL := testenv.ReadMigration(t, "000038_verdicts.down.sql")
+	up38SQL := testenv.ReadMigration(t, "000038_verdicts.up.sql")
 	down36SQL := testenv.ReadMigration(t, "000036_validate_test_cases_fks.down.sql")
 	up36SQL := testenv.ReadMigration(t, "000036_validate_test_cases_fks.up.sql")
 	downSQL := testenv.ReadMigration(t, "000035_tests_and_failure_signatures.down.sql")
 	upSQL := testenv.ReadMigration(t, "000035_tests_and_failure_signatures.up.sql")
 
+	env.MustExec(t, down40SQL)
 	env.MustExec(t, down39SQL)
 	env.MustExec(t, down38SQL)
-	env.MustExec(t, down37SQL)
 	env.MustExec(t, down36SQL)
 	env.MustExec(t, downSQL)
 
@@ -74,9 +74,9 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 
 	env.MustExec(t, upSQL)
 	env.MustExec(t, up36SQL)
-	env.MustExec(t, up37SQL)
 	env.MustExec(t, up38SQL)
 	env.MustExec(t, up39SQL)
+	env.MustExec(t, up40SQL)
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.tests'), to_regclass('public.failure_signatures')`).Scan(&testsReg, &sigsReg); err != nil {
 		t.Fatalf("check recreated tables: %v", err)
 	}
@@ -1346,6 +1346,7 @@ func TestIngestTestIDs_UpsertSkipsNoOpAndPreservesFirstMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = tx1.Rollback(ctx) }()
 	id1, err := ingest.ResolveCaseIdentities(ctx, tx1, ingest.IdentityMeta{
 		Repository:    "mattermost/mobile",
 		Framework:     "detox",
@@ -1386,6 +1387,7 @@ func TestIngestTestIDs_UpsertSkipsNoOpAndPreservesFirstMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = tx2.Rollback(ctx) }()
 	id2, err := ingest.ResolveCaseIdentities(ctx, tx2, ingest.IdentityMeta{
 		Repository:    "mattermost/mobile",
 		Framework:     "playwright",

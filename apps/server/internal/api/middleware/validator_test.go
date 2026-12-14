@@ -521,6 +521,33 @@ func TestValidatorLogOnly(t *testing.T) {
 	}
 }
 
+func TestValidatorLogOnlyMalformedRawQuery(t *testing.T) {
+	v, err := NewOpenAPIValidator(testSpecPath)
+	if err != nil {
+		t.Fatalf("NewOpenAPIValidator: %v", err)
+	}
+	var logs strings.Builder
+	v.LogOnly = true
+	v.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	called := false
+	h := v.Middleware(testMaxBody)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testHost+"/api/v1/reports?repository=%ZZSECRET", nil))
+	if !called || rec.Code != http.StatusNoContent {
+		t.Fatalf("called=%v status=%d, want handler called with 204", called, rec.Code)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "location=query") || !strings.Contains(out, "reason=\"malformed query string\"") {
+		t.Fatalf("missing location/reason in logs: %s", out)
+	}
+	if strings.Contains(out, "%ZZ") || strings.Contains(out, "SECRET") {
+		t.Fatalf("log leaked raw query: %s", out)
+	}
+}
+
 func TestValidatorLogOnlyParameterFailureBody(t *testing.T) {
 	v, err := NewOpenAPIValidator(testSpecPath)
 	if err != nil {

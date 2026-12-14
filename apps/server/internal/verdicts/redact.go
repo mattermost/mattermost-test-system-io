@@ -35,7 +35,7 @@ var (
 	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
 	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>)\]#]*`)
 	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>()\]#,;]*`)
-	bearerRE        = regexp.MustCompile(`(?i)\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
 	slackTokenRE    = regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
@@ -789,7 +789,7 @@ func (c *kvScanCache) scanJSONContainerValue(pos int) (end int, isContainer, ok 
 }
 
 func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int, isDigest bool) {
-	for _, scheme := range []string{"bearer", "basic", "digest"} {
+	for _, scheme := range []string{"bearer", "basic", "digest", "apikey"} {
 		n := len(scheme)
 		if len(s)-pos >= n+1 && strings.EqualFold(s[pos:pos+n], scheme) && (s[pos+n] == ' ' || s[pos+n] == '\t') {
 			schemeEnd = pos + n

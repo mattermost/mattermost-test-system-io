@@ -222,3 +222,32 @@ func TestExtractCypress_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractCypress_PrefersRelativeFile(t *testing.T) {
+	cases := []struct {
+		name string
+		file string
+		full string
+		want string
+	}{
+		{"both set", "cypress/e2e/login.cy.ts", "/opt/checkout/cypress/e2e/login.cy.ts", "cypress/e2e/login.cy.ts"},
+		{"fullFile only", "", "/opt/checkout/cypress/e2e/login.cy.ts", "/opt/checkout/cypress/e2e/login.cy.ts"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"results":[{"title":"root","file":"` + tc.file + `","fullFile":"` + tc.full + `",` +
+				`"tests":[{"title":"a","fullTitle":"root a","pass":true,"state":"passed"}],` +
+				`"suites":[{"title":"Nested","tests":[{"title":"b","fullTitle":"Nested b","pass":true,"state":"passed"}]}]}]}`)
+			seq := 0
+			suites := extractCypress(body, &seq)
+			if len(suites) != 2 {
+				t.Fatalf("got %d suites, want 2", len(suites))
+			}
+			for _, s := range suites {
+				if got := derefString(s.FilePath); got != tc.want {
+					t.Errorf("suite %q FilePath = %q, want %q", s.Title, got, tc.want)
+				}
+			}
+		})
+	}
+}

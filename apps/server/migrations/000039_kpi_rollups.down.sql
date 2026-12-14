@@ -1,6 +1,7 @@
 DROP INDEX IF EXISTS kpi_daily_test_executions_test_date_idx;
 DROP TABLE IF EXISTS kpi_daily_test_executions;
 
+DROP INDEX IF EXISTS kpi_test_commit_outcomes_commit_idx;
 DROP INDEX IF EXISTS kpi_test_commit_outcomes_test_idx;
 DROP INDEX IF EXISTS kpi_test_commit_outcomes_flaky_idx;
 DROP INDEX IF EXISTS kpi_test_commit_outcomes_app_date_idx;

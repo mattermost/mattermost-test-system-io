@@ -796,7 +796,7 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 	}
 
 	jsonRows, err := h.Pool.Query(ctx,
-		`SELECT object_key FROM report_json_files WHERE report_id = $1 ORDER BY created_at`, reportID)
+		`SELECT object_key FROM report_json_files WHERE report_id = $1 ORDER BY created_at, id`, reportID)
 	if err != nil {
 		return 0, fmt.Errorf("list report_json_files: %w", err)
 	}

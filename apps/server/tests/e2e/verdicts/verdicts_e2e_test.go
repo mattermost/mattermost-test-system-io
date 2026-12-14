@@ -111,7 +111,7 @@ func verdictGroup(repo, runID string) testenv.GroupSeed {
 	}
 }
 
-func TestMigration000037_Indexes(t *testing.T) {
+func TestMigration000038_Indexes(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 

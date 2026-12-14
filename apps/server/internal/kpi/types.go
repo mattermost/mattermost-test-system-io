@@ -57,7 +57,7 @@ const (
 	SortNameAsc          = "name_asc"
 )
 
-// Supported sort literals for /kpi/prs/red.
+// Supported sort literals for red PR lane listings.
 const (
 	SortCreatedDesc = "created_desc"
 )
@@ -213,7 +213,7 @@ type PRFalseRedReasonMix struct {
 	Total            int `json:"total"`
 }
 
-// RedPRLaneRow represents one red PR E2E lane execution returned by GET /api/v1/kpi/prs/red.
+// RedPRLaneRow represents one red PR E2E lane execution (a false-red drill-down row).
 // Author names are intentionally omitted.
 type RedPRLaneRow struct {
 	ReportGroupID                 string    `json:"report_group_id"`

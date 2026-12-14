@@ -57,19 +57,23 @@ tsioctl backfill \
   after every committed batch. `--after-group-id` / `--after-report-id`
   override it per phase.
 - **One checkpoint per filter set:** the checkpoint does not record
-  `--repo` / `--since` / `--until`. Reusing a sliced run's checkpoint for a
-  full run skips every id below its cursor — use a new file per slice.
+  `--repo` / `--since` / `--until` / `--skip-s3`. Reusing a sliced or DB-only
+  run's checkpoint for a full or S3 pass skips every id below its cursor — use
+  a new file per slice and per mode.
 - **Pause:** Ctrl-C / SIGTERM at any time, or bound a session with
-  `--max-batches N`. The in-flight batch rolls back and is redone on resume;
-  updates are idempotent and never change `test_cases.id` /
-  `report_screenshots.case_id`.
+  `--max-batches N`. A stage batch is one statement and rolls back whole; in
+  the cases phase each report commits on its own, so reports already written
+  stay committed and only the current one rolls back. The checkpoint has not
+  advanced either way, so resume redoes the batch; updates are idempotent and
+  never change `test_cases.id` / `report_screenshots.case_id`.
 - **Throttle:** `--batch-size` (1..500) counts report groups in the stage phase
   and **reports** in the cases phase (each report may hold thousands of cases).
   Lower it or raise `--sleep` if the alarms in §3 fire. `--skip-s3` gives a
   DB-only pass when S3 reads are the bottleneck; `--skip-stage` /
   `--skip-cases` run one phase.
-- **S3 errors:** a missing object is logged, counted in `s3_files_missing`,
-  and the report falls back to DB fields. Any other S3 error aborts the run
+- **S3 errors:** a missing or oversized object, or one that parses to no
+  suites, is logged, counted in `s3_files_missing`, and the report falls back
+  to DB fields. Any other S3 error aborts the run
   without advancing the checkpoint; rerun once S3 is healthy.
 - **Done when** both of the following hold:
   1. A dry-run DB check reports `stage_groups_updated: 0`, `reports_updated: 0`, and `cases_updated: 0` (the partial indexes `WHERE test_id IS NOT NULL` / `WHERE signature_id IS NOT NULL` cannot answer full-table `IS NULL` counts without a sequential scan):

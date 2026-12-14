@@ -76,7 +76,9 @@ func extractCypress(body []byte, seq *int) []ExtractedSuite {
 
 	var out []ExtractedSuite
 	for _, result := range r.Results {
-		filePath := firstNonEmpty(result.FullFile, result.File)
+		// Prefer the spec-relative file, as nested suites do, so test identity
+		// doesn't depend on the checkout root.
+		filePath := firstNonEmpty(result.File, result.FullFile)
 		for _, nested := range result.Suites {
 			out = append(out, walkCypressSuite(nested, filePath, seq, startTime)...)
 		}

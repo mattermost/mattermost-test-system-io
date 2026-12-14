@@ -132,6 +132,9 @@ func TestNormalizeTestFile(t *testing.T) {
 		{"/github/workspace/./", ""},
 		{"/github/workspace//tests/a.spec.ts", "tests/a.spec.ts"},
 		{"/github/workspace2/tests/a.spec.ts", "/github/workspace2/tests/a.spec.ts"},
+		{"/github//workspace/tests/a.spec.ts", "tests/a.spec.ts"},
+		{"/github/./workspace/tests/a.spec.ts", "tests/a.spec.ts"},
+		{"/github//workspace2/tests/a.spec.ts", "/github/workspace2/tests/a.spec.ts"},
 		{"./e2e/login.spec.ts", "e2e/login.spec.ts"},
 		{`e2e\channels\post.cy.ts`, "e2e/channels/post.cy.ts"},
 		{"/home/runner/work/mattermost-mobile/mattermost-mobile/e2e/detox/test/foo.e2e.ts", "e2e/detox/test/foo.e2e.ts"},
@@ -311,6 +314,17 @@ func TestEncodeAnnotations_SkipsOutOfRangeNumbersOnly(t *testing.T) {
 	}))
 	if got != `[{"id":9007199254740993,"type":"exact"}]` {
 		t.Fatalf("EncodeAnnotations = %s, want only the in-range annotation", got)
+	}
+}
+
+func TestEncodeAnnotations_DedupsAfterSanitize(t *testing.T) {
+	got := string(EncodeAnnotations([]json.RawMessage{
+		json.RawMessage(`{"type":"issue","description":"SEC-1\u0000","n":1.0}`),
+		json.RawMessage(`{"type":"issue","description":"SEC-1","n":1}`),
+		json.RawMessage(`{"type":"issue","description":"SEC-2"}`),
+	}))
+	if got != `[{"description":"SEC-1","n":1.0,"type":"issue"},{"description":"SEC-2","type":"issue"}]` {
+		t.Fatalf("EncodeAnnotations = %s, want sanitized duplicates collapsed to the first spelling", got)
 	}
 }
 

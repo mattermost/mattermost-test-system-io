@@ -5,6 +5,7 @@ import (
 )
 
 func truncateToUTCWeekMonday(d time.Time) time.Time {
+	d = d.UTC()
 	u := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
 	offset := (int(u.Weekday()) + 6) % 7 // Monday = 0, Sunday = 6
 	return u.AddDate(0, 0, -offset)

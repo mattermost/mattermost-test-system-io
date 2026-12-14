@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
@@ -35,29 +37,22 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 		t.Fatal("000038 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
-	// Verify zero indexes added to test_cases or suites by 000038.
-	rows, err := env.Pool.Query(ctx, `
-		SELECT tablename, indexname, indexdef
-		  FROM pg_indexes
-		 WHERE tablename IN ('test_cases', 'suites')
-	`)
-	if err != nil {
-		t.Fatalf("query pg_indexes: %v", err)
-	}
-	for rows.Next() {
-		var tbl, name, def string
-		if err := rows.Scan(&tbl, &name, &def); err != nil {
-			rows.Close()
-			t.Fatalf("scan pg_indexes: %v", err)
+	// 000038 must add no index to test_cases or suites: compare their index inventory without and with it.
+	rawIndexes := func() []string {
+		t.Helper()
+		rows, err := env.Pool.Query(ctx, `
+			SELECT indexdef FROM pg_indexes
+			 WHERE tablename IN ('test_cases', 'suites')
+			 ORDER BY indexdef
+		`)
+		if err != nil {
+			t.Fatalf("query pg_indexes: %v", err)
 		}
-		if strings.Contains(name, "kpi") || strings.Contains(def, "test_id") || strings.Contains(def, "signature_id") {
-			rows.Close()
-			t.Fatalf("unexpected index on %s: %s (%s)", tbl, name, def)
+		defs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("collect pg_indexes: %v", err)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate pg_indexes: %v", err)
+		return defs
 	}
 
 	objects := []string{
@@ -91,10 +86,41 @@ func TestMigration000038_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env.MustExec(t, down39SQL)
 	env.MustExec(t, downSQL)
 	assertRegclass(false)
+	without := rawIndexes()
 
 	env.MustExec(t, upSQL)
 	env.MustExec(t, up39SQL)
 	assertRegclass(true)
+	if with := rawIndexes(); !slices.Equal(without, with) {
+		t.Fatalf("000038 changed test_cases/suites indexes:\nwithout: %v\nwith:    %v", without, with)
+	}
+	for _, def := range rawIndexes() {
+		for _, banned := range []string{"kpi", "test_id", "signature_id"} {
+			if strings.Contains(def, banned) {
+				t.Fatalf("test_cases/suites index must not reference %q: %s", banned, def)
+			}
+		}
+	}
+
+	tx, err := env.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin explain tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatalf("disable seqscan: %v", err)
+	}
+	planRows, err := tx.Query(ctx, "EXPLAIN DELETE FROM kpi_test_commit_outcomes WHERE repository = 'r' AND commit_sha = 'c'")
+	if err != nil {
+		t.Fatalf("explain per-commit delete: %v", err)
+	}
+	plan, err := pgx.CollectRows(planRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect delete plan: %v", err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "kpi_test_commit_outcomes_commit_idx") {
+		t.Fatalf("per-commit delete does not use kpi_test_commit_outcomes_commit_idx:\n%s", strings.Join(plan, "\n"))
+	}
 }
 
 func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(t *testing.T) {
@@ -202,7 +228,7 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	assertDailyExecCounts("after concurrent refreshes")
 
 	// 3. POST /api/v1/verdicts triggers KPI rollup refresh (verdicts_total, triaged_test_occurrences).
-	// Also confirm secret error_context is never exposed via /kpi/*.
+	// Also confirm secret error_context is never stored in kpi_group_rollups / kpi_daily_lane_metrics.
 	verdictBody, _ := json.Marshal(map[string]any{
 		"repository":      "mattermost/mattermost",
 		"report_group_id": gid.String(),
@@ -273,6 +299,13 @@ func TestKPI_IncrementalRefreshIdempotencyConcurrencySweepVerdictDeleteAndPrune(
 	}
 	if strings.Contains(rollupText, "ghp_secret_must_never_leak_via_kpi") || strings.Contains(rollupText, "error_context") {
 		t.Fatal("KPI rollups leaked error_context")
+	}
+	var affectedProjects []string
+	if err := env.Pool.QueryRow(ctx, "SELECT affected_test_projects FROM kpi_group_signature_rollups WHERE report_group_id = $1 AND signature_id = $2", gid, sigID).Scan(&affectedProjects); err != nil {
+		t.Fatalf("query affected_test_projects: %v", err)
+	}
+	if len(affectedProjects) != 1 || affectedProjects[0] != tFail.String()+":" {
+		t.Fatalf("affected_test_projects = %v, want [%s:]", affectedProjects, tFail)
 	}
 	var sampleCount int
 	if err := env.Pool.QueryRow(ctx, `

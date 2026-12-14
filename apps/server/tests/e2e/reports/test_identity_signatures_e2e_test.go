@@ -1239,6 +1239,7 @@ func TestIngestTestIDs_UpsertSkipsNoOpAndPreservesFirstMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = tx1.Rollback(ctx) }()
 	id1, err := ingest.ResolveCaseIdentities(ctx, tx1, ingest.IdentityMeta{
 		Repository:    "mattermost/mobile",
 		Framework:     "detox",
@@ -1279,6 +1280,7 @@ func TestIngestTestIDs_UpsertSkipsNoOpAndPreservesFirstMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = tx2.Rollback(ctx) }()
 	id2, err := ingest.ResolveCaseIdentities(ctx, tx2, ingest.IdentityMeta{
 		Repository:    "mattermost/mobile",
 		Framework:     "playwright",

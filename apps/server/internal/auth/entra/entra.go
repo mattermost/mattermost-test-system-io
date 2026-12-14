@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -33,6 +34,7 @@ const (
 	appRoleAdmin = "TSIO.Admin"
 
 	assertionTTL  = 5 * time.Minute
+	httpTimeout   = 10 * time.Second
 	assertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 )
 
@@ -73,6 +75,7 @@ type Flow struct {
 	cfg      Config
 	oauth    oauth2.Config
 	tokenURL string
+	client   *http.Client
 	verifier *oidc.IDTokenVerifier
 }
 
@@ -140,13 +143,17 @@ func New(cfg Config) (*Flow, error) {
 // NewWithEndpoints builds a Flow against explicit endpoints. It exists so
 // tests can point the flow at an in-process server; production uses New.
 func NewWithEndpoints(cfg Config, ep oidc.ProviderConfig) (*Flow, error) {
+	return newFlow(cfg, ep, &http.Client{Timeout: httpTimeout})
+}
+
+func newFlow(cfg Config, ep oidc.ProviderConfig, client *http.Client) (*Flow, error) {
 	if cfg.TenantID == "" || cfg.ClientID == "" || cfg.RedirectURL == "" {
 		return nil, errors.New("entra: tenant id, client id and redirect url are required")
 	}
 	if cfg.Credential == nil {
 		return nil, errors.New("entra: client certificate is required")
 	}
-	provider := ep.NewProvider(context.Background())
+	provider := ep.NewProvider(oidc.ClientContext(context.Background(), client))
 	return &Flow{
 		cfg: cfg,
 		oauth: oauth2.Config{
@@ -160,6 +167,7 @@ func NewWithEndpoints(cfg Config, ep oidc.ProviderConfig) (*Flow, error) {
 			},
 		},
 		tokenURL: ep.TokenURL,
+		client:   client,
 		verifier: provider.Verifier(&oidc.Config{
 			ClientID:             cfg.ClientID,
 			SupportedSigningAlgs: []string{oidc.RS256},
@@ -194,6 +202,7 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, nonce string) (Iden
 	if err != nil {
 		return Identity{}, fmt.Errorf("entra: sign client assertion: %w", err)
 	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, f.client)
 	tok, err := f.oauth.Exchange(ctx, code,
 		oauth2.VerifierOption(verifier),
 		oauth2.SetAuthURLParam("client_assertion_type", assertionType),

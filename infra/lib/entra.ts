@@ -1,30 +1,38 @@
-import { IConstruct } from "constructs";
+export interface EntraEnvConfig {
+  readonly tenantId?: string;
+  readonly clientId?: string;
+}
 
 export interface EntraSettings {
   readonly tenantId: string;
   readonly clientId: string;
   readonly redirectUrl: string;
+  readonly publicOrigin: string;
 }
 
-function ctx(node: IConstruct["node"], key: string): string | undefined {
-  const value = node.tryGetContext(key);
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
+const LOWERCASE_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export function readEntraSettings(node: IConstruct["node"]): EntraSettings | undefined {
-  const keys = ["entraTenantId", "entraClientId", "entraRedirectUrl"] as const;
-  const [tenantId, clientId, redirectUrl] = keys.map((k) => ctx(node, k));
-  if (!tenantId && !clientId && !redirectUrl) {
+export function resolveEntra(
+  entra: EntraEnvConfig | undefined,
+  subdomain: string,
+  domainName: string,
+): EntraSettings | undefined {
+  const tenantId = entra?.tenantId || undefined;
+  const clientId = entra?.clientId || undefined;
+  if (!tenantId && !clientId) {
     return undefined;
   }
-  if (!tenantId || !clientId || !redirectUrl) {
-    throw new Error(
-      "entraTenantId, entraClientId and entraRedirectUrl context variables must be set together",
-    );
+  if (!tenantId || !clientId) {
+    throw new Error("entra tenantId and clientId must be set together");
   }
-  return { tenantId, clientId, redirectUrl };
-}
-
-export function readCorsAllowedOrigins(node: IConstruct["node"]): string | undefined {
-  return ctx(node, "corsAllowedOrigins");
+  if (!LOWERCASE_GUID.test(tenantId)) {
+    throw new Error("entra tenantId must be a lowercase GUID");
+  }
+  const publicOrigin = `https://${subdomain}.${domainName}`;
+  return {
+    tenantId,
+    clientId,
+    redirectUrl: `${publicOrigin}/api/v1/auth/entra/callback`,
+    publicOrigin,
+  };
 }

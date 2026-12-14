@@ -409,18 +409,12 @@ Record the expiry date in the team calendar.
 
 #### 5.3 Enable in CDK
 
-Values come from CDK context (for example in `infra/cdk.context.json`, which must not be committed, or `-c` flags). Nothing is read from GitHub Actions variables. All three Entra values must be set together or the synth fails.
+Entra is enabled per environment in `infra/lib/config.ts`, the single source of truth. Nothing is read from CDK context, `cdk.context.json`, `-c` flags or GitHub Actions variables, so every normal deploy keeps the settings.
 
-```bash
-cd infra
-npx cdk deploy ProductionAppStack -c imageTag=<tag> \
-  -c entraTenantId=<tenant-guid> \
-  -c entraClientId=<client-guid> \
-  -c entraRedirectUrl=https://<prod-host>/api/v1/auth/entra/callback \
-  -c corsAllowedOrigins=https://<prod-host>
-```
+1. Open a PR that sets `entra: { tenantId, clientId }` on the `staging` and/or `production` block. Both are public identifiers (they appear in the browser's authorize URL), not secrets. `tenantId` must be a lowercase GUID. Both must be set together or the synth fails.
+2. Merge and deploy through the normal workflow.
 
-This sets `TSIO_ENTRA_TENANT_ID`, `TSIO_ENTRA_CLIENT_ID`, `TSIO_ENTRA_REDIRECT_URL` and `TSIO_CORS_ALLOWED_ORIGINS` as task environment, and mounts `TSIO_ENTRA_CLIENT_CERT_PEM` from the Secrets Manager secret. Session lifetime defaults to `12h` and can be changed with `TSIO_SESSION_TTL`. Without the context values the stack synthesizes as before.
+The redirect URL is derived as `https://<subdomain>.<domainName>/api/v1/auth/entra/callback` from the same config values and must match the app registration exactly. The deploy sets `TSIO_ENTRA_TENANT_ID`, `TSIO_ENTRA_CLIENT_ID`, `TSIO_ENTRA_REDIRECT_URL` and `TSIO_CORS_ALLOWED_ORIGINS` (the public origin) as task environment, and mounts `TSIO_ENTRA_CLIENT_CERT_PEM` from the Secrets Manager secret. Session lifetime defaults to `12h` and can be changed with `TSIO_SESSION_TTL`. With no `entra` values the stack synthesizes as before.
 
 #### 5.4 Pre-flight checks
 
@@ -445,7 +439,7 @@ The server refuses to start when the configured certificate is expired, so rotat
 
 #### 5.6 Rollback
 
-Remove the Entra context values and redeploy. The Entra variables and secret mapping disappear from the task definition and the server starts with Entra sign-in off. Existing rows and sessions are kept. The certificate secret is not deleted. To roll back only the image, use the normal [Rollback](#rollback) procedure.
+Open a PR that removes the `tenantId` and `clientId` values from `infra/lib/config.ts`, merge it and deploy through the normal workflow. The Entra variables and secret mapping disappear from the task definition and the server starts with Entra sign-in off. Existing rows and sessions are kept. The certificate secret is not deleted. To roll back only the image, use the normal [Rollback](#rollback) procedure.
 
 #### 5.7 Break-glass: immediate offboarding
 

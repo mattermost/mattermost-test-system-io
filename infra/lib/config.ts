@@ -1,4 +1,5 @@
 import * as ec2 from "aws-cdk-lib/aws-ec2";
+import { EntraEnvConfig } from "./entra";
 
 export interface StagingEnvConfig {
   readonly subdomain: string;
@@ -9,6 +10,7 @@ export interface StagingEnvConfig {
   readonly maximumPercent: number;
   readonly postgresVersion: string;
   readonly postgresEphemeralStorageGiB: number;
+  readonly entra?: EntraEnvConfig;
 }
 
 export interface ProductionEnvConfig {
@@ -21,6 +23,7 @@ export interface ProductionEnvConfig {
   readonly dbInstanceClass: ec2.InstanceType;
   readonly dbAllocatedStorage: number;
   readonly dbBackupRetentionDays: number;
+  readonly entra?: EntraEnvConfig;
 }
 
 export interface AppConfig {
@@ -50,6 +53,8 @@ export const APP_CONFIG: AppConfig = {
     maximumPercent: 200,
     postgresVersion: "18.3",
     postgresEphemeralStorageGiB: 30,
+    // IT supplies tenantId and clientId (public identifiers, not secrets); commit them in a normal PR.
+    entra: { tenantId: undefined, clientId: undefined },
   },
 
   production: {
@@ -62,6 +67,8 @@ export const APP_CONFIG: AppConfig = {
     dbInstanceClass: ec2.InstanceType.of(ec2.InstanceClass.M7G, ec2.InstanceSize.LARGE),
     dbAllocatedStorage: 100,
     dbBackupRetentionDays: 7,
+    // IT supplies tenantId and clientId (public identifiers, not secrets); commit them in a normal PR.
+    entra: { tenantId: undefined, clientId: undefined },
   },
 };
 

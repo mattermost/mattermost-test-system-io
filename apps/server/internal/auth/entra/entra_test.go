@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,5 +282,41 @@ func TestStartAndExchange(t *testing.T) {
 	}
 	if form.Has("client_secret") {
 		t.Error("client_secret must not be sent")
+	}
+}
+
+func TestVerifyIDTokenStalledJWKSTimesOut(t *testing.T) {
+	cred, _, _ := genCredential(t)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+
+	ep := Endpoints(testTenant)
+	ep.JWKSURL = srv.URL + "/keys"
+	f, err := newFlow(Config{
+		TenantID: testTenant, ClientID: testClient,
+		RedirectURL: "https://tsio.example/api/v1/auth/entra/callback", Credential: cred,
+	}, ep, &http.Client{Timeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": ep.IssuerURL, "aud": testClient, "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	tok.Header["kid"] = testKID
+	raw, err := tok.SignedString(genKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err = f.VerifyIDToken(context.Background(), raw, "n")
+	if err == nil || !strings.Contains(err.Error(), "verify id_token") {
+		t.Fatalf("err = %v, want verify id_token failure", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("verification took %s, want under 1s", elapsed)
 	}
 }

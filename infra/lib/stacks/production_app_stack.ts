@@ -11,7 +11,7 @@ import { Construct } from "constructs";
 import { AppConfig } from "../config";
 import { EcsAppService } from "../constructs/ecs_app_service";
 import { EcsCluster } from "../constructs/ecs_cluster";
-import { readCorsAllowedOrigins, readEntraSettings } from "../entra";
+import { resolveEntra } from "../entra";
 
 export interface ProductionAppStackProps extends cdk.StackProps {
   readonly config: AppConfig;
@@ -70,8 +70,11 @@ export class ProductionAppStack extends cdk.Stack {
       },
     });
 
-    const entra = readEntraSettings(this.node);
-    const corsAllowedOrigins = readCorsAllowedOrigins(this.node);
+    const entra = resolveEntra(
+      config.production.entra,
+      config.production.subdomain,
+      config.domainName,
+    );
     const entraClientCert = entra
       ? secretsmanager.Secret.fromSecretNameV2(
           this,
@@ -104,7 +107,7 @@ export class ProductionAppStack extends cdk.Stack {
           TSIO_ENTRA_CLIENT_ID: entra.clientId,
           TSIO_ENTRA_REDIRECT_URL: entra.redirectUrl,
         }),
-        ...(corsAllowedOrigins && { TSIO_CORS_ALLOWED_ORIGINS: corsAllowedOrigins }),
+        ...(entra && { TSIO_CORS_ALLOWED_ORIGINS: entra.publicOrigin }),
         TSIO_ENVIRONMENT: "production",
         TSIO_DB_HOST: props.rdsEndpoint.hostname,
         TSIO_DB_PORT: cdk.Token.asString(props.rdsEndpoint.port),

@@ -9,7 +9,7 @@ import { Construct } from "constructs";
 import { AppConfig } from "../config";
 import { EcsAppService } from "../constructs/ecs_app_service";
 import { EcsCluster } from "../constructs/ecs_cluster";
-import { readCorsAllowedOrigins, readEntraSettings } from "../entra";
+import { resolveEntra } from "../entra";
 import { EcsPostgres } from "../constructs/ecs_postgres";
 import { StorageBucket } from "../constructs/storage_bucket";
 
@@ -85,8 +85,7 @@ export class StagingAppStack extends cdk.Stack {
       },
     });
 
-    const entra = readEntraSettings(this.node);
-    const corsAllowedOrigins = readCorsAllowedOrigins(this.node);
+    const entra = resolveEntra(config.staging.entra, config.staging.subdomain, config.domainName);
     const entraClientCert = entra
       ? secretsmanager.Secret.fromSecretNameV2(
           this,
@@ -119,7 +118,7 @@ export class StagingAppStack extends cdk.Stack {
           TSIO_ENTRA_CLIENT_ID: entra.clientId,
           TSIO_ENTRA_REDIRECT_URL: entra.redirectUrl,
         }),
-        ...(corsAllowedOrigins && { TSIO_CORS_ALLOWED_ORIGINS: corsAllowedOrigins }),
+        ...(entra && { TSIO_CORS_ALLOWED_ORIGINS: entra.publicOrigin }),
         TSIO_ENVIRONMENT: "staging",
         TSIO_DB_HOST: postgres.dbHost,
         TSIO_DB_PORT: postgres.dbPort,

@@ -152,6 +152,62 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
 
+  /api/v1/auth/entra:
+    get:
+      tags: [auth]
+      summary: Begin Microsoft Entra sign-in — sets the login cookie and redirects to Entra
+      security: []
+      responses:
+        '302':
+          description: Redirect to the Entra authorize URL
+        '503':
+          $ref: '#/components/responses/EntraDisabled'
+
+  /api/v1/auth/entra/callback:
+    get:
+      tags: [auth]
+      summary: Entra callback; sets the session cookie on success (no refresh token is issued)
+      security: []
+      parameters:
+        - in: query
+          name: code
+          schema: { type: string }
+        - in: query
+          name: state
+          schema: { type: string }
+        - in: query
+          name: error
+          schema: { type: string }
+        - in: query
+          name: error_description
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redirect to the web client
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: Entra denied the sign-in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/EntraDisabled'
+
+  /api/v1/auth/login:
+    get:
+      tags: [auth]
+      summary: Neutral sign-in entry — redirects to Entra if configured, else GitHub
+      security: []
+      responses:
+        '302':
+          description: Redirect to the configured sign-in start
+        '404':
+          description: No sign-in method is configured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /api/v1/auth/me:
     get:
       tags: [auth]
@@ -1308,7 +1364,7 @@ components:
 
     ClientConfig:
       type: object
-      required: [upload_timeout_ms, html_view_enabled, search_min_length, github_oauth_enabled]
+      required: [upload_timeout_ms, html_view_enabled, search_min_length, github_oauth_enabled, entra_enabled]
       properties:
         upload_timeout_ms: { type: integer }
         html_view_enabled:
@@ -1316,6 +1372,7 @@ components:
           description: When true, Go HTML report list pages are served at / and /reports (default true; override with TSIO_HTML_VIEW_ENABLED).
         search_min_length: { type: integer }
         github_oauth_enabled: { type: boolean }
+        entra_enabled: { type: boolean }
 
     ServerInfo:
       type: object
@@ -2484,6 +2541,11 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     OAuthDisabled:
       description: GitHub OAuth not configured
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    EntraDisabled:
+      description: Entra sign-in not configured
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

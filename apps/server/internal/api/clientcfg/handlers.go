@@ -14,6 +14,7 @@ type Handlers struct {
 	HTMLViewEnabled    bool
 	SearchMinLength    int
 	GitHubOAuthEnabled bool
+	EntraEnabled       bool
 
 	// Build metadata.
 	ServerVersion string
@@ -28,6 +29,7 @@ type configResponse struct {
 	HTMLViewEnabled    bool `json:"html_view_enabled"`
 	SearchMinLength    int  `json:"search_min_length"`
 	GitHubOAuthEnabled bool `json:"github_oauth_enabled"`
+	EntraEnabled       bool `json:"entra_enabled"`
 }
 
 type infoResponse struct {
@@ -45,6 +47,7 @@ func (h *Handlers) Config(w http.ResponseWriter, _ *http.Request) {
 		HTMLViewEnabled:    h.HTMLViewEnabled,
 		SearchMinLength:    h.SearchMinLength,
 		GitHubOAuthEnabled: h.GitHubOAuthEnabled,
+		EntraEnabled:       h.EntraEnabled,
 	})
 }
 

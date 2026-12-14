@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	wsapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/ws"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/entra"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oauth"
 	authoidc "github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oidc"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
@@ -47,6 +48,9 @@ type Deps struct {
 	Policy   *policy.Engine
 	OIDC     *authoidc.Verifier // optional — disables bearer auth when nil
 	OAuth    *oauth.Flow        // optional — disables /auth/github/* when nil
+	Entra    *entra.Flow        // optional — disables /auth/entra/* when nil
+	// EntraRedirectURL decides cookie names and the Secure attribute (https means Secure).
+	EntraRedirectURL string
 
 	Hub       *events.Hub
 	Publisher *events.Publisher
@@ -151,11 +155,20 @@ func Build(d Deps) chi.Router {
 		PostLoginRedirect: d.PostLoginRedirect,
 		AdminKey:          d.AdminKey,
 	}
+	entraH := &authapi.EntraHandlers{
+		Flow:              d.Entra,
+		Sessions:          d.Sessions,
+		Pool:              d.Pool,
+		RedirectURL:       d.EntraRedirectURL,
+		PostLoginRedirect: d.PostLoginRedirect,
+		GitHubEnabled:     d.OAuth != nil,
+	}
 	cfgH := &clientcfg.Handlers{
 		UploadTimeoutMs:    d.UploadTimeoutMs,
 		HTMLViewEnabled:    d.HTMLViewEnabled,
 		SearchMinLength:    d.SearchMinLength,
 		GitHubOAuthEnabled: d.OAuth != nil,
+		EntraEnabled:       d.Entra != nil,
 		ServerVersion:      d.Version,
 		Environment:        d.Environment,
 		RepoURL:            d.RepoURL,
@@ -209,6 +222,9 @@ func Build(d Deps) chi.Router {
 			r.Get("/auth/github", authH.StartRedirect)
 			r.Post("/auth/github/start", authH.Start)
 			r.Get("/auth/github/callback", authH.Callback)
+			r.Get("/auth/entra", entraH.Start)
+			r.Get("/auth/entra/callback", entraH.Callback)
+			r.Get("/auth/login", entraH.Login)
 			r.Get("/auth/me", authH.Me)
 			r.Post("/auth/refresh", authH.Refresh)
 			r.Post("/auth/logout", authH.Logout)

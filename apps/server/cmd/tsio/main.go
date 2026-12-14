@@ -17,6 +17,7 @@ import (
 	orchapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/entra"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oauth"
 	authoidc "github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oidc"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
@@ -111,6 +112,22 @@ func run() error {
 		})
 	}
 
+	var entraFlow *entra.Flow
+	if cfg.EntraTenantID != "" {
+		cred, err := entra.ParseCredential([]byte(cfg.EntraClientCertPEM))
+		if err != nil {
+			return fmt.Errorf("entra credential: %w", err)
+		}
+		if entraFlow, err = entra.New(entra.Config{
+			TenantID:    cfg.EntraTenantID,
+			ClientID:    cfg.EntraClientID,
+			RedirectURL: cfg.EntraRedirectURL,
+			Credential:  cred,
+		}); err != nil {
+			return fmt.Errorf("entra flow: %w", err)
+		}
+	}
+
 	statusRule := teststatus.NormalizeRule(teststatus.Rule(cfg.StatusRule))
 
 	hub := events.NewHub()
@@ -170,6 +187,8 @@ func run() error {
 		Policy:                            &policy.Engine{Pool: pool},
 		OIDC:                              oidcVerifier,
 		OAuth:                             oauthFlow,
+		Entra:                             entraFlow,
+		EntraRedirectURL:                  cfg.EntraRedirectURL,
 		Hub:                               hub,
 		Publisher:                         publisher,
 		OrchestrationStore:                orchestrationStore,

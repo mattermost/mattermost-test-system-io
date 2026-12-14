@@ -6,6 +6,7 @@ export interface ClientConfig {
   html_view_enabled: boolean;
   search_min_length: number;
   github_oauth_enabled?: boolean;
+  entra_enabled?: boolean;
 }
 
 // Server info (version, build, and repository metadata)

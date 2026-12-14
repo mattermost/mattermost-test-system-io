@@ -12,10 +12,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,11 +30,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jackc/pgx/v5/pgxpool"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/entra"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oauth"
 	authoidc "github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oidc"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
@@ -41,6 +48,13 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
+)
+
+// Identifiers and session lifetime the harness configures for Entra sign-in.
+const (
+	EntraTenantID = "11111111-2222-3333-4444-555555555555"
+	EntraClientID = "99999999-8888-7777-6666-555555555555"
+	SessionTTL    = time.Hour
 )
 
 // Env is what a test fixture receives. Test code uses ServerURL to make
@@ -62,6 +76,7 @@ type startConfig struct {
 	reaperDisabled  bool
 	finalizeTimeout time.Duration
 	oauth           *oauth.Flow
+	entraRedirect   string
 	htmlView        bool
 	authzMode       authapi.AuthzMode
 	statusRule      teststatus.Rule
@@ -80,6 +95,12 @@ func WithStatusRule(rule teststatus.Rule) Option {
 // WithOAuth wires a GitHub OAuth flow so browser sign-in routes are live.
 func WithOAuth(f *oauth.Flow) Option {
 	return func(c *startConfig) { c.oauth = f }
+}
+
+// WithEntra wires an Entra sign-in flow against the mock issuer. The redirect
+// URL's scheme decides cookie names and the Secure attribute, as in production.
+func WithEntra(redirectURL string) Option {
+	return func(c *startConfig) { c.entraRedirect = redirectURL }
 }
 
 // WithHTMLView serves the server-rendered report pages.
@@ -167,6 +188,11 @@ func Start(t *testing.T, opts ...Option) *Env {
 		t.Fatalf("oidc verifier: %v", err)
 	}
 
+	var entraFlow *entra.Flow
+	if cfg.entraRedirect != "" {
+		entraFlow = newEntraFlow(t, mockProv, cfg.entraRedirect)
+	}
+
 	var fakeStore *FakeStore
 	store := cfg.store
 	if store == nil {
@@ -210,11 +236,13 @@ func Start(t *testing.T, opts ...Option) *Env {
 		Pool:                   pool,
 		Store:                  store,
 		APIKeys:                &apikey.Repo{Pool: pool},
-		Sessions:               &session.Manager{Pool: pool, TTL: time.Hour},
+		Sessions:               &session.Manager{Pool: pool, TTL: SessionTTL},
 		Refresh:                &session.RefreshManager{Pool: pool, TTL: time.Hour},
 		Policy:                 &policy.Engine{Pool: pool},
 		OIDC:                   oidcV,
 		OAuth:                  cfg.oauth, // nil unless a test exercises browser sign-in
+		Entra:                  entraFlow,
+		EntraRedirectURL:       cfg.entraRedirect,
 		HTMLViewEnabled:        cfg.htmlView,
 		Hub:                    hub,
 		Publisher:              &events.Publisher{Hub: hub},
@@ -248,6 +276,50 @@ func Start(t *testing.T, opts ...Option) *Env {
 		Orchestrator: orchStore,
 		Hub:          hub,
 	}
+}
+
+func newEntraFlow(t *testing.T, mock *oidcmock.Provider, redirectURL string) *entra.Flow {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("entra key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "tsio-e2e"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("entra cert: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("entra parse cert: %v", err)
+	}
+	bundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})...)
+	cred, err := entra.ParseCredential(bundle)
+	if err != nil {
+		t.Fatalf("entra credential: %v", err)
+	}
+	mock.EnableCodeFlow(EntraClientID, EntraTenantID, cert)
+	flow, err := entra.NewWithEndpoints(entra.Config{
+		TenantID:    EntraTenantID,
+		ClientID:    EntraClientID,
+		RedirectURL: redirectURL,
+		Credential:  cred,
+	}, oidc.ProviderConfig{
+		IssuerURL: mock.Issuer,
+		AuthURL:   mock.Issuer + "/authorize",
+		TokenURL:  mock.Issuer + "/token",
+		JWKSURL:   mock.Issuer + "/jwks.json",
+	})
+	if err != nil {
+		t.Fatalf("entra flow: %v", err)
+	}
+	return flow
 }
 
 // IssueAPIKey inserts a live API key and returns the plaintext.

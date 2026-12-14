@@ -222,7 +222,7 @@ func (h *Handlers) currentUser(r *http.Request) map[string]any {
 		return nil
 	}
 	const q = `
-		SELECT id, github_login, display_name, avatar_url, role
+		SELECT id, COALESCE(github_login, email, display_name, ''), display_name, avatar_url, role
 		FROM users WHERE id = $1 LIMIT 1
 	`
 	var (

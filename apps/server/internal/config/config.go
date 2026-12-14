@@ -281,5 +281,18 @@ func (c Config) validate() error {
 	if c.MaxOrchestrationCompleteBodyBytes <= 0 {
 		return errors.New("TSIO_MAX_ORCHESTRATION_COMPLETE_BODY_BYTES must be > 0")
 	}
+	if c.Environment == "production" || c.Environment == "staging" {
+		if c.GitHubActionsOIDCAudience == "" {
+			return errors.New("TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE must be set when TSIO_ENVIRONMENT is production or staging")
+		}
+		if c.GitHubActionsOIDCIssuer != githubActionsOIDCIssuer {
+			return fmt.Errorf("TSIO_GITHUB_ACTIONS_OIDC_ISSUER must be %s when TSIO_ENVIRONMENT is production or staging", githubActionsOIDCIssuer)
+		}
+		if c.GitHubOAuthClientID != "" {
+			return errors.New("TSIO_GITHUB_OAUTH_CLIENT_ID must be empty when TSIO_ENVIRONMENT is production or staging")
+		}
+	}
 	return nil
 }
+
+const githubActionsOIDCIssuer = "https://token.actions.githubusercontent.com"

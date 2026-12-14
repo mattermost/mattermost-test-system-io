@@ -324,3 +324,42 @@ func TestLoadStorageConfig_rejectsBadForcePathStyle(t *testing.T) {
 		t.Fatal("expected parse error for invalid TSIO_S3_FORCE_PATH_STYLE")
 	}
 }
+
+func TestValidateDeployedAuthGuards(t *testing.T) {
+	const defaultIssuer = "https://token.actions.githubusercontent.com"
+	const audience = "mattermost-test-system-io"
+	shapes := []struct {
+		name    string
+		setting string
+		mutate  func(*Config)
+		bad     bool
+	}{
+		{"deployed shape", "", func(*Config) {}, false},
+		{"empty audience", "TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE", func(c *Config) { c.GitHubActionsOIDCAudience = "" }, true},
+		{"different https issuer", "TSIO_GITHUB_ACTIONS_OIDC_ISSUER", func(c *Config) { c.GitHubActionsOIDCIssuer = "https://evil.example" }, true},
+		{"http issuer", "TSIO_GITHUB_ACTIONS_OIDC_ISSUER", func(c *Config) { c.GitHubActionsOIDCIssuer = "http://token.actions.githubusercontent.com" }, true},
+		{"trailing slash issuer", "TSIO_GITHUB_ACTIONS_OIDC_ISSUER", func(c *Config) { c.GitHubActionsOIDCIssuer = defaultIssuer + "/" }, true},
+		{"github oauth set", "TSIO_GITHUB_OAUTH_CLIENT_ID", func(c *Config) { c.GitHubOAuthClientID = "Iv1.abc" }, true},
+	}
+	for _, env := range []string{"production", "staging", "development"} {
+		for _, sh := range shapes {
+			t.Run(env+"/"+sh.name, func(t *testing.T) {
+				c := validConfig()
+				c.Environment = env
+				c.GitHubActionsOIDCIssuer = defaultIssuer
+				c.GitHubActionsOIDCAudience = audience
+				sh.mutate(&c)
+				err := c.validate()
+				if env == "development" || !sh.bad {
+					if err != nil {
+						t.Fatalf("validate err = %v, want nil", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), sh.setting) {
+					t.Fatalf("validate err = %v, want error naming %s", err, sh.setting)
+				}
+			})
+		}
+	}
+}

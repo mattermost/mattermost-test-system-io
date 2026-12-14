@@ -366,6 +366,104 @@ Trigger the staging deploy workflow. The `Configure AWS credentials via OIDC` st
 - **"No OpenIDConnect provider found"** — the `SharedStack` wasn't deployed or was deployed in a different region
 - **"Audience not allowed"** — verify the OIDC provider has `sts.amazonaws.com` as an allowed audience
 
+### 5. Microsoft Entra sign-in (optional)
+
+Entra sign-in stays off until all of the values below are provided. GitHub Actions OIDC for CI uploads is unaffected. IT owns two app registrations: one for production, one for non-production (staging plus localhost). Access is assigned by IT the same way as for Mattermost's other Entra apps. TSIO uses a client certificate only, never a client secret.
+
+#### 5.1 Request to IT
+
+Ask IT to create the following (replace `<prod-host>` and `<staging-host>` with the real hostnames):
+
+- **Production app registration**, single tenant, Web platform. Redirect URI: `https://<prod-host>/api/v1/auth/entra/callback`.
+- **Non-production app registration**, single tenant, Web platform. Redirect URIs: `https://<staging-host>/api/v1/auth/entra/callback` and `http://localhost:8080/api/v1/auth/entra/callback`.
+- **App roles** on both registrations, allowed member type "Users/Groups", values exactly (case-sensitive): `TSIO.Viewer` and `TSIO.Admin`.
+- **Assignment required = Yes** on the matching enterprise application (Properties). Unassigned users must not be able to sign in.
+- **Assign access**: assign users directly to a role. If the tenant licence includes group-based assignment (Entra ID P1/P2, unknown), assign groups to the roles instead. Without that licence only direct user assignment works.
+- **Credential**: certificate only. Do not create a client secret. IT uploads only the public certificate (`tsio-entra.crt`, which we supply) under Certificates & secrets.
+- Return the **Directory (tenant) ID** and **Application (client) ID** for each registration.
+
+The tenant ID must be passed in lowercase GUID form.
+
+#### 5.2 Generate the certificate
+
+Generate one key pair per environment (1 to 2 years validity). The private key never leaves your machine except into Secrets Manager.
+
+```bash
+umask 077
+openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
+  -keyout tsio-entra.key -out tsio-entra.crt -subj "/CN=tsio-<env>"
+cat tsio-entra.crt tsio-entra.key > tsio-entra.pem
+openssl x509 -in tsio-entra.crt -noout -enddate
+```
+
+Send only `tsio-entra.crt` to IT. The PEM bundle (certificate plus RSA key) is the value of `TSIO_ENTRA_CLIENT_CERT_PEM`. Store it in the secret that CDK references (it does not create or overwrite it):
+
+```bash
+aws secretsmanager create-secret \
+  --name mattermost-test-system-io-<production|staging>-entra-client-cert \
+  --secret-string file://tsio-entra.pem
+shred -u tsio-entra.key tsio-entra.pem 2>/dev/null || rm -P tsio-entra.key tsio-entra.pem
+```
+
+Record the expiry date in the team calendar.
+
+#### 5.3 Enable in CDK
+
+Values come from CDK context (for example in `infra/cdk.context.json`, which must not be committed, or `-c` flags). Nothing is read from GitHub Actions variables. All three Entra values must be set together or the synth fails.
+
+```bash
+cd infra
+npx cdk deploy ProductionAppStack -c imageTag=<tag> \
+  -c entraTenantId=<tenant-guid> \
+  -c entraClientId=<client-guid> \
+  -c entraRedirectUrl=https://<prod-host>/api/v1/auth/entra/callback \
+  -c corsAllowedOrigins=https://<prod-host>
+```
+
+This sets `TSIO_ENTRA_TENANT_ID`, `TSIO_ENTRA_CLIENT_ID`, `TSIO_ENTRA_REDIRECT_URL` and `TSIO_CORS_ALLOWED_ORIGINS` as task environment, and mounts `TSIO_ENTRA_CLIENT_CERT_PEM` from the Secrets Manager secret. Session lifetime defaults to `12h` and can be changed with `TSIO_SESSION_TTL`. Without the context values the stack synthesizes as before.
+
+#### 5.4 Pre-flight checks
+
+Before deploying with Entra enabled:
+
+- The certificate secret exists in the target account and region: `aws secretsmanager describe-secret --secret-id <name>`.
+- The certificate is not expired and the uploaded public cert matches: `openssl x509 -in tsio-entra.crt -noout -enddate -fingerprint -sha1`. Compare the thumbprint with the one shown in the app registration.
+- The redirect URI in the registration matches `TSIO_ENTRA_REDIRECT_URL` exactly.
+- App roles `TSIO.Viewer` and `TSIO.Admin` exist and assignment required is Yes.
+- At least one test user is assigned. After deploy, sign in as an assigned user and as an unassigned user (must be refused).
+- `cd infra && npm run typecheck && npm run lint && npm test` passes.
+
+#### 5.5 Certificate rotation
+
+The server refuses to start when the configured certificate is expired, so rotate before expiry (at least 30 days ahead).
+
+1. Generate a new pair (5.2) and send the new public certificate to IT. Entra accepts several certificates on one registration, so keep the old one.
+2. Confirm IT has uploaded it and note the new thumbprint.
+3. Write the new bundle: `aws secretsmanager put-secret-value --secret-id <name> --secret-string file://tsio-entra.pem`.
+4. Restart tasks to pick it up: `aws ecs update-service --cluster <cluster> --service <service> --force-new-deployment`.
+5. Verify a sign-in, then ask IT to remove the old certificate.
+
+#### 5.6 Rollback
+
+Remove the Entra context values and redeploy. The Entra variables and secret mapping disappear from the task definition and the server starts with Entra sign-in off. Existing rows and sessions are kept. The certificate secret is not deleted. To roll back only the image, use the normal [Rollback](#rollback) procedure.
+
+#### 5.7 Break-glass: immediate offboarding
+
+Removing a user's assignment in Entra stops new sign-ins, but existing sessions live until expiry (12h by default). To cut access immediately, run against the production database. Find the user first:
+
+```sql
+SELECT id, email, role FROM users WHERE lower(email) = lower('person@example.com');
+```
+
+```sql
+BEGIN;
+UPDATE sessions SET revoked_at = now() WHERE user_id = '<user-id>' AND revoked_at IS NULL;
+DELETE FROM refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE user_id = '<user-id>');
+COMMIT;
+```
+
+Also ask IT to remove the user's assignment, otherwise the user can sign in again.
+
 ## Prerequisites
 
 ### GitHub Secrets

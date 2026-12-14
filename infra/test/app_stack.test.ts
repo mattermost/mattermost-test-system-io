@@ -16,8 +16,8 @@ const testConfig: AppConfig = {
 
 const testEnv = { account: "123456789012", region: "us-east-1" };
 
-function createTemplates() {
-  const app = new cdk.App({ context: { imageTag: "0.1.0-test123.beta" } });
+function createTemplates(extraContext: Record<string, string> = {}) {
+  const app = new cdk.App({ context: { imageTag: "0.1.0-test123.beta", ...extraContext } });
 
   const networkingStack = new NetworkingStack(app, "TestNetworkingStack", {
     config: testConfig,
@@ -171,6 +171,53 @@ describe("Infrastructure", () => {
 
     test("creates 1 ALB listener rule", () => {
       templates.productionApp.resourceCountIs("AWS::ElasticLoadBalancingV2::ListenerRule", 1);
+    });
+  });
+
+  describe("Entra and CORS wiring", () => {
+    const entraContext = {
+      entraTenantId: "00000000-0000-4000-8000-000000000000",
+      entraClientId: "11111111-1111-4111-8111-111111111111",
+      entraRedirectUrl: "https://tsio.example.test/api/v1/auth/entra/callback",
+      corsAllowedOrigins: "https://tsio.example.test",
+    };
+
+    function containerDefinition(template: Template) {
+      const [taskDef] = Object.values(template.findResources("AWS::ECS::TaskDefinition")).filter(
+        (r) => JSON.stringify(r).includes("TSIO_SESSION_SECRET"),
+      );
+      return JSON.stringify(taskDef);
+    }
+
+    test("is off when context is absent", () => {
+      for (const t of [templates.stagingApp, templates.productionApp]) {
+        const body = containerDefinition(t);
+        expect(body).not.toContain("TSIO_ENTRA_");
+        expect(body).not.toContain("TSIO_CORS_ALLOWED_ORIGINS");
+      }
+    });
+
+    test("wires env, cert secret and CORS when context is set", () => {
+      const withEntra = createTemplates(entraContext);
+      for (const t of [withEntra.stagingApp, withEntra.productionApp]) {
+        const body = containerDefinition(t);
+        for (const name of [
+          "TSIO_ENTRA_TENANT_ID",
+          "TSIO_ENTRA_CLIENT_ID",
+          "TSIO_ENTRA_REDIRECT_URL",
+          "TSIO_ENTRA_CLIENT_CERT_PEM",
+          "TSIO_CORS_ALLOWED_ORIGINS",
+        ]) {
+          expect(body).toContain(name);
+        }
+        expect(body).toContain("entra-client-cert");
+      }
+    });
+
+    test("partial Entra context is rejected", () => {
+      expect(() => createTemplates({ entraTenantId: entraContext.entraTenantId })).toThrow(
+        /must be set together/,
+      );
     });
   });
 });

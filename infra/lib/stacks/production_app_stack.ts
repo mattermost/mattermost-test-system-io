@@ -11,6 +11,7 @@ import { Construct } from "constructs";
 import { AppConfig } from "../config";
 import { EcsAppService } from "../constructs/ecs_app_service";
 import { EcsCluster } from "../constructs/ecs_cluster";
+import { readCorsAllowedOrigins, readEntraSettings } from "../entra";
 
 export interface ProductionAppStackProps extends cdk.StackProps {
   readonly config: AppConfig;
@@ -69,6 +70,16 @@ export class ProductionAppStack extends cdk.Stack {
       },
     });
 
+    const entra = readEntraSettings(this.node);
+    const corsAllowedOrigins = readCorsAllowedOrigins(this.node);
+    const entraClientCert = entra
+      ? secretsmanager.Secret.fromSecretNameV2(
+          this,
+          "EntraClientCert",
+          `${config.projectName}-production-entra-client-cert`,
+        )
+      : undefined;
+
     const appService = new EcsAppService(this, "AppService", {
       environment: "production",
       projectName: config.projectName,
@@ -88,6 +99,12 @@ export class ProductionAppStack extends cdk.Stack {
       minimumHealthyPercent: config.production.minimumHealthyPercent,
       maximumPercent: config.production.maximumPercent,
       environmentVariables: {
+        ...(entra && {
+          TSIO_ENTRA_TENANT_ID: entra.tenantId,
+          TSIO_ENTRA_CLIENT_ID: entra.clientId,
+          TSIO_ENTRA_REDIRECT_URL: entra.redirectUrl,
+        }),
+        ...(corsAllowedOrigins && { TSIO_CORS_ALLOWED_ORIGINS: corsAllowedOrigins }),
         TSIO_ENVIRONMENT: "production",
         TSIO_DB_HOST: props.rdsEndpoint.hostname,
         TSIO_DB_PORT: cdk.Token.asString(props.rdsEndpoint.port),
@@ -104,6 +121,9 @@ export class ProductionAppStack extends cdk.Stack {
         TSIO_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.rdsSecret, "password"),
         TSIO_SESSION_SECRET: ecs.Secret.fromSecretsManager(sessionSecret),
         TSIO_ADMIN_KEY: ecs.Secret.fromSecretsManager(adminKey),
+        ...(entraClientCert && {
+          TSIO_ENTRA_CLIENT_CERT_PEM: ecs.Secret.fromSecretsManager(entraClientCert),
+        }),
       },
       healthCheckGracePeriod: cdk.Duration.seconds(300),
     });

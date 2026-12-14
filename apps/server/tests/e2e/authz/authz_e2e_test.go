@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -386,20 +387,99 @@ func TestLogOnlyAndOffAllowEverything(t *testing.T) {
 
 			id := insertGroup(t, env, "mattermost/repo-del")
 			code, body = do(t, env, creds{apiKey: env.IssueAPIKey(t, "uploader-key")}, http.MethodDelete, "/api/v1/reports/"+id, nil)
-			expect(t, "uploader api key delete", code, body, http.StatusNoContent)
-			if groupExists(t, env, id) {
-				t.Fatal("delete returned 204 but row remains")
+			expect(t, "uploader api key delete", code, body, http.StatusForbidden)
+			if !groupExists(t, env, id) {
+				t.Fatal("forbidden delete still removed the report group")
 			}
 
 			viewer := sessionFor(t, env, "viewer")
 			code, body = do(t, env, viewer, http.MethodPost, "/api/v1/reports/begin", groupBody("mattermost/repo-viewer"))
-			expect(t, "viewer begin", code, body, http.StatusOK)
+			expect(t, "viewer begin", code, body, http.StatusForbidden)
 			id = insertGroup(t, env, "mattermost/repo-viewer-del")
 			code, body = do(t, env, viewer, http.MethodDelete, "/api/v1/reports/"+id, nil)
-			expect(t, "viewer delete", code, body, http.StatusNoContent)
+			expect(t, "viewer delete", code, body, http.StatusForbidden)
 
 			code, body = do(t, env, creds{}, http.MethodDelete, "/api/v1/reports/"+uuid.NewString(), nil)
 			expect(t, "anonymous still 401", code, body, http.StatusUnauthorized)
+		})
+	}
+}
+
+var allModes = []authapi.AuthzMode{authapi.AuthzOff, authapi.AuthzLogOnly, authapi.AuthzEnforce}
+
+func TestSessionSubjectsAlwaysEnforced(t *testing.T) {
+	for _, mode := range allModes {
+		t.Run("mode="+string(mode), func(t *testing.T) {
+			env := start(t, mode)
+			viewer := sessionFor(t, env, "viewer")
+
+			id := insertGroup(t, env, "mattermost/repo-sess-del")
+			code, body := do(t, env, viewer, http.MethodDelete, "/api/v1/reports/"+id, nil)
+			expect(t, "viewer delete", code, body, http.StatusForbidden)
+			if !groupExists(t, env, id) {
+				t.Fatal("forbidden viewer delete removed the report group")
+			}
+
+			code, body = do(t, env, viewer, http.MethodPost, "/api/v1/reports/begin", groupBody("mattermost/repo-sess-begin"))
+			expect(t, "viewer begin", code, body, http.StatusForbidden)
+			if n := groupCount(t, env, "mattermost/repo-sess-begin"); n != 0 {
+				t.Fatalf("forbidden viewer begin created %d groups", n)
+			}
+
+			code, body = do(t, env, sessionFor(t, env, "admin"), http.MethodDelete, "/api/v1/reports/"+id, nil)
+			expect(t, "admin delete", code, body, http.StatusNoContent)
+			if groupExists(t, env, id) {
+				t.Fatal("admin delete left the group behind")
+			}
+		})
+	}
+}
+
+func TestDeleteRequiresAdmin(t *testing.T) {
+	for _, mode := range allModes {
+		t.Run("mode="+string(mode), func(t *testing.T) {
+			env := start(t, mode)
+			n := 0
+			seed := func() (string, string) {
+				n++
+				repo := fmt.Sprintf("mattermost/repo-del-admin-only-%d", n)
+				return repo, insertGroup(t, env, repo)
+			}
+
+			for _, tc := range []struct {
+				name string
+				mk   func(repo string) creds
+			}{
+				{"uploader api key", func(string) creds { return creds{apiKey: env.IssueAPIKey(t, "uploader-key")} }},
+				{"editor session", func(string) creds { return sessionFor(t, env, "editor") }},
+				{"uploader actions", func(repo string) creds { return oidcTok(t, env, repo, wfUploader) }},
+			} {
+				name := tc.name
+				repo, id := seed()
+				c := tc.mk(repo)
+				code, body := do(t, env, c, http.MethodDelete, "/api/v1/reports/"+id, nil)
+				expect(t, name+" delete", code, body, http.StatusForbidden)
+				if !groupExists(t, env, id) {
+					t.Fatalf("%s: forbidden delete removed the report group", name)
+				}
+			}
+
+			for _, tc := range []struct {
+				name string
+				mk   func(repo string) creds
+			}{
+				{"admin session", func(string) creds { return sessionFor(t, env, "admin") }},
+				{"admin actions", func(repo string) creds { return oidcTok(t, env, repo, wfAdmin) }},
+			} {
+				name := tc.name
+				repo, id := seed()
+				c := tc.mk(repo)
+				code, body := do(t, env, c, http.MethodDelete, "/api/v1/reports/"+id, nil)
+				expect(t, name+" delete", code, body, http.StatusNoContent)
+				if groupExists(t, env, id) {
+					t.Fatalf("%s: delete left the group behind", name)
+				}
+			}
 		})
 	}
 }

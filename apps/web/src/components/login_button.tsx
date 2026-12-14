@@ -12,11 +12,6 @@ export function LoginButton() {
   const { user, loading, login, logout } = useAuth();
   const { data: config } = useClientConfig();
 
-  // Don't show login button if OAuth is not enabled on the server
-  if (!config?.github_oauth_enabled) {
-    return null;
-  }
-
   if (loading) {
     return null;
   }
@@ -43,13 +38,18 @@ export function LoginButton() {
     );
   }
 
+  // Don't show login button if OAuth is not enabled on the server
+  if (!config?.github_oauth_enabled && !config?.entra_enabled) {
+    return null;
+  }
+
   return (
     <button
       type="button"
       onClick={login}
       className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-      title="Sign in with GitHub"
-      aria-label="Sign in with GitHub"
+      title="Sign in"
+      aria-label="Sign in"
     >
       <LogIn className="h-4 w-4" />
       <span className="hidden sm:inline">Sign in</span>

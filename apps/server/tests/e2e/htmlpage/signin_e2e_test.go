@@ -36,8 +36,8 @@ func TestSignInLinkStartsGitHubOAuth(t *testing.T) {
 		t.Fatalf("home page has no Sign in link")
 	}
 	href := string(m[1])
-	if href != "/api/v1/auth/github" {
-		t.Fatalf("Sign in href = %q, want /api/v1/auth/github", href)
+	if href != "/api/v1/auth/login" {
+		t.Fatalf("Sign in href = %q, want /api/v1/auth/login", href)
 	}
 
 	// Follow the link the way a browser would, without auto-following the redirect.
@@ -49,6 +49,16 @@ func TestSignInLinkStartsGitHubOAuth(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("GET %s = %d, want 302", href, resp.StatusCode)
+	}
+	if next := resp.Header.Get("Location"); next == "/api/v1/auth/github" {
+		resp, err = client.Get(env.ServerURL + next)
+		if err != nil {
+			t.Fatalf("GET %s: %v", next, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("GET %s = %d, want 302", next, resp.StatusCode)
+		}
 	}
 	loc, err := url.Parse(resp.Header.Get("Location"))
 	if err != nil || !strings.HasPrefix(loc.String(), "https://github.com/login/oauth/authorize") {
@@ -69,5 +79,20 @@ func TestSignInLinkStartsGitHubOAuth(t *testing.T) {
 	}
 	if !cookie.HttpOnly {
 		t.Errorf("state cookie is not HttpOnly")
+	}
+}
+
+func TestSignInLinkRendersWhenEntraEnabled(t *testing.T) {
+	env := testenv.Start(t, testenv.WithHTMLView(), testenv.WithEntra("http://localhost/api/v1/auth/entra/callback"))
+
+	resp, err := http.Get(env.ServerURL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	m := signInHrefRE.FindSubmatch(page)
+	if m == nil || string(m[1]) != "/api/v1/auth/login" {
+		t.Fatalf("home page Sign in link = %q, want /api/v1/auth/login", m)
 	}
 }

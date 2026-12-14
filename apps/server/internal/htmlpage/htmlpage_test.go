@@ -293,19 +293,25 @@ func TestMapHomeRows(t *testing.T) {
 	}
 }
 
-func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
-	html, err := RenderHome(HomePage{
-		Title: "Test System IO",
-		Site:  SiteInfo{GitHubOAuthEnabled: true},
-	})
-	if err != nil {
-		t.Fatal(err)
+func TestRenderSignInLink(t *testing.T) {
+	tests := []struct {
+		name string
+		site SiteInfo
+		want bool
+	}{
+		{"login enabled", SiteInfo{LoginEnabled: true}, true},
+		{"login disabled", SiteInfo{}, false},
 	}
-	s := string(html)
-	if !strings.Contains(s, `<a href="/api/v1/auth/github" class="btn-signin">`) {
-		t.Fatal("Sign in link should point at GET /api/v1/auth/github")
-	}
-	if strings.Contains(s, `/api/v1/auth/github/start`) {
-		t.Fatal("Sign in link must not use the POST-only /start route")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			html, err := RenderHome(HomePage{Title: "Test System IO", Site: tc.site})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Contains(string(html), `<a href="/api/v1/auth/login" class="btn-signin">`)
+			if got != tc.want {
+				t.Fatalf("sign-in link present = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

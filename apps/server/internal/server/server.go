@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	wsapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/ws"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/apikey"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/entra"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oauth"
 	authoidc "github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/oidc"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
@@ -47,6 +48,9 @@ type Deps struct {
 	Policy   *policy.Engine
 	OIDC     *authoidc.Verifier // optional — disables bearer auth when nil
 	OAuth    *oauth.Flow        // optional — disables /auth/github/* when nil
+	Entra    *entra.Flow        // optional — disables /auth/entra/* when nil
+	// EntraRedirectURL decides cookie names and the Secure attribute (https means Secure).
+	EntraRedirectURL string
 
 	Hub       *events.Hub
 	Publisher *events.Publisher
@@ -151,11 +155,20 @@ func Build(d Deps) chi.Router {
 		PostLoginRedirect: d.PostLoginRedirect,
 		AdminKey:          d.AdminKey,
 	}
+	entraH := &authapi.EntraHandlers{
+		Flow:              d.Entra,
+		Sessions:          d.Sessions,
+		Pool:              d.Pool,
+		RedirectURL:       d.EntraRedirectURL,
+		PostLoginRedirect: d.PostLoginRedirect,
+		GitHubEnabled:     d.OAuth != nil,
+	}
 	cfgH := &clientcfg.Handlers{
 		UploadTimeoutMs:    d.UploadTimeoutMs,
 		HTMLViewEnabled:    d.HTMLViewEnabled,
 		SearchMinLength:    d.SearchMinLength,
 		GitHubOAuthEnabled: d.OAuth != nil,
+		EntraEnabled:       d.Entra != nil,
 		ServerVersion:      d.Version,
 		Environment:        d.Environment,
 		RepoURL:            d.RepoURL,
@@ -180,11 +193,25 @@ func Build(d Deps) chi.Router {
 		completeMaxBodyBytes = d.MaxJSONBodyBytes
 	}
 
+	csrf := http.NewCrossOriginProtection()
+	for _, o := range d.CORSAllowedOrigins {
+		if o == "" || o == "*" {
+			continue
+		}
+		if err := csrf.AddTrustedOrigin(o); err != nil {
+			d.Logger.Warn("ignoring invalid CORS origin for CSRF trust", "origin", o, "error", err)
+		}
+	}
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiroot.WriteError(w, r, apiroot.ErrForbidden)
+	}))
+
 	r.Route("/api/v1", func(r chi.Router) {
 		// Bootstrap uses its own credentials before schema validation.
 		r.With(authH.RequireAdminKey, validate(publicMaxBodyBytes)).Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
 
 		r.Group(func(r chi.Router) {
+			r.Use(csrf.Handler)
 			r.Use(validate(publicMaxBodyBytes))
 
 			// --- Public: client config + build info ---
@@ -195,6 +222,9 @@ func Build(d Deps) chi.Router {
 			r.Get("/auth/github", authH.StartRedirect)
 			r.Post("/auth/github/start", authH.Start)
 			r.Get("/auth/github/callback", authH.Callback)
+			r.Get("/auth/entra", entraH.Start)
+			r.Get("/auth/entra/callback", entraH.Callback)
+			r.Get("/auth/login", entraH.Login)
 			r.Get("/auth/me", authH.Me)
 			r.Post("/auth/refresh", authH.Refresh)
 			r.Post("/auth/logout", authH.Logout)
@@ -237,6 +267,7 @@ func Build(d Deps) chi.Router {
 
 		// --- Protected: writes + admin-ish reads ---
 		r.Group(func(r chi.Router) {
+			r.Use(csrf.Handler)
 			r.Use(authapi.RequireAuth(d.APIKeys, d.Sessions, d.OIDC, d.Policy))
 			r.Use(authapi.RequireAuthz(authzMode))
 			jsonRoutes := r.With(validate(d.MaxJSONBodyBytes))
@@ -287,12 +318,12 @@ func Build(d Deps) chi.Router {
 			Pool: d.Pool,
 			Orch: d.OrchestrationStore,
 			Site: htmlpage.SiteInfo{
-				ServerVersion:      d.Version,
-				CommitSHA:          d.CommitSHA,
-				Environment:        d.Environment,
-				BuildTime:          d.BuildTime,
-				RepoURL:            d.RepoURL,
-				GitHubOAuthEnabled: d.OAuth != nil,
+				ServerVersion: d.Version,
+				CommitSHA:     d.CommitSHA,
+				Environment:   d.Environment,
+				BuildTime:     d.BuildTime,
+				RepoURL:       d.RepoURL,
+				LoginEnabled:  d.OAuth != nil || d.Entra != nil,
 			},
 			Logger:     d.Logger,
 			Fallback:   webHandler,

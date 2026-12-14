@@ -180,11 +180,25 @@ func Build(d Deps) chi.Router {
 		completeMaxBodyBytes = d.MaxJSONBodyBytes
 	}
 
+	csrf := http.NewCrossOriginProtection()
+	for _, o := range d.CORSAllowedOrigins {
+		if o == "" || o == "*" {
+			continue
+		}
+		if err := csrf.AddTrustedOrigin(o); err != nil {
+			d.Logger.Warn("ignoring invalid CORS origin for CSRF trust", "origin", o, "error", err)
+		}
+	}
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiroot.WriteError(w, r, apiroot.ErrForbidden)
+	}))
+
 	r.Route("/api/v1", func(r chi.Router) {
 		// Bootstrap uses its own credentials before schema validation.
 		r.With(authH.RequireAdminKey, validate(publicMaxBodyBytes)).Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
 
 		r.Group(func(r chi.Router) {
+			r.Use(csrf.Handler)
 			r.Use(validate(publicMaxBodyBytes))
 
 			// --- Public: client config + build info ---
@@ -237,6 +251,7 @@ func Build(d Deps) chi.Router {
 
 		// --- Protected: writes + admin-ish reads ---
 		r.Group(func(r chi.Router) {
+			r.Use(csrf.Handler)
 			r.Use(authapi.RequireAuth(d.APIKeys, d.Sessions, d.OIDC, d.Policy))
 			r.Use(authapi.RequireAuthz(authzMode))
 			jsonRoutes := r.With(validate(d.MaxJSONBodyBytes))

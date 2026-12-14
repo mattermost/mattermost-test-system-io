@@ -9,6 +9,7 @@ import { Construct } from "constructs";
 import { AppConfig } from "../config";
 import { EcsAppService } from "../constructs/ecs_app_service";
 import { EcsCluster } from "../constructs/ecs_cluster";
+import { resolveEntra } from "../entra";
 import { EcsPostgres } from "../constructs/ecs_postgres";
 import { StorageBucket } from "../constructs/storage_bucket";
 
@@ -84,6 +85,15 @@ export class StagingAppStack extends cdk.Stack {
       },
     });
 
+    const entra = resolveEntra(config.staging.entra, config.staging.subdomain, config.domainName);
+    const entraClientCert = entra
+      ? secretsmanager.Secret.fromSecretNameV2(
+          this,
+          "EntraClientCert",
+          `${config.projectName}-staging-entra-client-cert`,
+        )
+      : undefined;
+
     const appService = new EcsAppService(this, "AppService", {
       environment: "staging",
       projectName: config.projectName,
@@ -103,6 +113,12 @@ export class StagingAppStack extends cdk.Stack {
       minimumHealthyPercent: config.staging.minimumHealthyPercent,
       maximumPercent: config.staging.maximumPercent,
       environmentVariables: {
+        ...(entra && {
+          TSIO_ENTRA_TENANT_ID: entra.tenantId,
+          TSIO_ENTRA_CLIENT_ID: entra.clientId,
+          TSIO_ENTRA_REDIRECT_URL: entra.redirectUrl,
+        }),
+        ...(entra && { TSIO_CORS_ALLOWED_ORIGINS: entra.publicOrigin }),
         TSIO_ENVIRONMENT: "staging",
         TSIO_DB_HOST: postgres.dbHost,
         TSIO_DB_PORT: postgres.dbPort,
@@ -126,6 +142,9 @@ export class StagingAppStack extends cdk.Stack {
         TSIO_DB_PASSWORD: ecs.Secret.fromSecretsManager(postgres.dbPasswordSecret),
         TSIO_SESSION_SECRET: ecs.Secret.fromSecretsManager(sessionSecret),
         TSIO_ADMIN_KEY: ecs.Secret.fromSecretsManager(adminKey),
+        ...(entraClientCert && {
+          TSIO_ENTRA_CLIENT_CERT_PEM: ecs.Secret.fromSecretsManager(entraClientCert),
+        }),
       },
       healthCheckGracePeriod: cdk.Duration.seconds(300),
       dbReadinessCheck: {

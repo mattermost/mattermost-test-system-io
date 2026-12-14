@@ -66,6 +66,19 @@ describe('LoginButton', () => {
     }
   });
 
+  it('keeps Sign out when sign-in is disabled', async () => {
+    config = { entra_enabled: false, github_oauth_enabled: false };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        Response.json({ user: { id: 'u1', username: 'alice', display_name: 'Alice' } })
+      )
+    );
+    renderButton();
+    await screen.findByTestId('loaded');
+    expect(await screen.findByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+  });
+
   it('login navigates to /auth/login', async () => {
     config = { entra_enabled: true };
     render(

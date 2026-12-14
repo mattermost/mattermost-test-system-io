@@ -99,7 +99,7 @@ func buildRunURL(repository, branch, commitSHA, lane, runGroup, ghRunID, ghRunAt
 		if att == "" {
 			att = "1"
 		}
-		u += "?gh_run_id=" + url.QueryEscape(ghRunID) + "&gh_run_attempt=" + url.QueryEscape(att)
+		u += "?gh_run_id=" + url.QueryEscape(ghRunID) + "&gh_run_attempt=" + url.QueryEscape(att) + "&run_attempt=" + url.QueryEscape(att)
 	}
 	return u
 }

@@ -80,7 +80,7 @@ func TestBuildRunURL(t *testing.T) {
 		"987654",
 		"2",
 	)
-	want := "/reports/mattermost/feat~my-pr/abcdef1/playwright-full?gh_run_id=987654&gh_run_attempt=2"
+	want := "/reports/mattermost/feat~my-pr/abcdef1/playwright-full?gh_run_id=987654&gh_run_attempt=2&run_attempt=2"
 	if got != want {
 		t.Fatalf("buildRunURL = %q, want %q", got, want)
 	}

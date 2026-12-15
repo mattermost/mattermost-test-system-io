@@ -441,12 +441,12 @@ The server logs a warning at startup when the certificate expires within 30 days
 
 Open a PR that removes the `tenantId` and `clientId` values from `infra/lib/config.ts`, merge it and deploy through the normal workflow. The Entra variables and secret mapping disappear from the task definition and the server starts with Entra sign-in off. Existing rows and sessions are kept. The certificate secret is not deleted. To roll back only the image, use the normal [Rollback](#rollback) procedure.
 
-#### 5.7 Break-glass: immediate offboarding
+#### 5.7 Break-glass: fast offboarding
 
-Removing a user's assignment in Entra stops new sign-ins, but existing sessions live until expiry (12h by default). To cut access immediately, do these in order:
+Removing a user's assignment in Entra stops new sign-ins, but existing sessions live until expiry (12h by default). To cut access quickly (best effort, see step 2), do these in order:
 
 1. Ask IT to remove the user's assignment (or block sign-in for the account) and wait for confirmation. This stops new sessions; revoking first would let the user sign in again before the assignment is gone.
-2. Wait about 5 minutes so any sign-in already in progress finishes (the login flow cookie lives 10 minutes at most; waiting the full 10 is safest).
+2. Wait about 5 minutes so any sign-in already in progress finishes (the login flow cookie lives 10 minutes at most; waiting the full 10 is safest). This wait is best effort, not a guarantee: the cookie only limits when a callback can start, and a callback stalled on database work can still commit a session after the final revocation. The server has no commit-time guard for a user being offboarded, so a zero count in step 4 only shows the state at the time of the check.
 3. Run against the production database. Find the user first:
 
 ```sql
@@ -460,7 +460,7 @@ DELETE FROM refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE us
 COMMIT;
 ```
 
-4. Run the revoke transaction once more after 10 minutes, or check that `SELECT count(*) FROM sessions WHERE user_id = '<user-id>' AND revoked_at IS NULL AND expires_at > now()` returns 0.
+4. Run the revoke transaction once more after 10 minutes and check that `SELECT count(*) FROM sessions WHERE user_id = '<user-id>' AND revoked_at IS NULL AND expires_at > now()` returns 0.
 
 ## Prerequisites
 

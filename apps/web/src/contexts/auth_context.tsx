@@ -15,7 +15,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   /** Whether the auth state is still loading */
   loading: boolean;
-  /** Redirect to GitHub OAuth login */
+  /** Redirect to the server login entry */
   login: () => void;
   /** Logout; resolves true only when the server confirmed revocation (user is then cleared) */
   logout: () => Promise<boolean>;
@@ -87,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(() => {
-    window.location.href = `${API_URL}/auth/github`;
+    window.location.href = `${API_URL}/auth/login`;
   }, []);
 
   const reconcileAfterFailedLogout = useCallback(async () => {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
@@ -643,6 +644,15 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, api.ErrBadRequest)
 		return
 	}
+	sub, err := authapi.SubjectFromContext(r.Context())
+	if err != nil {
+		api.WriteError(w, r, api.ErrUnauthorized)
+		return
+	}
+	if !sub.Role.AtLeast(policy.RoleAdmin) {
+		api.WriteError(w, r, api.ErrForbidden)
+		return
+	}
 	deleted, err := kpi.DeleteGroupAndRecomputeRollups(r.Context(), h.Pool, id)
 	if err != nil {
 		api.WriteError(w, r, err)
@@ -655,7 +665,6 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 	if h.KPIInvalidator != nil {
 		h.KPIInvalidator.InvalidateCache()
 	}
-	sub, _ := authapi.SubjectFromContext(r.Context())
 	telemetry.LoggerFromContext(r.Context()).Info("report group deleted",
 		slog.String("report_group_id", id.String()),
 		slog.String("subject_kind", sub.Kind),

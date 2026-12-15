@@ -42,7 +42,7 @@ func TestBuildTestDetailRunPoint_PlatformFilterOverridesGroupPlatform(t *testing
 	if pt.Platform != "ios" {
 		t.Fatalf("Platform under ios filter = %q, want ios", pt.Platform)
 	}
-	wantURL := "/reports/mattermost-mobile/main/abcdef1/detox-e2e?gh_run_id=12345&gh_run_attempt=1&platform=ios"
+	wantURL := "/reports/mattermost-mobile/main/abcdef1/detox-e2e?gh_run_id=12345&gh_run_attempt=1&run_attempt=1&platform=ios"
 	if pt.ReportURL != wantURL {
 		t.Fatalf("ReportURL under ios filter = %q, want %q", pt.ReportURL, wantURL)
 	}

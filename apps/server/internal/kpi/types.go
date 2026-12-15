@@ -75,7 +75,7 @@ const (
 	SortNameAsc          = "name_asc"
 )
 
-// Supported sort literals for /kpi/prs/red.
+// Supported sort literals for red PR lane listings.
 const (
 	SortCreatedDesc = "created_desc"
 )

@@ -128,11 +128,11 @@ func TestPopulateFlakyLastRunURLs_FiltersFailingGroupAndPropagatesError(t *testi
 		}
 	}
 
-	want0 := "/reports/mattermost/main/abc1234/lane-e2e?gh_run_id=101&gh_run_attempt=1&gid=" + rg1
+	want0 := "/reports/mattermost/main/abc1234/lane-e2e?gh_run_id=101&gh_run_attempt=1&run_attempt=1&gid=" + rg1
 	if rows[0].LastRunURL != want0 {
 		t.Fatalf("rows[0].LastRunURL = %q, want %q", rows[0].LastRunURL, want0)
 	}
-	want1 := "/reports/mattermost/main/abc1234/lane-z?gh_run_id=103&gh_run_attempt=1&gid=" + rgNewer
+	want1 := "/reports/mattermost/main/abc1234/lane-z?gh_run_id=103&gh_run_attempt=1&run_attempt=1&gid=" + rgNewer
 	if rows[1].LastRunURL != want1 {
 		t.Fatalf("rows[1].LastRunURL = %q, want latest matching lane %q", rows[1].LastRunURL, want1)
 	}

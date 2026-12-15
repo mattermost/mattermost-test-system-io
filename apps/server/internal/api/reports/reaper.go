@@ -234,17 +234,20 @@ func (r *Reaper) refreshKPIRollups(ctx context.Context) {
 		rollupsRefreshed   int
 		err                error
 	)
+	// Summaries get at most half the budget, so a summary backlog cannot starve the rollup phase.
+	sumCtx, sumCancel := context.WithTimeout(kpiCtx, reaperKPIBudget/2)
 	if r.refreshStaleSummaries != nil {
-		summariesRefreshed, err = r.refreshStaleSummaries(kpiCtx, r.Pool, logger, reaperBatchLimit, r.statusRule())
+		summariesRefreshed, err = r.refreshStaleSummaries(sumCtx, r.Pool, logger, reaperBatchLimit, r.statusRule())
 		if err != nil {
 			logger.Warn("reports reaper: refresh stale summaries", slog.String("error", err.Error()))
 		}
 	} else if r.Pool != nil {
-		summariesRefreshed, err = RefreshStaleGroupSummariesCountWithRule(kpiCtx, r.Pool, logger, reaperBatchLimit, r.statusRule())
+		summariesRefreshed, err = RefreshStaleGroupSummariesCountWithRule(sumCtx, r.Pool, logger, reaperBatchLimit, r.statusRule())
 		if err != nil {
 			logger.Warn("reports reaper: refresh stale summaries", slog.String("error", err.Error()))
 		}
 	}
+	sumCancel()
 	if r.refreshStaleRollups != nil {
 		rollupsRefreshed, err = r.refreshStaleRollups(kpiCtx, r.Pool, logger, reaperBatchLimit)
 		if err != nil {

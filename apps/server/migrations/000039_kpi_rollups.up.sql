@@ -1,4 +1,4 @@
--- Migration 000038: KPI base view, pre-aggregated daily/commit rollup tables,
+-- Migration 000039: KPI base view, pre-aggregated daily/commit rollup tables,
 -- and incremental catch-up sweep tracking (SEC-11516).
 --
 -- Production rollout note: zero indexes are added to test_cases or suites,
@@ -283,6 +283,9 @@ CREATE INDEX kpi_test_commit_outcomes_flaky_idx
 
 CREATE INDEX kpi_test_commit_outcomes_test_idx
     ON kpi_test_commit_outcomes (test_id, last_seen_at DESC);
+
+CREATE INDEX kpi_test_commit_outcomes_commit_idx
+    ON kpi_test_commit_outcomes (repository, commit_sha);
 
 -- Daily per-test execution counts for KPI 4 denominator ("rate per 1,000 affected-test runs"
 -- and ">= 500 runs in 7d" Quiet/Not-enough-runs/Resurfaced state transitions).

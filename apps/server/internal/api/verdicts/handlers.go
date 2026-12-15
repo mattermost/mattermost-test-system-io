@@ -33,7 +33,6 @@ const MaxCreateBodyBytes = 4 << 20 // 4 MiB
 type Handlers struct {
 	Store          *verdicts.Store
 	Logger         *slog.Logger
-	AuthzMode      authapi.AuthzMode
 	KPIInvalidator kpi.CacheInvalidator
 
 	// Optional test seam; nil in production.

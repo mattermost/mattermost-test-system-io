@@ -368,8 +368,9 @@ const staleGroupRollupsPredicate = `
 	)`
 
 // RefreshStaleGroupRollupsCount sweeps unrefreshed or stale report_groups and refreshes their KPI rollups.
-// It splits the batch between newest and oldest stale groups so a burst of new activity cannot
-// starve older pending groups indefinitely, and returns the number of stale groups successfully refreshed.
+// It splits the batch between newest and oldest stale groups and alternates them, so a burst of new
+// activity cannot use the whole time budget before older pending groups get an attempt. It returns the
+// number of stale groups successfully refreshed.
 func RefreshStaleGroupRollupsCount(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, limit int) (int, error) {
 	if pool == nil || limit <= 0 {
 		return 0, nil
@@ -409,7 +410,7 @@ func RefreshStaleGroupRollupsCount(ctx context.Context, pool *pgxpool.Pool, logg
 		if err != nil {
 			return 0, err
 		}
-		ids = append(ids, oldestIDs...)
+		ids = alternateIDs(ids, oldestIDs)
 	}
 
 	refreshed := 0
@@ -429,6 +430,20 @@ func RefreshStaleGroupRollupsCount(ctx context.Context, pool *pgxpool.Pool, logg
 		refreshed++
 	}
 	return refreshed, nil
+}
+
+// alternateIDs interleaves a and b (a first); the longer slice's tail follows.
+func alternateIDs(a, b []uuid.UUID) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(a)+len(b))
+	for i := range max(len(a), len(b)) {
+		if i < len(a) {
+			out = append(out, a[i])
+		}
+		if i < len(b) {
+			out = append(out, b[i])
+		}
+	}
+	return out
 }
 
 func loadOldGroupRollups(ctx context.Context, tx pgx.Tx, groupID uuid.UUID) ([]oldGroupRollup, error) {

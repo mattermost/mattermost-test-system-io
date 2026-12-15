@@ -11,15 +11,15 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
 
-func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
+func TestMigration000040_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
-	upSQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.up.sql")
-	downSQL := testenv.ReadMigration(t, "000039_kpi_e2e_lanes.down.sql")
+	upSQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.up.sql")
+	downSQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.down.sql")
 	if strings.Contains(strings.ToUpper(upSQL), "CONCURRENTLY") ||
 		strings.Contains(strings.ToUpper(downSQL), "CONCURRENTLY") {
-		t.Fatal("000039 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
+		t.Fatal("000040 migration must not contain CREATE/DROP INDEX CONCURRENTLY")
 	}
 
 	snapshotTableIndexes := func() []string {
@@ -90,6 +90,6 @@ func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	assertObjects(true)
 	indexesAfter := snapshotTableIndexes()
 	if !slices.Equal(indexesBefore, indexesAfter) {
-		t.Fatalf("000039 changed test_cases/suites indexes:\nbefore=%v\nafter=%v", indexesBefore, indexesAfter)
+		t.Fatalf("000040 changed test_cases/suites indexes:\nbefore=%v\nafter=%v", indexesBefore, indexesAfter)
 	}
 }

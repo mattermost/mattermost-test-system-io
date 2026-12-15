@@ -12,11 +12,6 @@ export function LoginButton() {
   const { user, loading, login, logout } = useAuth();
   const { data: config } = useClientConfig();
 
-  // Don't show login button if OAuth is not enabled on the server
-  if (!config?.github_oauth_enabled && !config?.entra_enabled) {
-    return null;
-  }
-
   if (loading) {
     return null;
   }
@@ -41,6 +36,11 @@ export function LoginButton() {
         </button>
       </div>
     );
+  }
+
+  // Don't show login button if OAuth is not enabled on the server
+  if (!config?.github_oauth_enabled && !config?.entra_enabled) {
+    return null;
   }
 
   return (

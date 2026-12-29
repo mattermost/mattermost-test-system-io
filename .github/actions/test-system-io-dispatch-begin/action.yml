@@ -167,8 +167,8 @@ inputs:
       (constant, independent of any run) and split into K = ceil(n / W)
       windows of W = max-specs minus the included count; window
       `playwright-select-index mod K` is kept, the last window wrapping to the
-      start of the order so every window has W specs. Every spec runs once per
-      K consecutive indices. If included specs alone reach the cap, they are
+      start of the order so every window has W specs. Every spec runs at least once per
+      K consecutive indices (the wrapped last window can repeat specs). If included specs alone reach the cap, they are
       ranked by the same salt and truncated. Any other value fails begin.
       Playwright only.
     required: false

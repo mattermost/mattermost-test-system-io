@@ -570,3 +570,34 @@ test("default mode is rotate: max-specs set without an index fails; with an inde
     rot(manySpecs, "10", "2"),
   );
 });
+
+// ── readPlaywrightSpecTags: review findings ─────────────────────────────
+
+test("readPlaywrightSpecTags: comments between key and colon", () => {
+  assert.deepEqual(readPlaywrightSpecTags("test('a', {tag /* why */: '@slow'}, () => {});"), [
+    "@slow",
+  ]);
+  assert.deepEqual(readPlaywrightSpecTags("test('a', {'tag' // why\n: '@slow'}, () => {});"), [
+    "@slow",
+  ]);
+  assert.deepEqual(readPlaywrightSpecTags("test('a', {tag: '@slow'}, () => {});"), ["@slow"]);
+});
+
+test("readPlaywrightSpecTags: nested template literals are one opaque unit", () => {
+  const src = "const title = `outer ${`tag: '@ghost'`}`; test('a', {tag: '@real'}, () => {});";
+  assert.deepEqual(readPlaywrightSpecTags(src), ["@real"]);
+  const deep =
+    "const t = `a ${ fn('`', `b ${'}'} tag: '@g1'`) /* ` */ } tag: '@g2'`; test('a', {tag: '@real'}, () => {});";
+  assert.deepEqual(readPlaywrightSpecTags(deep), ["@real"]);
+});
+
+test("readPlaywrightSpecTags: string escapes are decoded", () => {
+  assert.deepEqual(readPlaywrightSpecTags("test('a', {tag: '@\\u0073low'}, () => {});"), ["@slow"]);
+  assert.deepEqual(
+    readPlaywrightSpecTags(
+      "test('a', {tag: ['@\\u{73}low', '@\\x73ub', '@a\\\nb', '@t\\u00e9']}, () => {});",
+    ),
+    ["@slow", "@sub", "@ab", "@té"],
+  );
+  assert.deepEqual(readPlaywrightSpecTags("test('a', {tag: '@slow'}, () => {});"), ["@slow"]);
+});

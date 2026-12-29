@@ -26705,7 +26705,14 @@ function readPlaywrightSpecTags(source) {
 }
 function colonAfter(source, from) {
   let j = from;
-  while (j < source.length && /\s/.test(source[j])) j++;
+  while (j < source.length) {
+    if (/\s/.test(source[j])) j++;
+    else {
+      const c = skipCommentOrString(source, j);
+      if (c && c.text === null && !/['"`]/.test(source[j])) j = c.end;
+      else break;
+    }
+  }
   return source[j] === ":" ? j : -1;
 }
 function skipCommentOrString(source, i) {
@@ -26718,19 +26725,65 @@ function skipCommentOrString(source, i) {
     const close = source.indexOf("*/", i + 2);
     return { end: close < 0 ? source.length : close + 2, text: null };
   }
-  if (ch === "'" || ch === '"' || ch === "`") {
+  if (ch === "`") return skipTemplate(source, i);
+  if (ch === "'" || ch === '"') {
     let j = i + 1;
     while (j < source.length && source[j] !== ch) {
       if (source[j] === "\\") j++;
       j++;
     }
-    const text = source.slice(i + 1, j);
-    return {
-      end: Math.min(j + 1, source.length),
-      text: ch === "`" && text.includes("${") ? null : text
-    };
+    return { end: Math.min(j + 1, source.length), text: decodeEscapes(source.slice(i + 1, j)) };
   }
   return null;
+}
+function skipTemplate(source, i) {
+  let j = i + 1;
+  let interpolated = false;
+  while (j < source.length && source[j] !== "`") {
+    if (source[j] === "\\") j += 2;
+    else if (source[j] === "$" && source[j + 1] === "{") {
+      interpolated = true;
+      j += 2;
+      let depth = 1;
+      while (j < source.length && depth > 0) {
+        const inner = skipCommentOrString(source, j);
+        if (inner) {
+          j = inner.end;
+          continue;
+        }
+        if (source[j] === "{") depth++;
+        else if (source[j] === "}") depth--;
+        j++;
+      }
+    } else j++;
+  }
+  const end = Math.min(j + 1, source.length);
+  return { end, text: interpolated ? null : decodeEscapes(source.slice(i + 1, j)) };
+}
+function decodeEscapes(raw) {
+  if (!raw.includes("\\")) return raw;
+  const simple = {
+    n: "\n",
+    t: "	",
+    r: "\r",
+    b: "\b",
+    f: "\f",
+    v: "\v",
+    "0": "\0"
+  };
+  return raw.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|\r\n|([\s\S]))/g,
+    (_m, brace, u4, x2, ch) => {
+      const hex = brace ?? u4 ?? x2;
+      if (hex !== void 0) {
+        const cp = parseInt(hex, 16);
+        return cp <= 1114111 ? String.fromCodePoint(cp) : "";
+      }
+      if (ch === void 0 || ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029")
+        return "";
+      return simple[ch] ?? ch;
+    }
+  );
 }
 function collectTagValue(source, from, out) {
   let depth = 0;

@@ -4007,11 +4007,11 @@ var require_util2 = __commonJS({
     var { isUint8Array } = require("util/types");
     var { webidl } = require_webidl();
     var supportedHashes = [];
-    var crypto2;
+    var crypto3;
     try {
-      crypto2 = require("crypto");
+      crypto3 = require("crypto");
       const possibleRelevantHashes = ["sha256", "sha384", "sha512"];
-      supportedHashes = crypto2.getHashes().filter((hash) => possibleRelevantHashes.includes(hash));
+      supportedHashes = crypto3.getHashes().filter((hash) => possibleRelevantHashes.includes(hash));
     } catch {
     }
     function responseURL(response) {
@@ -4284,7 +4284,7 @@ var require_util2 = __commonJS({
       }
     }
     function bytesMatch(bytes, metadataList) {
-      if (crypto2 === void 0) {
+      if (crypto3 === void 0) {
         return true;
       }
       const parsedMetadata = parseMetadata(metadataList);
@@ -4299,7 +4299,7 @@ var require_util2 = __commonJS({
       for (const item of metadata) {
         const algorithm = item.algo;
         const expectedValue = item.hash;
-        let actualValue = crypto2.createHash(algorithm).update(bytes).digest("base64");
+        let actualValue = crypto3.createHash(algorithm).update(bytes).digest("base64");
         if (actualValue[actualValue.length - 1] === "=") {
           if (actualValue[actualValue.length - 2] === "=") {
             actualValue = actualValue.slice(0, -2);
@@ -5363,8 +5363,8 @@ var require_body = __commonJS({
     var { multipartFormDataParser } = require_formdata_parser();
     var random;
     try {
-      const crypto2 = require("crypto");
-      random = (max) => crypto2.randomInt(0, max);
+      const crypto3 = require("crypto");
+      random = (max) => crypto3.randomInt(0, max);
     } catch {
       random = (max) => Math.floor(Math.random(max));
     }
@@ -16776,13 +16776,13 @@ var require_frame = __commonJS({
     "use strict";
     var { maxUnsigned16Bit } = require_constants5();
     var BUFFER_SIZE = 16386;
-    var crypto2;
+    var crypto3;
     var buffer = null;
     var bufIdx = BUFFER_SIZE;
     try {
-      crypto2 = require("crypto");
+      crypto3 = require("crypto");
     } catch {
-      crypto2 = {
+      crypto3 = {
         // not full compatibility, but minimum.
         randomFillSync: function randomFillSync(buffer2, _offset, _size) {
           for (let i = 0; i < buffer2.length; ++i) {
@@ -16795,7 +16795,7 @@ var require_frame = __commonJS({
     function generateMask() {
       if (bufIdx === BUFFER_SIZE) {
         bufIdx = 0;
-        crypto2.randomFillSync(buffer ??= Buffer.allocUnsafe(BUFFER_SIZE), 0, BUFFER_SIZE);
+        crypto3.randomFillSync(buffer ??= Buffer.allocUnsafe(BUFFER_SIZE), 0, BUFFER_SIZE);
       }
       return [buffer[bufIdx++], buffer[bufIdx++], buffer[bufIdx++], buffer[bufIdx++]];
     }
@@ -16867,9 +16867,9 @@ var require_connection = __commonJS({
     var { Headers: Headers2, getHeadersList } = require_headers();
     var { getDecodeSplit } = require_util2();
     var { WebsocketFrameSend } = require_frame();
-    var crypto2;
+    var crypto3;
     try {
-      crypto2 = require("crypto");
+      crypto3 = require("crypto");
     } catch {
     }
     function establishWebSocketConnection(url, protocols, client, ws, onEstablish, options) {
@@ -16889,7 +16889,7 @@ var require_connection = __commonJS({
         const headersList = getHeadersList(new Headers2(options.headers));
         request2.headersList = headersList;
       }
-      const keyValue = crypto2.randomBytes(16).toString("base64");
+      const keyValue = crypto3.randomBytes(16).toString("base64");
       request2.headersList.append("sec-websocket-key", keyValue);
       request2.headersList.append("sec-websocket-version", "13");
       for (const protocol of protocols) {
@@ -16919,7 +16919,7 @@ var require_connection = __commonJS({
             return;
           }
           const secWSAccept = response.headersList.get("Sec-WebSocket-Accept");
-          const digest = crypto2.createHash("sha1").update(keyValue + uid).digest("base64");
+          const digest = crypto3.createHash("sha1").update(keyValue + uid).digest("base64");
           if (secWSAccept !== digest) {
             failWebsocketConnection(ws, "Incorrect hash received in Sec-WebSocket-Accept header.");
             return;
@@ -26586,6 +26586,7 @@ function toRelative2(maestroDir, full) {
 
 // src/playwright.ts
 var fs6 = __toESM(require("fs"));
+var crypto2 = __toESM(require("crypto"));
 var path4 = __toESM(require("path"));
 var PLAYWRIGHT_DEFAULT_TEST_MATCH = ["**/*.{spec,test}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"];
 var PLAYWRIGHT_DEFAULT_TEST_DIR = ".";
@@ -26790,6 +26791,45 @@ function sortPlaywrightSpecsByTags(playwrightDir, specs, opts, orderBucket = (b)
   }
   return [...orderBucket(head), ...orderBucket(middle), ...orderBucket(tail)];
 }
+function parseSpecPatterns(raw) {
+  return raw.split(/[\n,]/).map((s) => s.trim().replace(/^\.\//, "")).filter((s) => s.length > 0);
+}
+function globToRegExp2(glob) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          re += "(?:.*/)?";
+        } else re += ".*";
+      } else re += "[^/]*";
+    } else if (ch === "?") re += "[^/]";
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+function selectPlaywrightSpecs(specs, opts) {
+  const rawMax = opts.maxSpecs.trim();
+  if (rawMax === "") return specs;
+  if (!/^[1-9][0-9]*$/.test(rawMax)) {
+    throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
+  }
+  if (opts.seed.trim() === "") {
+    throw new Error("playwright-select-seed is required when playwright-max-specs is set");
+  }
+  const max = Number(rawMax);
+  const seed = opts.seed.trim();
+  const matchers = opts.include.map(globToRegExp2);
+  const rank = (spec) => crypto2.createHash("sha256").update(`${seed}:${spec}`).digest("hex");
+  const ranked = [...new Set(specs)].map((spec) => ({ spec, rank: rank(spec), included: matchers.some((m) => m.test(spec)) })).sort((a, b) => {
+    if (a.included !== b.included) return a.included ? -1 : 1;
+    return a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
+  });
+  return ranked.slice(0, max).map((r) => r.spec).sort();
+}
 
 // src/report_url.ts
 function encodeBranchPathSegment(branch) {
@@ -26968,6 +27008,15 @@ async function run() {
     specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
+    }
+    const totalSpecs = specs.length;
+    specs = selectPlaywrightSpecs(specs, {
+      maxSpecs: getInput("playwright-max-specs"),
+      seed: getInput("playwright-select-seed"),
+      include: parseSpecPatterns(getInput("playwright-include-specs"))
+    });
+    if (specs.length < totalSpecs) {
+      info(`playwright-max-specs: kept ${specs.length} of ${totalSpecs} spec(s)`);
     }
     specs = sortPlaywrightSpecsByTags(
       playwrightDir,

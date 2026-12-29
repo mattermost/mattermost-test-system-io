@@ -133,6 +133,37 @@ inputs:
       default order. Set to "" to turn this off.
     required: false
     default: "master"
+  playwright-max-specs:
+    description: >
+      Caps the run at this many Playwright spec files, chosen deterministically:
+      each spec is ranked by sha256("<playwright-select-seed>:<spec path>"),
+      included specs first, then ascending rank, and the first N are kept.
+      The same seed picks the same specs whatever the file order, and adding
+      or removing a spec changes at most one pick. Applied after the
+      built-in exclusions and before sorting, so a `playwright-sort-first` /
+      `playwright-sort-last` spec can be dropped by the cap unless it is in
+      `playwright-include-specs`. Must be a positive integer and needs
+      `playwright-select-seed`; otherwise begin fails. Empty = no cap.
+      Playwright only.
+    required: false
+    default: ""
+  playwright-select-seed:
+    description: >
+      Seed for `playwright-max-specs`, e.g. the PR number on pull requests
+      and the commit SHA on branch pushes. Required when
+      `playwright-max-specs` is set. Playwright only.
+    required: false
+    default: ""
+  playwright-include-specs:
+    description: >
+      Newline- or comma-separated spec paths or globs (`**`, `*`, `?`),
+      relative to `playwright-dir` like the enumerated spec paths (e.g.
+      `specs/functional/foo.spec.ts`), that `playwright-max-specs` always
+      keeps, e.g. the specs a PR adds. They count against the cap; if they
+      exceed it, they are ranked by the same hash and the first N kept.
+      Ignored when no cap is set. Playwright only.
+    required: false
+    default: ""
   playwright-sort-first:
     description: >
       Comma-separated Playwright tag list (e.g. `@slow`). Spec files that

@@ -24,7 +24,12 @@ import {
 } from "./detox";
 import { durationOf, fetchDurationHistory, orderLongestFirst } from "./durations";
 import { discoverMaestroSpecs, parseMaestroPathList } from "./maestro";
-import { discoverPlaywrightSpecs, sortPlaywrightSpecsByTags } from "./playwright";
+import {
+  discoverPlaywrightSpecs,
+  parseSpecPatterns,
+  selectPlaywrightSpecs,
+  sortPlaywrightSpecsByTags,
+} from "./playwright";
 import { buildReportURL } from "./report_url";
 import { retryFetch, safeText } from "./retry-fetch";
 
@@ -205,6 +210,16 @@ export async function run(): Promise<void> {
     specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
+    }
+    // Cap first: a sort-first / sort-last spec can be dropped unless it is in include-specs.
+    const totalSpecs = specs.length;
+    specs = selectPlaywrightSpecs(specs, {
+      maxSpecs: core.getInput("playwright-max-specs"),
+      seed: core.getInput("playwright-select-seed"),
+      include: parseSpecPatterns(core.getInput("playwright-include-specs")),
+    });
+    if (specs.length < totalSpecs) {
+      core.info(`playwright-max-specs: kept ${specs.length} of ${totalSpecs} spec(s)`);
     }
     // sort-first / sort-last groups come first; longest-first (when enabled) orders within each.
     specs = sortPlaywrightSpecsByTags(

@@ -9,6 +9,7 @@
  */
 
 import * as fs from "node:fs";
+import * as crypto from "node:crypto";
 import * as path from "node:path";
 
 // Playwright's documented default testMatch is `**/*.@(spec|test).?(c|m)[jt]s?(x)`.
@@ -325,4 +326,73 @@ export function sortPlaywrightSpecsByTags(
     );
   }
   return [...orderBucket(head), ...orderBucket(middle), ...orderBucket(tail)];
+}
+
+/** Splits `playwright-include-specs`: newline- or comma-separated, trimmed, empties dropped. */
+export function parseSpecPatterns(raw: string): string[] {
+  return raw
+    .split(/[\n,]/)
+    .map((s) => s.trim().replace(/^\.\//, ""))
+    .filter((s) => s.length > 0);
+}
+
+/** Glob to regex: `**` crosses `/`, `*` and `?` do not. No other glob syntax. */
+function globToRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]!;
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          re += "(?:.*/)?";
+        } else re += ".*";
+      } else re += "[^/]*";
+    } else if (ch === "?") re += "[^/]";
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+export interface PlaywrightSelectOptions {
+  /** Max spec files to keep, as given in the action input ("" = no cap). */
+  maxSpecs: string;
+  /** Seed string (PR number or commit SHA). Required when maxSpecs is set. */
+  seed: string;
+  /** Paths or globs (relative to the playwright dir) that are always kept, counted against the cap. */
+  include: string[];
+}
+
+/**
+ * Deterministically caps the spec list. Mirrors the mobile repo's select-pr-specs: each spec is
+ * ranked by sha256(`${seed}:${specPath}`); included specs come first, then ascending rank; the
+ * first `maxSpecs` are kept and returned sorted. The same seed gives the same result whatever the
+ * input order, and adding or removing a spec changes at most one pick. Included specs beyond the
+ * cap are themselves ranked and truncated. Throws on a non-positive-integer cap or an empty seed.
+ */
+export function selectPlaywrightSpecs(specs: string[], opts: PlaywrightSelectOptions): string[] {
+  const rawMax = opts.maxSpecs.trim();
+  if (rawMax === "") return specs;
+  if (!/^[1-9][0-9]*$/.test(rawMax)) {
+    throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
+  }
+  if (opts.seed.trim() === "") {
+    throw new Error("playwright-select-seed is required when playwright-max-specs is set");
+  }
+  const max = Number(rawMax);
+  const seed = opts.seed.trim();
+  const matchers = opts.include.map(globToRegExp);
+  const rank = (spec: string): string =>
+    crypto.createHash("sha256").update(`${seed}:${spec}`).digest("hex");
+  const ranked = [...new Set(specs)]
+    .map((spec) => ({ spec, rank: rank(spec), included: matchers.some((m) => m.test(spec)) }))
+    .sort((a, b) => {
+      if (a.included !== b.included) return a.included ? -1 : 1;
+      return a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
+    });
+  return ranked
+    .slice(0, max)
+    .map((r) => r.spec)
+    .sort();
 }

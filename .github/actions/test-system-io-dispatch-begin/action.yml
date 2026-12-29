@@ -133,6 +133,32 @@ inputs:
       default order. Set to "" to turn this off.
     required: false
     default: "master"
+  playwright-sort-first:
+    description: >
+      Comma-separated Playwright tag list (e.g. `@slow`). Spec files that
+      declare any of these tags dispatch before every other spec. A file
+      matches when a string literal inside any `tag:` value in it (a test's
+      or a `test.describe`'s, string or array) equals a listed tag. Tags
+      supplied through identifiers or imported constants (`{tag: [MY_TAG]}`)
+      are not resolved; use literal strings. A spec matching both
+      `playwright-sort-first` and `playwright-sort-last` fails begin, and the
+      error lists the first 10 such specs. When either sort input is set, the
+      tag groups take precedence over `duration-base-branch`: dispatch order
+      is [sort-first] | [others] | [sort-last], and longest-first applies only
+      within each group. Playwright only.
+    required: false
+    default: ""
+  playwright-sort-last:
+    description: >
+      Comma-separated Playwright tag list (e.g. `@license_removal`). Spec
+      files that declare any of these tags dispatch after every other spec,
+      for specs that change server-wide state and should run at the end of a
+      worker's queue. Matching, the tag-resolution limitation, the
+      sort-first conflict rule and the interaction with
+      `duration-base-branch` are as for `playwright-sort-first`.
+      Playwright only.
+    required: false
+    default: ""
   playwright-dir:
     description: >
       Path to the Playwright project, relative to `repo-dir`. Defaults

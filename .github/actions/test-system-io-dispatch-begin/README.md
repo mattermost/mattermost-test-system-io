@@ -35,6 +35,8 @@ Optionally pushes a `pending` GitHub commit status whose `target_url` deep-links
 | `cypress-skip-on` | no | `""` | Comma-separated active-environment tags (e.g. `@headless`). Spec dropped if its `// Skip:` line shares any tag. Cypress only. |
 | `cypress-sort-first` | no | `""` | Comma-separated `// Group:` tags. Surviving specs whose Group shares any tag dispatch first. A spec matching both sort-first and sort-last goes to sort-first. Cypress only. |
 | `cypress-sort-last` | no | `@known_issue` | Comma-separated `// Group:` tags. Surviving specs whose Group shares any tag dispatch last. Cypress only. |
+| `playwright-sort-first` | no | `""` | Comma-separated Playwright tags. Spec files with a string-literal tag in any `tag:` value (test or `test.describe`, string or array) matching the list dispatch before every other spec. Tags passed through identifiers or imported constants are not resolved; use literals. A spec matching both sort-first and sort-last fails begin (first 10 listed). When set, the tag groups win over `duration-base-branch`: order is [sort-first] \| [others] \| [sort-last], longest-first only applies within each group. Playwright only. |
+| `playwright-sort-last` | no | `""` | Same matching as `playwright-sort-first`; matching spec files dispatch after every other spec (e.g. `@license_removal`). Playwright only. |
 | `retest-on-fail` | no | `false` | Whether the orchestrator should re-dispatch failed units once. |
 | `retest-budget` | no | `1` | Max number of retest passes when `retest-on-fail` is true. |
 | `idle-timeout-ms` | no | `600000` | Inactivity window before the orchestrator transitions an idle run to `timed_out`. Bumped on every checkout/complete. |

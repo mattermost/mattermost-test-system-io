@@ -26673,6 +26673,123 @@ function extractStringOrArrayProp2(text, key) {
   if (str) return [str[1]];
   return [];
 }
+var MAX_LISTED_SPEC_ERRORS2 = 10;
+function readPlaywrightSpecTags(source) {
+  const tags = /* @__PURE__ */ new Set();
+  const n = source.length;
+  let i = 0;
+  while (i < n) {
+    const skipped = skipCommentOrString(source, i);
+    if (skipped) {
+      if (skipped.text === "tag") {
+        const colon = colonAfter(source, skipped.end);
+        if (colon >= 0) {
+          i = collectTagValue(source, colon + 1, tags);
+          continue;
+        }
+      }
+      i = skipped.end;
+      continue;
+    }
+    if (source.startsWith("tag", i) && !/[\w$.]/.test(source[i - 1] ?? "") && !/[\w$]/.test(source[i + 3] ?? "")) {
+      const colon = colonAfter(source, i + 3);
+      if (colon >= 0) {
+        i = collectTagValue(source, colon + 1, tags);
+        continue;
+      }
+    }
+    i++;
+  }
+  return [...tags];
+}
+function colonAfter(source, from) {
+  let j = from;
+  while (j < source.length && /\s/.test(source[j])) j++;
+  return source[j] === ":" ? j : -1;
+}
+function skipCommentOrString(source, i) {
+  const ch = source[i];
+  if (ch === "/" && source[i + 1] === "/") {
+    const nl = source.indexOf("\n", i);
+    return { end: nl < 0 ? source.length : nl + 1, text: null };
+  }
+  if (ch === "/" && source[i + 1] === "*") {
+    const close = source.indexOf("*/", i + 2);
+    return { end: close < 0 ? source.length : close + 2, text: null };
+  }
+  if (ch === "'" || ch === '"' || ch === "`") {
+    let j = i + 1;
+    while (j < source.length && source[j] !== ch) {
+      if (source[j] === "\\") j++;
+      j++;
+    }
+    const text = source.slice(i + 1, j);
+    return {
+      end: Math.min(j + 1, source.length),
+      text: ch === "`" && text.includes("${") ? null : text
+    };
+  }
+  return null;
+}
+function collectTagValue(source, from, out) {
+  let depth = 0;
+  let j = from;
+  while (j < source.length) {
+    const skipped = skipCommentOrString(source, j);
+    if (skipped) {
+      if (skipped.text !== null && skipped.text !== "") out.add(skipped.text);
+      j = skipped.end;
+      continue;
+    }
+    const ch = source[j];
+    if (ch === "[" || ch === "(" || ch === "{") depth++;
+    else if (ch === "]" || ch === ")" || ch === "}") {
+      if (depth === 0) return j;
+      depth--;
+    } else if (ch === "," && depth === 0) return j + 1;
+    j++;
+  }
+  return j;
+}
+function readSpecTagsFromFile(playwrightDir, spec) {
+  try {
+    return readPlaywrightSpecTags(fs6.readFileSync(path4.join(playwrightDir, spec), "utf8"));
+  } catch {
+    return [];
+  }
+}
+function shareAny4(a, b) {
+  if (a.length === 0 || b.length === 0) return false;
+  const setB = new Set(b);
+  return a.some((x) => setB.has(x));
+}
+function sortPlaywrightSpecsByTags(playwrightDir, specs, opts, orderBucket = (b) => b) {
+  if (opts.sortFirst.length === 0 && opts.sortLast.length === 0) return orderBucket(specs);
+  const head = [];
+  const middle = [];
+  const tail = [];
+  const conflicts = [];
+  for (const s of specs) {
+    const tags = readSpecTagsFromFile(playwrightDir, s);
+    const first = shareAny4(tags, opts.sortFirst);
+    const last = shareAny4(tags, opts.sortLast);
+    if (first && last) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
+    else if (first) head.push(s);
+    else if (last) tail.push(s);
+    else middle.push(s);
+  }
+  if (conflicts.length > 0) {
+    const shown = conflicts.slice(0, MAX_LISTED_SPEC_ERRORS2).map((c) => `  ${c}`);
+    if (conflicts.length > shown.length) {
+      shown.push(`  ...and ${conflicts.length - shown.length} more`);
+    }
+    throw new Error(
+      `${conflicts.length} playwright spec(s) match both playwright-sort-first (${opts.sortFirst.join(",")}) and playwright-sort-last (${opts.sortLast.join(",")}):
+` + shown.join("\n")
+    );
+  }
+  return [...orderBucket(head), ...orderBucket(middle), ...orderBucket(tail)];
+}
 
 // src/report_url.ts
 function encodeBranchPathSegment(branch) {
@@ -26852,7 +26969,15 @@ async function run() {
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }
-    specs = orderLongestFirst(specs, (s) => s, durations);
+    specs = sortPlaywrightSpecsByTags(
+      playwrightDir,
+      specs,
+      {
+        sortFirst: parseTagList(getInput("playwright-sort-first")),
+        sortLast: parseTagList(getInput("playwright-sort-last"))
+      },
+      (bucket) => orderLongestFirst(bucket, (s) => s, durations)
+    );
   }
   if (durations.size > 0) {
     const withHistory = specs.filter((p) => durationOf(p, durations) !== void 0).length;

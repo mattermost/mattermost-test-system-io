@@ -24,7 +24,7 @@ import {
 } from "./detox";
 import { durationOf, fetchDurationHistory, orderLongestFirst } from "./durations";
 import { discoverMaestroSpecs, parseMaestroPathList } from "./maestro";
-import { discoverPlaywrightSpecs } from "./playwright";
+import { discoverPlaywrightSpecs, sortPlaywrightSpecsByTags } from "./playwright";
 import { buildReportURL } from "./report_url";
 import { retryFetch, safeText } from "./retry-fetch";
 
@@ -206,7 +206,16 @@ export async function run(): Promise<void> {
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }
-    specs = orderLongestFirst(specs, (s) => s, durations);
+    // sort-first / sort-last groups come first; longest-first (when enabled) orders within each.
+    specs = sortPlaywrightSpecsByTags(
+      playwrightDir,
+      specs,
+      {
+        sortFirst: parseTagList(core.getInput("playwright-sort-first")),
+        sortLast: parseTagList(core.getInput("playwright-sort-last")),
+      },
+      (bucket) => orderLongestFirst(bucket, (s) => s, durations),
+    );
   }
   if (durations.size > 0) {
     const withHistory = specs.filter((p) => durationOf(p, durations) !== undefined).length;

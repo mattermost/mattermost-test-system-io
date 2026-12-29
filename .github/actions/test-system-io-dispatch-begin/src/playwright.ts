@@ -153,3 +153,176 @@ function extractStringOrArrayProp(text: string, key: string): string[] {
   if (str) return [str[1]!];
   return [];
 }
+
+const MAX_LISTED_SPEC_ERRORS = 10;
+
+/**
+ * Literal Playwright tags declared in a spec file: every string literal inside a `tag:` property
+ * value, e.g. `{tag: '@a'}`, `{tag: ['@a', "@b"]}` (multi-line, nested brackets, backtick strings
+ * without `${}`), on a test or a `test.describe`. Comments and string contents are not scanned
+ * for `tag:`.
+ *
+ * Static text scan, so tags passed through identifiers (`{tag: [MY_TAG]}`, imported constants,
+ * spreads) are NOT resolved; only the literals next to them are seen. Regex literals containing
+ * quotes can confuse the scan. Returns unique tags in first-seen order.
+ */
+export function readPlaywrightSpecTags(source: string): string[] {
+  const tags = new Set<string>();
+  const n = source.length;
+  let i = 0;
+  while (i < n) {
+    const skipped = skipCommentOrString(source, i);
+    if (skipped) {
+      // A quoted key ('tag': ...) is still a tag property.
+      if (skipped.text === "tag") {
+        const colon = colonAfter(source, skipped.end);
+        if (colon >= 0) {
+          i = collectTagValue(source, colon + 1, tags);
+          continue;
+        }
+      }
+      i = skipped.end;
+      continue;
+    }
+    if (
+      source.startsWith("tag", i) &&
+      !/[\w$.]/.test(source[i - 1] ?? "") &&
+      !/[\w$]/.test(source[i + 3] ?? "")
+    ) {
+      const colon = colonAfter(source, i + 3);
+      if (colon >= 0) {
+        i = collectTagValue(source, colon + 1, tags);
+        continue;
+      }
+    }
+    i++;
+  }
+  return [...tags];
+}
+
+/** Index of the `:` following optional whitespace at `from`, or -1. */
+function colonAfter(source: string, from: number): number {
+  let j = from;
+  while (j < source.length && /\s/.test(source[j]!)) j++;
+  return source[j] === ":" ? j : -1;
+}
+
+/**
+ * If a comment or string literal starts at `i`, returns where it ends and, for a string, its
+ * text (null for a comment). Template literals are skipped as plain strings (a `${}` inside
+ * makes the whole literal opaque).
+ */
+function skipCommentOrString(
+  source: string,
+  i: number,
+): { end: number; text: string | null } | null {
+  const ch = source[i];
+  if (ch === "/" && source[i + 1] === "/") {
+    const nl = source.indexOf("\n", i);
+    return { end: nl < 0 ? source.length : nl + 1, text: null };
+  }
+  if (ch === "/" && source[i + 1] === "*") {
+    const close = source.indexOf("*/", i + 2);
+    return { end: close < 0 ? source.length : close + 2, text: null };
+  }
+  if (ch === "'" || ch === '"' || ch === "`") {
+    let j = i + 1;
+    while (j < source.length && source[j] !== ch) {
+      if (source[j] === "\\") j++;
+      j++;
+    }
+    const text = source.slice(i + 1, j);
+    return {
+      end: Math.min(j + 1, source.length),
+      text: ch === "`" && text.includes("${") ? null : text,
+    };
+  }
+  return null;
+}
+
+/**
+ * Collects the string literals of one property value starting at `from` (just after the `:`),
+ * stopping at the `,` / closer that ends it at nesting depth 0. Returns the index to resume at.
+ */
+function collectTagValue(source: string, from: number, out: Set<string>): number {
+  let depth = 0;
+  let j = from;
+  while (j < source.length) {
+    const skipped = skipCommentOrString(source, j);
+    if (skipped) {
+      if (skipped.text !== null && skipped.text !== "") out.add(skipped.text);
+      j = skipped.end;
+      continue;
+    }
+    const ch = source[j]!;
+    if (ch === "[" || ch === "(" || ch === "{") depth++;
+    else if (ch === "]" || ch === ")" || ch === "}") {
+      if (depth === 0) return j;
+      depth--;
+    } else if (ch === "," && depth === 0) return j + 1;
+    j++;
+  }
+  return j;
+}
+
+function readSpecTagsFromFile(playwrightDir: string, spec: string): string[] {
+  try {
+    return readPlaywrightSpecTags(fs.readFileSync(path.join(playwrightDir, spec), "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function shareAny(a: string[], b: string[]): boolean {
+  if (a.length === 0 || b.length === 0) return false;
+  const setB = new Set(b);
+  return a.some((x) => setB.has(x));
+}
+
+export interface PlaywrightSortOptions {
+  /** Spec files declaring any of these tags dispatch before every other spec. */
+  sortFirst: string[];
+  /** Spec files declaring any of these tags dispatch after every other spec. */
+  sortLast: string[];
+}
+
+/**
+ * Orders specs (paths relative to playwrightDir) into [sortFirst matches] | [neither] |
+ * [sortLast matches]. `orderBucket` re-orders within each group (e.g. longest-first); by default
+ * each group keeps its given order. Throws when a spec matches both lists, naming the first
+ * MAX_LISTED_SPEC_ERRORS of them. With both lists empty the specs are returned as given and the
+ * caller's own ordering applies to the whole list.
+ */
+export function sortPlaywrightSpecsByTags(
+  playwrightDir: string,
+  specs: string[],
+  opts: PlaywrightSortOptions,
+  orderBucket: (bucket: string[]) => string[] = (b) => b,
+): string[] {
+  if (opts.sortFirst.length === 0 && opts.sortLast.length === 0) return orderBucket(specs);
+  const head: string[] = [];
+  const middle: string[] = [];
+  const tail: string[] = [];
+  const conflicts: string[] = [];
+  for (const s of specs) {
+    const tags = readSpecTagsFromFile(playwrightDir, s);
+    const first = shareAny(tags, opts.sortFirst);
+    const last = shareAny(tags, opts.sortLast);
+    if (first && last) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
+    else if (first) head.push(s);
+    else if (last) tail.push(s);
+    else middle.push(s);
+  }
+  if (conflicts.length > 0) {
+    const shown = conflicts.slice(0, MAX_LISTED_SPEC_ERRORS).map((c) => `  ${c}`);
+    if (conflicts.length > shown.length) {
+      shown.push(`  ...and ${conflicts.length - shown.length} more`);
+    }
+    throw new Error(
+      `${conflicts.length} playwright spec(s) match both playwright-sort-first ` +
+        `(${opts.sortFirst.join(",")}) and playwright-sort-last (${opts.sortLast.join(",")}):\n` +
+        shown.join("\n"),
+    );
+  }
+  return [...orderBucket(head), ...orderBucket(middle), ...orderBucket(tail)];
+}

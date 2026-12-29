@@ -143,15 +143,42 @@ inputs:
       built-in exclusions and before sorting, so a `playwright-sort-first` /
       `playwright-sort-last` spec can be dropped by the cap unless it is in
       `playwright-include-specs`. Must be a positive integer and needs
-      `playwright-select-seed`; otherwise begin fails. Empty = no cap.
+      `playwright-select-seed` (hash mode) or `playwright-select-index`
+      (rotate mode); otherwise begin fails. Required in rotate mode; empty in
+      hash mode = no cap.
       Playwright only.
     required: false
     default: ""
   playwright-select-seed:
     description: >
       Seed for `playwright-max-specs`, e.g. the PR number on pull requests
-      and the commit SHA on branch pushes. Required when
-      `playwright-max-specs` is set. Playwright only.
+      and the commit SHA on branch pushes. Required in hash mode when
+      `playwright-max-specs` is set; not used in rotate mode. Playwright only.
+    required: false
+    default: ""
+  playwright-select-mode:
+    description: >
+      How `playwright-max-specs` picks specs. `hash` (default): the picked
+      set depends on `playwright-select-seed`; each spec is ranked by
+      sha256("<seed>:<path>"), so different seeds pick unrelated subsets and
+      coverage over time is random-ish. `rotate`: round-robin. Specs not in
+      `playwright-include-specs` are ordered by sha256("rotation:<path>")
+      (constant, independent of any run) and split into K = ceil(n / W)
+      windows of W = max-specs minus the included count; window
+      `playwright-select-index mod K` is kept, the last window wrapping to the
+      start of the order so every window has W specs. Every spec runs once per
+      K consecutive indices. If included specs alone reach the cap, they are
+      ranked by the same salt and truncated. Any other value fails begin.
+      Playwright only.
+    required: false
+    default: "hash"
+  playwright-select-index:
+    description: >
+      Rotate mode only (required there, otherwise ignored): non-negative
+      integer counter choosing the window. The caller supplies it: the PR
+      number on pull requests, `git rev-list --count <sha>` on branch pushes
+      so consecutive commits get consecutive windows. A non-integer fails
+      begin. Playwright only.
     required: false
     default: ""
   playwright-include-specs:

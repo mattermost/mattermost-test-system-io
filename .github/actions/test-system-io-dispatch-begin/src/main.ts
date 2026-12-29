@@ -216,6 +216,9 @@ export async function run(): Promise<void> {
     specs = selectPlaywrightSpecs(specs, {
       maxSpecs: core.getInput("playwright-max-specs"),
       seed: core.getInput("playwright-select-seed"),
+      mode: core.getInput("playwright-select-mode"),
+      index: core.getInput("playwright-select-index"),
+      log: (m) => core.info(m),
       include: parseSpecPatterns(core.getInput("playwright-include-specs")),
     });
     if (specs.length < totalSpecs) {

@@ -26812,19 +26812,56 @@ function globToRegExp2(glob) {
   return new RegExp(`^${re}$`);
 }
 function selectPlaywrightSpecs(specs, opts) {
+  const mode = (opts.mode ?? "").trim() || "hash";
+  if (mode !== "hash" && mode !== "rotate") {
+    throw new Error(`playwright-select-mode must be "hash" or "rotate", got "${opts.mode}"`);
+  }
   const rawMax = opts.maxSpecs.trim();
-  if (rawMax === "") return specs;
+  if (rawMax === "") {
+    if (mode === "rotate") throw new Error("playwright-max-specs is required in rotate mode");
+    return specs;
+  }
   if (!/^[1-9][0-9]*$/.test(rawMax)) {
     throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
+  }
+  const max = Number(rawMax);
+  const matchers = opts.include.map(globToRegExp2);
+  const sha = (salt, spec) => crypto2.createHash("sha256").update(`${salt}:${spec}`).digest("hex");
+  const byRank = (salt) => (a, b) => {
+    const ra = sha(salt, a);
+    const rb = sha(salt, b);
+    return ra < rb ? -1 : ra > rb ? 1 : 0;
+  };
+  const unique = [...new Set(specs)];
+  if (mode === "rotate") {
+    const rawIndex = (opts.index ?? "").trim();
+    if (!/^[0-9]+$/.test(rawIndex) || !Number.isSafeInteger(Number(rawIndex))) {
+      throw new Error(
+        `playwright-select-index must be a non-negative integer in rotate mode, got "${opts.index ?? ""}"`
+      );
+    }
+    const index = Number(rawIndex);
+    const included = unique.filter((sp) => matchers.some((m) => m.test(sp)));
+    const candidates = unique.filter((sp) => !included.includes(sp)).sort(byRank("rotation"));
+    if (included.length >= max) {
+      return included.sort(byRank("rotation")).slice(0, max).sort();
+    }
+    const w = max - included.length;
+    if (candidates.length <= w) return [...included, ...candidates].sort();
+    const k = Math.ceil(candidates.length / w);
+    const j = index % k;
+    const window2 = [];
+    for (let t = 0; t < w; t++) window2.push(candidates[(j * w + t) % candidates.length]);
+    const result = [...included, ...window2].sort();
+    opts.log?.(`rotate window ${j} of ${k} (kept ${result.length} of ${unique.length})`);
+    return result;
   }
   if (opts.seed.trim() === "") {
     throw new Error("playwright-select-seed is required when playwright-max-specs is set");
   }
-  const max = Number(rawMax);
   const seed = opts.seed.trim();
-  const matchers = opts.include.map(globToRegExp2);
-  const rank = (spec) => crypto2.createHash("sha256").update(`${seed}:${spec}`).digest("hex");
-  const ranked = [...new Set(specs)].map((spec) => ({ spec, rank: rank(spec), included: matchers.some((m) => m.test(spec)) })).sort((a, b) => {
+  const rank = (spec) => sha(seed, spec);
+  const ranked = unique.map((spec) => ({ spec, rank: rank(spec), included: matchers.some((m) => m.test(spec)) })).sort((a, b) => {
     if (a.included !== b.included) return a.included ? -1 : 1;
     return a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
   });
@@ -27013,6 +27050,9 @@ async function run() {
     specs = selectPlaywrightSpecs(specs, {
       maxSpecs: getInput("playwright-max-specs"),
       seed: getInput("playwright-select-seed"),
+      mode: getInput("playwright-select-mode"),
+      index: getInput("playwright-select-index"),
+      log: (m) => info(m),
       include: parseSpecPatterns(getInput("playwright-include-specs"))
     });
     if (specs.length < totalSpecs) {

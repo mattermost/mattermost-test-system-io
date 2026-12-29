@@ -356,12 +356,18 @@ function globToRegExp(glob: string): RegExp {
 }
 
 export interface PlaywrightSelectOptions {
-  /** Max spec files to keep, as given in the action input ("" = no cap). */
+  /** Max spec files to keep, as given in the action input ("" = no cap in hash mode). */
   maxSpecs: string;
-  /** Seed string (PR number or commit SHA). Required when maxSpecs is set. */
+  /** Seed string (PR number or commit SHA). Required in hash mode when maxSpecs is set. */
   seed: string;
   /** Paths or globs (relative to the playwright dir) that are always kept, counted against the cap. */
   include: string[];
+  /** "hash" (default) or "rotate". */
+  mode?: string;
+  /** Rotate mode: non-negative integer counter (PR number, commit count) choosing the window. */
+  index?: string;
+  /** Receives the "rotate window j of K" line. */
+  log?: (message: string) => void;
 }
 
 /**
@@ -370,22 +376,67 @@ export interface PlaywrightSelectOptions {
  * first `maxSpecs` are kept and returned sorted. The same seed gives the same result whatever the
  * input order, and adding or removing a spec changes at most one pick. Included specs beyond the
  * cap are themselves ranked and truncated. Throws on a non-positive-integer cap or an empty seed.
+ *
+ * Rotate mode (round-robin): included specs are always kept; the rest are ordered by the constant
+ * salt sha256("rotation:<path>") and split into K = ceil(n / W) windows of W = max - included
+ * specs; window `index % K` is kept, the last one wrapping to the start of the order so every window
+ * has W specs. Every spec is covered over K consecutive indices. If included specs alone reach the
+ * cap, they are ranked by the same salt and truncated.
  */
 export function selectPlaywrightSpecs(specs: string[], opts: PlaywrightSelectOptions): string[] {
+  const mode = (opts.mode ?? "").trim() || "hash";
+  if (mode !== "hash" && mode !== "rotate") {
+    throw new Error(`playwright-select-mode must be "hash" or "rotate", got "${opts.mode}"`);
+  }
   const rawMax = opts.maxSpecs.trim();
-  if (rawMax === "") return specs;
+  if (rawMax === "") {
+    if (mode === "rotate") throw new Error("playwright-max-specs is required in rotate mode");
+    return specs;
+  }
   if (!/^[1-9][0-9]*$/.test(rawMax)) {
     throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
   }
+  const max = Number(rawMax);
+  const matchers = opts.include.map(globToRegExp);
+  const sha = (salt: string, spec: string): string =>
+    crypto.createHash("sha256").update(`${salt}:${spec}`).digest("hex");
+  const byRank = (salt: string) => (a: string, b: string) => {
+    const ra = sha(salt, a);
+    const rb = sha(salt, b);
+    return ra < rb ? -1 : ra > rb ? 1 : 0;
+  };
+  const unique = [...new Set(specs)];
+
+  if (mode === "rotate") {
+    const rawIndex = (opts.index ?? "").trim();
+    if (!/^[0-9]+$/.test(rawIndex) || !Number.isSafeInteger(Number(rawIndex))) {
+      throw new Error(
+        `playwright-select-index must be a non-negative integer in rotate mode, got "${opts.index ?? ""}"`,
+      );
+    }
+    const index = Number(rawIndex);
+    const included = unique.filter((sp) => matchers.some((m) => m.test(sp)));
+    const candidates = unique.filter((sp) => !included.includes(sp)).sort(byRank("rotation"));
+    if (included.length >= max) {
+      return included.sort(byRank("rotation")).slice(0, max).sort();
+    }
+    const w = max - included.length;
+    if (candidates.length <= w) return [...included, ...candidates].sort();
+    const k = Math.ceil(candidates.length / w);
+    const j = index % k;
+    const window: string[] = [];
+    for (let t = 0; t < w; t++) window.push(candidates[(j * w + t) % candidates.length]!);
+    const result = [...included, ...window].sort();
+    opts.log?.(`rotate window ${j} of ${k} (kept ${result.length} of ${unique.length})`);
+    return result;
+  }
+
   if (opts.seed.trim() === "") {
     throw new Error("playwright-select-seed is required when playwright-max-specs is set");
   }
-  const max = Number(rawMax);
   const seed = opts.seed.trim();
-  const matchers = opts.include.map(globToRegExp);
-  const rank = (spec: string): string =>
-    crypto.createHash("sha256").update(`${seed}:${spec}`).digest("hex");
-  const ranked = [...new Set(specs)]
+  const rank = (spec: string): string => sha(seed, spec);
+  const ranked = unique
     .map((spec) => ({ spec, rank: rank(spec), included: matchers.some((m) => m.test(spec)) }))
     .sort((a, b) => {
       if (a.included !== b.included) return a.included ? -1 : 1;

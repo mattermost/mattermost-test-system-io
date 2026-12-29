@@ -424,3 +424,100 @@ test("parseSpecPatterns: newline and comma separated", () => {
     "c/*.spec.ts",
   ]);
 });
+
+// ── selectPlaywrightSpecs: rotate mode ──────────────────────────────────
+
+function rot(specs: string[], max: string, index: string, include: string[] = []): string[] {
+  return selectPlaywrightSpecs(specs, { maxSpecs: max, seed: "", include, mode: "rotate", index });
+}
+
+test("rotate: windows cover every spec exactly once when W divides the count", () => {
+  const seen = new Map<string, number>();
+  for (let i = 0; i < 6; i++) {
+    const w = rot(manySpecs, "10", String(i));
+    assert.equal(w.length, 10);
+    for (const sp of w) seen.set(sp, (seen.get(sp) ?? 0) + 1);
+  }
+  assert.equal(seen.size, 60);
+  assert.ok([...seen.values()].every((c) => c === 1));
+});
+
+test("rotate: wrap-around fills the last window, all specs covered, sizes equal W", () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 4; i++) {
+    const w = rot(manySpecs, "17", String(i)); // K = 4, last window wraps
+    assert.equal(w.length, 17);
+    for (const sp of w) seen.add(sp);
+  }
+  assert.equal(seen.size, 60);
+});
+
+test("rotate: same index same result regardless of order; index and index+K agree", () => {
+  const a = rot(manySpecs, "10", "2");
+  assert.deepEqual(a, rot([...manySpecs].reverse(), "10", "2"));
+  assert.deepEqual(a, rot(manySpecs, "10", "8"));
+  assert.notDeepEqual(a, rot(manySpecs, "10", "3"));
+  assert.deepEqual(a, [...a].sort());
+});
+
+test("rotate: included specs are always present and shrink the window", () => {
+  const inc = ["specs/f/s00.spec.ts", "specs/f/s01.spec.ts"];
+  for (let i = 0; i < 8; i++) {
+    const w = rot(manySpecs, "10", String(i), inc);
+    assert.equal(w.length, 10);
+    for (const sp of inc) assert.ok(w.includes(sp));
+  }
+  const over = rot(manySpecs, "3", "5", ["specs/f/s0?.spec.ts"]);
+  assert.equal(over.length, 3);
+  assert.ok(over.every((sp) => /s0\d\.spec/.test(sp)));
+});
+
+test("rotate: candidates <= W returns all; logs the window", () => {
+  assert.deepEqual(rot(manySpecs, "100", "7"), [...manySpecs].sort());
+  const logs: string[] = [];
+  selectPlaywrightSpecs(manySpecs, {
+    maxSpecs: "10",
+    seed: "",
+    include: [],
+    mode: "rotate",
+    index: "8",
+    log: (m) => logs.push(m),
+  });
+  assert.deepEqual(logs, ["rotate window 2 of 6 (kept 10 of 60)"]);
+});
+
+test("rotate: invalid mode, index and missing cap fail; seed is not required", () => {
+  assert.throws(
+    () =>
+      selectPlaywrightSpecs(manySpecs, { maxSpecs: "5", seed: "1", include: [], mode: "random" }),
+    /must be "hash" or "rotate"/,
+  );
+  for (const bad of ["", "-1", "1.5", "x"]) {
+    assert.throws(() => rot(manySpecs, "5", bad), /non-negative integer/);
+  }
+  assert.throws(() => rot(manySpecs, "", "1"), /required in rotate mode/);
+  assert.equal(rot(manySpecs, "5", "0").length, 5);
+});
+
+test("rotate: window then sort-last grouping", () => {
+  withTmpDir((dir) => {
+    const specs: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const p = `specs/s${String(i).padStart(2, "0")}.spec.ts`;
+      writeFile(
+        dir,
+        p,
+        i % 4 === 0 ? "test('x', {tag: '@last'}, () => {});" : "test('x', () => {});",
+      );
+      specs.push(p);
+    }
+    const out = sortPlaywrightSpecsByTags(dir, rot(specs, "10", "1"), {
+      sortFirst: [],
+      sortLast: ["@last"],
+    });
+    assert.equal(out.length, 10);
+    const isLast = (sp: string) => Number(sp.slice(7, 9)) % 4 === 0;
+    const n = out.filter(isLast).length;
+    assert.ok(out.slice(out.length - n).every(isLast));
+  });
+});

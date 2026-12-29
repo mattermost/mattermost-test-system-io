@@ -356,13 +356,13 @@ function globToRegExp(glob: string): RegExp {
 }
 
 export interface PlaywrightSelectOptions {
-  /** Max spec files to keep, as given in the action input ("" = no cap in hash mode). */
+  /** Max spec files to keep, as given in the action input ("" = no cap, whatever the mode). */
   maxSpecs: string;
   /** Seed string (PR number or commit SHA). Required in hash mode when maxSpecs is set. */
   seed: string;
   /** Paths or globs (relative to the playwright dir) that are always kept, counted against the cap. */
   include: string[];
-  /** "hash" (default) or "rotate". */
+  /** "rotate" (default) or "hash". */
   mode?: string;
   /** Rotate mode: non-negative integer counter (PR number, commit count) choosing the window. */
   index?: string;
@@ -384,15 +384,12 @@ export interface PlaywrightSelectOptions {
  * cap, they are ranked by the same salt and truncated.
  */
 export function selectPlaywrightSpecs(specs: string[], opts: PlaywrightSelectOptions): string[] {
-  const mode = (opts.mode ?? "").trim() || "hash";
+  const mode = (opts.mode ?? "").trim() || "rotate";
   if (mode !== "hash" && mode !== "rotate") {
     throw new Error(`playwright-select-mode must be "hash" or "rotate", got "${opts.mode}"`);
   }
   const rawMax = opts.maxSpecs.trim();
-  if (rawMax === "") {
-    if (mode === "rotate") throw new Error("playwright-max-specs is required in rotate mode");
-    return specs;
-  }
+  if (rawMax === "") return specs;
   if (!/^[1-9][0-9]*$/.test(rawMax)) {
     throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
   }

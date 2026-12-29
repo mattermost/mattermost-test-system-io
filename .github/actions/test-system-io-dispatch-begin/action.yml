@@ -135,18 +135,17 @@ inputs:
     default: "master"
   playwright-max-specs:
     description: >
-      Caps the run at this many Playwright spec files, chosen deterministically:
-      each spec is ranked by sha256("<playwright-select-seed>:<spec path>"),
-      included specs first, then ascending rank, and the first N are kept.
-      The same seed picks the same specs whatever the file order, and adding
-      or removing a spec changes at most one pick. Applied after the
+      Caps the run at this many Playwright spec files, chosen
+      deterministically per `playwright-select-mode` (default `rotate`:
+      round-robin windows by `playwright-select-index`; `hash`: ranked by
+      sha256("<playwright-select-seed>:<spec path>"), included specs first).
+      Empty = no cap, and then neither the index nor the seed is needed,
+      whatever the mode. Applied after the
       built-in exclusions and before sorting, so a `playwright-sort-first` /
       `playwright-sort-last` spec can be dropped by the cap unless it is in
       `playwright-include-specs`. Must be a positive integer and needs
-      `playwright-select-seed` (hash mode) or `playwright-select-index`
-      (rotate mode); otherwise begin fails. Required in rotate mode; empty in
-      hash mode = no cap.
-      Playwright only.
+      `playwright-select-index` (rotate mode) or `playwright-select-seed`
+      (hash mode) when set; otherwise begin fails. Playwright only.
     required: false
     default: ""
   playwright-select-seed:
@@ -158,10 +157,12 @@ inputs:
     default: ""
   playwright-select-mode:
     description: >
-      How `playwright-max-specs` picks specs. `hash` (default): the picked
+      How `playwright-max-specs` picks specs; ignored when no cap is set.
+      `rotate` (default): round-robin, see below; needs
+      `playwright-select-index`. `hash`: the picked
       set depends on `playwright-select-seed`; each spec is ranked by
       sha256("<seed>:<path>"), so different seeds pick unrelated subsets and
-      coverage over time is random-ish. `rotate`: round-robin. Specs not in
+      coverage over time is random-ish. `rotate`: Specs not in
       `playwright-include-specs` are ordered by sha256("rotation:<path>")
       (constant, independent of any run) and split into K = ceil(n / W)
       windows of W = max-specs minus the included count; window
@@ -171,10 +172,10 @@ inputs:
       ranked by the same salt and truncated. Any other value fails begin.
       Playwright only.
     required: false
-    default: "hash"
+    default: "rotate"
   playwright-select-index:
     description: >
-      Rotate mode only (required there, otherwise ignored): non-negative
+      Rotate mode only (required there when `playwright-max-specs` is set, otherwise ignored): non-negative
       integer counter choosing the window. The caller supplies it: the PR
       number on pull requests, `git rev-list --count <sha>` on branch pushes
       so consecutive commits get consecutive windows. A non-integer fails

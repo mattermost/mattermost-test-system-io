@@ -26812,15 +26812,12 @@ function globToRegExp2(glob) {
   return new RegExp(`^${re}$`);
 }
 function selectPlaywrightSpecs(specs, opts) {
-  const mode = (opts.mode ?? "").trim() || "hash";
+  const mode = (opts.mode ?? "").trim() || "rotate";
   if (mode !== "hash" && mode !== "rotate") {
     throw new Error(`playwright-select-mode must be "hash" or "rotate", got "${opts.mode}"`);
   }
   const rawMax = opts.maxSpecs.trim();
-  if (rawMax === "") {
-    if (mode === "rotate") throw new Error("playwright-max-specs is required in rotate mode");
-    return specs;
-  }
+  if (rawMax === "") return specs;
   if (!/^[1-9][0-9]*$/.test(rawMax)) {
     throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
   }

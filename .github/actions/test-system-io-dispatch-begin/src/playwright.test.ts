@@ -309,8 +309,14 @@ const manySpecs = Array.from(
 );
 
 test("selectPlaywrightSpecs: same seed same result regardless of input order, sorted output", () => {
-  const a = selectPlaywrightSpecs(manySpecs, { maxSpecs: "10", seed: "123", include: [] });
+  const a = selectPlaywrightSpecs(manySpecs, {
+    maxSpecs: "10",
+    seed: "123",
+    include: [],
+    mode: "hash",
+  });
   const b = selectPlaywrightSpecs([...manySpecs].reverse(), {
+    mode: "hash",
     maxSpecs: "10",
     seed: "123",
     include: [],
@@ -321,14 +327,30 @@ test("selectPlaywrightSpecs: same seed same result regardless of input order, so
 });
 
 test("selectPlaywrightSpecs: different seeds differ", () => {
-  const a = selectPlaywrightSpecs(manySpecs, { maxSpecs: "10", seed: "1", include: [] });
-  const b = selectPlaywrightSpecs(manySpecs, { maxSpecs: "10", seed: "2", include: [] });
+  const a = selectPlaywrightSpecs(manySpecs, {
+    maxSpecs: "10",
+    seed: "1",
+    include: [],
+    mode: "hash",
+  });
+  const b = selectPlaywrightSpecs(manySpecs, {
+    maxSpecs: "10",
+    seed: "2",
+    include: [],
+    mode: "hash",
+  });
   assert.notDeepEqual(a, b);
 });
 
 test("selectPlaywrightSpecs: adding a spec changes at most one pick", () => {
-  const base = selectPlaywrightSpecs(manySpecs, { maxSpecs: "10", seed: "abc", include: [] });
+  const base = selectPlaywrightSpecs(manySpecs, {
+    maxSpecs: "10",
+    seed: "abc",
+    include: [],
+    mode: "hash",
+  });
   const more = selectPlaywrightSpecs([...manySpecs, "specs/f/new.spec.ts"], {
+    mode: "hash",
     maxSpecs: "10",
     seed: "abc",
     include: [],
@@ -338,6 +360,7 @@ test("selectPlaywrightSpecs: adding a spec changes at most one pick", () => {
 
 test("selectPlaywrightSpecs: included specs and globs are always present", () => {
   const out = selectPlaywrightSpecs(manySpecs, {
+    mode: "hash",
     maxSpecs: "5",
     seed: "7",
     include: ["specs/f/s00.spec.ts", "specs/f/s1?.spec.ts"]
@@ -348,6 +371,7 @@ test("selectPlaywrightSpecs: included specs and globs are always present", () =>
   assert.ok(out.includes("specs/f/s00.spec.ts"));
   assert.ok(out.includes("specs/f/s59.spec.ts"));
   const glob = selectPlaywrightSpecs(manySpecs, {
+    mode: "hash",
     maxSpecs: "20",
     seed: "7",
     include: ["specs/f/s1?.spec.ts"],
@@ -357,6 +381,7 @@ test("selectPlaywrightSpecs: included specs and globs are always present", () =>
 
 test("selectPlaywrightSpecs: includes above the cap are ranked and truncated", () => {
   const out = selectPlaywrightSpecs(manySpecs, {
+    mode: "hash",
     maxSpecs: "3",
     seed: "7",
     include: ["specs/f/s0?.spec.ts"],
@@ -367,11 +392,11 @@ test("selectPlaywrightSpecs: includes above the cap are ranked and truncated", (
 
 test("selectPlaywrightSpecs: cap larger than list returns all; empty cap is a no-op", () => {
   assert.deepEqual(
-    selectPlaywrightSpecs(manySpecs, { maxSpecs: "500", seed: "1", include: [] }),
+    selectPlaywrightSpecs(manySpecs, { maxSpecs: "500", seed: "1", include: [], mode: "hash" }),
     [...manySpecs].sort(),
   );
   assert.deepEqual(
-    selectPlaywrightSpecs(manySpecs, { maxSpecs: "", seed: "", include: [] }),
+    selectPlaywrightSpecs(manySpecs, { maxSpecs: "", seed: "", include: [], mode: "hash" }),
     manySpecs,
   );
 });
@@ -379,12 +404,13 @@ test("selectPlaywrightSpecs: cap larger than list returns all; empty cap is a no
 test("selectPlaywrightSpecs: invalid inputs fail", () => {
   for (const bad of ["0", "-3", "1.5", "abc", "10x"]) {
     assert.throws(
-      () => selectPlaywrightSpecs(manySpecs, { maxSpecs: bad, seed: "1", include: [] }),
+      () =>
+        selectPlaywrightSpecs(manySpecs, { maxSpecs: bad, seed: "1", include: [], mode: "hash" }),
       /positive integer/,
     );
   }
   assert.throws(
-    () => selectPlaywrightSpecs(manySpecs, { maxSpecs: "5", seed: " ", include: [] }),
+    () => selectPlaywrightSpecs(manySpecs, { maxSpecs: "5", seed: " ", include: [], mode: "hash" }),
     /playwright-select-seed is required/,
   );
 });
@@ -402,6 +428,7 @@ test("selectPlaywrightSpecs: cap runs before sorting, which can drop a sort-last
       specs.push(p);
     }
     const capped = selectPlaywrightSpecs(specs, {
+      mode: "hash",
       maxSpecs: "8",
       seed: "9",
       include: ["specs/s05.spec.ts"],
@@ -495,7 +522,7 @@ test("rotate: invalid mode, index and missing cap fail; seed is not required", (
   for (const bad of ["", "-1", "1.5", "x"]) {
     assert.throws(() => rot(manySpecs, "5", bad), /non-negative integer/);
   }
-  assert.throws(() => rot(manySpecs, "", "1"), /required in rotate mode/);
+  assert.deepEqual(rot(manySpecs, "", "1"), manySpecs);
   assert.equal(rot(manySpecs, "5", "0").length, 5);
 });
 
@@ -520,4 +547,26 @@ test("rotate: window then sort-last grouping", () => {
     const n = out.filter(isLast).length;
     assert.ok(out.slice(out.length - n).every(isLast));
   });
+});
+
+test("default mode is rotate: empty max-specs is no cap and needs no index or seed", () => {
+  assert.deepEqual(
+    selectPlaywrightSpecs(manySpecs, { maxSpecs: "", seed: "", include: [] }),
+    manySpecs,
+  );
+  assert.deepEqual(
+    selectPlaywrightSpecs(manySpecs, { maxSpecs: "", seed: "", include: [], mode: "hash" }),
+    manySpecs,
+  );
+});
+
+test("default mode is rotate: max-specs set without an index fails; with an index rotates", () => {
+  assert.throws(
+    () => selectPlaywrightSpecs(manySpecs, { maxSpecs: "10", seed: "1", include: [] }),
+    /playwright-select-index must be a non-negative integer/,
+  );
+  assert.deepEqual(
+    selectPlaywrightSpecs(manySpecs, { maxSpecs: "10", seed: "", include: [], index: "2" }),
+    rot(manySpecs, "10", "2"),
+  );
 });

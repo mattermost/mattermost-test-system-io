@@ -204,7 +204,10 @@ inputs:
       error lists the first 10 such specs. When either sort input is set, the
       tag groups take precedence over `duration-base-branch`: dispatch order
       is [sort-first] | [others] | [sort-last], and longest-first applies only
-      within each group. Playwright only.
+      within each group. The list is ordered, with one group per tag: specs
+      that carry an earlier listed tag dispatch before specs that carry a
+      later one, and a spec that carries several listed tags goes with its
+      earliest. Playwright only.
     required: false
     default: ""
   playwright-sort-last:
@@ -212,10 +215,13 @@ inputs:
       Comma-separated Playwright tag list (e.g. `@license_removal`). Spec
       files that declare any of these tags dispatch after every other spec,
       for specs that change server-wide state and should run at the end of a
-      worker's queue. Matching, the tag-resolution limitation, the
-      sort-first conflict rule and the interaction with
-      `duration-base-branch` are as for `playwright-sort-first`.
-      Playwright only.
+      worker's queue. The list is ordered, with one group per tag: specs that
+      carry a later listed tag dispatch after specs that carry an earlier
+      one (list the least disruptive tag first and the most disruptive
+      last), and a spec that carries several listed tags goes with its
+      latest. Matching, the tag-resolution limitation, the sort-first
+      conflict rule and the interaction with `duration-base-branch` are as
+      for `playwright-sort-first`. Playwright only.
     required: false
     default: ""
   playwright-dir:

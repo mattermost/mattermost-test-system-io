@@ -26812,24 +26812,25 @@ function readSpecTagsFromFile(playwrightDir, spec) {
     return [];
   }
 }
-function shareAny4(a, b) {
-  if (a.length === 0 || b.length === 0) return false;
-  const setB = new Set(b);
-  return a.some((x) => setB.has(x));
+function listPosition(tags, list, pick) {
+  const set = new Set(tags);
+  const found = list.map((tag, i) => set.has(tag) ? i : -1).filter((i) => i >= 0);
+  if (found.length === 0) return -1;
+  return pick === "first" ? found[0] : found[found.length - 1];
 }
 function sortPlaywrightSpecsByTags(playwrightDir, specs, opts, orderBucket = (b) => b) {
   if (opts.sortFirst.length === 0 && opts.sortLast.length === 0) return orderBucket(specs);
-  const head = [];
+  const head = opts.sortFirst.map(() => []);
   const middle = [];
-  const tail = [];
+  const tail = opts.sortLast.map(() => []);
   const conflicts = [];
   for (const s of specs) {
     const tags = readSpecTagsFromFile(playwrightDir, s);
-    const first = shareAny4(tags, opts.sortFirst);
-    const last = shareAny4(tags, opts.sortLast);
-    if (first && last) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
-    else if (first) head.push(s);
-    else if (last) tail.push(s);
+    const first = listPosition(tags, opts.sortFirst, "first");
+    const last = listPosition(tags, opts.sortLast, "last");
+    if (first >= 0 && last >= 0) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
+    else if (first >= 0) head[first].push(s);
+    else if (last >= 0) tail[last].push(s);
     else middle.push(s);
   }
   if (conflicts.length > 0) {
@@ -26842,7 +26843,7 @@ function sortPlaywrightSpecsByTags(playwrightDir, specs, opts, orderBucket = (b)
 ` + shown.join("\n")
     );
   }
-  return [...orderBucket(head), ...orderBucket(middle), ...orderBucket(tail)];
+  return [...head.flatMap(orderBucket), ...orderBucket(middle), ...tail.flatMap(orderBucket)];
 }
 function parseSpecPatterns(raw) {
   return raw.split(/[\n,]/).map((s) => s.trim().replace(/^\.\//, "")).filter((s) => s.length > 0);

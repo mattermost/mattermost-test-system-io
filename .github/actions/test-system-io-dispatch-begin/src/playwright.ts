@@ -334,25 +334,35 @@ function readSpecTagsFromFile(playwrightDir: string, spec: string): string[] {
   }
 }
 
-function shareAny(a: string[], b: string[]): boolean {
-  if (a.length === 0 || b.length === 0) return false;
-  const setB = new Set(b);
-  return a.some((x) => setB.has(x));
-}
-
 export interface PlaywrightSortOptions {
-  /** Spec files declaring any of these tags dispatch before every other spec. */
+  /**
+   * Spec files declaring any of these tags dispatch before every other spec. The list is ordered: specs
+   * carrying an earlier tag dispatch before specs carrying a later one, and a spec carrying several of them
+   * goes with its earliest.
+   */
   sortFirst: string[];
-  /** Spec files declaring any of these tags dispatch after every other spec. */
+  /**
+   * Spec files declaring any of these tags dispatch after every other spec. The list is ordered: specs
+   * carrying a later tag dispatch after specs carrying an earlier one, and a spec carrying several of them
+   * goes with its latest.
+   */
   sortLast: string[];
 }
 
+/** Index of the first (`first`) or last item of `list` that `tags` contains, or -1 when none is. */
+function listPosition(tags: string[], list: string[], pick: "first" | "last"): number {
+  const set = new Set(tags);
+  const found = list.map((tag, i) => (set.has(tag) ? i : -1)).filter((i) => i >= 0);
+  if (found.length === 0) return -1;
+  return pick === "first" ? found[0]! : found[found.length - 1]!;
+}
+
 /**
- * Orders specs (paths relative to playwrightDir) into [sortFirst matches] | [neither] |
- * [sortLast matches]. `orderBucket` re-orders within each group (e.g. longest-first); by default
- * each group keeps its given order. Throws when a spec matches both lists, naming the first
- * MAX_LISTED_SPEC_ERRORS of them. With both lists empty the specs are returned as given and the
- * caller's own ordering applies to the whole list.
+ * Orders specs (paths relative to playwrightDir) into [sortFirst groups] | [neither] | [sortLast groups],
+ * with one group per listed tag in list order (see PlaywrightSortOptions). `orderBucket` re-orders within
+ * each group (e.g. longest-first); by default each group keeps its given order. Throws when a spec matches
+ * both lists, naming the first MAX_LISTED_SPEC_ERRORS of them. With both lists empty the specs are returned
+ * as given and the caller's own ordering applies to the whole list.
  */
 export function sortPlaywrightSpecsByTags(
   playwrightDir: string,
@@ -361,17 +371,17 @@ export function sortPlaywrightSpecsByTags(
   orderBucket: (bucket: string[]) => string[] = (b) => b,
 ): string[] {
   if (opts.sortFirst.length === 0 && opts.sortLast.length === 0) return orderBucket(specs);
-  const head: string[] = [];
+  const head: string[][] = opts.sortFirst.map(() => []);
   const middle: string[] = [];
-  const tail: string[] = [];
+  const tail: string[][] = opts.sortLast.map(() => []);
   const conflicts: string[] = [];
   for (const s of specs) {
     const tags = readSpecTagsFromFile(playwrightDir, s);
-    const first = shareAny(tags, opts.sortFirst);
-    const last = shareAny(tags, opts.sortLast);
-    if (first && last) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
-    else if (first) head.push(s);
-    else if (last) tail.push(s);
+    const first = listPosition(tags, opts.sortFirst, "first");
+    const last = listPosition(tags, opts.sortLast, "last");
+    if (first >= 0 && last >= 0) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
+    else if (first >= 0) head[first]!.push(s);
+    else if (last >= 0) tail[last]!.push(s);
     else middle.push(s);
   }
   if (conflicts.length > 0) {
@@ -385,7 +395,7 @@ export function sortPlaywrightSpecsByTags(
         shown.join("\n"),
     );
   }
-  return [...orderBucket(head), ...orderBucket(middle), ...orderBucket(tail)];
+  return [...head.flatMap(orderBucket), ...orderBucket(middle), ...tail.flatMap(orderBucket)];
 }
 
 /** Splits `playwright-include-specs`: newline- or comma-separated, trimmed, empties dropped. */

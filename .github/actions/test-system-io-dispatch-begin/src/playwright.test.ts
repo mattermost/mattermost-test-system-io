@@ -265,6 +265,83 @@ test("sortPlaywrightSpecsByTags: duration ordering applies within each group onl
   });
 });
 
+test("sortPlaywrightSpecsByTags: one group per tag, in list order, for both lists", () => {
+  withTmpDir((dir) => {
+    writeFile(dir, "specs/a.spec.ts", "test('a', {tag: '@plain'}, () => {});");
+    writeFile(dir, "specs/b.spec.ts", "test('b', {tag: '@mfa'}, () => {});");
+    writeFile(dir, "specs/c.spec.ts", "test('c', {tag: '@domain'}, () => {});");
+    writeFile(dir, "specs/d.spec.ts", "test('d', {tag: '@license'}, () => {});");
+    writeFile(dir, "specs/e.spec.ts", "test('e', {tag: '@email'}, () => {});");
+    writeFile(dir, "specs/f.spec.ts", "test('f', {tag: '@slow'}, () => {});");
+    writeFile(dir, "specs/g.spec.ts", "test('g', {tag: '@fast'}, () => {});");
+    const specs = ["a", "b", "c", "d", "e", "f", "g"].map((n) => `specs/${n}.spec.ts`);
+    const out = sortPlaywrightSpecsByTags(dir, specs, {
+      sortFirst: ["@fast", "@slow"],
+      sortLast: ["@domain", "@email", "@mfa", "@license"],
+    });
+    // Specs of an earlier listed tag dispatch earlier, whatever their file names
+    assert.deepEqual(out, [
+      "specs/g.spec.ts",
+      "specs/f.spec.ts",
+      "specs/a.spec.ts",
+      "specs/c.spec.ts",
+      "specs/e.spec.ts",
+      "specs/b.spec.ts",
+      "specs/d.spec.ts",
+    ]);
+  });
+});
+
+test("sortPlaywrightSpecsByTags: a spec with several listed tags goes with its latest (last) or earliest (first)", () => {
+  withTmpDir((dir) => {
+    writeFile(dir, "specs/a.spec.ts", "test('a', {tag: ['@email', '@mfa']}, () => {});");
+    writeFile(dir, "specs/b.spec.ts", "test('b', {tag: '@email'}, () => {});");
+    writeFile(dir, "specs/c.spec.ts", "test('c', {tag: ['@license', '@email']}, () => {});");
+    writeFile(dir, "specs/d.spec.ts", "test('d', {tag: ['@slow', '@fast']}, () => {});");
+    writeFile(dir, "specs/e.spec.ts", "test('e', {tag: '@slow'}, () => {});");
+    const specs = ["a", "b", "c", "d", "e"].map((n) => `specs/${n}.spec.ts`);
+    const out = sortPlaywrightSpecsByTags(dir, specs, {
+      sortFirst: ["@fast", "@slow"],
+      sortLast: ["@email", "@mfa", "@license"],
+    });
+    assert.deepEqual(out, [
+      "specs/d.spec.ts",
+      "specs/e.spec.ts",
+      "specs/b.spec.ts",
+      "specs/a.spec.ts",
+      "specs/c.spec.ts",
+    ]);
+  });
+});
+
+test("sortPlaywrightSpecsByTags: duration ordering applies within each tag group only", () => {
+  withTmpDir((dir) => {
+    writeFile(dir, "specs/a.spec.ts", "test('a', {tag: '@email'}, () => {});");
+    writeFile(dir, "specs/b.spec.ts", "test('b', {tag: '@email'}, () => {});");
+    writeFile(dir, "specs/c.spec.ts", "test('c', {tag: '@mfa'}, () => {});");
+    writeFile(dir, "specs/d.spec.ts", "test('d', {tag: '@mfa'}, () => {});");
+    const specs = ["a", "b", "c", "d"].map((n) => `specs/${n}.spec.ts`);
+    const durations = new Map<string, number>([
+      ["specs/a.spec.ts", 1],
+      ["specs/b.spec.ts", 2],
+      ["specs/c.spec.ts", 100],
+      ["specs/d.spec.ts", 200],
+    ]);
+    const out = sortPlaywrightSpecsByTags(
+      dir,
+      specs,
+      { sortFirst: [], sortLast: ["@email", "@mfa"] },
+      (b) => orderLongestFirst(b, (s) => s, durations),
+    );
+    assert.deepEqual(out, [
+      "specs/b.spec.ts",
+      "specs/a.spec.ts",
+      "specs/d.spec.ts",
+      "specs/c.spec.ts",
+    ]);
+  });
+});
+
 test("sortPlaywrightSpecsByTags: empty inputs leave the order to orderBucket", () => {
   withTmpDir((dir) => {
     const specs = sortFixture(dir);

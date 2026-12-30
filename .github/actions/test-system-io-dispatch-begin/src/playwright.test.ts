@@ -9,6 +9,7 @@ import {
   readPlaywrightSpecTags,
   sortPlaywrightSpecsByTags,
   selectPlaywrightSpecs,
+  excludePlaywrightSpecs,
   parseSpecPatterns,
 } from "./playwright.ts";
 import { orderLongestFirst } from "./durations.ts";
@@ -677,4 +678,64 @@ test("readPlaywrightSpecTags: string escapes are decoded", () => {
     ["@slow", "@sub", "@ab", "@té"],
   );
   assert.deepEqual(readPlaywrightSpecTags("test('a', {tag: '@slow'}, () => {});"), ["@slow"]);
+});
+
+// ── excludePlaywrightSpecs ───────────────────────────
+
+const EXCLUDE_SPECS = [
+  "specs/functional/a.spec.ts",
+  "specs/functional/subpath/b.spec.ts",
+  "specs/functional/unlicensed/system_console/c.spec.ts",
+  "specs/functional/unlicensed/d.spec.ts",
+];
+
+test("excludePlaywrightSpecs: no patterns keeps every spec", () => {
+  assert.deepEqual(excludePlaywrightSpecs(EXCLUDE_SPECS, []), EXCLUDE_SPECS);
+});
+
+test("excludePlaywrightSpecs: a ** glob drops a whole folder, nested files included", () => {
+  assert.deepEqual(excludePlaywrightSpecs(EXCLUDE_SPECS, ["specs/functional/unlicensed/**"]), [
+    "specs/functional/a.spec.ts",
+    "specs/functional/subpath/b.spec.ts",
+  ]);
+});
+
+test("excludePlaywrightSpecs: several patterns combine and a plain path matches exactly", () => {
+  assert.deepEqual(
+    excludePlaywrightSpecs(EXCLUDE_SPECS, [
+      "specs/functional/subpath/**",
+      "specs/functional/a.spec.ts",
+    ]),
+    [
+      "specs/functional/unlicensed/system_console/c.spec.ts",
+      "specs/functional/unlicensed/d.spec.ts",
+    ],
+  );
+});
+
+test("excludePlaywrightSpecs: a single * does not cross folders", () => {
+  assert.deepEqual(
+    excludePlaywrightSpecs(EXCLUDE_SPECS, ["specs/functional/unlicensed/*.spec.ts"]),
+    [
+      "specs/functional/a.spec.ts",
+      "specs/functional/subpath/b.spec.ts",
+      "specs/functional/unlicensed/system_console/c.spec.ts",
+    ],
+  );
+});
+
+test("excludePlaywrightSpecs: excluded specs never count against the cap", () => {
+  const specs = Array.from({ length: 30 }, (_, i) => `specs/keep/${i}.spec.ts`).concat(
+    Array.from({ length: 20 }, (_, i) => `specs/unlicensed/${i}.spec.ts`),
+  );
+  const kept = excludePlaywrightSpecs(specs, ["specs/unlicensed/**"]);
+  const picked = selectPlaywrightSpecs(kept, {
+    maxSpecs: "10",
+    seed: "",
+    include: [],
+    mode: "rotate",
+    index: "0",
+  });
+  assert.equal(picked.length, 10);
+  assert.ok(picked.every((s) => s.startsWith("specs/keep/")));
 });

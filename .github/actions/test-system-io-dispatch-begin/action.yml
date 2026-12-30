@@ -192,6 +192,19 @@ inputs:
       Ignored when no cap is set. Playwright only.
     required: false
     default: ""
+  playwright-exclude-specs:
+    description: >
+      Newline- or comma-separated spec paths or globs (`**`, `*`, `?`),
+      relative to `playwright-dir` like the enumerated spec paths (e.g.
+      `specs/functional/unlicensed/**`), that are removed from the run
+      before anything else: they are not registered with Test System IO
+      and do not count against `playwright-max-specs`. Use it for specs the
+      lane's project can never run, so they do not show up as skipped. The
+      match is on the spec path only; an exclude wins over
+      `playwright-include-specs`. Excluding every spec fails begin.
+      Playwright only.
+    required: false
+    default: ""
   playwright-sort-first:
     description: >
       Comma-separated Playwright tag list (e.g. `@slow`). Spec files that

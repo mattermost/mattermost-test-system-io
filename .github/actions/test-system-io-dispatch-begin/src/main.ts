@@ -27,6 +27,7 @@ import { discoverMaestroSpecs, parseMaestroPathList } from "./maestro";
 import {
   discoverPlaywrightSpecs,
   parseSpecPatterns,
+  excludePlaywrightSpecs,
   selectPlaywrightSpecs,
   sortPlaywrightSpecsByTags,
 } from "./playwright";
@@ -211,7 +212,22 @@ export async function run(): Promise<void> {
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }
-    // Cap first: a sort-first / sort-last spec can be dropped unless it is in include-specs.
+    // Exclude first, so specs the lane can never run are neither registered nor counted by the cap.
+    const excludePatterns = parseSpecPatterns(core.getInput("playwright-exclude-specs"));
+    const discovered = specs.length;
+    specs = excludePlaywrightSpecs(specs, excludePatterns);
+    if (specs.length < discovered) {
+      core.info(
+        `playwright-exclude-specs: excluded ${discovered - specs.length} of ${discovered} spec(s) ` +
+          `(${excludePatterns.join(", ")})`,
+      );
+    }
+    if (specs.length === 0) {
+      throw new Error(
+        `playwright-exclude-specs (${excludePatterns.join(", ")}) excluded all ${discovered} spec(s)`,
+      );
+    }
+    // Cap next: a sort-first / sort-last spec can be dropped unless it is in include-specs.
     const totalSpecs = specs.length;
     specs = selectPlaywrightSpecs(specs, {
       maxSpecs: core.getInput("playwright-max-specs"),

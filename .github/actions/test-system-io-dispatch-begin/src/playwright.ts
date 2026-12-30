@@ -425,6 +425,17 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${re}$`);
 }
 
+/**
+ * Drops every spec matching one of the globs (same syntax and path base as
+ * `playwright-include-specs`), so specs that a lane can never run are not registered at all.
+ * Runs before the cap, so excluded specs never count against `playwright-max-specs`.
+ */
+export function excludePlaywrightSpecs(specs: string[], exclude: string[]): string[] {
+  if (exclude.length === 0) return specs;
+  const matchers = exclude.map(globToRegExp);
+  return specs.filter((s) => !matchers.some((m) => m.test(s)));
+}
+
 export interface PlaywrightSelectOptions {
   /** Max spec files to keep, as given in the action input ("" = no cap, whatever the mode). */
   maxSpecs: string;

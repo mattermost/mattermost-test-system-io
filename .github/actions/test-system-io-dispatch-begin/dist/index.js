@@ -26865,6 +26865,11 @@ function globToRegExp2(glob) {
   }
   return new RegExp(`^${re}$`);
 }
+function excludePlaywrightSpecs(specs, exclude) {
+  if (exclude.length === 0) return specs;
+  const matchers = exclude.map(globToRegExp2);
+  return specs.filter((s) => !matchers.some((m) => m.test(s)));
+}
 function selectPlaywrightSpecs(specs, opts) {
   const mode = (opts.mode ?? "").trim() || "rotate";
   if (mode !== "hash" && mode !== "rotate") {
@@ -27096,6 +27101,19 @@ async function run() {
     specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
+    }
+    const excludePatterns = parseSpecPatterns(getInput("playwright-exclude-specs"));
+    const discovered = specs.length;
+    specs = excludePlaywrightSpecs(specs, excludePatterns);
+    if (specs.length < discovered) {
+      info(
+        `playwright-exclude-specs: excluded ${discovered - specs.length} of ${discovered} spec(s) (${excludePatterns.join(", ")})`
+      );
+    }
+    if (specs.length === 0) {
+      throw new Error(
+        `playwright-exclude-specs (${excludePatterns.join(", ")}) excluded all ${discovered} spec(s)`
+      );
     }
     const totalSpecs = specs.length;
     specs = selectPlaywrightSpecs(specs, {

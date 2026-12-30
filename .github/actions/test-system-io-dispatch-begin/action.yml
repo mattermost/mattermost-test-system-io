@@ -133,6 +133,110 @@ inputs:
       default order. Set to "" to turn this off.
     required: false
     default: "master"
+  playwright-max-specs:
+    description: >
+      Caps the run at this many Playwright spec files, chosen
+      deterministically per `playwright-select-mode` (default `rotate`:
+      round-robin windows by `playwright-select-index`; `hash`: ranked by
+      sha256("<playwright-select-seed>:<spec path>"), included specs first).
+      Empty = no cap, and then neither the index nor the seed is needed,
+      whatever the mode. Applied after the
+      built-in exclusions and before sorting, so a `playwright-sort-first` /
+      `playwright-sort-last` spec can be dropped by the cap unless it is in
+      `playwright-include-specs`. Must be a positive integer and needs
+      `playwright-select-index` (rotate mode) or `playwright-select-seed`
+      (hash mode) when set; otherwise begin fails. Playwright only.
+    required: false
+    default: ""
+  playwright-select-seed:
+    description: >
+      Seed for `playwright-max-specs`, e.g. the PR number on pull requests
+      and the commit SHA on branch pushes. Required in hash mode when
+      `playwright-max-specs` is set; not used in rotate mode. Playwright only.
+    required: false
+    default: ""
+  playwright-select-mode:
+    description: >
+      How `playwright-max-specs` picks specs; ignored when no cap is set.
+      `rotate` (default): round-robin, see below; needs
+      `playwright-select-index`. `hash`: the picked
+      set depends on `playwright-select-seed`; each spec is ranked by
+      sha256("<seed>:<path>"), so different seeds pick unrelated subsets and
+      coverage over time is random-ish. `rotate`: Specs not in
+      `playwright-include-specs` are ordered by sha256("rotation:<path>")
+      (constant, independent of any run) and split into K = ceil(n / W)
+      windows of W = max-specs minus the included count; window
+      `playwright-select-index mod K` is kept, the last window wrapping to the
+      start of the order so every window has W specs. Every spec runs at least once per
+      K consecutive indices (the wrapped last window can repeat specs). If included specs alone reach the cap, they are
+      ranked by the same salt and truncated. Any other value fails begin.
+      Playwright only.
+    required: false
+    default: "rotate"
+  playwright-select-index:
+    description: >
+      Rotate mode only (required there when `playwright-max-specs` is set, otherwise ignored): non-negative
+      integer counter choosing the window. The caller supplies it: the PR
+      number on pull requests, `git rev-list --count <sha>` on branch pushes
+      so consecutive commits get consecutive windows. A non-integer fails
+      begin. Playwright only.
+    required: false
+    default: ""
+  playwright-include-specs:
+    description: >
+      Newline- or comma-separated spec paths or globs (`**`, `*`, `?`),
+      relative to `playwright-dir` like the enumerated spec paths (e.g.
+      `specs/functional/foo.spec.ts`), that `playwright-max-specs` always
+      keeps, e.g. the specs a PR adds. They count against the cap; if they
+      exceed it, they are ranked by the same hash and the first N kept.
+      Ignored when no cap is set. Playwright only.
+    required: false
+    default: ""
+  playwright-exclude-specs:
+    description: >
+      Newline- or comma-separated spec paths or globs (`**`, `*`, `?`),
+      relative to `playwright-dir` like the enumerated spec paths (e.g.
+      `specs/functional/unlicensed/**`), that are removed from the run
+      before anything else: they are not registered with Test System IO
+      and do not count against `playwright-max-specs`. Use it for specs the
+      lane's project can never run, so they do not show up as skipped. The
+      match is on the spec path only; an exclude wins over
+      `playwright-include-specs`. Excluding every spec fails begin.
+      Playwright only.
+    required: false
+    default: ""
+  playwright-sort-first:
+    description: >
+      Comma-separated Playwright tag list (e.g. `@slow`). Spec files that
+      declare any of these tags dispatch before every other spec. A file
+      matches when a string literal inside any `tag:` value in it (a test's
+      or a `test.describe`'s, string or array) equals a listed tag. Tags
+      supplied through identifiers or imported constants (`{tag: [MY_TAG]}`)
+      are not resolved; use literal strings. A spec matching both
+      `playwright-sort-first` and `playwright-sort-last` fails begin, and the
+      error lists the first 10 such specs. When either sort input is set, the
+      tag groups take precedence over `duration-base-branch`: dispatch order
+      is [sort-first] | [others] | [sort-last], and longest-first applies only
+      within each group. The list is ordered, with one group per tag: specs
+      that carry an earlier listed tag dispatch before specs that carry a
+      later one, and a spec that carries several listed tags goes with its
+      earliest. Playwright only.
+    required: false
+    default: ""
+  playwright-sort-last:
+    description: >
+      Comma-separated Playwright tag list (e.g. `@license_removal`). Spec
+      files that declare any of these tags dispatch after every other spec,
+      for specs that change server-wide state and should run at the end of a
+      worker's queue. The list is ordered, with one group per tag: specs that
+      carry a later listed tag dispatch after specs that carry an earlier
+      one (list the least disruptive tag first and the most disruptive
+      last), and a spec that carries several listed tags goes with its
+      latest. Matching, the tag-resolution limitation, the sort-first
+      conflict rule and the interaction with `duration-base-branch` are as
+      for `playwright-sort-first`. Playwright only.
+    required: false
+    default: ""
   playwright-dir:
     description: >
       Path to the Playwright project, relative to `repo-dir`. Defaults

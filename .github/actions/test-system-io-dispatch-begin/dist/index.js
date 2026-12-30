@@ -4007,11 +4007,11 @@ var require_util2 = __commonJS({
     var { isUint8Array } = require("util/types");
     var { webidl } = require_webidl();
     var supportedHashes = [];
-    var crypto2;
+    var crypto3;
     try {
-      crypto2 = require("crypto");
+      crypto3 = require("crypto");
       const possibleRelevantHashes = ["sha256", "sha384", "sha512"];
-      supportedHashes = crypto2.getHashes().filter((hash) => possibleRelevantHashes.includes(hash));
+      supportedHashes = crypto3.getHashes().filter((hash) => possibleRelevantHashes.includes(hash));
     } catch {
     }
     function responseURL(response) {
@@ -4284,7 +4284,7 @@ var require_util2 = __commonJS({
       }
     }
     function bytesMatch(bytes, metadataList) {
-      if (crypto2 === void 0) {
+      if (crypto3 === void 0) {
         return true;
       }
       const parsedMetadata = parseMetadata(metadataList);
@@ -4299,7 +4299,7 @@ var require_util2 = __commonJS({
       for (const item of metadata) {
         const algorithm = item.algo;
         const expectedValue = item.hash;
-        let actualValue = crypto2.createHash(algorithm).update(bytes).digest("base64");
+        let actualValue = crypto3.createHash(algorithm).update(bytes).digest("base64");
         if (actualValue[actualValue.length - 1] === "=") {
           if (actualValue[actualValue.length - 2] === "=") {
             actualValue = actualValue.slice(0, -2);
@@ -5363,8 +5363,8 @@ var require_body = __commonJS({
     var { multipartFormDataParser } = require_formdata_parser();
     var random;
     try {
-      const crypto2 = require("crypto");
-      random = (max) => crypto2.randomInt(0, max);
+      const crypto3 = require("crypto");
+      random = (max) => crypto3.randomInt(0, max);
     } catch {
       random = (max) => Math.floor(Math.random(max));
     }
@@ -16776,13 +16776,13 @@ var require_frame = __commonJS({
     "use strict";
     var { maxUnsigned16Bit } = require_constants5();
     var BUFFER_SIZE = 16386;
-    var crypto2;
+    var crypto3;
     var buffer = null;
     var bufIdx = BUFFER_SIZE;
     try {
-      crypto2 = require("crypto");
+      crypto3 = require("crypto");
     } catch {
-      crypto2 = {
+      crypto3 = {
         // not full compatibility, but minimum.
         randomFillSync: function randomFillSync(buffer2, _offset, _size) {
           for (let i = 0; i < buffer2.length; ++i) {
@@ -16795,7 +16795,7 @@ var require_frame = __commonJS({
     function generateMask() {
       if (bufIdx === BUFFER_SIZE) {
         bufIdx = 0;
-        crypto2.randomFillSync(buffer ??= Buffer.allocUnsafe(BUFFER_SIZE), 0, BUFFER_SIZE);
+        crypto3.randomFillSync(buffer ??= Buffer.allocUnsafe(BUFFER_SIZE), 0, BUFFER_SIZE);
       }
       return [buffer[bufIdx++], buffer[bufIdx++], buffer[bufIdx++], buffer[bufIdx++]];
     }
@@ -16867,9 +16867,9 @@ var require_connection = __commonJS({
     var { Headers: Headers2, getHeadersList } = require_headers();
     var { getDecodeSplit } = require_util2();
     var { WebsocketFrameSend } = require_frame();
-    var crypto2;
+    var crypto3;
     try {
-      crypto2 = require("crypto");
+      crypto3 = require("crypto");
     } catch {
     }
     function establishWebSocketConnection(url, protocols, client, ws, onEstablish, options) {
@@ -16889,7 +16889,7 @@ var require_connection = __commonJS({
         const headersList = getHeadersList(new Headers2(options.headers));
         request2.headersList = headersList;
       }
-      const keyValue = crypto2.randomBytes(16).toString("base64");
+      const keyValue = crypto3.randomBytes(16).toString("base64");
       request2.headersList.append("sec-websocket-key", keyValue);
       request2.headersList.append("sec-websocket-version", "13");
       for (const protocol of protocols) {
@@ -16919,7 +16919,7 @@ var require_connection = __commonJS({
             return;
           }
           const secWSAccept = response.headersList.get("Sec-WebSocket-Accept");
-          const digest = crypto2.createHash("sha1").update(keyValue + uid).digest("base64");
+          const digest = crypto3.createHash("sha1").update(keyValue + uid).digest("base64");
           if (secWSAccept !== digest) {
             failWebsocketConnection(ws, "Incorrect hash received in Sec-WebSocket-Accept header.");
             return;
@@ -26586,6 +26586,7 @@ function toRelative2(maestroDir, full) {
 
 // src/playwright.ts
 var fs6 = __toESM(require("fs"));
+var crypto2 = __toESM(require("crypto"));
 var path4 = __toESM(require("path"));
 var PLAYWRIGHT_DEFAULT_TEST_MATCH = ["**/*.{spec,test}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"];
 var PLAYWRIGHT_DEFAULT_TEST_DIR = ".";
@@ -26672,6 +26673,255 @@ function extractStringOrArrayProp2(text, key) {
   const str = stringRe.exec(text);
   if (str) return [str[1]];
   return [];
+}
+var MAX_LISTED_SPEC_ERRORS2 = 10;
+function readPlaywrightSpecTags(source) {
+  const tags = /* @__PURE__ */ new Set();
+  const n = source.length;
+  let i = 0;
+  while (i < n) {
+    const skipped = skipCommentOrString(source, i);
+    if (skipped) {
+      if (skipped.text === "tag") {
+        const colon = colonAfter(source, skipped.end);
+        if (colon >= 0) {
+          i = collectTagValue(source, colon + 1, tags);
+          continue;
+        }
+      }
+      i = skipped.end;
+      continue;
+    }
+    if (source.startsWith("tag", i) && !/[\w$.]/.test(source[i - 1] ?? "") && !/[\w$]/.test(source[i + 3] ?? "")) {
+      const colon = colonAfter(source, i + 3);
+      if (colon >= 0) {
+        i = collectTagValue(source, colon + 1, tags);
+        continue;
+      }
+    }
+    i++;
+  }
+  return [...tags];
+}
+function colonAfter(source, from) {
+  let j = from;
+  while (j < source.length) {
+    if (/\s/.test(source[j])) j++;
+    else {
+      const c = skipCommentOrString(source, j);
+      if (c && c.text === null && !/['"`]/.test(source[j])) j = c.end;
+      else break;
+    }
+  }
+  return source[j] === ":" ? j : -1;
+}
+function skipCommentOrString(source, i) {
+  const ch = source[i];
+  if (ch === "/" && source[i + 1] === "/") {
+    const nl = source.indexOf("\n", i);
+    return { end: nl < 0 ? source.length : nl + 1, text: null };
+  }
+  if (ch === "/" && source[i + 1] === "*") {
+    const close = source.indexOf("*/", i + 2);
+    return { end: close < 0 ? source.length : close + 2, text: null };
+  }
+  if (ch === "`") return skipTemplate(source, i);
+  if (ch === "'" || ch === '"') {
+    let j = i + 1;
+    while (j < source.length && source[j] !== ch) {
+      if (source[j] === "\\") j++;
+      j++;
+    }
+    return { end: Math.min(j + 1, source.length), text: decodeEscapes(source.slice(i + 1, j)) };
+  }
+  return null;
+}
+function skipTemplate(source, i) {
+  let j = i + 1;
+  let interpolated = false;
+  while (j < source.length && source[j] !== "`") {
+    if (source[j] === "\\") j += 2;
+    else if (source[j] === "$" && source[j + 1] === "{") {
+      interpolated = true;
+      j += 2;
+      let depth = 1;
+      while (j < source.length && depth > 0) {
+        const inner = skipCommentOrString(source, j);
+        if (inner) {
+          j = inner.end;
+          continue;
+        }
+        if (source[j] === "{") depth++;
+        else if (source[j] === "}") depth--;
+        j++;
+      }
+    } else j++;
+  }
+  const end = Math.min(j + 1, source.length);
+  return { end, text: interpolated ? null : decodeEscapes(source.slice(i + 1, j)) };
+}
+function decodeEscapes(raw) {
+  if (!raw.includes("\\")) return raw;
+  const simple = {
+    n: "\n",
+    t: "	",
+    r: "\r",
+    b: "\b",
+    f: "\f",
+    v: "\v",
+    "0": "\0"
+  };
+  return raw.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|\r\n|([\s\S]))/g,
+    (_m, brace, u4, x2, ch) => {
+      const hex = brace ?? u4 ?? x2;
+      if (hex !== void 0) {
+        const cp = parseInt(hex, 16);
+        return cp <= 1114111 ? String.fromCodePoint(cp) : "";
+      }
+      if (ch === void 0 || ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029")
+        return "";
+      return simple[ch] ?? ch;
+    }
+  );
+}
+function collectTagValue(source, from, out) {
+  let depth = 0;
+  let j = from;
+  while (j < source.length) {
+    const skipped = skipCommentOrString(source, j);
+    if (skipped) {
+      if (skipped.text !== null && skipped.text !== "") out.add(skipped.text);
+      j = skipped.end;
+      continue;
+    }
+    const ch = source[j];
+    if (ch === "[" || ch === "(" || ch === "{") depth++;
+    else if (ch === "]" || ch === ")" || ch === "}") {
+      if (depth === 0) return j;
+      depth--;
+    } else if (ch === "," && depth === 0) return j + 1;
+    j++;
+  }
+  return j;
+}
+function readSpecTagsFromFile(playwrightDir, spec) {
+  try {
+    return readPlaywrightSpecTags(fs6.readFileSync(path4.join(playwrightDir, spec), "utf8"));
+  } catch {
+    return [];
+  }
+}
+function listPosition(tags, list, pick) {
+  const set = new Set(tags);
+  const found = list.map((tag, i) => set.has(tag) ? i : -1).filter((i) => i >= 0);
+  if (found.length === 0) return -1;
+  return pick === "first" ? found[0] : found[found.length - 1];
+}
+function sortPlaywrightSpecsByTags(playwrightDir, specs, opts, orderBucket = (b) => b) {
+  if (opts.sortFirst.length === 0 && opts.sortLast.length === 0) return orderBucket(specs);
+  const head = opts.sortFirst.map(() => []);
+  const middle = [];
+  const tail = opts.sortLast.map(() => []);
+  const conflicts = [];
+  for (const s of specs) {
+    const tags = readSpecTagsFromFile(playwrightDir, s);
+    const first = listPosition(tags, opts.sortFirst, "first");
+    const last = listPosition(tags, opts.sortLast, "last");
+    if (first >= 0 && last >= 0) conflicts.push(`${s} (tags: ${tags.join(" ")})`);
+    else if (first >= 0) head[first].push(s);
+    else if (last >= 0) tail[last].push(s);
+    else middle.push(s);
+  }
+  if (conflicts.length > 0) {
+    const shown = conflicts.slice(0, MAX_LISTED_SPEC_ERRORS2).map((c) => `  ${c}`);
+    if (conflicts.length > shown.length) {
+      shown.push(`  ...and ${conflicts.length - shown.length} more`);
+    }
+    throw new Error(
+      `${conflicts.length} playwright spec(s) match both playwright-sort-first (${opts.sortFirst.join(",")}) and playwright-sort-last (${opts.sortLast.join(",")}):
+` + shown.join("\n")
+    );
+  }
+  return [...head.flatMap(orderBucket), ...orderBucket(middle), ...tail.flatMap(orderBucket)];
+}
+function parseSpecPatterns(raw) {
+  return raw.split(/[\n,]/).map((s) => s.trim().replace(/^\.\//, "")).filter((s) => s.length > 0);
+}
+function globToRegExp2(glob) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          re += "(?:.*/)?";
+        } else re += ".*";
+      } else re += "[^/]*";
+    } else if (ch === "?") re += "[^/]";
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+function excludePlaywrightSpecs(specs, exclude) {
+  if (exclude.length === 0) return specs;
+  const matchers = exclude.map(globToRegExp2);
+  return specs.filter((s) => !matchers.some((m) => m.test(s)));
+}
+function selectPlaywrightSpecs(specs, opts) {
+  const mode = (opts.mode ?? "").trim() || "rotate";
+  if (mode !== "hash" && mode !== "rotate") {
+    throw new Error(`playwright-select-mode must be "hash" or "rotate", got "${opts.mode}"`);
+  }
+  const rawMax = opts.maxSpecs.trim();
+  if (rawMax === "") return specs;
+  if (!/^[1-9][0-9]*$/.test(rawMax)) {
+    throw new Error(`playwright-max-specs must be a positive integer, got "${opts.maxSpecs}"`);
+  }
+  const max = Number(rawMax);
+  const matchers = opts.include.map(globToRegExp2);
+  const sha = (salt, spec) => crypto2.createHash("sha256").update(`${salt}:${spec}`).digest("hex");
+  const byRank = (salt) => (a, b) => {
+    const ra = sha(salt, a);
+    const rb = sha(salt, b);
+    return ra < rb ? -1 : ra > rb ? 1 : 0;
+  };
+  const unique = [...new Set(specs)];
+  if (mode === "rotate") {
+    const rawIndex = (opts.index ?? "").trim();
+    if (!/^[0-9]+$/.test(rawIndex) || !Number.isSafeInteger(Number(rawIndex))) {
+      throw new Error(
+        `playwright-select-index must be a non-negative integer in rotate mode, got "${opts.index ?? ""}"`
+      );
+    }
+    const index = Number(rawIndex);
+    const included = unique.filter((sp) => matchers.some((m) => m.test(sp)));
+    const candidates = unique.filter((sp) => !included.includes(sp)).sort(byRank("rotation"));
+    if (included.length >= max) {
+      return included.sort(byRank("rotation")).slice(0, max).sort();
+    }
+    const w = max - included.length;
+    if (candidates.length <= w) return [...included, ...candidates].sort();
+    const k = Math.ceil(candidates.length / w);
+    const j = index % k;
+    const window2 = [];
+    for (let t = 0; t < w; t++) window2.push(candidates[(j * w + t) % candidates.length]);
+    const result = [...included, ...window2].sort();
+    opts.log?.(`rotate window ${j} of ${k} (kept ${result.length} of ${unique.length})`);
+    return result;
+  }
+  if (opts.seed.trim() === "") {
+    throw new Error("playwright-select-seed is required when playwright-max-specs is set");
+  }
+  const seed = opts.seed.trim();
+  const rank = (spec) => sha(seed, spec);
+  const ranked = unique.map((spec) => ({ spec, rank: rank(spec), included: matchers.some((m) => m.test(spec)) })).sort((a, b) => {
+    if (a.included !== b.included) return a.included ? -1 : 1;
+    return a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
+  });
+  return ranked.slice(0, max).map((r) => r.spec).sort();
 }
 
 // src/report_url.ts
@@ -26852,7 +27102,40 @@ async function run() {
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }
-    specs = orderLongestFirst(specs, (s) => s, durations);
+    const excludePatterns = parseSpecPatterns(getInput("playwright-exclude-specs"));
+    const discovered = specs.length;
+    specs = excludePlaywrightSpecs(specs, excludePatterns);
+    if (specs.length < discovered) {
+      info(
+        `playwright-exclude-specs: excluded ${discovered - specs.length} of ${discovered} spec(s) (${excludePatterns.join(", ")})`
+      );
+    }
+    if (specs.length === 0) {
+      throw new Error(
+        `playwright-exclude-specs (${excludePatterns.join(", ")}) excluded all ${discovered} spec(s)`
+      );
+    }
+    const totalSpecs = specs.length;
+    specs = selectPlaywrightSpecs(specs, {
+      maxSpecs: getInput("playwright-max-specs"),
+      seed: getInput("playwright-select-seed"),
+      mode: getInput("playwright-select-mode"),
+      index: getInput("playwright-select-index"),
+      log: (m) => info(m),
+      include: parseSpecPatterns(getInput("playwright-include-specs"))
+    });
+    if (specs.length < totalSpecs) {
+      info(`playwright-max-specs: kept ${specs.length} of ${totalSpecs} spec(s)`);
+    }
+    specs = sortPlaywrightSpecsByTags(
+      playwrightDir,
+      specs,
+      {
+        sortFirst: parseTagList(getInput("playwright-sort-first")),
+        sortLast: parseTagList(getInput("playwright-sort-last"))
+      },
+      (bucket) => orderLongestFirst(bucket, (s) => s, durations)
+    );
   }
   if (durations.size > 0) {
     const withHistory = specs.filter((p) => durationOf(p, durations) !== void 0).length;

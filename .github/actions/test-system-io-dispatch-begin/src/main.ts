@@ -24,7 +24,13 @@ import {
 } from "./detox";
 import { durationOf, fetchDurationHistory, orderLongestFirst } from "./durations";
 import { discoverMaestroSpecs, parseMaestroPathList } from "./maestro";
-import { discoverPlaywrightSpecs } from "./playwright";
+import {
+  discoverPlaywrightSpecs,
+  parseSpecPatterns,
+  excludePlaywrightSpecs,
+  selectPlaywrightSpecs,
+  sortPlaywrightSpecsByTags,
+} from "./playwright";
 import { buildReportURL } from "./report_url";
 import { retryFetch, safeText } from "./retry-fetch";
 
@@ -206,7 +212,44 @@ export async function run(): Promise<void> {
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }
-    specs = orderLongestFirst(specs, (s) => s, durations);
+    // Exclude first, so specs the lane can never run are neither registered nor counted by the cap.
+    const excludePatterns = parseSpecPatterns(core.getInput("playwright-exclude-specs"));
+    const discovered = specs.length;
+    specs = excludePlaywrightSpecs(specs, excludePatterns);
+    if (specs.length < discovered) {
+      core.info(
+        `playwright-exclude-specs: excluded ${discovered - specs.length} of ${discovered} spec(s) ` +
+          `(${excludePatterns.join(", ")})`,
+      );
+    }
+    if (specs.length === 0) {
+      throw new Error(
+        `playwright-exclude-specs (${excludePatterns.join(", ")}) excluded all ${discovered} spec(s)`,
+      );
+    }
+    // Cap next: a sort-first / sort-last spec can be dropped unless it is in include-specs.
+    const totalSpecs = specs.length;
+    specs = selectPlaywrightSpecs(specs, {
+      maxSpecs: core.getInput("playwright-max-specs"),
+      seed: core.getInput("playwright-select-seed"),
+      mode: core.getInput("playwright-select-mode"),
+      index: core.getInput("playwright-select-index"),
+      log: (m) => core.info(m),
+      include: parseSpecPatterns(core.getInput("playwright-include-specs")),
+    });
+    if (specs.length < totalSpecs) {
+      core.info(`playwright-max-specs: kept ${specs.length} of ${totalSpecs} spec(s)`);
+    }
+    // sort-first / sort-last groups come first; longest-first (when enabled) orders within each.
+    specs = sortPlaywrightSpecsByTags(
+      playwrightDir,
+      specs,
+      {
+        sortFirst: parseTagList(core.getInput("playwright-sort-first")),
+        sortLast: parseTagList(core.getInput("playwright-sort-last")),
+      },
+      (bucket) => orderLongestFirst(bucket, (s) => s, durations),
+    );
   }
   if (durations.size > 0) {
     const withHistory = specs.filter((p) => durationOf(p, durations) !== undefined).length;

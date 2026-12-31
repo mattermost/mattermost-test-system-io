@@ -24,14 +24,18 @@ function withTmpDir(fn: (dir: string) => void): void {
 
 // ── detoxStatus ──────────────────────────────────────────────────────────
 
-test("detoxStatus: maps Jest's native vocabulary to the closed TestStatus union", () => {
+test("detoxStatus: maps Jest's native vocabulary and fails closed on unknown statuses", () => {
   assert.equal(detoxStatus("passed"), "passed");
   assert.equal(detoxStatus("failed"), "failed");
+  assert.equal(detoxStatus("flaky"), "flaky");
+  assert.equal(detoxStatus("timedOut"), "timedOut");
+  assert.equal(detoxStatus("interrupted"), "interrupted");
   assert.equal(detoxStatus("pending"), "skipped");
   assert.equal(detoxStatus("skipped"), "skipped");
   assert.equal(detoxStatus("todo"), "skipped");
+  assert.equal(detoxStatus(""), "skipped");
   assert.equal(detoxStatus(undefined), "skipped");
-  assert.equal(detoxStatus("some-unknown-jest-status"), "skipped");
+  assert.equal(detoxStatus("some-unknown-jest-status"), "failed");
 });
 
 // ── aggregateDetoxFile ───────────────────────────────────────────────────

@@ -126,6 +126,10 @@ describe('isFlakyTestSpec', () => {
     expect(isFlakyTestSpec(true, [{ status: 'failed' }, { status: 'passed' }])).toBe(true);
   });
 
+  it('treats interrupted-then-passed retries as flaky', () => {
+    expect(isFlakyTestSpec(true, [{ status: 'interrupted' }, { status: 'passed' }])).toBe(true);
+  });
+
   it('does not mark a clean pass as flaky', () => {
     expect(isFlakyTestSpec(true, [{ status: 'passed' }])).toBe(false);
   });

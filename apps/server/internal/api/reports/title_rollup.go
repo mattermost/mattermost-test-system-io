@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // retestLabelRE matches shard labels that are retest workers (Playwright
@@ -15,6 +17,7 @@ var retestLabelRE = regexp.MustCompile(`(?i)retest|run[-_ ]?failed`)
 type titleCase struct {
 	ReportID   uuid.UUID
 	ShardLabel string
+	Project    string
 	Status     string
 }
 
@@ -23,44 +26,16 @@ func isRetestShardLabel(shardLabel string) bool {
 }
 
 func statusIsPass(s string) bool {
-	return s == statusPassed || s == statusFlaky
+	return teststatus.IsPass(s)
 }
 
 func statusIsFail(s string) bool {
-	return s == statusFailed || s == statusTimedOut
+	return teststatus.IsFail(s)
 }
 
 // rollupAttemptStatuses collapses attempts that share a report (in-shard retries).
 func rollupAttemptStatuses(statuses []string) string {
-	var hasPass, hasFail, hasSkip bool
-	for _, s := range statuses {
-		switch {
-		case statusIsPass(s):
-			hasPass = true
-		case statusIsFail(s):
-			hasFail = true
-		case s == statusSkipped:
-			hasSkip = true
-		}
-	}
-	if hasPass && hasFail {
-		return statusFlaky
-	}
-	if hasFail {
-		return statusFailed
-	}
-	if hasPass {
-		for _, s := range statuses {
-			if s == statusFlaky {
-				return statusFlaky
-			}
-		}
-		return statusPassed
-	}
-	if hasSkip {
-		return statusSkipped
-	}
-	return statusPassed
+	return teststatus.TestVerdict(statuses, false)
 }
 
 // specAttempt is one stored attempt of a spec in a suite, in ordinal order.
@@ -82,7 +57,7 @@ func suiteSpecOK(attempts []specAttempt) bool {
 		return false
 	}
 	final := attempts[len(attempts)-1]
-	if statusIsPass(final.Status) || final.Status == statusSkipped {
+	if teststatus.IsPass(final.Status) || teststatus.IsSkip(final.Status) {
 		return true
 	}
 	start := len(attempts) - 1
@@ -93,13 +68,15 @@ func suiteSpecOK(attempts []specAttempt) bool {
 	for _, a := range attempts[start:] {
 		chain = append(chain, a.Status)
 	}
-	return rollupAttemptStatuses(chain) == statusFlaky
+	return rollupAttemptStatuses(chain) == teststatus.Flaky
 }
 
 // rollupTitleStatus is the consolidated verdict for one unique test title.
 //
 // Rules:
-//  1. Collapse attempts inside each report (retries → flaky).
+//  1. Collapse attempts inside each (report, project) pair (retries → flaky),
+//     then fold independent project verdicts within the report with failure
+//     precedence so a pass in one project never masks a failure in another.
 //  2. Among primary (non-retest) shards: pass on one platform + fail on
 //     another is failed — not flaky (ios vs android, linux vs macos).
 //  3. A primary failure recovered by a retest shard is flaky (web
@@ -107,18 +84,30 @@ func suiteSpecOK(attempts []specAttempt) bool {
 //     "run-failed-tests" job name).
 func rollupTitleStatus(cases []titleCase) string {
 	if len(cases) == 0 {
-		return statusPassed
+		return teststatus.Passed
 	}
 
-	byReport := map[uuid.UUID][]string{}
-	labelByReport := map[uuid.UUID]string{}
+	type reportGroup struct {
+		shardLabel   string
+		byProject    map[string][]string
+		projectOrder []string
+	}
+	byReport := make(map[uuid.UUID]*reportGroup)
 	order := make([]uuid.UUID, 0)
 	for _, c := range cases {
-		if _, ok := byReport[c.ReportID]; !ok {
+		rg, ok := byReport[c.ReportID]
+		if !ok {
+			rg = &reportGroup{
+				shardLabel: c.ShardLabel,
+				byProject:  make(map[string][]string, 1),
+			}
+			byReport[c.ReportID] = rg
 			order = append(order, c.ReportID)
-			labelByReport[c.ReportID] = c.ShardLabel
 		}
-		byReport[c.ReportID] = append(byReport[c.ReportID], c.Status)
+		if _, exists := rg.byProject[c.Project]; !exists {
+			rg.projectOrder = append(rg.projectOrder, c.Project)
+		}
+		rg.byProject[c.Project] = append(rg.byProject[c.Project], c.Status)
 	}
 
 	var primaryFail, primaryPass, primaryFlaky, primarySkip bool
@@ -126,8 +115,11 @@ func rollupTitleStatus(cases []titleCase) string {
 	primaryCount := 0
 
 	for _, id := range order {
-		out := rollupAttemptStatuses(byReport[id])
-		if isRetestShardLabel(labelByReport[id]) {
+		rg := byReport[id]
+		out := teststatus.CombineProjectVerdicts(rg.projectOrder, func(p string) string {
+			return rollupAttemptStatuses(rg.byProject[p])
+		})
+		if isRetestShardLabel(rg.shardLabel) {
 			switch {
 			case statusIsPass(out):
 				retestPass = true
@@ -138,14 +130,14 @@ func rollupTitleStatus(cases []titleCase) string {
 		}
 		primaryCount++
 		switch out {
-		case statusFailed, statusTimedOut:
-			primaryFail = true
-		case statusFlaky:
+		case teststatus.Flaky:
 			primaryFlaky = true
-		case statusPassed:
+		case teststatus.Passed:
 			primaryPass = true
-		case statusSkipped:
+		case teststatus.Skipped:
 			primarySkip = true
+		default:
+			primaryFail = true
 		}
 	}
 
@@ -154,24 +146,24 @@ func rollupTitleStatus(cases []titleCase) string {
 	// when there is no surviving peer-platform success alongside a failure.
 	if primaryFail {
 		if primaryCount > 1 && (primaryPass || primaryFlaky) {
-			return statusFailed
+			return teststatus.Failed
 		}
 		if retestPass {
-			return statusFlaky
+			return teststatus.Flaky
 		}
-		return statusFailed
+		return teststatus.Failed
 	}
 	if retestFail && !retestPass {
-		return statusFailed
+		return teststatus.Failed
 	}
 	if primaryFlaky {
-		return statusFlaky
+		return teststatus.Flaky
 	}
 	if primaryPass || retestPass {
-		return statusPassed
+		return teststatus.Passed
 	}
 	if primarySkip {
-		return statusSkipped
+		return teststatus.Skipped
 	}
-	return statusPassed
+	return teststatus.Passed
 }

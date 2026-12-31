@@ -257,14 +257,20 @@ export function detoxStatus(s: string | undefined): TestStatus {
   switch (s) {
     case "passed":
       return "passed";
-    case "failed":
-      return "failed";
+    case "flaky":
+      return "flaky";
+    case "timedOut":
+      return "timedOut";
+    case "interrupted":
+      return "interrupted";
+    case undefined:
+    case "":
     case "pending":
     case "skipped":
     case "todo":
       return "skipped";
     default:
-      return "skipped";
+      return "failed";
   }
 }
 

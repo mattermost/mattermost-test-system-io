@@ -43,6 +43,12 @@ func TestExtractPlaywright_RetryAttempts(t *testing.T) {
 			wantCounts: [4]int{0, 0, 1, 1},
 		},
 		{
+			name:       "a test.fail() test with status=flaky whose attempts all failed is failed",
+			test:       `{"status":"flaky","expectedStatus":"failed","results":[{"status":"timedOut","retry":0},{"status":"failed","retry":1,"errors":[{"message":"Error: expected"}]}]}`,
+			attempts:   []attempt{{"timedOut", 0, ""}, {"failed", 1, "Error: expected"}},
+			wantCounts: [4]int{0, 1, 0, 1},
+		},
+		{
 			name:       "failed on every attempt is one failure",
 			test:       `{"status":"unexpected","results":[{"status":"failed","retry":0,"errors":[{"message":"Error: first"}]},{"status":"failed","retry":1,"errors":[{"message":"Error: second"}]}]}`,
 			attempts:   []attempt{{"failed", 0, "Error: first"}, {"failed", 1, "Error: second"}},
@@ -86,6 +92,67 @@ func TestCountStatuses_FlakyStatusWithoutOutcome(t *testing.T) {
 	})
 	if flaky != 1 || unique != 1 {
 		t.Fatalf("flaky=%d unique=%d, want 1 and 1", flaky, unique)
+	}
+}
+
+func TestCountStatuses_CanonicalRules(t *testing.T) {
+	passed, failed, skipped, flaky, unique := countStatuses([]ExtractedCase{
+		{Title: "p", FullTitle: "s > p", Status: StatusPassed},
+		{Title: "fl", FullTitle: "s > fl", Status: StatusPassed},
+		{Title: "fl", FullTitle: "s > fl", Status: StatusFailed},
+		{Title: "int", FullTitle: "s > int", Status: StatusInterrupted},
+		{Title: "unk", FullTitle: "s > unk", Status: "unknown"},
+		{Title: "pend", FullTitle: "s > pend", Status: "pending"},
+		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
+		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
+	})
+	if passed != 1 || failed != 2 || skipped != 2 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/2/1/6", passed, failed, skipped, flaky, unique)
+	}
+	if got := mapPlaywrightStatus("pending"); got != StatusSkipped {
+		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)
+	}
+	if got := mapPlaywrightStatus("unknown"); got != StatusFailed {
+		t.Fatalf("mapPlaywrightStatus(unknown) = %q, want failed", got)
+	}
+	if got := mapPlaywrightStatus(""); got != StatusSkipped {
+		t.Fatalf("mapPlaywrightStatus(blank) = %q, want skipped", got)
+	}
+	if got := mapPlaywrightStatus("bogus"); got != StatusFailed {
+		t.Fatalf("mapPlaywrightStatus(bogus) = %q, want failed", got)
+	}
+	if got := detoxStatus(""); got != StatusSkipped {
+		t.Fatalf("detoxStatus(blank) = %q, want skipped", got)
+	}
+	if got := cypressStatus(cypressTest{}); got != StatusSkipped {
+		t.Fatalf("cypressStatus(blank) = %q, want skipped", got)
+	}
+	if got := detoxStatus("unknown"); got != StatusFailed {
+		t.Fatalf("detoxStatus(unknown) = %q, want failed", got)
+	}
+	if got := cypressStatus(cypressTest{State: "unknown"}); got != StatusFailed {
+		t.Fatalf("cypressStatus(unknown) = %q, want failed", got)
+	}
+}
+
+func TestCountStatuses_CrossProjectDoesNotHideFailure(t *testing.T) {
+	chr := "chromium"
+	ff := "firefox"
+	passed, failed, skipped, flaky, unique := countStatuses([]ExtractedCase{
+		// chromium passes, firefox fails -> failed (not flaky)
+		{Title: "login", FullTitle: "s > login", Project: &chr, Status: StatusPassed, RetryCount: 0},
+		{Title: "login", FullTitle: "s > login", Project: &ff, Status: StatusFailed, RetryCount: 0},
+		// chromium retries and passes (flaky), firefox fails -> failed
+		{Title: "save", FullTitle: "s > save", Project: &chr, Status: StatusFailed, RetryCount: 0},
+		{Title: "save", FullTitle: "s > save", Project: &chr, Status: StatusPassed, RetryCount: 1},
+		{Title: "save", FullTitle: "s > save", Project: &ff, Status: StatusFailed, RetryCount: 0},
+		// chromium retries and passes (flaky), firefox passes -> flaky
+		{Title: "edit", FullTitle: "s > edit", Project: &chr, Status: StatusFailed, RetryCount: 0},
+		{Title: "edit", FullTitle: "s > edit", Project: &chr, Status: StatusPassed, RetryCount: 1},
+		{Title: "edit", FullTitle: "s > edit", Project: &ff, Status: StatusPassed, RetryCount: 0},
+	})
+	if passed != 0 || failed != 2 || skipped != 0 || flaky != 1 || unique != 3 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 0/2/0/1/3", passed, failed, skipped, flaky, unique)
 	}
 }
 

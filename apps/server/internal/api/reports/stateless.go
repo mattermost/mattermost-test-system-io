@@ -511,7 +511,9 @@ func (h *Handlers) finalizeResults(parent context.Context, groupID, reportID uui
 		h.recordResultsNotRead(errCtx, groupID, reportID, extractErr.Error())
 		releaseShard()
 		releaseSlot()
-		h.refreshGroupSummaryBestEffort(errCtx, groupID)
+		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer refreshCancel()
+		h.refreshGroupSummaryBestEffort(refreshCtx, groupID)
 		return
 	}
 	if !h.tryAutoFinalize(ctx, groupID, reportID, "json") && stillProcessing(ctx, h.Pool, reportID) {

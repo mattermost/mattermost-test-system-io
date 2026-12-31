@@ -1135,6 +1135,58 @@ func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testin
 	if strings.Contains(frRaw, "Blocked") || strings.Contains(frRaw, "Fixed") {
 		t.Fatal("QueryFalseRed violated copy guardrails ('Blocked' or 'Fixed')")
 	}
+
+	laneKPI1 := func(lane string) (lanes, passed, strict, testsRun, firstPass int) {
+		t.Helper()
+		if err := env.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(attempt1_lanes_total), 0), COALESCE(SUM(attempt1_lanes_passed), 0),
+			       COALESCE(SUM(attempt1_lanes_strict_pass), 0), COALESCE(SUM(attempt1_tests_run), 0),
+			       COALESCE(SUM(attempt1_first_attempt_passed_count), 0)
+			  FROM kpi_daily_lane_metrics
+			 WHERE repository = $1 AND lane = $2 AND is_all_platforms
+		`, secMMRepo, lane).Scan(&lanes, &passed, &strict, &testsRun, &firstPass); err != nil {
+			t.Fatalf("query KPI 1 lane metrics %s: %v", lane, err)
+		}
+		return
+	}
+	for _, tc := range []struct {
+		lane                                       string
+		lanes, passed, strict, testsRun, firstPass int
+	}{
+		{"e2e-main-reclaim", 1, 1, 1, 1, 1},
+		{"e2e-main-retest", 1, 1, 0, 1, 0},
+		{"e2e-main-timeout", 0, 0, 0, 0, 0},
+		{"e2e-main-outage", 1, 0, 0, 1, 0},
+	} {
+		lanes, passed, strict, testsRun, firstPass := laneKPI1(tc.lane)
+		if lanes != tc.lanes || passed != tc.passed || strict != tc.strict || testsRun != tc.testsRun || firstPass != tc.firstPass {
+			t.Fatalf("KPI 1 %s = lanes:%d passed:%d strict:%d tests:%d first:%d, want %d/%d/%d/%d/%d",
+				tc.lane, lanes, passed, strict, testsRun, firstPass, tc.lanes, tc.passed, tc.strict, tc.testsRun, tc.firstPass)
+		}
+	}
+
+	for _, tc := range []struct {
+		sha, attempt string
+		wantRed      bool
+	}{
+		{"sha-pr-401", "1", true},
+		{"sha-pr-401", "2", false},
+		{"sha-pr-402", "1", true},
+		{"sha-pr-403", "1", true},
+		{"sha-pr-407-old", "1", true},
+		{"sha-pr-407-new", "1", false},
+	} {
+		var isRed bool
+		if err := env.Pool.QueryRow(ctx, `
+			SELECT is_red FROM kpi_group_rollups
+			 WHERE repository = $1 AND commit_sha = $2 AND gh_run_attempt = $3 AND is_all_platforms
+		`, secMMRepo, tc.sha, tc.attempt).Scan(&isRed); err != nil {
+			t.Fatalf("query PR rollup %s attempt %s: %v", tc.sha, tc.attempt, err)
+		}
+		if isRed != tc.wantRed {
+			t.Fatalf("PR rollup %s attempt %s is_red = %v, want %v", tc.sha, tc.attempt, isRed, tc.wantRed)
+		}
+	}
 }
 
 // TestSEC11515_HandComputedUnifiedKPIFixtureSuite seeds a single realistic multi-repo

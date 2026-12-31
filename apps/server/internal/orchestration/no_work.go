@@ -22,6 +22,12 @@ import (
 func (s *Store) RecordNoWork(ctx context.Context, run *Run, worker WorkerIdentity) (uuid.UUID, error) {
 	var groupID uuid.UUID
 	txErr := s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended('orch_worker:' || $1 || ':' || $2, 0))`,
+			run.ID.String(), worker.GHJobID,
+		); err != nil {
+			return fmt.Errorf("lock worker state: %w", err)
+		}
 		var leased bool
 		if err := tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM leases WHERE run_id = $1 AND gh_job_id = $2)`,

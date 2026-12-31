@@ -355,9 +355,9 @@ func TestIngestTestIDsAndFailureSignatures_AllFrameworks(t *testing.T) {
 		t.Fatalf("passed case should have NULL signature_id, got %v", pwCases[1].sigID)
 	}
 
-	// [2] renders sidebar failed with same normalized error at different top_frame -> shares signature_id!
-	if pwCases[2].sigID == nil || *pwCases[2].sigID != *pwCases[0].sigID {
-		t.Fatalf("different top_frame should share algo_version=1 signature_id: %v vs %v", pwCases[2].sigID, pwCases[0].sigID)
+	// [2] renders sidebar failed with same normalized error in a different spec file -> distinct signature_id.
+	if pwCases[2].sigID == nil || *pwCases[2].sigID == *pwCases[0].sigID {
+		t.Fatalf("different spec file should not merge signature_id: %v vs %v", pwCases[2].sigID, pwCases[0].sigID)
 	}
 	if !strings.HasPrefix(*pwCases[2].testKey, "h:") {
 		t.Fatalf("non-zephyr test_key = %q, want h:...", *pwCases[2].testKey)
@@ -394,12 +394,12 @@ func TestIngestTestIDsAndFailureSignatures_AllFrameworks(t *testing.T) {
 		t.Fatalf("cy failed case sigID=%v errorClass=%v", cyCases[1].sigID, cyCases[1].errorClass)
 	}
 
-	// Detox: [0] failed retry + [1] passed final share zephyr:MM-T5294 and stripped repo-relative file.
+	// Detox: [0] failed retry + [1] passed final share zephyr:MM-T5294_3 (with base zephyr_key MM-T5294) and stripped repo-relative file.
 	dtCases := loadCases(dt.uploadID)
 	if len(dtCases) != 2 {
 		t.Fatalf("detox len = %d, want 2", len(dtCases))
 	}
-	if *dtCases[0].testID != *dtCases[1].testID || *dtCases[0].testKey != "zephyr:MM-T5294" || *dtCases[0].zephyrKey != "MM-T5294" {
+	if *dtCases[0].testID != *dtCases[1].testID || *dtCases[0].testKey != "zephyr:MM-T5294_3" || *dtCases[0].zephyrKey != "MM-T5294" {
 		t.Fatalf("detox test identity mismatch: key=%q zephyr=%q", *dtCases[0].testKey, *dtCases[0].zephyrKey)
 	}
 	if *dtCases[0].testFile != "e2e/detox/test/search.e2e.ts" {

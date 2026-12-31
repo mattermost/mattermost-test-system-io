@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
+
+const ratePerfect = "rate-perfect"
 
 func TestRenderHomeEmpty(t *testing.T) {
 	html, err := RenderHome(HomePage{
@@ -50,7 +53,7 @@ func TestRenderHomeWithLiveAndStatic(t *testing.T) {
 				RowNum: 1, Href: "/reports/r/x", Name: "orchestration-demo-cypress",
 				RepositoryName: "repo-name", Branch: "main", ShortSHA: "b111183",
 				CreatedAt: "2026-01-01T00:00:00Z", CreatedAtRel: "10m ago", StatusIcon: "passed", HasStats: true,
-				Passed: 19, Total: 20, PassRate: "100", PassRateClass: "rate-perfect",
+				Passed: 19, Total: 20, PassRate: "100", PassRateClass: ratePerfect,
 				SpecTotal: 451, SpecPass: 449, SpecFail: 1, SpecSkipped: 1,
 				Region: "home-static", IsNew: true,
 			},
@@ -147,7 +150,7 @@ func TestRenderHomeWithStaticRunOnly(t *testing.T) {
 			RowNum: 1, Href: "/reports/r/x", Name: "orchestration-demo-cypress",
 			RepositoryName: "repo-name", Branch: "main", ShortSHA: "b111183",
 			CreatedAtRel: "5m ago", StatusIcon: "passed", HasStats: true,
-			Passed: 19, Total: 20, PassRate: "100", PassRateClass: "rate-perfect",
+			Passed: 19, Total: 20, PassRate: "100", PassRateClass: ratePerfect,
 			Region: "home-static",
 		}},
 		RowStart: 1,
@@ -235,20 +238,36 @@ func TestMapHomeRows(t *testing.T) {
 		Skipped: 5,
 		Total:   15,
 	}
-	if got := mapStaticRun(staticIn).PassRate; got != "90" {
+	if got := mapStaticRun(staticIn, teststatus.RuleShared).PassRate; got != "90" {
 		t.Fatalf("mapStaticRun PassRate = %q, want 90", got)
 	}
 
-	// Unclassified legacy tests (Total > Passed+Failed+Flaky+Skipped) do not enter the denominator.
-	orchStatic := reports.HomeStaticRun{
-		Name:    "run-orch-static",
-		Passed:  2,
-		Failed:  2,
-		Skipped: 1,
-		Total:   8,
+	// Live prod Row 1 regression: 1483 passed, 0 failed, 2 flaky, 65 skipped -> "100" / rate-perfect under both rules.
+	prodRow1 := reports.HomeStaticRun{
+		Name:    "prod-row-1",
+		Passed:  1483,
+		Failed:  0,
+		Flaky:   2,
+		Skipped: 65,
+		Total:   1550,
 	}
-	if got := mapStaticRun(orchStatic).PassRate; got != "50" {
-		t.Fatalf("mapStaticRun with unclassified Total=8 got %q, want 50", got)
+	for _, rule := range []teststatus.Rule{teststatus.RuleLegacy, teststatus.RuleShared} {
+		got := mapStaticRun(prodRow1, rule)
+		if got.PassRate != "100" || got.PassRateClass != ratePerfect {
+			t.Fatalf("mapStaticRun(%s) prodRow1 = (%q, %q), want (100, rate-perfect)", rule, got.PassRate, got.PassRateClass)
+		}
+	}
+
+	// All-skipped run hides pass rate ("") under both rules.
+	allSkipped := reports.HomeStaticRun{
+		Name:    "all-skipped",
+		Skipped: 4,
+		Total:   4,
+	}
+	for _, rule := range []teststatus.Rule{teststatus.RuleLegacy, teststatus.RuleShared} {
+		if got := mapStaticRun(allSkipped, rule).PassRate; got != "" {
+			t.Fatalf("mapStaticRun(%s) allSkipped PassRate = %q, want empty", rule, got)
+		}
 	}
 
 	liveIn := reports.HomeLiveRun{
@@ -259,8 +278,18 @@ func TestMapHomeRows(t *testing.T) {
 			Tests:      &reports.HomeOrchTestCountsView{Passed: 8, Flaky: 1, Failed: 1, Skipped: 5, Total: 15},
 		},
 	}
-	if got := mapLiveRun(liveIn).PassRate; got != "90" {
+	if got := mapLiveRun(liveIn, teststatus.RuleShared).PassRate; got != "90" {
 		t.Fatalf("mapLiveRun PassRate = %q, want 90", got)
+	}
+
+	// Unclassified remainder (Total > Passed+Failed+Flaky+Skipped) fails closed under shared; legacy keeps main's formula.
+	unclassified := reports.HomeStaticRun{Name: "unclassified", Passed: 1, Total: 4}
+	if got := mapStaticRun(unclassified, teststatus.RuleShared); got.PassRate != "25" || got.PassRateClass == ratePerfect {
+		t.Fatalf("unclassified remainder = (%q, %q), want (25, rate-fail)", got.PassRate, got.PassRateClass)
+	}
+	orchStatic := reports.HomeStaticRun{Name: "run-orch-static", Passed: 2, Failed: 2, Skipped: 1, Total: 8}
+	if got := mapStaticRun(orchStatic, teststatus.RuleLegacy).PassRate; got != "50" {
+		t.Fatalf("mapStaticRun legacy with unclassified Total=8 got %q, want 50", got)
 	}
 }
 

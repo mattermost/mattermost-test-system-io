@@ -240,30 +240,6 @@ func TestValidAttemptStatus(t *testing.T) {
 	}
 }
 
-func TestUnitStateCounterColumn(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]string{
-		UnitStateCompletedPass:    "completed_pass_count",
-		UnitStateCompletedFail:    "completed_fail_count",
-		UnitStateCompletedSkipped: "completed_skipped_count",
-		UnitStateAbandoned:        "abandoned_count",
-	}
-	for state, want := range cases {
-		got := unitStateCounterColumn(state)
-		if got != want {
-			t.Fatalf("unitStateCounterColumn(%q) = %q, want %q", state, got, want)
-		}
-	}
-
-	// Non-terminal / unknown states return "" so callers must guard.
-	for _, state := range []string{UnitStatePending, UnitStateLeased, "", "bogus"} {
-		if got := unitStateCounterColumn(state); got != "" {
-			t.Fatalf("unitStateCounterColumn(%q) = %q, want empty string", state, got)
-		}
-	}
-}
-
 func TestCanFinalizeUnit(t *testing.T) {
 	t.Parallel()
 

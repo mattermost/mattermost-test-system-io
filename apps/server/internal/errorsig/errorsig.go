@@ -17,7 +17,7 @@ import (
 )
 
 // AlgoVersion is the frozen error signature algorithm version for SEC-11524 / SEC-11519.
-const AlgoVersion int16 = 1
+const AlgoVersion int16 = 2
 
 const (
 	maxNormalizedRunes = 500
@@ -70,19 +70,21 @@ var (
 
 	errClassRE = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_.]*):(?:\s|$)`)
 
-	uuidRE      = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	isoTSRE     = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
-	urlRE       = regexp.MustCompile(`(?:https?|wss?)://(?:\[[0-9a-fA-F:]+\]` + urlPathChar + `*|` + urlPathChar + `+)`)
-	winTmpRE    = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\r\n]+\\AppData\\Local\\Temp\\[^\s"')]+`)
-	unixTmpRE   = regexp.MustCompile(`(?:/private)?/tmp/[^\s"')]+|/var/folders/[^\s"')]+`)
-	ghWorkRE    = regexp.MustCompile(`(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/github/workspace/`)
-	winWorkRE   = regexp.MustCompile(`[A-Za-z]:\\a\\[^\\\s]+\\[^\\\s]+\\`)
-	prefixedHex = regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)
-	longHexRE   = regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`)
-	mmIDRE      = regexp.MustCompile(`\b[a-z0-9]{26}\b`)
-	durRE       = regexp.MustCompile(`\b(?:\d+(?:\.\d+)?\s*(?:ms|us|µs|ns|h|m|s))+\b`)
-	numRE       = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
-	wsRE        = regexp.MustCompile(`\s+`)
+	uuidRE         = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	isoTSRE        = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
+	urlRE          = regexp.MustCompile(`(?:https?|wss?)://(?:\[[0-9a-fA-F:]+\]` + urlPathChar + `*|` + urlPathChar + `+)`)
+	winTmpRE       = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\r\n]+\\AppData\\Local\\Temp\\[^\s"')]+`)
+	unixTmpRE      = regexp.MustCompile(`(?:/private)?/tmp/[^\s"')]+|/var/folders/[^\s"')]+`)
+	ghWorkRE       = regexp.MustCompile(`(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/github/workspace/`)
+	winWorkRE      = regexp.MustCompile(`[A-Za-z]:\\a\\[^\\\s]+\\[^\\\s]+\\`)
+	prefixedHex    = regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)
+	longHexRE      = regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`)
+	sepHexRE       = regexp.MustCompile(`([-_.])([0-9a-fA-F]{6,15})(?:$|[^0-9a-zA-Z])`)
+	mmIDRE         = regexp.MustCompile(`\b[a-z0-9]{26}\b`)
+	durRE          = regexp.MustCompile(`\b(?:\d+(?:\.\d+)?\s*(?:ms|us|µs|ns|h|m|s))+\b`)
+	numRE          = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
+	wsRE           = regexp.MustCompile(`\s+`)
+	frameLineColRE = regexp.MustCompile(`:\d+(?::\d+)?(\)?)$`)
 
 	// Selector patterns protected before replacing numbers/hex so stable test IDs,
 	// roles, CSS IDs/classes, and nth selectors remain intact.
@@ -102,7 +104,8 @@ var (
 	bareSimpleFrameRE = regexp.MustCompile(`^(?:webpack://[^/\s]*/|https?://[^\s/]+/)?[^/\\\s(:*][^\s(:]*$`)
 	copyNumberBaseRE  = regexp.MustCompile(`^[^ ()]+ \(\d+\)(?:\.[^ ()]+)+$`)
 	frameWorkRE       = regexp.MustCompile(`^(?:(?:/?[A-Za-z]:)?(?:/home/runner|/Users/runner)/work/[^/\s]+/[^/\s]+/|/?[A-Za-z]:/a/[^/\s]+/[^/\s]+/|/github/workspace/)`)
-	unparenRootRE     = regexp.MustCompile(` (?:file://|[A-Za-z]:/|/|webpack://|https?://)`)
+	unparenRootRE     = regexp.MustCompile(` (?:<repo>/|file://|[A-Za-z]:/|/|webpack://|https?://)`)
+	frameCalleeRE     = regexp.MustCompile(`^(?:[A-Za-z_$][\w$.<>]*\s+)+`)
 	webpackPrefixRE   = regexp.MustCompile(`webpack://[^/]*/(?:\./)?`)
 	cypressProxyRE    = regexp.MustCompile(`https?://[^/]+/__cypress/tests\?p=`)
 )
@@ -131,9 +134,9 @@ var runtimeCalleePrefixes = []string{
 	"okhttp3.",
 }
 
-// Compute returns the frozen algo_version=1 failure signature.
+// Compute returns the frozen algo_version=2 failure signature.
 // TopFrame is always extracted and populated on the returned Signature,
-// while Fingerprint hashes (AlgoVersion, ErrorClass, NormalizedMessage).
+// while Fingerprint hashes (AlgoVersion, ErrorClass, NormalizedMessage, frameFile(TopFrame)).
 func Compute(in Input) Signature {
 	return computeWithOptions(in, false)
 }
@@ -232,6 +235,7 @@ func NormalizeMessage(raw string) string {
 	s = winWorkRE.ReplaceAllString(s, phRepo)
 	s = prefixedHex.ReplaceAllString(s, phHex)
 	s = longHexRE.ReplaceAllString(s, phHex)
+	s = replaceSepHex(s)
 	s = mmIDRE.ReplaceAllStringFunc(s, func(tok string) string {
 		if hasDigit(tok) {
 			return phHex
@@ -611,17 +615,22 @@ func fallbackForEmpty(status, framework string) string {
 	}
 }
 
+func frameFile(topFrame string) string {
+	_, loc, _ := splitFrame(topFrame)
+	loc = frameCalleeRE.ReplaceAllString(loc, "") // callee left on a relative loc, e.g. "async e2e/x.js"
+	return strings.TrimPrefix(frameLineColRE.ReplaceAllString(loc, "$1"), phRepo)
+}
+
 func hashSignature(sig Signature, includeTopFrame bool) string {
-	var payload string
-	if includeTopFrame {
-		ver := strconv.Itoa(int(sig.AlgoVersion))
-		payload = strconv.Itoa(len(ver)) + ":" + ver + "|" +
-			strconv.Itoa(len(sig.ErrorClass)) + ":" + sig.ErrorClass + "|" +
-			strconv.Itoa(len(sig.NormalizedMessage)) + ":" + sig.NormalizedMessage + "|" +
-			strconv.Itoa(len(sig.TopFrame)) + ":" + sig.TopFrame
-	} else {
-		payload = strconv.Itoa(int(sig.AlgoVersion)) + "|" + sig.ErrorClass + "|" + sig.NormalizedMessage
+	frame := sig.TopFrame
+	if !includeTopFrame {
+		frame = frameFile(frame)
 	}
+	ver := strconv.Itoa(int(sig.AlgoVersion))
+	payload := strconv.Itoa(len(ver)) + ":" + ver + "|" +
+		strconv.Itoa(len(sig.ErrorClass)) + ":" + sig.ErrorClass + "|" +
+		strconv.Itoa(len(sig.NormalizedMessage)) + ":" + sig.NormalizedMessage + "|" +
+		strconv.Itoa(len(frame)) + ":" + frame
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
 }
@@ -699,6 +708,39 @@ func hasDigit(s string) bool {
 		}
 	}
 	return false
+}
+
+func hasHexLetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F') {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceSepHex(s string) string {
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := sepHexRE.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		tokStart, tokEnd := pos+loc[4], pos+loc[5]
+		if tok := s[tokStart:tokEnd]; hasDigit(tok) && hasHexLetter(tok) {
+			b.WriteString(s[pos : pos+loc[3]])
+			b.WriteString(phHex)
+		} else {
+			b.WriteString(s[pos:tokEnd])
+		}
+		pos = tokEnd
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 func truncateRunes(s string, limit int) string {

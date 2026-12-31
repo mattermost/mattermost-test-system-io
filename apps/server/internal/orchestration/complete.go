@@ -137,12 +137,8 @@ func (s *Store) RecordCompletion(
 			return err
 		}
 
-		retestCfg := runRetestConfig{
-			RetestOnFail: run.RetestOnFail,
-			RetestBudget: run.RetestBudget,
-		}
 		for _, uo := range unitOutcomes {
-			change, applied, err := finalizeUnitStateTx(ctx, tx, run.ID, lease.ID, uo, now, retestCfg)
+			change, applied, err := finalizeUnitStateTx(ctx, tx, lease.ID, uo, now)
 			if err != nil {
 				return err
 			}
@@ -150,13 +146,17 @@ func (s *Store) RecordCompletion(
 				stateChanges = append(stateChanges, change)
 			} else {
 				supersededUnitIDs = append(supersededUnitIDs, uo.UnitID)
-				su := supersededUnit{UnitID: uo.UnitID, State: uo.CurrentState}
-				if uo.CurrentLeaseID != nil {
-					if err := tx.QueryRow(ctx, `SELECT kind FROM leases WHERE id = $1`, *uo.CurrentLeaseID).Scan(&su.OwnerLeaseKind); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-						return fmt.Errorf("read owner lease kind: %w", err)
-					}
+				kind, err := ownerLeaseKindTx(ctx, tx, uo.CurrentLeaseID)
+				if err != nil {
+					return err
 				}
-				supersededUnits = append(supersededUnits, su)
+				supersededUnits = append(supersededUnits, supersededUnit{UnitID: uo.UnitID, State: uo.CurrentState, OwnerLeaseKind: kind})
+			}
+		}
+
+		if len(stateChanges) > 0 {
+			if err := recountRunCountersTx(ctx, tx, run.ID, false, true); err != nil {
+				return err
 			}
 		}
 
@@ -178,16 +178,17 @@ func (s *Store) RecordCompletion(
 		updatedCounts = counts
 
 		if status == RunStatusInProgress && counts.Pending == 0 && counts.Leased == 0 && counts.RetestEligible == 0 {
-			if _, err := tx.Exec(ctx, `
+			tag, err := tx.Exec(ctx, `
 				UPDATE orchestration_runs
 				   SET status = 'completed',
 				       terminal_at = $2,
-				       updated_at = now()
+				       updated_at = clock_timestamp()
 				 WHERE id = $1 AND status = 'in_progress'
-			`, run.ID, now); err != nil {
+			`, run.ID, now)
+			if err != nil {
 				return fmt.Errorf("transition run completed: %w", err)
 			}
-			runNowCompleted = true
+			runNowCompleted = tag.RowsAffected() > 0
 		}
 		return nil
 	})
@@ -393,13 +394,6 @@ type unitOutcome struct {
 	SpecStatuses   []string
 }
 
-// runRetestConfig is the subset of orchestration_runs used by complete to
-// decide whether a fail transition makes the unit retest-eligible.
-type runRetestConfig struct {
-	RetestOnFail bool
-	RetestBudget int
-}
-
 // groupResultsByUnitTx joins the worker's payload to the lease's
 // dispatch_units, locking each unit FOR UPDATE OF du in dispatch_seq order.
 func groupResultsByUnitTx(
@@ -462,6 +456,20 @@ func groupResultsByUnitTx(
 	return out, nil
 }
 
+// ownerLeaseKindTx returns the kind of the lease that now owns a unit, or ""
+// when the unit has no lease or the lease row is gone.
+func ownerLeaseKindTx(ctx context.Context, tx pgx.Tx, leaseID *uuid.UUID) (string, error) {
+	if leaseID == nil {
+		return "", nil
+	}
+	var kind string
+	err := tx.QueryRow(ctx, `SELECT kind FROM leases WHERE id = $1`, *leaseID).Scan(&kind)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read owner lease kind: %w", err)
+	}
+	return kind, nil
+}
+
 type supersededUnit struct {
 	UnitID         uuid.UUID
 	State          string
@@ -496,26 +504,22 @@ func canFinalizeUnit(currentState string, currentLeaseID *uuid.UUID, leaseID uui
 func finalizeUnitStateTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	runID uuid.UUID,
 	leaseID uuid.UUID,
 	uo unitOutcome,
 	now time.Time,
-	retestCfg runRetestConfig,
 ) (UnitStateChange, bool, error) {
 	if !canFinalizeUnit(uo.CurrentState, uo.CurrentLeaseID, leaseID) {
 		return UnitStateChange{}, false, nil
 	}
 
 	target := mapStatusesToUnitState(uo.SpecStatuses)
-	failed := target == UnitStateCompletedFail
 	failIncrement := 0
-	if failed {
+	if target == UnitStateCompletedFail {
 		failIncrement = 1
 	}
 
 	// Update the unit row only while still leased to this lease.
-	var newFailCount int
-	err := tx.QueryRow(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE dispatch_units
 		   SET state = $2,
 		       outcome_set_at = $3,
@@ -525,42 +529,12 @@ func finalizeUnitStateTx(
 		 WHERE id = $1
 		   AND state = 'leased'
 		   AND current_lease_id = $5
-		RETURNING fail_count
-	`, uo.UnitID, target, now, failIncrement, leaseID).Scan(&newFailCount)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return UnitStateChange{}, false, nil
-	}
+	`, uo.UnitID, target, now, failIncrement, leaseID)
 	if err != nil {
 		return UnitStateChange{}, false, fmt.Errorf("transition unit %s -> %s: %w", uo.UnitID, target, err)
 	}
-
-	// Update run counters: leased--, completed_*++.
-	counterCol := unitStateCounterColumn(target)
-	if counterCol == "" {
-		return UnitStateChange{}, false, fmt.Errorf("no counter column for state %q", target)
-	}
-
-	// When a unit transitions to completed_fail under retest-on-fail and the
-	// new fail_count is still within budget, the unit is retest-eligible.
-	// retest_eligible_count is a derived counter (subset of completed_fail_count)
-	// — it is NOT included in the run's counters-sum check constraint, so
-	// incrementing it here does not break the invariant.
-	retestEligibleDelta := 0
-	if failed && retestCfg.RetestOnFail && newFailCount <= retestCfg.RetestBudget {
-		retestEligibleDelta = 1
-	}
-
-	_, err = tx.Exec(ctx, fmt.Sprintf(`
-		UPDATE orchestration_runs
-		   SET leased_count = leased_count - 1,
-		       %s = %s + 1,
-		       retest_eligible_count = retest_eligible_count + $2,
-		       last_activity_at = now(),
-		       updated_at = now()
-		 WHERE id = $1
-	`, counterCol, counterCol), runID, retestEligibleDelta)
-	if err != nil {
-		return UnitStateChange{}, false, fmt.Errorf("update run counters for unit transition: %w", err)
+	if tag.RowsAffected() == 0 {
+		return UnitStateChange{}, false, nil
 	}
 
 	return UnitStateChange{
@@ -610,20 +584,4 @@ func mapStatusesToUnitState(statuses []string) string {
 		return UnitStateCompletedPass
 	}
 	return UnitStateCompletedSkipped
-}
-
-// unitStateCounterColumn maps a terminal unit state to the orchestration_runs
-// counter column it increments. Returns "" on an unknown state.
-func unitStateCounterColumn(state string) string {
-	switch state {
-	case UnitStateCompletedPass:
-		return "completed_pass_count"
-	case UnitStateCompletedFail:
-		return "completed_fail_count"
-	case UnitStateCompletedSkipped:
-		return "completed_skipped_count"
-	case UnitStateAbandoned:
-		return "abandoned_count"
-	}
-	return ""
 }

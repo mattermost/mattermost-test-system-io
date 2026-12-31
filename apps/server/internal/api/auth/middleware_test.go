@@ -70,6 +70,21 @@ func TestRequireAuth_wrongAuthScheme_is401(t *testing.T) {
 	}
 }
 
+func TestAdminKey_emptyConfiguredKeyRejectsMissingHeader_is401(t *testing.T) {
+	h := &Handlers{}
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for name, handler := range map[string]http.Handler{
+		"RequireAdminKey":  h.RequireAdminKey(inner),
+		"CreateOIDCPolicy": http.HandlerFunc(h.CreateOIDCPolicy),
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/oidc-policies", strings.NewReader("{}")))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: status = %d, want 401", name, rec.Code)
+		}
+	}
+}
+
 func TestSubjectFromContext_emptyIsError(t *testing.T) {
 	_, err := SubjectFromContext(t.Context())
 	if err == nil {

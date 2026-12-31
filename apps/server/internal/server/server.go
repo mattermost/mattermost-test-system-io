@@ -73,8 +73,12 @@ type Deps struct {
 
 	// HTTP wiring
 	CORSAllowedOrigins []string
-	OpenAPISpecPath    string // path to openapi.yaml (absolute or relative to cwd)
-	PostLoginRedirect  string
+	OpenAPISpecPath    string // path to openapi.yaml (absolute or relative to cwd); mounts the spec + swagger UI
+	// OpenAPIValidator validates /api/v1 requests when set (nil disables validation).
+	OpenAPIValidator                  *apimw.OpenAPIValidator
+	MaxJSONBodyBytes                  int64
+	MaxOrchestrationCompleteBodyBytes int64
+	PostLoginRedirect                 string
 
 	// Upload
 	MaxUploadBytes   int64
@@ -84,8 +88,11 @@ type Deps struct {
 	FinalizeTimeout time.Duration
 }
 
+// publicMaxBodyBytes caps public JSON bodies and the admin bootstrap request.
+const publicMaxBodyBytes = 256 << 10
+
 // Build constructs the chi router with the full feature set and returns it as
-// an http.Handler. When OpenAPISpecPath is set, request validation is enabled
+// an http.Handler. When OpenAPIValidator is set, request validation is enabled
 // for the /api/v1 subtree.
 func Build(d Deps) chi.Router {
 	r := apiroot.NewRouter(apiroot.Deps{
@@ -143,86 +150,95 @@ func Build(d Deps) chi.Router {
 		BuildTime:          d.BuildTime,
 	}
 
-	var validator *apimw.OpenAPIValidator
-	if d.OpenAPISpecPath != "" {
-		v, err := apimw.NewOpenAPIValidator(d.OpenAPISpecPath)
-		if err == nil {
-			validator = v
-		} else if d.Logger != nil {
-			d.Logger.Warn("openapi validator disabled", slog.String("error", err.Error()))
+	validate := func(maxBodyBytes int64) func(http.Handler) http.Handler {
+		if d.OpenAPIValidator == nil {
+			return func(next http.Handler) http.Handler { return next }
 		}
+		return d.OpenAPIValidator.Middleware(maxBodyBytes)
+	}
+	validateUpload := func(next http.Handler) http.Handler {
+		if d.OpenAPIValidator == nil {
+			return next
+		}
+		return d.OpenAPIValidator.StreamingMiddleware(next)
+	}
+	completeMaxBodyBytes := d.MaxOrchestrationCompleteBodyBytes
+	if completeMaxBodyBytes == 0 {
+		completeMaxBodyBytes = d.MaxJSONBodyBytes
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
-		if validator != nil {
-			r.Use(validator.Middleware)
-		}
+		// Bootstrap uses its own credentials before schema validation.
+		r.With(authH.RequireAdminKey, validate(publicMaxBodyBytes)).Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
 
-		// --- Public: client config + build info ---
-		r.Get("/config", cfgH.Config)
-		r.Get("/info", cfgH.Info)
+		r.Group(func(r chi.Router) {
+			r.Use(validate(publicMaxBodyBytes))
 
-		// --- Public: auth endpoints (cookies carry identity) ---
-		r.Get("/auth/github", authH.StartRedirect)
-		r.Post("/auth/github/start", authH.Start)
-		r.Get("/auth/github/callback", authH.Callback)
-		r.Get("/auth/me", authH.Me)
-		r.Post("/auth/refresh", authH.Refresh)
-		r.Post("/auth/logout", authH.Logout)
+			// --- Public: client config + build info ---
+			r.Get("/config", cfgH.Config)
+			r.Get("/info", cfgH.Info)
 
-		// Admin-key-gated bootstrap endpoint (X-Admin-Key header).
-		r.Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
+			// --- Public: auth endpoints (cookies carry identity) ---
+			r.Get("/auth/github", authH.StartRedirect)
+			r.Post("/auth/github/start", authH.Start)
+			r.Get("/auth/github/callback", authH.Callback)
+			r.Get("/auth/me", authH.Me)
+			r.Post("/auth/refresh", authH.Refresh)
+			r.Post("/auth/logout", authH.Logout)
 
-		// --- Public: report reads ---
-		r.Get("/reports", reportsH.List)
-		r.Get("/reports/repositories", reportsH.Repositories)
-		r.Get("/reports/branch-filters", reportsH.BranchFilters)
-		r.Get("/reports/grouped", reportsH.Grouped)
-		r.Get("/reports/individual", reportsH.Individual)
-		r.Get("/reports/consolidated", reportsH.Consolidated)
-		r.Get("/reports/{id}", reportsH.Detail)
-		r.Get("/reports/{id}/suites", reportsH.Suites)
-		r.Get("/reports/{id}/suites/{suiteID}/specs", reportsH.SuiteSpecs)
-		r.Get("/reports/{id}/cases", reportsH.Cases)
-		r.Get("/reports/{id}/json", reportsH.JSONFile)
-		r.Get("/reports/{id}/search", reportsH.Search)
-		r.Post("/reports/history", reportsH.History)
+			// --- Public: report reads ---
+			r.Get("/reports", reportsH.List)
+			r.Get("/reports/repositories", reportsH.Repositories)
+			r.Get("/reports/branch-filters", reportsH.BranchFilters)
+			r.Get("/reports/grouped", reportsH.Grouped)
+			r.Get("/reports/individual", reportsH.Individual)
+			r.Get("/reports/consolidated", reportsH.Consolidated)
+			r.Get("/reports/{id}", reportsH.Detail)
+			r.Get("/reports/{id}/suites", reportsH.Suites)
+			r.Get("/reports/{id}/suites/{suiteID}/specs", reportsH.SuiteSpecs)
+			r.Get("/reports/{id}/cases", reportsH.Cases)
+			r.Get("/reports/{id}/json", reportsH.JSONFile)
+			r.Get("/reports/{id}/search", reportsH.Search)
+			r.Post("/reports/history", reportsH.History)
 
-		// --- Public: WebSocket (anonymous; the dashboard never attaches creds) ---
-		r.Get("/ws", wsH.Events)
+			// --- Public: WebSocket (anonymous; the dashboard never attaches creds) ---
+			r.Get("/ws", wsH.Events)
 
-		// --- Public: orchestration status snapshot ---
-		// The dashboard fetches this without credentials, alongside the public
-		// report-reads above. Mutations (begin/checkout/complete/screenshots)
-		// stay in the protected group below.
-		publicOrchH := &orchapi.Handlers{
-			Pool:               d.Pool,
-			Store:              d.OrchestrationStore,
-			ObjectStore:        d.Store,
-			Publisher:          d.OrchestrationPublisher,
-			ReportsPublisher:   d.Publisher,
-			Logger:             d.Logger,
-			LeaseRetentionMs:   60_000,
-			MaxScreenshotBytes: 10 * 1024 * 1024,
-		}
-		orchapi.RegisterPublic(r, publicOrchH)
+			// --- Public: orchestration status snapshot ---
+			// The dashboard fetches this without credentials, alongside the public
+			// report-reads above. Mutations (begin/checkout/complete/screenshots)
+			// stay in the protected group below.
+			publicOrchH := &orchapi.Handlers{
+				Pool:               d.Pool,
+				Store:              d.OrchestrationStore,
+				ObjectStore:        d.Store,
+				Publisher:          d.OrchestrationPublisher,
+				ReportsPublisher:   d.Publisher,
+				Logger:             d.Logger,
+				LeaseRetentionMs:   60_000,
+				MaxScreenshotBytes: 10 * 1024 * 1024,
+			}
+			orchapi.RegisterPublic(r, publicOrchH)
+		})
 
 		// --- Protected: writes + admin-ish reads ---
 		r.Group(func(r chi.Router) {
 			r.Use(authapi.RequireAuth(d.APIKeys, d.Sessions, d.OIDC, d.Policy))
+			jsonRoutes := r.With(validate(d.MaxJSONBodyBytes))
+			uploadRoutes := r.With(validateUpload)
 
 			// Stateless upload lifecycle: each shard authenticates and registers
 			// itself independently; no controller-side coordination is required.
-			r.Post("/reports/begin", reportsH.Begin)
-			r.Post("/reports/register", reportsH.Register)
-			r.Post("/reports/upload/{rid}/{uid}/json", reportsH.UploadJSON)
-			r.Post("/reports/upload/{rid}/{uid}/screenshots", reportsH.UploadScreenshots)
+			jsonRoutes.Post("/reports/begin", reportsH.Begin)
+			jsonRoutes.Post("/reports/register", reportsH.Register)
+			uploadRoutes.Post("/reports/upload/{rid}/{uid}/json", reportsH.UploadJSON)
+			uploadRoutes.Post("/reports/upload/{rid}/{uid}/screenshots", reportsH.UploadScreenshots)
 
 			// Legacy single-shot bundle upload (returns 410).
-			r.Post("/reports", reportsH.Upload)
-			r.Delete("/reports/{id}", reportsH.Delete)
+			jsonRoutes.Post("/reports", reportsH.Upload)
+			jsonRoutes.Delete("/reports/{id}", reportsH.Delete)
 
-			r.Get("/artifacts/{id}", artifactsH.Get)
+			jsonRoutes.Get("/artifacts/{id}", artifactsH.Get)
 
 			// Test shard orchestration.
 			orchH := &orchapi.Handlers{
@@ -236,7 +252,7 @@ func Build(d Deps) chi.Router {
 				LeaseRetentionMs:   60_000,
 				MaxScreenshotBytes: 10 * 1024 * 1024,
 			}
-			orchapi.Register(r, orchH)
+			orchapi.Register(jsonRoutes, r.With(completeGate(completeSlotCount, completeSlotWait, completeBodyReadTimeout), validate(completeMaxBodyBytes)), uploadRoutes, orchH)
 		})
 	})
 

@@ -655,6 +655,51 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `auth_mode=apikey request completed`,
 		},
 		{
+			name: "free text lowercase apikey scheme is redacted",
+			in:   `request used apikey q7P9x2Lm8N4v6Z1r`,
+			want: `request used apikey [REDACTED]`,
+		},
+		{
+			name: "free text apikey followed by an email is fully redacted",
+			in:   `apikey bob@example.com`,
+			want: `apikey [REDACTED]`,
+		},
+		{
+			name: "free text uppercase APIKEY scheme is redacted",
+			in:   `request used APIKEY q7P9x2Lm8N4v6Z1r`,
+			want: `request used APIKEY [REDACTED]`,
+		},
+		{
+			name: "apikey config value after equals keeps the next word",
+			in:   `auth_mode=apikey q7P9x2Lm8N4v6Z1r`,
+			want: `auth_mode=apikey q7P9x2Lm8N4v6Z1r`,
+		},
+		{
+			name: "apikey config value after colon keeps the next word",
+			in:   `auth_mode: apikey q7P9x2Lm8N4v6Z1r`,
+			want: `auth_mode: apikey q7P9x2Lm8N4v6Z1r`,
+		},
+		{
+			name: "apikey config value before Bearer still redacts the Bearer token",
+			in:   `auth_mode=apikey Bearer q7P9x2Lm8N4v6Z1r`,
+			want: `auth_mode=apikey Bearer [REDACTED]`,
+		},
+		{
+			name: "apikey config value with colon before Basic still redacts the Basic token",
+			in:   `mode: apikey Basic q7P9x2Lm8N4v6Z1r`,
+			want: `mode: apikey Basic [REDACTED]`,
+		},
+		{
+			name: "free text apikey before Bearer still redacts the Bearer token",
+			in:   `request used apikey Bearer q7P9x2Lm8N4v6Z1r`,
+			want: `request used apikey Bearer [REDACTED]`,
+		},
+		{
+			name: "leading apikey before Basic still redacts the Basic token",
+			in:   `apikey Basic q7P9x2Lm8N4v6Z1r`,
+			want: `apikey Basic [REDACTED]`,
+		},
+		{
 			name: "standalone apikey before double-quoted sibling",
 			in:   `auth_mode=apikey user="bob"`,
 			want: `auth_mode=apikey user="bob"`,

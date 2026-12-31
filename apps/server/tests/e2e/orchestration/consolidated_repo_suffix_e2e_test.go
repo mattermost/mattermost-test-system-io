@@ -151,3 +151,62 @@ func TestConsolidatedMatchesByRepositorySuffix(t *testing.T) {
 		t.Fatalf("available_run_attempts with run_attempt=2 = %v, want [1 2]", body2["available_run_attempts"])
 	}
 }
+
+func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
+	env, tok := startEnv(t)
+	ctx := context.Background()
+	const scopedName = "attempt-scope-name"
+	const scopedCommit = "attemptscope0001"
+
+	seed := func(ghRunID, attempt string) {
+		t.Helper()
+		var groupID, reportID, suiteID string
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO report_groups (framework, name, repository, branch, commit_sha,
+			                           gh_run_id, gh_run_attempt)
+			VALUES ('playwright', $1, $2, $3, $4, $5, $6)
+			RETURNING id
+		`, scopedName, defaultRepository, defaultBranch, scopedCommit, ghRunID, attempt).Scan(&groupID); err != nil {
+			t.Fatalf("insert report_group run=%s attempt=%s: %v", ghRunID, attempt, err)
+		}
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO reports (report_group_id, name, status, gh_job_id, gh_job_name,
+			                     total_suites, total_cases, passed_cases, failed_cases, skipped_cases, flaky_cases)
+			VALUES ($1, $2, 'complete', $3, $3, 1, 1, 1, 0, 0, 0)
+			RETURNING id
+		`, groupID, scopedName, "job-"+ghRunID+"-"+attempt).Scan(&reportID); err != nil {
+			t.Fatalf("insert report: %v", err)
+		}
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO suites (report_id, title, file, ordinal,
+			                    total_count, passed_count, failed_count, skipped_count, flaky_count)
+			VALUES ($1, 'Scoped Suite', 'tests/scoped.spec.ts', 0, 1, 1, 0, 0, 0)
+			RETURNING id
+		`, reportID).Scan(&suiteID); err != nil {
+			t.Fatalf("insert suite: %v", err)
+		}
+		if _, err := env.Pool.Exec(ctx, `
+			INSERT INTO test_cases (suite_id, title, full_title, status, ordinal)
+			VALUES ($1, 'passes', 'Scoped Suite › passes', 'passed', 0)
+		`, suiteID); err != nil {
+			t.Fatalf("insert test_case: %v", err)
+		}
+	}
+	seed("900100", "2")
+	seed("900200", "1")
+
+	q := url.Values{}
+	q.Set("repository", defaultRepository)
+	q.Set("branch", defaultBranch)
+	q.Set("commit", scopedCommit)
+	q.Set("name", scopedName)
+	q.Set("run_attempt", "1")
+	body := expectStatus(t, getJSON(t, env, tok, "/api/v1/reports/consolidated?"+q.Encode()), http.StatusOK)
+	avail, _ := body["available_run_attempts"].([]any)
+	if len(avail) != 1 || avail[0] != json.Number("1") {
+		t.Fatalf("available_run_attempts = %v, want [1] scoped to the selected run", body["available_run_attempts"])
+	}
+	if body["latest_run_attempt"] != json.Number("1") {
+		t.Fatalf("latest_run_attempt = %v, want 1", body["latest_run_attempt"])
+	}
+}

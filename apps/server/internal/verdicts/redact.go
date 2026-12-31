@@ -36,6 +36,7 @@ var (
 	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>)\]#]*`)
 	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>()\]#,;]*`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
 	slackTokenRE    = regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
@@ -191,6 +192,8 @@ func RedactString(s string) string {
 	s = redactKeyValues(s)
 	s = redactBearerTokens(s)
 	s = emailRE.ReplaceAllString(s, redactedPlaceholder)
+	// after emailRE: the apikey token class stops at "@", so running first would leave the domain unredacted
+	s = redactAPIKeyWords(s)
 	return s
 }
 
@@ -367,6 +370,43 @@ func redactBearerTokens(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// redactAPIKeyWords is a separate pass because bearerRE matches cannot overlap: a lowercase apikey would swallow a following Bearer/Basic scheme word.
+func redactAPIKeyWords(s string) string {
+	matches := apikeyWordRE.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range matches {
+		scheme := s[loc[0] : loc[0]+len("apikey")]
+		tok := s[loc[2]:loc[3]]
+		if scheme == "ApiKey" || isSchemeWord(tok) || isAPIKeyConfigValue(s, loc[0]) || isKVAssignmentToken(s, loc[0], loc[2], loc[3]) {
+			continue
+		}
+		b.WriteString(s[last:loc[2]])
+		b.WriteString(redactedPlaceholder)
+		last = loc[3]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isSchemeWord(tok string) bool {
+	return strings.EqualFold(tok, "bearer") || strings.EqualFold(tok, "basic") || strings.EqualFold(tok, "apikey")
+}
+
+func isAPIKeyConfigValue(s string, start int) bool {
+	i := start - 1
+	for i >= 0 && (s[i] == ' ' || s[i] == '\t' || s[i] == '"' || s[i] == '\'') {
+		i--
+	}
+	return i >= 0 && (s[i] == '=' || s[i] == ':')
 }
 
 func isKVAssignmentToken(s string, matchStart, pos, end int) bool {

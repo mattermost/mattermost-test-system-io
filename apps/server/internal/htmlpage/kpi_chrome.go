@@ -1,6 +1,7 @@
 package htmlpage
 
 import (
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -153,12 +154,18 @@ func buildKPIChrome(path string, q url.Values, repos, platforms []string, asOf, 
 	if active == kpi.Window14d {
 		windows = []string{kpi.Window7d, kpi.Window14d, kpi.Window30d, kpi.Window90d, kpi.Window6m}
 	}
+	windowBase := maps.Clone(persist)
+	for _, k := range []string{"state", "q"} {
+		if v := strings.TrimSpace(q.Get(k)); v != "" {
+			windowBase.Set(k, v)
+		}
+	}
 	for _, w := range windows {
 		val := w
 		if w == kpi.Window30d {
 			val = ""
 		}
-		c.Windows = append(c.Windows, KPINavLink{Label: w, Href: kpiQueryWith(path, persist, "window", val), Active: w == active})
+		c.Windows = append(c.Windows, KPINavLink{Label: w, Href: kpiQueryWith(path, windowBase, "window", val), Active: w == active})
 	}
 	for _, k := range kpiHiddenParams {
 		if v := persist.Get(k); v != "" {

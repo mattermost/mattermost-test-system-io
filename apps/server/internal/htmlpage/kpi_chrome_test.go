@@ -122,6 +122,20 @@ func TestBuildKPIChromePreservesFilters(t *testing.T) {
 	}
 }
 
+func TestBuildKPIChromeWindowLinksKeepStateAndSearch(t *testing.T) {
+	q := url.Values{"state": {"active"}, "q": {"network"}, "window": {"7d"}, "page": {"3"}, "cursor": {"abc"}}
+	c := buildKPIChrome("/kpi/failures", q, nil, nil, time.Time{}, time.Unix(0, 0))
+	for _, w := range c.Windows {
+		if w.Label == "90d" {
+			if want := "/kpi/failures?q=network&state=active&window=90d"; w.Href != want {
+				t.Fatalf("90d href = %q, want %q", w.Href, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no 90d link")
+}
+
 func TestKPIGradePill(t *testing.T) {
 	tests := []struct {
 		name      string

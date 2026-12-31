@@ -192,7 +192,8 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 			t.Fatalf("insert test_case: %v", err)
 		}
 	}
-	seed("900100", "2")
+	seed("900100", "3")
+	seed("900200", "2")
 	seed("900200", "1")
 
 	q := url.Values{}
@@ -203,10 +204,10 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 	q.Set("run_attempt", "1")
 	body := expectStatus(t, getJSON(t, env, tok, "/api/v1/reports/consolidated?"+q.Encode()), http.StatusOK)
 	avail, _ := body["available_run_attempts"].([]any)
-	if len(avail) != 1 || avail[0] != json.Number("1") {
-		t.Fatalf("available_run_attempts = %v, want [1] scoped to the selected run", body["available_run_attempts"])
+	if len(avail) != 2 || avail[0] != json.Number("1") || avail[1] != json.Number("2") {
+		t.Fatalf("available_run_attempts = %v, want [1 2] scoped to the selected run", body["available_run_attempts"])
 	}
-	if body["latest_run_attempt"] != json.Number("1") {
-		t.Fatalf("latest_run_attempt = %v, want 1", body["latest_run_attempt"])
+	if body["latest_run_attempt"] != json.Number("2") {
+		t.Fatalf("latest_run_attempt = %v, want 2", body["latest_run_attempt"])
 	}
 }

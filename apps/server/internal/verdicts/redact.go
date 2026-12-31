@@ -37,6 +37,7 @@ var (
 	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>()\]#,;]*`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
 	slackTokenRE    = regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
@@ -665,7 +666,7 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 			*inner++
 		}
 		n := matches[*inner]
-		if n.prefixEnd <= p {
+		if n.start >= end || n.prefixEnd <= p {
 			break
 		}
 		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookieKey(n.key), isSensitiveContainerKey(n.key), c)
@@ -679,7 +680,7 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 		for k > valEnd && s[k-1]|0x20 >= 'a' && s[k-1]|0x20 <= 'z' {
 			k--
 		}
-		if isSchemeWord(s[k:end]) {
+		if isSchemeWord(s[k:end]) && schemeTailRE.MatchString(s[end:]) {
 			end = k
 		}
 	}

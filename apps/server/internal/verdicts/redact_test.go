@@ -1315,5 +1315,14 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 				}
 			}
 		}
+
+		for _, tc := range []struct{ in, want string }{
+			{"password=abc`def password=ghi`basic", "password=[REDACTED] password=[REDACTED]"},
+			{"password=abc`def password=ghi`basic,user=bob", "password=[REDACTED] password=[REDACTED],user=bob"},
+		} {
+			if got := RedactString(tc.in); got != tc.want {
+				t.Errorf("RedactString(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
 	})
 }

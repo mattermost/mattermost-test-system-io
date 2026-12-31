@@ -819,11 +819,15 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 	latestAttempt := 0
 	attemptSet := map[int]bool{}
 	var selectedGroupIDs []uuid.UUID
+	seenSelected := map[uuid.UUID]bool{}
 	for _, c := range inputs {
 		if c.CommitSHA != latestCommit {
 			continue
 		}
-		selectedGroupIDs = append(selectedGroupIDs, c.GroupID)
+		if !seenSelected[c.GroupID] {
+			seenSelected[c.GroupID] = true
+			selectedGroupIDs = append(selectedGroupIDs, c.GroupID)
+		}
 		n := atoiDefault(c.RunAttempt, 1)
 		attemptSet[n] = true
 		if n > latestAttempt {

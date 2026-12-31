@@ -1296,5 +1296,24 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 		if !strings.Contains(gotSpan, "``count=5``") || !strings.HasPrefix(gotSpan, "``token = [REDACTED]``") {
 			t.Fatalf("multi-backtick markdown span formatting unexpected: %q", gotSpan)
 		}
+
+		for _, tc := range []struct {
+			in    string
+			leaks []string
+		}{
+			{"password=abc`def password=ghi`jkl", []string{"abc", "def", "ghi", "jkl"}},
+			{"token=`first\npassword=`s3cr3tv4l`", []string{"first", "s3cr3tv4l"}},
+			{"token=`first\nmiddleSECRET\npassword=`s3cr3tv4l`", []string{"first", "middleSECRET", "s3cr3tv4l"}},
+			{"password=abc`def password=ghi`jklauthorization=Bearer tok123", []string{"abc", "def", "ghi", "jkl", "tok123"}},
+			{"password=abc`def password=ghi`Bearer tok123", []string{"abc", "def", "ghi", "tok123"}},
+			{"token=`first\npassword=x`apikey opaque123", []string{"first", "opaque123"}},
+		} {
+			got := RedactString(tc.in)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("interior-backtick secret leaked %q in RedactString(%q) = %q", leak, tc.in, got)
+				}
+			}
+		}
 	})
 }

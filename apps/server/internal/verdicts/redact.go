@@ -607,8 +607,8 @@ func redactKeyValues(s string) string {
 	}
 	var b strings.Builder
 	cache := &kvScanCache{s: s}
-	last, searchFrom := 0, 0
-	for _, m := range matches {
+	last, searchFrom, inner := 0, 0, 0
+	for i, m := range matches {
 		if m.start < searchFrom {
 			continue
 		}
@@ -617,13 +617,20 @@ func redactKeyValues(s string) string {
 			searchFrom = m.prefixEnd
 			continue
 		}
+		searchFrom = valEnd
+		end := cache.extendCredValue(matches, i, &inner, valEnd)
+		if m.prefixEnd <= last {
+			last = max(last, end)
+			cache.redacted[len(cache.redacted)-1][1] = last
+			continue
+		}
 		if b.Len() == 0 {
 			b.Grow(len(s))
 		}
 		b.WriteString(s[last:m.prefixEnd])
 		b.WriteString(redactedPlaceholder)
-		last = valEnd
-		searchFrom = valEnd
+		last = end
+		cache.redacted = append(cache.redacted, [2]int{m.prefixEnd, end})
 	}
 	if last == 0 {
 		return s
@@ -634,11 +641,62 @@ func redactKeyValues(s string) string {
 
 type kvScanCache struct {
 	s                    string
+	redacted             [][2]int
 	quoteCursor          int
 	quoteOpen            bool
 	bsRun                int
 	containerEnd         map[int]int
 	containerEndUnclosed map[int]int
+}
+
+func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, valEnd int) int {
+	s, m := c.s, matches[i]
+	end := valEnd
+	if valEnd < len(s) && s[valEnd] == '`' {
+		if openLen, opener := unclosedMarkdownBacktickLen(s, valEnd); openLen == countBacktickRun(s, valEnd) && c.isRedacted(opener) {
+			if e, ok := scanUnquotedTickedValue(s, valEnd, isCookieKey(m.key), 0); ok {
+				end = e
+			}
+		}
+	}
+	*inner = max(*inner, i)
+	for p := m.prefixEnd; end-p > 1 && s[p] == '`' && s[end-1] == '`' && strings.ContainsAny(s[p:end], "\r\n"); {
+		for *inner+1 < len(matches) && matches[*inner+1].start < end {
+			*inner++
+		}
+		n := matches[*inner]
+		if n.prefixEnd <= p {
+			break
+		}
+		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookieKey(n.key), isSensitiveContainerKey(n.key), c)
+		if !ok || e <= end {
+			break
+		}
+		p, end = n.prefixEnd, e
+	}
+	if end > valEnd {
+		k := end
+		for k > valEnd && s[k-1]|0x20 >= 'a' && s[k-1]|0x20 <= 'z' {
+			k--
+		}
+		if isSchemeWord(s[k:end]) {
+			end = k
+		}
+	}
+	return end
+}
+
+func (c *kvScanCache) isRedacted(pos int) bool {
+	_, found := slices.BinarySearchFunc(c.redacted, pos, func(r [2]int, p int) int {
+		switch {
+		case r[1] <= p:
+			return -1
+		case r[0] > p:
+			return 1
+		}
+		return 0
+	})
+	return found
 }
 
 func (c *kvScanCache) hasUnclosedDoubleQuote(pos int) bool {
@@ -903,18 +961,17 @@ func countBacktickRun(s string, pos int) int {
 	return n
 }
 
-func unclosedMarkdownBacktickLen(s string, pos int) int {
+func unclosedMarkdownBacktickLen(s string, pos int) (openLen, opener int) {
 	lineStart := pos
 	for lineStart > 0 && s[lineStart-1] != '\n' && s[lineStart-1] != '\r' {
 		lineStart--
 	}
-	openLen := 0
 	for i := lineStart; i < pos; {
 		if s[i] == '`' {
 			run := countBacktickRun(s, i)
 			switch {
 			case openLen == 0:
-				openLen = run
+				openLen, opener = run, i
 			case run == openLen:
 				openLen = 0
 			}
@@ -923,16 +980,20 @@ func unclosedMarkdownBacktickLen(s string, pos int) int {
 		}
 		i++
 	}
-	return openLen
+	return openLen, opener
 }
 
 func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
+	openTickLen, _ := unclosedMarkdownBacktickLen(s, pos)
+	return scanUnquotedTickedValue(s, pos, allowSemicolon, openTickLen)
+}
+
+func scanUnquotedTickedValue(s string, pos int, allowSemicolon bool, openTickLen int) (int, bool) {
 	delims := " \t\n\r\f\v\"',;&}]"
 	if allowSemicolon {
 		// RFC 6265 permits '&', ']', and '}' inside unquoted Cookie/Set-Cookie values.
 		delims = " \t\n\r\f\v\"',;"
 	}
-	openTickLen := unclosedMarkdownBacktickLen(s, pos)
 	end := pos
 	for end < len(s) {
 		if strings.HasPrefix(s[end:], redactedPlaceholder) {

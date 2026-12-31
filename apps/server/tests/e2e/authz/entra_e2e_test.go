@@ -277,11 +277,15 @@ func TestEntraIDTokenRejectedAsBearer(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	var out struct {
-		User any `json:"user"`
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth/me with actions bearer: status = %d, want 200, body=%s", resp.StatusCode, raw)
 	}
-	if err := json.Unmarshal(raw, &out); err != nil || out.User != nil {
-		t.Fatalf("auth/me with actions bearer = %s, want user null (err=%v)", raw, err)
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("auth/me body %s: %v", raw, err)
+	}
+	if u, ok := out["user"]; !ok || string(u) != "null" {
+		t.Fatalf("auth/me with actions bearer = %s, want user null", raw)
 	}
 	if len(resp.Header.Values("Set-Cookie")) != 0 {
 		t.Fatalf("auth/me set cookies: %v", resp.Header.Values("Set-Cookie"))
@@ -306,9 +310,7 @@ func TestEntraViewerAndUnassigned(t *testing.T) {
 			}
 
 			code, body := do(t, env, c, http.MethodGet, "/api/v1/artifacts/"+uuid.NewString(), nil)
-			if code == http.StatusUnauthorized || code == http.StatusForbidden {
-				t.Fatalf("artifact read: status = %d, want authorised, body=%s", code, body)
-			}
+			expect(t, "artifact read", code, body, http.StatusNotFound)
 
 			id := insertGroup(t, env, "mattermost/repo-entra-viewer-"+uuid.NewString()[:8])
 			code, body = do(t, env, c, http.MethodDelete, "/api/v1/reports/"+id, nil)

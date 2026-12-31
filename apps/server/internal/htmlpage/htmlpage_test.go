@@ -226,6 +226,44 @@ func TestPassRateDisplay(t *testing.T) {
 	}
 }
 
+func TestMapHomeRows(t *testing.T) {
+	staticIn := reports.HomeStaticRun{
+		Name:    "run-static",
+		Passed:  8,
+		Flaky:   1,
+		Failed:  1,
+		Skipped: 5,
+		Total:   15,
+	}
+	if got := mapStaticRun(staticIn).PassRate; got != "90" {
+		t.Fatalf("mapStaticRun PassRate = %q, want 90", got)
+	}
+
+	// Unclassified legacy tests (Total > Passed+Failed+Flaky+Skipped) do not enter the denominator.
+	orchStatic := reports.HomeStaticRun{
+		Name:    "run-orch-static",
+		Passed:  2,
+		Failed:  2,
+		Skipped: 1,
+		Total:   8,
+	}
+	if got := mapStaticRun(orchStatic).PassRate; got != "50" {
+		t.Fatalf("mapStaticRun with unclassified Total=8 got %q, want 50", got)
+	}
+
+	liveIn := reports.HomeLiveRun{
+		Name: "run-live",
+		Orch: &reports.HomeOrchView{
+			Status:     "in_progress",
+			TotalUnits: 1,
+			Tests:      &reports.HomeOrchTestCountsView{Passed: 8, Flaky: 1, Failed: 1, Skipped: 5, Total: 15},
+		},
+	}
+	if got := mapLiveRun(liveIn).PassRate; got != "90" {
+		t.Fatalf("mapLiveRun PassRate = %q, want 90", got)
+	}
+}
+
 func TestRenderSignInLinkUsesBrowserOAuthRoute(t *testing.T) {
 	html, err := RenderHome(HomePage{
 		Title: "Test System IO",

@@ -262,10 +262,8 @@ func cypressStatus(t cypressTest) string {
 		return StatusPassed
 	case StatusFailed:
 		return StatusFailed
-	case StatusTimedOut:
-		return StatusTimedOut
-	case StatusInterrupted:
-		return StatusInterrupted
+	case StatusTimedOut, StatusInterrupted:
+		return t.State
 	case StatusFlaky:
 		return StatusFlaky
 	case "", cypressStatePending, StatusSkipped:

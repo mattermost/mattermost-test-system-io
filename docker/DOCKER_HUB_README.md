@@ -48,6 +48,7 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_OPENAPI_SPEC_PATH` | No | `api/openapi.yaml` | Path to the OpenAPI spec used for request validation. Pinned to `/api/openapi.yaml` in this image. The server refuses to start if the spec fails to load (an empty value falls back to the default). |
 | `TSIO_OPENAPI_VALIDATION` | No | `log` | `log` \| `enforce`. `log` warns on requests that fail the OpenAPI schema and still serves them; `enforce` rejects them with 400. Oversized bodies get 413 in both modes. Any other value stops the server at startup. |
 | `TSIO_AUTHZ_MODE` | No | `log-only` | `off` \| `log-only` \| `enforce`. Route roles and OIDC repository binding. `off` skips the checks; `log-only` logs would-be denials and still serves the request; `enforce` rejects them with 403. An empty value falls back to `log-only`; any other unrecognised value stops the server at startup. |
+| `TSIO_STATUS_RULE` | No | `legacy` | `legacy` \| `shared`. Read-time test status and pass-rate semantics (`legacy` preserves pre-SEC-11512 behavior; `shared` enables unified rules). Run `tsioctl status-shadow` before switching to `shared` to inspect read-only deltas. Any other value stops the server at startup. |
 | `TSIO_GITHUB_OAUTH_CLIENT_ID` | No | — | GitHub OAuth app client ID. Leave unset to disable human sign-in. |
 | `TSIO_GITHUB_OAUTH_CLIENT_SECRET` | No | — | GitHub OAuth app client secret. |
 | `TSIO_GITHUB_OAUTH_REDIRECT_URL` | No | — | OAuth redirect URL (e.g. `https://<host>/api/v1/auth/github/callback`). |

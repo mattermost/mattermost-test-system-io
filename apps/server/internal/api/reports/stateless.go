@@ -767,6 +767,8 @@ func (h *Handlers) extractReport(ctx context.Context, groupID, reportID uuid.UUI
 			}
 			continue
 		}
+		// Write-time shard ingest stays on canonical shared rules regardless of
+		// TSIO_STATUS_RULE so stored test_cases.status values remain lossless.
 		suites, ps, pe := ingest.Extract(framework, body, &seq)
 		if len(suites) == 0 {
 			suites, ps, pe = ingest.Extract("", body, &seq)

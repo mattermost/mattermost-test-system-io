@@ -477,7 +477,7 @@ func (h *Handlers) computeGrouped(ctx context.Context, limit, offset int, repoFi
 	}
 	defer rows.Close()
 
-	orchLookup := newOrchestrationLookup()
+	orchLookup := newOrchestrationLookup(h.StatusRule)
 	byRepo := map[string]*repoGroup{}
 	order := []string{}
 	for rows.Next() {
@@ -567,7 +567,7 @@ func (h *Handlers) Individual(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	orchLookup := newOrchestrationLookup()
+	orchLookup := newOrchestrationLookup(h.StatusRule)
 	out := make([]individualReportSummary, 0)
 	for rows.Next() {
 		var e reportEntryDTO
@@ -873,10 +873,10 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 				Status:     c.Status,
 			})
 		}
-		rollupStatus := rollupTitleStatus(titleCases)
-		if statusIsFail(rollupStatus) {
+		rollupStatus := rollupTitleStatus(titleCases, h.StatusRule)
+		if statusIsFail(rollupStatus, h.StatusRule) {
 			for _, c := range cases {
-				if statusIsFail(c.Status) {
+				if statusIsFail(c.Status, h.StatusRule) {
 					winner = c
 					winAttempt = atoiDefault(c.RunAttempt, 1)
 					break
@@ -912,12 +912,18 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		switch rollupStatus {
 		case teststatus.Passed:
 			passed++
+		case teststatus.Failed, teststatus.TimedOut:
+			failed++
 		case teststatus.Skipped:
 			skipped++
 		case teststatus.Flaky:
 			flaky++
 		default:
-			failed++
+			if teststatus.NormalizeRule(h.StatusRule) == teststatus.RuleShared {
+				failed++
+			} else {
+				passed++
+			}
 		}
 	}
 	overall := teststatus.Passed
@@ -1092,7 +1098,7 @@ func (h *Handlers) SuiteSpecs(w http.ResponseWriter, r *http.Request) {
 		for _, c := range cases {
 			attempts = append(attempts, specAttempt{Status: c.Status, Retry: c.Retry})
 		}
-		ok := suiteSpecOK(attempts)
+		ok := suiteSpecOK(attempts, h.StatusRule)
 
 		results := make([]map[string]any, 0, len(cases))
 		aggScreens := []map[string]any{}
@@ -1294,6 +1300,7 @@ type orchestrationKey struct {
 func aggregateOrchestrationSummary(
 	ctx context.Context, pool *pgxpool.Pool,
 	repository, commitSHA, ghRunID, name, ghRunAttempt string,
+	rule teststatus.Rule,
 ) (*orchestrationSummary, error) {
 	var (
 		runID     uuid.UUID
@@ -1330,7 +1337,7 @@ func aggregateOrchestrationSummary(
 	if err != nil {
 		return nil, err
 	}
-	tests, err := aggregateOrchestrationTestCounts(ctx, pool, runID)
+	tests, err := aggregateOrchestrationTestCounts(ctx, pool, runID, rule)
 	if err != nil {
 		return nil, err
 	}
@@ -1426,36 +1433,22 @@ func utcOrNilTime(t *time.Time) *time.Time {
 
 // aggregateOrchestrationTestCounts walks every reported test_case across
 // all attempts of every dispatch_unit on the run and rolls them up to
-// per-test-case statuses, applying the same any-passed-AND-any-failed →
-// flaky rule the OrchestrationTab uses on the client. Returns nil when
-// no attempts have yet reported test_cases (a fresh run with all units
+// per-test-case statuses, applying the configured read-time rule. Returns nil
+// when no attempts have yet reported test_cases (a fresh run with all units
 // pending), which the listing rows render as "no test stats available".
 func aggregateOrchestrationTestCounts(
-	ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID,
+	ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID, rule teststatus.Rule,
 ) (*orchestrationTestCounts, error) {
-	var t orchestrationTestCounts
-	err := pool.QueryRow(ctx, `
-		WITH per_test AS (
-			SELECT
-				a.dispatch_unit_id,
-				tc->>'full_title' AS full_title,
-				tsio_test_verdict(ARRAY_AGG(tc->>'status')) AS verdict
-			  FROM attempts a
-			 CROSS JOIN LATERAL jsonb_array_elements(a.test_cases) AS tc
-			 WHERE a.run_id = $1
-			   AND a.test_cases IS NOT NULL
-			   AND jsonb_typeof(a.test_cases) = 'array'
-			   AND BTRIM(COALESCE(tc->>'full_title', ''), E' \t\n\r\u000b\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') <> ''
-			 GROUP BY a.dispatch_unit_id, tc->>'full_title'
-		)
+	query := "WITH " + teststatus.OrchestrationTestCountsCTE("counts", "FROM attempts a", "a.run_id = $1", rule) + `
 		SELECT
-			COUNT(*) FILTER (WHERE verdict = 'passed') AS passed,
-			COUNT(*) FILTER (WHERE verdict = 'failed') AS failed,
-			COUNT(*) FILTER (WHERE verdict = 'flaky') AS flaky,
-			COUNT(*) FILTER (WHERE verdict = 'skipped') AS skipped,
-			COUNT(*) FILTER (WHERE verdict IS NOT NULL) AS total
-		  FROM per_test
-	`, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
+			COALESCE(SUM(passed), 0),
+			COALESCE(SUM(failed), 0),
+			COALESCE(SUM(flaky), 0),
+			COALESCE(SUM(skipped), 0),
+			COALESCE(SUM(total), 0)
+		  FROM counts_agg`
+	var t orchestrationTestCounts
+	err := pool.QueryRow(ctx, query, runID).Scan(&t.Passed, &t.Failed, &t.Flaky, &t.Skipped, &t.Total)
 	if err != nil {
 		return nil, err
 	}
@@ -1469,11 +1462,15 @@ func aggregateOrchestrationTestCounts(
 // so a single Grouped or Individual response that visits the same composite
 // identity twice (rare but defensible) issues exactly one DB read per tuple.
 type orchestrationLookup struct {
+	rule  teststatus.Rule
 	cache map[orchestrationKey]*orchestrationSummary
 }
 
-func newOrchestrationLookup() *orchestrationLookup {
-	return &orchestrationLookup{cache: map[orchestrationKey]*orchestrationSummary{}}
+func newOrchestrationLookup(rule teststatus.Rule) *orchestrationLookup {
+	return &orchestrationLookup{
+		rule:  teststatus.NormalizeRule(rule),
+		cache: map[orchestrationKey]*orchestrationSummary{},
+	}
 }
 
 // getForGroup pulls the orchestration summary for a report_group's identity
@@ -1493,7 +1490,7 @@ func (o *orchestrationLookup) getForGroup(
 		return v, nil
 	}
 	v, err := aggregateOrchestrationSummary(ctx, pool,
-		key.repository, key.commitSHA, key.ghRunID, key.name, key.ghRunAttempt)
+		key.repository, key.commitSHA, key.ghRunID, key.name, key.ghRunAttempt, o.rule)
 	if err != nil {
 		return nil, err
 	}

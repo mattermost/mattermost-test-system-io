@@ -17,7 +17,7 @@ func TestRollupTitleStatus(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: android, ShardLabel: "detox-android", Status: teststatus.Passed},
 			{ReportID: ios, ShardLabel: "detox-ios", Status: teststatus.Failed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Failed {
 			t.Fatalf("got %q, want failed", got)
 		}
@@ -27,7 +27,7 @@ func TestRollupTitleStatus(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: ios, ShardLabel: "detox-ios", Status: teststatus.Failed},
 			{ReportID: retest, ShardLabel: "detox-ios-retest", Status: teststatus.Passed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Flaky {
 			t.Fatalf("got %q, want flaky", got)
 		}
@@ -37,7 +37,7 @@ func TestRollupTitleStatus(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: ios, ShardLabel: "cypress-shard-A", Status: teststatus.Failed},
 			{ReportID: retest, ShardLabel: "run-failed-tests", Status: teststatus.Passed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Flaky {
 			t.Fatalf("got %q, want flaky", got)
 		}
@@ -47,7 +47,7 @@ func TestRollupTitleStatus(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: ios, ShardLabel: "detox-ios", Status: teststatus.Failed},
 			{ReportID: ios, ShardLabel: "detox-ios", Status: teststatus.Passed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Flaky {
 			t.Fatalf("got %q, want flaky", got)
 		}
@@ -57,7 +57,7 @@ func TestRollupTitleStatus(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: android, ShardLabel: "detox-android", Status: teststatus.Passed},
 			{ReportID: ios, ShardLabel: "detox-ios", Status: teststatus.Passed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Passed {
 			t.Fatalf("got %q, want passed", got)
 		}
@@ -67,7 +67,7 @@ func TestRollupTitleStatus(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: android, ShardLabel: "", Status: teststatus.Passed},
 			{ReportID: ios, ShardLabel: "", Status: teststatus.Failed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Failed {
 			t.Fatalf("got %q, want failed", got)
 		}
@@ -76,51 +76,56 @@ func TestRollupTitleStatus(t *testing.T) {
 	t.Run("single primary failure stays failed", func(t *testing.T) {
 		got := rollupTitleStatus([]titleCase{
 			{ReportID: ios, ShardLabel: "detox-ios", Status: teststatus.Failed},
-		})
+		}, teststatus.RuleShared)
 		if got != teststatus.Failed {
 			t.Fatalf("got %q, want failed", got)
 		}
 	})
 
-	t.Run("interrupted and unknown single attempts fail", func(t *testing.T) {
+	t.Run("interrupted and unknown single attempts fail under shared and pass under legacy", func(t *testing.T) {
 		for _, s := range []string{teststatus.Interrupted, "unknown"} {
-			if got := rollupTitleStatus([]titleCase{{ReportID: ios, ShardLabel: "pw", Status: s}}); got != teststatus.Failed {
-				t.Fatalf("status %q: got %q, want failed", s, got)
+			if got := rollupTitleStatus([]titleCase{{ReportID: ios, ShardLabel: "pw", Status: s}}, teststatus.RuleShared); got != teststatus.Failed {
+				t.Fatalf("shared status %q: got %q, want failed", s, got)
+			}
+			if got := rollupTitleStatus([]titleCase{{ReportID: ios, ShardLabel: "pw", Status: s}}, teststatus.RuleLegacy); got != teststatus.Passed {
+				t.Fatalf("legacy status %q: got %q, want passed", s, got)
 			}
 		}
 	})
 
-	t.Run("same report firefox fail chromium pass is failed not flaky", func(t *testing.T) {
-		got := rollupTitleStatus([]titleCase{
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Failed},
+	for _, rule := range []teststatus.Rule{teststatus.RuleShared, teststatus.RuleLegacy} {
+		t.Run("same report firefox fail chromium pass is failed not flaky ("+string(rule)+")", func(t *testing.T) {
+			got := rollupTitleStatus([]titleCase{
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Failed},
+			}, rule)
+			if got != teststatus.Failed {
+				t.Fatalf("got %q, want failed", got)
+			}
 		})
-		if got != teststatus.Failed {
-			t.Fatalf("got %q, want failed", got)
-		}
-	})
 
-	t.Run("same report retries within one project remain flaky", func(t *testing.T) {
-		got := rollupTitleStatus([]titleCase{
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Failed},
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Passed},
+		t.Run("same report retries within one project remain flaky ("+string(rule)+")", func(t *testing.T) {
+			got := rollupTitleStatus([]titleCase{
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Failed},
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Passed},
+			}, rule)
+			if got != teststatus.Flaky {
+				t.Fatalf("got %q, want flaky", got)
+			}
 		})
-		if got != teststatus.Flaky {
-			t.Fatalf("got %q, want flaky", got)
-		}
-	})
 
-	t.Run("same report one project flaky and another failed is failed", func(t *testing.T) {
-		got := rollupTitleStatus([]titleCase{
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Failed},
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
-			{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Failed},
+		t.Run("same report one project flaky and another failed is failed ("+string(rule)+")", func(t *testing.T) {
+			got := rollupTitleStatus([]titleCase{
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Failed},
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "chromium", Status: teststatus.Passed},
+				{ReportID: ios, ShardLabel: "pw-shard-1", Project: "firefox", Status: teststatus.Failed},
+			}, rule)
+			if got != teststatus.Failed {
+				t.Fatalf("got %q, want failed", got)
+			}
 		})
-		if got != teststatus.Failed {
-			t.Fatalf("got %q, want failed", got)
-		}
-	})
+	}
 }
 
 func TestSuiteSpecOK(t *testing.T) {
@@ -153,9 +158,15 @@ func TestSuiteSpecOK(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := suiteSpecOK(tt.attempts); got != tt.want {
-				t.Fatalf("suiteSpecOK(%v) = %v, want %v", tt.attempts, got, tt.want)
+			if got := suiteSpecOK(tt.attempts, teststatus.RuleShared); got != tt.want {
+				t.Fatalf("suiteSpecOK(%v, shared) = %v, want %v", tt.attempts, got, tt.want)
 			}
 		})
+	}
+	if !suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleLegacy) {
+		t.Fatal("legacy suiteSpecOK treated timedOut retry after pass as flaky")
+	}
+	if !suiteSpecOK([]specAttempt{try(teststatus.Passed, 0), try(teststatus.TimedOut, 1)}, teststatus.RuleShared) {
+		t.Fatal("shared suiteSpecOK aligns with TestVerdict on timedOut retry after pass")
 	}
 }

@@ -12,6 +12,7 @@ func TestValidate_defaults(t *testing.T) {
 	c := Config{
 		LogFormat:                         "json",
 		AuthzMode:                         "log-only",
+		StatusRule:                        "legacy",
 		OpenAPIValidation:                 "log",
 		MaxUploadBytes:                    1024,
 		MaxArtifactBytes:                  512,
@@ -24,14 +25,29 @@ func TestValidate_defaults(t *testing.T) {
 }
 
 func TestValidate_rejectsBadAuthzMode(t *testing.T) {
-	c := Config{LogFormat: "json", AuthzMode: "strict", OpenAPIValidation: "log", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
+	c := Config{LogFormat: "json", AuthzMode: "strict", OpenAPIValidation: "log", StatusRule: "legacy", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for bad authz mode")
 	}
 }
 
+func TestValidate_statusRule(t *testing.T) {
+	for _, rule := range []string{"legacy", "shared"} {
+		c := Config{LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: "log", StatusRule: rule, MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
+		if err := c.validate(); err != nil {
+			t.Fatalf("validate(%q): %v", rule, err)
+		}
+	}
+	for _, bad := range []string{"", "canonical", "SHARED"} {
+		c := Config{LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: "log", StatusRule: bad, MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
+		if err := c.validate(); err == nil {
+			t.Fatalf("expected error for bad status rule %q", bad)
+		}
+	}
+}
+
 func TestValidate_rejectsBadLogFormat(t *testing.T) {
-	c := Config{LogFormat: "xml", AuthzMode: "log-only", OpenAPIValidation: "log", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
+	c := Config{LogFormat: "xml", AuthzMode: "log-only", OpenAPIValidation: "log", StatusRule: "legacy", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for bad log format")
 	}
@@ -50,7 +66,7 @@ func TestValidate_openAPIValidationMode(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			c := Config{
-				LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: tc.mode,
+				LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: tc.mode, StatusRule: "legacy",
 				MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
 			}
 			if err := c.validate(); (err != nil) != tc.wantErr {
@@ -62,7 +78,7 @@ func TestValidate_openAPIValidationMode(t *testing.T) {
 
 func validConfig() Config {
 	return Config{
-		LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: "log",
+		LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: "log", StatusRule: "legacy",
 		MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
 	}
 }
@@ -127,6 +143,30 @@ func TestLoad_readsEnv(t *testing.T) {
 	}
 	if !cfg.DBAutoMigrate {
 		t.Error("DBAutoMigrate should default to true")
+	}
+	if cfg.StatusRule != "legacy" {
+		t.Errorf("StatusRule default = %q, want legacy", cfg.StatusRule)
+	}
+}
+
+func TestLoad_statusRule(t *testing.T) {
+	t.Setenv("TSIO_DATABASE_URL", "postgres://user:pass@localhost/db?sslmode=disable")
+	t.Setenv("TSIO_S3_BUCKET", "reports")
+	t.Setenv("TSIO_SESSION_SECRET", "test-secret")
+	t.Setenv("TSIO_STATUS_RULE", "shared")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(shared): %v", err)
+	}
+	if cfg.StatusRule != "shared" {
+		t.Fatalf("StatusRule = %q, want shared", cfg.StatusRule)
+	}
+
+	t.Setenv("TSIO_SESSION_SECRET", "test-secret")
+	t.Setenv("TSIO_STATUS_RULE", "invalid")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TSIO_STATUS_RULE") {
+		t.Fatalf("expected Load() to fail fast on invalid TSIO_STATUS_RULE, got %v", err)
 	}
 }
 
@@ -221,5 +261,26 @@ func TestLoad_s3KeysOptional(t *testing.T) {
 	}
 	if cfg.S3AccessKey != "" || cfg.S3SecretKey != "" {
 		t.Errorf("expected empty S3 keys, got access=%q secret=%q", cfg.S3AccessKey, cfg.S3SecretKey)
+	}
+}
+
+func TestLoadDatabaseURL_splitFieldsWithoutServerSecrets(t *testing.T) {
+	t.Setenv("TSIO_DATABASE_URL", "")
+	t.Setenv("TSIO_S3_BUCKET", "")
+	t.Setenv("TSIO_SESSION_SECRET", "")
+	t.Setenv("TSIO_DB_HOST", "db.internal")
+	t.Setenv("TSIO_DB_PORT", "5433")
+	t.Setenv("TSIO_DB_USER", "tsio")
+	t.Setenv("TSIO_DB_PASSWORD", "p@ss/w:ord")
+	t.Setenv("TSIO_DB_NAME", "tsio")
+	t.Setenv("TSIO_DB_SSLMODE", "disable")
+
+	dsn, err := LoadDatabaseURL()
+	if err != nil {
+		t.Fatalf("LoadDatabaseURL: %v", err)
+	}
+	want := "postgres://tsio:p%40ss%2Fw%3Aord@db.internal:5433/tsio?sslmode=disable"
+	if dsn != want {
+		t.Errorf("LoadDatabaseURL = %q, want %q", dsn, want)
 	}
 }

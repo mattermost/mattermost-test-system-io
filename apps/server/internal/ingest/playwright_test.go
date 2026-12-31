@@ -133,6 +133,12 @@ func TestCountStatuses_CanonicalRules(t *testing.T) {
 	if got := cypressStatus(cypressTest{State: "unknown"}); got != StatusFailed {
 		t.Fatalf("cypressStatus(unknown) = %q, want failed", got)
 	}
+	if got := cypressStatus(cypressTest{State: StatusTimedOut}); got != StatusTimedOut {
+		t.Fatalf("cypressStatus(timedOut) = %q, want timedOut", got)
+	}
+	if got := cypressStatus(cypressTest{State: StatusInterrupted}); got != StatusInterrupted {
+		t.Fatalf("cypressStatus(interrupted) = %q, want interrupted", got)
+	}
 }
 
 func TestCountStatuses_CrossProjectDoesNotHideFailure(t *testing.T) {

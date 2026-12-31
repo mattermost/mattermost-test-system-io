@@ -88,6 +88,7 @@ export interface CheckoutResponseBody {
 
 export interface CompleteResponseBody {
   unit_states_changed?: { new_state: string }[];
+  superseded_unit_ids?: string[];
   // Same fields as CheckoutResponseBody — present on pass, fail, and
   // idempotent replays alike.
   counts?: QueueCounts;

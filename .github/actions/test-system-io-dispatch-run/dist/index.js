@@ -24722,6 +24722,12 @@ function withoutDiagnosticText(result) {
   const { error_message: _message, error_stack: _stack, ...remaining } = result;
   return remaining;
 }
+function warnSuperseded(ids, warn) {
+  if (!ids || ids.length === 0) return;
+  warn(
+    `result for unit(s) ${ids.join(", ")} not applied (unit no longer owned by the reporting lease)`
+  );
+}
 
 // src/playwright.ts
 var fs3 = __toESM(require("fs"));
@@ -30900,6 +30906,7 @@ async function drain(cfg) {
     if (completeRes.status !== 200) {
       throw new Error(`complete failed: ${completeRes.status} ${JSON.stringify(completeRes.body)}`);
     }
+    warnSuperseded(completeRes.body?.superseded_unit_ids, warning);
     const transitions = (completeRes.body?.unit_states_changed || []).map((c) => c.new_state).join(",");
     info(
       `reported (${results.map((r) => r.status).join(",")}) \u2192 ${transitions || "(no transition)"}` + formatDiagnostics(completeRes.body || {})

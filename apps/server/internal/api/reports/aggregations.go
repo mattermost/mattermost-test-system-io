@@ -858,10 +858,12 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 	}
 	latestAttempt := 0
 	attemptSet := map[int]bool{}
+	var selectedGroupIDs []uuid.UUID
 	for _, c := range inputs {
 		if c.CommitSHA != latestCommit {
 			continue
 		}
+		selectedGroupIDs = append(selectedGroupIDs, c.GroupID)
 		n := atoiDefault(c.RunAttempt, 1)
 		attemptSet[n] = true
 		if n > latestAttempt {
@@ -880,7 +882,9 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 			   AND g.commit_sha = $3
 			   AND (g.run_group = $4 OR g.name = $4)
 			   AND ($6::text IS NULL OR g.gh_run_id = $6::text)
-		`, repository, branch, latestCommit, name, prBranchNumber, pinnedGHRunID)
+			   AND ($6::text IS NOT NULL OR g.gh_run_id IN (
+			         SELECT sel.gh_run_id FROM report_groups sel WHERE sel.id = ANY($7::uuid[])))
+		`, repository, branch, latestCommit, name, prBranchNumber, pinnedGHRunID, selectedGroupIDs)
 		if attErr != nil {
 			api.WriteError(w, r, attErr)
 			return

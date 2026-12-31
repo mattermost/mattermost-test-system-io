@@ -6,9 +6,12 @@ import (
 	"time"
 )
 
+const enforceMode = "enforce"
+
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
 		LogFormat:                         "json",
+		AuthzMode:                         "log-only",
 		OpenAPIValidation:                 "log",
 		MaxUploadBytes:                    1024,
 		MaxArtifactBytes:                  512,
@@ -20,8 +23,15 @@ func TestValidate_defaults(t *testing.T) {
 	}
 }
 
+func TestValidate_rejectsBadAuthzMode(t *testing.T) {
+	c := Config{LogFormat: "json", AuthzMode: "strict", OpenAPIValidation: "log", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
+	if err := c.validate(); err == nil {
+		t.Fatal("expected error for bad authz mode")
+	}
+}
+
 func TestValidate_rejectsBadLogFormat(t *testing.T) {
-	c := Config{LogFormat: "xml", MaxUploadBytes: 1, MaxArtifactBytes: 1}
+	c := Config{LogFormat: "xml", AuthzMode: "log-only", OpenAPIValidation: "log", MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 256, MaxOrchestrationCompleteBodyBytes: 512}
 	if err := c.validate(); err == nil {
 		t.Fatal("expected error for bad log format")
 	}
@@ -40,7 +50,7 @@ func TestValidate_openAPIValidationMode(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			c := Config{
-				LogFormat: "json", OpenAPIValidation: tc.mode,
+				LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: tc.mode,
 				MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
 			}
 			if err := c.validate(); (err != nil) != tc.wantErr {
@@ -52,7 +62,7 @@ func TestValidate_openAPIValidationMode(t *testing.T) {
 
 func validConfig() Config {
 	return Config{
-		LogFormat: "json", OpenAPIValidation: "log",
+		LogFormat: "json", AuthzMode: "log-only", OpenAPIValidation: "log",
 		MaxUploadBytes: 1, MaxArtifactBytes: 1, MaxJSONBodyBytes: 1, MaxOrchestrationCompleteBodyBytes: 1,
 	}
 }
@@ -87,7 +97,7 @@ func TestLoad_readsEnv(t *testing.T) {
 	t.Setenv("TSIO_LOG_LEVEL", "debug")
 	t.Setenv("TSIO_LOG_FORMAT", "text")
 	t.Setenv("TSIO_SESSION_TTL", "48h")
-	t.Setenv("TSIO_OPENAPI_VALIDATION", "enforce")
+	t.Setenv("TSIO_OPENAPI_VALIDATION", enforceMode)
 	t.Chdir(t.TempDir())
 
 	cfg, err := Load()
@@ -109,7 +119,7 @@ func TestLoad_readsEnv(t *testing.T) {
 	if cfg.SessionTTL != 48*time.Hour {
 		t.Errorf("SessionTTL = %v", cfg.SessionTTL)
 	}
-	if cfg.OpenAPIValidation != "enforce" {
+	if cfg.OpenAPIValidation != enforceMode {
 		t.Errorf("OpenAPIValidation = %q", cfg.OpenAPIValidation)
 	}
 	if cfg.S3Region != "us-east-1" {

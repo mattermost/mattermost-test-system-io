@@ -970,6 +970,41 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `{"msg":"credentials=[REDACTED]","arr":"]"}`,
 		},
 		{
+			name: "plain URL query value",
+			in:   `https://ci.example/callback?token=opaque-secret next`,
+			want: `https://ci.example/callback?[REDACTED] next`,
+		},
+		{
+			name: "bracketed URL query parameter name",
+			in:   `https://ci.example/callback?token[]=opaque-secret next`,
+			want: `https://ci.example/callback?[REDACTED] next`,
+		},
+		{
+			name: "brackets around a URL with a bracketed query parameter",
+			in:   `[see https://ci.example/callback?a[b][c]=opaque-secret] next`,
+			want: `[see https://ci.example/callback?[REDACTED]] next`,
+		},
+		{
+			name: "bracketed Postgres URL query value",
+			in:   `postgres://db.example/app?password=[abc]tail-secret, next`,
+			want: `postgres://db.example/app?[REDACTED], next`,
+		},
+		{
+			name: "text attached to a bracketed credential",
+			in:   `{"message":"password=[abc]tail-secret","ok":1}`,
+			want: `{"message":"password=[REDACTED]","ok":1}`,
+		},
+		{
+			name: "bracketed credential at the end of an escaped JSON string",
+			in:   `{\"message\":\"password=[abc]\",\"ok\":1}`,
+			want: `{\"message\":\"password=[REDACTED]\",\"ok\":1}`,
+		},
+		{
+			name: "embedded JSON array followed by an escaped newline",
+			in:   `{\"secrets\":[1]\n}, next`,
+			want: `{\"secrets\":[REDACTED]\n}, next`,
+		},
+		{
 			name: "Authorization Digest header redacts all parameters and preserves trailing fields",
 			in:   `Authorization: Digest username="Mufasa", realm="test", nonce="dcd98b", uri="/dir", response="6629fa", opaque="fqhe" status=401` + "\n" + `next=ok`,
 			want: `Authorization: [REDACTED] status=401` + "\n" + `next=ok`,

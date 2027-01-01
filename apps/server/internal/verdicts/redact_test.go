@@ -1055,6 +1055,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `[https://ci.example/cb?[REDACTED]](https://ci.example/x)`,
 		},
 		{
+			name: "bracketed URL inside a code span",
+			in:   "`[https://ci.example/cb?a=b]` next",
+			want: "`[https://ci.example/cb?[REDACTED]]` next",
+		},
+		{
 			name: "bracketed URL at the end of an escaped JSON string",
 			in:   `{\"m\":\"[https://ci.example/cb?a=b]\"}`,
 			want: `{\"m\":\"[https://ci.example/cb?[REDACTED]]\"}`,

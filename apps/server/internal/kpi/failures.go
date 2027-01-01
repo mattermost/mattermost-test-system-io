@@ -107,7 +107,10 @@ func (s *Store) QueryFailureDetail(ctx context.Context, sigID uuid.UUID, f Filte
 		testGroupCount[tid] = len(set)
 	}
 
-	testList := mapKeysUUID(acc.historyTestIDs)
+	testList, err := s.loadStateTestIDs(ctx, tx, acc.historyTestIDs, fam.MemberIDs, f)
+	if err != nil {
+		return FailureDetailResponse{}, err
+	}
 	execRows, err := s.loadDailyTestExecutions(ctx, tx, testList, historyFrom, f.CurToDate, f)
 	if err != nil {
 		return FailureDetailResponse{}, err
@@ -883,6 +886,29 @@ func (s *Store) loadFailureGroupStats(
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) loadStateTestIDs(
+	ctx context.Context,
+	q dbQuerier,
+	historyTestIDs map[uuid.UUID]struct{},
+	memberIDs []uuid.UUID,
+	f FilterParams,
+) ([]uuid.UUID, error) {
+	if len(historyTestIDs) > 0 {
+		return mapKeysUUID(historyTestIDs), nil
+	}
+	rows, err := s.loadDailySignatureMetrics(ctx, q, memberIDs, time.Time{}, f.CurToDate, f)
+	if err != nil {
+		return nil, err
+	}
+	testIDs := map[uuid.UUID]struct{}{}
+	for _, row := range rows {
+		for _, tid := range row.AffectedTestIDs {
+			testIDs[tid] = struct{}{}
+		}
+	}
+	return mapKeysUUID(testIDs), nil
 }
 
 func (s *Store) loadDailyTestExecutions(

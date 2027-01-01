@@ -16,7 +16,7 @@ export function LoginButton() {
 
   async function handleLogout() {
     setLogoutFailed(false);
-    if (!(await logout())) setLogoutFailed(true);
+    setLogoutFailed(!(await logout()));
   }
 
   if (loading) {
@@ -49,22 +49,25 @@ export function LoginButton() {
   }
 
   // Don't show login button if OAuth is not enabled on the server
-  if (!config?.github_oauth_enabled && !config?.entra_enabled) {
+  const signInEnabled = config?.github_oauth_enabled || config?.entra_enabled;
+  if (!signInEnabled && !logoutFailed) {
     return null;
   }
 
   return (
     <div className="flex items-center gap-2">
-      <button
-        type="button"
-        onClick={login}
-        className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-        title="Sign in"
-        aria-label="Sign in"
-      >
-        <LogIn className="h-4 w-4" />
-        <span className="hidden sm:inline">Sign in</span>
-      </button>
+      {signInEnabled && (
+        <button
+          type="button"
+          onClick={login}
+          className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+          title="Sign in"
+          aria-label="Sign in"
+        >
+          <LogIn className="h-4 w-4" />
+          <span className="hidden sm:inline">Sign in</span>
+        </button>
+      )}
       {logoutFailed && (
         <span
           role="alert"

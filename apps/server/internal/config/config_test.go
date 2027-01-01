@@ -1,6 +1,12 @@
 package config
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -322,5 +328,117 @@ func TestLoadStorageConfig_rejectsBadForcePathStyle(t *testing.T) {
 	t.Setenv("TSIO_S3_FORCE_PATH_STYLE", "maybe")
 	if _, err := LoadStorageConfig(); err == nil {
 		t.Fatal("expected parse error for invalid TSIO_S3_FORCE_PATH_STYLE")
+	}
+}
+
+func TestValidateDeployedAuthGuards(t *testing.T) {
+	const defaultIssuer = "https://token.actions.githubusercontent.com"
+	const audience = "mattermost-test-system-io"
+	shapes := []struct {
+		name    string
+		setting string
+		mutate  func(*Config)
+		bad     bool
+	}{
+		{"deployed shape", "", func(*Config) {}, false},
+		{"empty audience", "TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE", func(c *Config) { c.GitHubActionsOIDCAudience = "" }, true},
+		{"different https issuer", "TSIO_GITHUB_ACTIONS_OIDC_ISSUER", func(c *Config) { c.GitHubActionsOIDCIssuer = "https://evil.example" }, true},
+		{"http issuer", "TSIO_GITHUB_ACTIONS_OIDC_ISSUER", func(c *Config) { c.GitHubActionsOIDCIssuer = "http://token.actions.githubusercontent.com" }, true},
+		{"trailing slash issuer", "TSIO_GITHUB_ACTIONS_OIDC_ISSUER", func(c *Config) { c.GitHubActionsOIDCIssuer = defaultIssuer + "/" }, true},
+		{"github oauth set", "TSIO_GITHUB_OAUTH_CLIENT_ID", func(c *Config) { c.GitHubOAuthClientID = "Iv1.abc" }, true},
+	}
+	for _, env := range []string{"production", "staging", "development"} {
+		for _, sh := range shapes {
+			t.Run(env+"/"+sh.name, func(t *testing.T) {
+				c := validConfig()
+				c.Environment = env
+				c.GitHubActionsOIDCIssuer = defaultIssuer
+				c.GitHubActionsOIDCAudience = audience
+				sh.mutate(&c)
+				err := c.validate()
+				if env == "development" || !sh.bad {
+					if err != nil {
+						t.Fatalf("validate err = %v, want nil", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), sh.setting) {
+					t.Fatalf("validate err = %v, want error naming %s", err, sh.setting)
+				}
+			})
+		}
+	}
+}
+
+func entraCertPEM(t *testing.T, notBefore, notAfter time.Time, keyOf *rsa.PrivateKey) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "tsio-test"}, NotBefore: notBefore, NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keyOf == nil {
+		keyOf = key
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) +
+		string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(keyOf)}))
+}
+
+func TestValidateEntra(t *testing.T) {
+	const tenant = "11111111-2222-3333-4444-555555555555"
+	now := time.Now()
+	good := entraCertPEM(t, now.Add(-time.Hour), now.Add(time.Hour), nil)
+	expired := entraCertPEM(t, now.Add(-48*time.Hour), now.Add(-time.Hour), nil)
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatched := entraCertPEM(t, now.Add(-time.Hour), now.Add(time.Hour), otherKey)
+
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{"none set", func(c *Config) { *c = validConfig() }, ""},
+		{"all set", func(*Config) {}, ""},
+		{"localhost http", func(c *Config) { c.EntraRedirectURL = "http://localhost:8080/cb" }, ""},
+		{"127.0.0.1 http", func(c *Config) { c.EntraRedirectURL = "http://127.0.0.1:8080/cb" }, ""},
+		{"missing tenant", func(c *Config) { c.EntraTenantID = "" }, "TSIO_ENTRA_TENANT_ID"},
+		{"missing client", func(c *Config) { c.EntraClientID = "" }, "TSIO_ENTRA_CLIENT_ID"},
+		{"missing redirect", func(c *Config) { c.EntraRedirectURL = "" }, "TSIO_ENTRA_REDIRECT_URL"},
+		{"missing cert", func(c *Config) { c.EntraClientCertPEM = "" }, "TSIO_ENTRA_CLIENT_CERT_PEM"},
+		{"tenant common", func(c *Config) { c.EntraTenantID = "common" }, "TSIO_ENTRA_TENANT_ID"},
+		{"tenant organizations", func(c *Config) { c.EntraTenantID = "organizations" }, "TSIO_ENTRA_TENANT_ID"},
+		{"tenant domain", func(c *Config) { c.EntraTenantID = "contoso.onmicrosoft.com" }, "TSIO_ENTRA_TENANT_ID"},
+		{"tenant braced guid", func(c *Config) { c.EntraTenantID = "{" + tenant + "}" }, "TSIO_ENTRA_TENANT_ID"},
+		{"tenant uppercase guid", func(c *Config) { c.EntraTenantID = "ABCDEF12-2222-3333-4444-555555555555" }, "TSIO_ENTRA_TENANT_ID"},
+		{"http remote redirect", func(c *Config) { c.EntraRedirectURL = "http://tsio.example/cb" }, "TSIO_ENTRA_REDIRECT_URL"},
+		{"relative redirect", func(c *Config) { c.EntraRedirectURL = "/cb" }, "TSIO_ENTRA_REDIRECT_URL"},
+		{"expired cert", func(c *Config) { c.EntraClientCertPEM = expired }, ""},
+		{"mismatched cert and key", func(c *Config) { c.EntraClientCertPEM = mismatched }, "TSIO_ENTRA_CLIENT_CERT_PEM"},
+		{"garbage cert", func(c *Config) { c.EntraClientCertPEM = "nope" }, "TSIO_ENTRA_CLIENT_CERT_PEM"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := validConfig()
+			c.EntraTenantID, c.EntraClientID = tenant, "99999999-8888-7777-6666-555555555555"
+			c.EntraRedirectURL, c.EntraClientCertPEM = "https://tsio.example/api/v1/auth/entra/callback", good
+			tc.mutate(&c)
+			err := c.validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validate err = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validate err = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
 	}
 }

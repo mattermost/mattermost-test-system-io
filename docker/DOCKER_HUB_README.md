@@ -40,20 +40,24 @@ All configuration is read from `TSIO_*` environment variables. The list below mi
 | `TSIO_S3_SECRET_KEY` | Yes | — | S3 secret key. |
 | `TSIO_S3_FORCE_PATH_STYLE` | No | `false` | Use path-style addressing (required for MinIO). |
 | `TSIO_SESSION_SECRET` | Yes | — | Secret used to sign browser sessions. Must be non-empty and unique per deployment. |
-| `TSIO_SESSION_TTL` | No | `720h` | Session lifetime. |
+| `TSIO_SESSION_TTL` | No | `12h` | Session lifetime. |
 | `TSIO_REFRESH_TOKEN_TTL` | No | `720h` | Refresh-token lifetime. |
 | `TSIO_APIKEY_ROTATION_GRACE` | No | `24h` | Grace window during API-key rotation. |
 | `TSIO_ADMIN_KEY` | No | `dev-admin-key-do-not-use-in-production` | Gates privileged setup endpoints (e.g. `POST /api/v1/auth/oidc-policies`). MUST be overridden in production; staging/prod CDK auto-generate via Secrets Manager. |
 | `TSIO_BOOTSTRAP_OIDC_POLICIES` | No | — | Comma-separated `pattern=role` list seeded into `github_oidc_policies` at startup (`ON CONFLICT (name) DO NOTHING`). Used by ephemeral staging deploys to re-seed the org-wide CI grant after the DB is recreated. Example: `mattermost/*=uploader`. |
 | `TSIO_OPENAPI_SPEC_PATH` | No | `api/openapi.yaml` | Path to the OpenAPI spec used for request validation. Pinned to `/api/openapi.yaml` in this image. The server refuses to start if the spec fails to load (an empty value falls back to the default). |
 | `TSIO_OPENAPI_VALIDATION` | No | `log` | `log` \| `enforce`. `log` warns on requests that fail the OpenAPI schema and still serves them; `enforce` rejects them with 400. Oversized bodies get 413 in both modes. Any other value stops the server at startup. |
-| `TSIO_AUTHZ_MODE` | No | `log-only` | `off` \| `log-only` \| `enforce`. Route roles and OIDC repository binding. `off` skips the checks; `log-only` logs would-be denials and still serves the request; `enforce` rejects them with 403. An empty value falls back to `log-only`; any other unrecognised value stops the server at startup. |
+| `TSIO_AUTHZ_MODE` | No | `log-only` | `off` \| `log-only` \| `enforce`. Route roles and OIDC repository binding. For API keys and CI tokens, `off` skips the checks; `log-only` logs would-be denials and still serves the request; `enforce` rejects them with 403. Browser sessions always need the route's role, and deleting a report always needs the admin role, in every mode. An empty value falls back to `log-only`; any other unrecognised value stops the server at startup. |
 | `TSIO_STATUS_RULE` | No | `legacy` | `legacy` \| `shared`. Read-time test status and pass-rate semantics (`legacy` preserves pre-SEC-11512 behavior; `shared` enables unified rules). Run `tsioctl status-shadow` before switching to `shared` to inspect read-only deltas. Any other value stops the server at startup. |
-| `TSIO_GITHUB_OAUTH_CLIENT_ID` | No | — | GitHub OAuth app client ID. Leave unset to disable human sign-in. |
+| `TSIO_GITHUB_OAUTH_CLIENT_ID` | No | — | GitHub OAuth app client ID. Leave unset to disable GitHub sign-in; must be empty in production and staging. |
 | `TSIO_GITHUB_OAUTH_CLIENT_SECRET` | No | — | GitHub OAuth app client secret. |
 | `TSIO_GITHUB_OAUTH_REDIRECT_URL` | No | — | OAuth redirect URL (e.g. `https://<host>/api/v1/auth/github/callback`). |
-| `TSIO_GITHUB_ACTIONS_OIDC_ISSUER` | No | `https://token.actions.githubusercontent.com` | OIDC issuer for CI workload auth. Empty disables OIDC. |
-| `TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE` | No | — | Expected `aud` claim. Empty disables aud validation; production sets `mattermost-test-system-io`. Workflows MUST request the same audience when minting tokens. |
+| `TSIO_ENTRA_TENANT_ID` | No | — | Entra tenant GUID. Set with the three `TSIO_ENTRA_*` below, or none. |
+| `TSIO_ENTRA_CLIENT_ID` | No | — | Entra app registration client ID. |
+| `TSIO_ENTRA_REDIRECT_URL` | No | — | Entra redirect URL; https unless localhost (e.g. `https://<host>/api/v1/auth/entra/callback`). |
+| `TSIO_ENTRA_CLIENT_CERT_PEM` | No | — | PEM bundle of the client certificate and its RSA private key. |
+| `TSIO_GITHUB_ACTIONS_OIDC_ISSUER` | No | `https://token.actions.githubusercontent.com` | OIDC issuer for CI workload auth. Empty disables OIDC, except in production and staging, where any value other than the default stops the server at startup. |
+| `TSIO_GITHUB_ACTIONS_OIDC_AUDIENCE` | No | — | Expected `aud` claim. Empty disables aud validation, except in production and staging, where it stops the server at startup; production sets `mattermost-test-system-io`. Workflows MUST request the same audience when minting tokens. |
 | `TSIO_MAX_UPLOAD_BYTES` | No | `1073741824` (1 GiB) | Max total upload size. |
 | `TSIO_MAX_ARTIFACT_BYTES` | No | `104857600` (100 MiB) | Max individual artifact size. |
 | `TSIO_MAX_JSON_BODY_BYTES` | No | `10485760` (10 MiB) | Limits authenticated JSON bodies. Orchestration completion uses its own setting. Public JSON and admin bootstrap requests use 256 KiB. Larger bodies receive `413`. |

@@ -64,7 +64,8 @@ func MinRoleForRoute(method, pattern string) (policy.Role, bool) {
 func RequireAuthz(mode AuthzMode) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if mode == AuthzOff {
+			sub, _ := SubjectFromContext(r.Context())
+			if mode == AuthzOff && sub.Kind != "session" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -73,12 +74,11 @@ func RequireAuthz(mode AuthzMode) func(http.Handler) http.Handler {
 				pattern = rctx.RoutePattern()
 			}
 			need, _ := MinRoleForRoute(r.Method, pattern)
-			sub, _ := SubjectFromContext(r.Context())
 			if !sub.Role.AtLeast(need) {
 				logDeny(r.Context(), "authz: role below route minimum", "route_role", mode, sub,
 					slog.String("route", r.Method+" "+pattern),
 					slog.String("required_role", string(need)))
-				if mode == AuthzEnforce {
+				if mode == AuthzEnforce || sub.Kind == "session" {
 					apiroot.WriteError(w, r, apiroot.ErrForbidden)
 					return
 				}

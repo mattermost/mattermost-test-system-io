@@ -22,6 +22,7 @@ import (
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api"
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/telemetry"
@@ -618,11 +619,21 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, api.ErrBadRequest)
 		return
 	}
+	// Defense in depth: the authz mode may be log-only, so the one destructive
+	// route checks the role itself for every subject kind before touching the DB.
+	sub, err := authapi.SubjectFromContext(r.Context())
+	if err != nil {
+		api.WriteError(w, r, api.ErrUnauthorized)
+		return
+	}
+	if !sub.Role.AtLeast(policy.RoleAdmin) {
+		api.WriteError(w, r, api.ErrForbidden)
+		return
+	}
 	if _, err := h.Pool.Exec(r.Context(), `DELETE FROM report_groups WHERE id = $1`, id); err != nil {
 		api.WriteError(w, r, err)
 		return
 	}
-	sub, _ := authapi.SubjectFromContext(r.Context())
 	telemetry.LoggerFromContext(r.Context()).Info("report group deleted",
 		slog.String("report_group_id", id.String()),
 		slog.String("subject_kind", sub.Kind),

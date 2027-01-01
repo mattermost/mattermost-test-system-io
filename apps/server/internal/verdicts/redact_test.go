@@ -970,6 +970,26 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `{"msg":"credentials=[REDACTED]","arr":"]"}`,
 		},
 		{
+			name: "four-backtick key and value",
+			in:   "````password```` = ````sunflower-42````",
+			want: "````password```` = [REDACTED]",
+		},
+		{
+			name: "escaped backtick does not open a code span",
+			in:   "Escaped \\` marker; password=abc`def123 user=bob",
+			want: "Escaped \\` marker; password=[REDACTED] user=bob",
+		},
+		{
+			name: "escaped backslash before a code span keeps the closing backtick",
+			in:   "Escaped \\\\`code password=abc` tail",
+			want: "Escaped \\\\`code password=[REDACTED]` tail",
+		},
+		{
+			name: "escaped backtick then a code span keeps the closing backtick",
+			in:   "\\``password=abc` tail",
+			want: "\\``password=[REDACTED]` tail",
+		},
+		{
 			name: "Authorization Digest header redacts all parameters and preserves trailing fields",
 			in:   `Authorization: Digest username="Mufasa", realm="test", nonce="dcd98b", uri="/dir", response="6629fa", opaque="fqhe" status=401` + "\n" + `next=ok`,
 			want: `Authorization: [REDACTED] status=401` + "\n" + `next=ok`,

@@ -280,15 +280,16 @@ func TestSEC11515_AuthzMergedLineageAndRedaction(t *testing.T) {
 	assertNoSecretOrContextLeak(t, "QueryTestState", mustJSON(t, testState), sentinels)
 }
 
-// TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution tests end-to-end HTTP
+// TestSEC11515_RealOrchestrationRetestChainAndPRRedState tests end-to-end HTTP
 // orchestration (/begin, /checkout, /complete) + stateless upload (/reports/begin, /register, /upload)
 // + rollup refresh for:
 //   - fresh vs reclaim vs retest leases on main first-attempt pass rate (KPI 1)
 //   - gh_run_attempt=1 vs rerun (attempt=2) going green
 //   - timed_out lane handling
 //   - new-commit fix exclusion
-//   - false-red attribution priority (went_green_on_rerun > failing_elsewhere [main or >=3 PRs in 24h] > other)
-func TestSEC11515_RealOrchestrationRetestChainAndPRFalseRedAttribution(t *testing.T) {
+//   - red/green state per PR attempt. The false-red reasons named in the seed comments are not asserted yet:
+//     nothing computes them until the attribution code lands.
+func TestSEC11515_RealOrchestrationRetestChainAndPRRedState(t *testing.T) {
 	env := testenv.Start(
 		t,
 		testenv.WithAuthzMode(authapi.AuthzEnforce),

@@ -1220,6 +1220,21 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `can't open https://ci.example/cb?[REDACTED] next`,
 		},
 		{
+			name: "apostrophe before an empty quoted URL parameter",
+			in:   `can't open https://ci.example/cb?token=''&code=SECRETM next`,
+			want: `can't open https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "apostrophe before a quoted URL parameter starting with a dot",
+			in:   `can't open https://ci.example/cb?token='.SECRETM' next`,
+			want: `can't open https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "cookie running into an auth scheme under another key",
+			in:   `cookies=a;x=Bearer SECRETM next`,
+			want: `cookies=[REDACTED]Bearer [REDACTED] next`,
+		},
+		{
 			name: "Authorization Digest header redacts all parameters and preserves trailing fields",
 			in:   `Authorization: Digest username="Mufasa", realm="test", nonce="dcd98b", uri="/dir", response="6629fa", opaque="fqhe" status=401` + "\n" + `next=ok`,
 			want: `Authorization: [REDACTED] status=401` + "\n" + `next=ok`,

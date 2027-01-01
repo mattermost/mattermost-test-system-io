@@ -4,7 +4,9 @@
  * mismatches at build time instead of at orchestration time.
  */
 
-export interface CompositeIdentity {
+import type { RunContext } from "./context";
+
+export interface CompositeIdentity extends RunContext {
   repository: string;
   commit_sha: string;
   gh_run_id: string;
@@ -88,6 +90,7 @@ export interface CheckoutResponseBody {
 
 export interface CompleteResponseBody {
   unit_states_changed?: { new_state: string }[];
+  superseded_unit_ids?: string[];
   // Same fields as CheckoutResponseBody — present on pass, fail, and
   // idempotent replays alike.
   counts?: QueueCounts;

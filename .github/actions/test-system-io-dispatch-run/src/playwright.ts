@@ -20,7 +20,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
-import { DEADLINE_MESSAGE, deadlineLease, spawnWithDeadline } from "./spawn";
+import { DEADLINE_MESSAGE, deadlineLease, spawnWithDeadline } from "./spawn.ts";
 import type { InvocationRecord, SpecResult, TestCaseResult, TestStatus } from "./types";
 
 export interface RunUnitConfig {
@@ -68,6 +68,8 @@ export async function runUnit(
   if (cfg.playwrightRetries > 0) args.push(`--retries=${cfg.playwrightRetries}`);
   args.push(...specPaths);
 
+  fs.rmSync(cfg.resultsDir, { recursive: true, force: true });
+
   const startedAt = Date.now();
   const child = await spawnWithDeadline("npx", args, {
     cwd: cfg.playwrightDir,
@@ -99,16 +101,24 @@ export async function runUnit(
     };
   }
 
-  if (!fs.existsSync(cfg.resultsDir)) {
-    throw new Error(`results dir missing after playwright run: ${cfg.resultsDir}`);
-  }
   const archivedResults = path.join(iterDir, "results");
-  fs.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
-
   const playwrightJsonPath = path.join(archivedResults, "reporter", "results.json");
-  if (!fs.existsSync(playwrightJsonPath)) {
-    throw new Error(`playwright results.json missing: ${playwrightJsonPath}`);
+  if (!fs.existsSync(path.join(cfg.resultsDir, "reporter", "results.json"))) {
+    const message = `playwright produced no results.json (exit ${child.status})`;
+    core.warning(`${message}; reporting failed for ${specPaths.join(", ")}`);
+    return {
+      invocation: { specPath: specPaths[0]!, iterDir: archivedResults, playwrightJsonPath },
+      results: specPaths.map((p) => ({
+        spec_path: p,
+        status: "failed" as const,
+        actual_duration_ms: durationMs,
+        error_message: message,
+        test_cases: [],
+      })),
+      screenshots: [],
+    };
   }
+  fs.cpSync(cfg.resultsDir, archivedResults, { recursive: true });
 
   const json = JSON.parse(fs.readFileSync(playwrightJsonPath, "utf8")) as PlaywrightJson;
   const results: SpecResult[] = [];
@@ -136,6 +146,7 @@ interface PlaywrightSpec {
   tests?: PlaywrightTest[];
 }
 interface PlaywrightTest {
+  status?: string;
   results?: PlaywrightResult[];
 }
 interface PlaywrightAttachment {
@@ -153,6 +164,7 @@ interface PlaywrightResult {
 }
 interface PlaywrightJson {
   suites?: PlaywrightSuite[];
+  errors?: { message?: string }[];
 }
 
 const RANKS: Record<TestStatus, number> = {
@@ -204,13 +216,21 @@ export function aggregateSpec(
           // every Playwright execution so the dashboard can show the full
           // retry history.
           let everPassed = false;
+          let everFlaky = false;
           let everFailed = false;
           let everTimedOut = false;
           let everInterrupted = false;
           let everSkipped = false;
+          // Playwright's test-level status is not used: test_cases carry only the
+          // attempts, so a framework-only "flaky" (test.fail() timing out then
+          // failing) would mark the spec passing while the server's per-test
+          // rollup counts it failed.
           for (const r of t.results || []) {
             const status = mapStatus(r.status);
-            if (status === "passed" || status === "flaky") everPassed = true;
+            if (status === "flaky") {
+              everFlaky = true;
+              everPassed = true;
+            } else if (status === "passed") everPassed = true;
             else if (status === "failed") everFailed = true;
             else if (status === "timedOut") everTimedOut = true;
             else if (status === "interrupted") everInterrupted = true;
@@ -237,11 +257,12 @@ export function aggregateSpec(
           }
 
           let testOutcome: TestStatus | null = null;
-          if (everPassed && (everFailed || everTimedOut || everInterrupted)) testOutcome = "flaky";
-          else if (everPassed) testOutcome = "passed";
+          if (everFlaky || (everPassed && (everFailed || everTimedOut || everInterrupted)))
+            testOutcome = "flaky";
           else if (everInterrupted) testOutcome = "interrupted";
           else if (everTimedOut) testOutcome = "timedOut";
           else if (everFailed) testOutcome = "failed";
+          else if (everPassed) testOutcome = "passed";
           else if (everSkipped) testOutcome = "skipped";
           if (testOutcome == null) continue;
           if (RANKS[testOutcome] > RANKS[worst]) worst = testOutcome;
@@ -253,8 +274,27 @@ export function aggregateSpec(
   for (const s of json.suites || []) visit(s, [], "");
 
   if (cases.length === 0) {
+    const errors = json.errors || [];
+    if (errors.length > 0 && errors.every((e) => e.message?.includes("No tests found"))) {
+      return {
+        result: {
+          spec_path: specPath,
+          status: "skipped",
+          actual_duration_ms: 0,
+          error_message: "excluded by project (no tests found)",
+          test_cases: [],
+        },
+        screenshots: [],
+      };
+    }
     return {
-      result: { spec_path: specPath, status: "skipped", actual_duration_ms: 0, test_cases: [] },
+      result: {
+        spec_path: specPath,
+        status: "failed",
+        actual_duration_ms: 0,
+        error_message: "spec-did-not-run",
+        test_cases: [],
+      },
       screenshots: [],
     };
   }
@@ -274,7 +314,7 @@ export function aggregateSpec(
 }
 
 /** Maps a Playwright test or result status to test-system-io's status. */
-function mapStatus(s: string | undefined): TestStatus {
+export function mapStatus(s: string | undefined): TestStatus {
   switch (s) {
     case "expected":
     case "passed":
@@ -284,7 +324,10 @@ function mapStatus(s: string | undefined): TestStatus {
       return "failed";
     case "flaky":
       return "flaky";
+    case undefined:
+    case "":
     case "skipped":
+    case "pending":
       return "skipped";
     case "timedOut":
       return "timedOut";

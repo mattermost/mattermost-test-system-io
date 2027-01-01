@@ -89,3 +89,8 @@ test("clampToDeadline: cuts a wait to the time left, 0 once past", () => {
   assert.equal(clampToDeadline(5_000, 0, 10_000), 5_000);
   assert.equal(clampToDeadline(5_000, 20_000, 10_000), 0);
 });
+
+test("serverErrorRetryDelay: with stopAtDeadline, returns null instead of sleeping until the deadline", () => {
+  assert.equal(serverErrorRetryDelay(0, 59_500, noJitter, 60_000, true), null);
+  assert.equal(serverErrorRetryDelay(0, 58_000, noJitter, 60_000, true), 1_000);
+});

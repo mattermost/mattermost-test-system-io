@@ -1,7 +1,11 @@
 package orchestration
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +63,21 @@ func TestUnitOutcomeFromSpecStatuses(t *testing.T) {
 		{
 			name:     "fail dominates flaky",
 			statuses: []string{AttemptStatusFlaky, AttemptStatusFailed},
+			want:     UnitStateCompletedFail,
+		},
+		{
+			name:     "pending counts as skipped",
+			statuses: []string{"pending", AttemptStatusSkipped},
+			want:     UnitStateCompletedSkipped,
+		},
+		{
+			name:     "unknown fails unit",
+			statuses: []string{AttemptStatusPassed, "unknown"},
+			want:     UnitStateCompletedFail,
+		},
+		{
+			name:     "empty statuses fail-closed",
+			statuses: nil,
 			want:     UnitStateCompletedFail,
 		},
 	}
@@ -221,26 +240,97 @@ func TestValidAttemptStatus(t *testing.T) {
 	}
 }
 
-func TestUnitStateCounterColumn(t *testing.T) {
+func TestCanFinalizeUnit(t *testing.T) {
 	t.Parallel()
 
-	cases := map[string]string{
-		UnitStateCompletedPass:    "completed_pass_count",
-		UnitStateCompletedFail:    "completed_fail_count",
-		UnitStateCompletedSkipped: "completed_skipped_count",
-		UnitStateAbandoned:        "abandoned_count",
-	}
-	for state, want := range cases {
-		got := unitStateCounterColumn(state)
-		if got != want {
-			t.Fatalf("unitStateCounterColumn(%q) = %q, want %q", state, got, want)
-		}
+	leaseA := uuid.Must(uuid.NewV7())
+	leaseB := uuid.Must(uuid.NewV7())
+
+	cases := []struct {
+		name           string
+		state          string
+		currentLeaseID *uuid.UUID
+		leaseID        uuid.UUID
+		want           bool
+	}{
+		{"matching leased owner", UnitStateLeased, &leaseA, leaseA, true},
+		{"reclaimed by another lease", UnitStateLeased, &leaseB, leaseA, false},
+		{"nil current lease", UnitStateLeased, nil, leaseA, false},
+		{"pending state", UnitStatePending, &leaseA, leaseA, false},
+		{"completed_pass state", UnitStateCompletedPass, &leaseA, leaseA, false},
+		{"completed_fail state", UnitStateCompletedFail, &leaseA, leaseA, false},
+		{"abandoned state", UnitStateAbandoned, &leaseA, leaseA, false},
 	}
 
-	// Non-terminal / unknown states return "" so callers must guard.
-	for _, state := range []string{UnitStatePending, UnitStateLeased, "", "bogus"} {
-		if got := unitStateCounterColumn(state); got != "" {
-			t.Fatalf("unitStateCounterColumn(%q) = %q, want empty string", state, got)
-		}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := canFinalizeUnit(tc.state, tc.currentLeaseID, tc.leaseID); got != tc.want {
+				t.Fatalf("canFinalizeUnit(%q, %v, %s) = %v, want %v",
+					tc.state, tc.currentLeaseID, tc.leaseID, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsLateReportOrReleased(t *testing.T) {
+	t.Parallel()
+
+	deadline := time.Date(2026, time.April, 25, 12, 0, 0, 0, time.UTC)
+	released := deadline.Add(-10 * time.Second)
+
+	if isLateReportOrReleased(deadline.Add(-time.Second), deadline, nil) {
+		t.Fatal("before deadline and unreleased should be on-time")
+	}
+	if !isLateReportOrReleased(deadline.Add(time.Second), deadline, nil) {
+		t.Fatal("after deadline should be late")
+	}
+	if !isLateReportOrReleased(deadline.Add(-time.Second), deadline, &released) {
+		t.Fatal("already-released lease should be treated as late")
+	}
+	releasedAfterReceipt := deadline.Add(-time.Second)
+	if isLateReportOrReleased(deadline.Add(-5*time.Second), deadline, &releasedAfterReceipt) {
+		t.Fatal("lease released after receipt before deadline should be on-time")
+	}
+}
+
+func TestLogSupersededUnits(t *testing.T) {
+	t.Parallel()
+
+	unitID := uuid.Must(uuid.NewV7())
+	leaseID := uuid.Must(uuid.NewV7())
+
+	cases := []struct {
+		name       string
+		units      []supersededUnit
+		wantEvents int
+	}{
+		{"none", nil, 0},
+		{"one", []supersededUnit{{UnitID: unitID, State: UnitStateLeased, OwnerLeaseKind: "retest"}}, 1},
+		{"two", []supersededUnit{{UnitID: unitID, State: UnitStateLeased, OwnerLeaseKind: "reclaim"}, {UnitID: unitID, State: UnitStateCompletedFail}}, 2},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, nil))
+			logSupersededUnits(context.Background(), logger, nil, "job-1", leaseID, true, tc.units)
+			out := buf.String()
+			if got := strings.Count(out, "event=orchestration.complete.superseded"); got != tc.wantEvents {
+				t.Fatalf("events = %d, want %d\n%s", got, tc.wantEvents, out)
+			}
+			if got := strings.Count(out, "outcome=superseded"); got != tc.wantEvents {
+				t.Fatalf("metrics = %d, want %d\n%s", got, tc.wantEvents, out)
+			}
+			if tc.wantEvents > 0 && !strings.Contains(out, "late_report=true") {
+				t.Fatalf("missing late_report: %s", out)
+			}
+			if tc.name == "one" && !strings.Contains(out, "owner_lease_kind=retest") {
+				t.Fatalf("missing owner_lease_kind: %s", out)
+			}
+		})
 	}
 }

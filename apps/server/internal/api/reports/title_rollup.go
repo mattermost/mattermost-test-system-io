@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // retestLabelRE matches shard labels that are retest workers (Playwright
@@ -15,6 +17,7 @@ var retestLabelRE = regexp.MustCompile(`(?i)retest|run[-_ ]?failed`)
 type titleCase struct {
 	ReportID   uuid.UUID
 	ShardLabel string
+	Project    string
 	Status     string
 }
 
@@ -22,45 +25,56 @@ func isRetestShardLabel(shardLabel string) bool {
 	return retestLabelRE.MatchString(strings.TrimSpace(shardLabel))
 }
 
-func statusIsPass(s string) bool {
-	return s == statusPassed || s == statusFlaky
+func statusIsPass(s string, rule teststatus.Rule) bool {
+	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+		return teststatus.IsPass(s)
+	}
+	return s == teststatus.Passed || s == teststatus.Flaky
 }
 
-func statusIsFail(s string) bool {
-	return s == statusFailed || s == statusTimedOut
+// RuleLegacy preserves pre-SEC-11512 main Go rollup semantics (failed|timedOut;
+// interrupted was only in main's SQL ever_failed). RuleShared unifies both.
+func statusIsFail(s string, rule teststatus.Rule) bool {
+	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+		return teststatus.IsFail(s)
+	}
+	return s == teststatus.Failed || s == teststatus.TimedOut
 }
 
 // rollupAttemptStatuses collapses attempts that share a report (in-shard retries).
-func rollupAttemptStatuses(statuses []string) string {
+func rollupAttemptStatuses(statuses []string, rule teststatus.Rule) string {
+	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+		return teststatus.TestVerdict(statuses, false)
+	}
 	var hasPass, hasFail, hasSkip bool
 	for _, s := range statuses {
 		switch {
-		case statusIsPass(s):
+		case statusIsPass(s, rule):
 			hasPass = true
-		case statusIsFail(s):
+		case statusIsFail(s, rule):
 			hasFail = true
-		case s == statusSkipped:
+		case s == teststatus.Skipped:
 			hasSkip = true
 		}
 	}
 	if hasPass && hasFail {
-		return statusFlaky
+		return teststatus.Flaky
 	}
 	if hasFail {
-		return statusFailed
+		return teststatus.Failed
 	}
 	if hasPass {
 		for _, s := range statuses {
-			if s == statusFlaky {
-				return statusFlaky
+			if s == teststatus.Flaky {
+				return teststatus.Flaky
 			}
 		}
-		return statusPassed
+		return teststatus.Passed
 	}
 	if hasSkip {
-		return statusSkipped
+		return teststatus.Skipped
 	}
-	return statusPassed
+	return teststatus.Passed
 }
 
 // specAttempt is one stored attempt of a spec in a suite, in ordinal order.
@@ -77,12 +91,17 @@ type specAttempt struct {
 // (retry counts rising up to it) counts: another Playwright project, or a
 // retest upload, starts again at retry 0, and its pass is not this failure's
 // retry.
-func suiteSpecOK(attempts []specAttempt) bool {
+func suiteSpecOK(attempts []specAttempt, rule teststatus.Rule) bool {
 	if len(attempts) == 0 {
 		return false
 	}
 	final := attempts[len(attempts)-1]
-	if statusIsPass(final.Status) || final.Status == statusSkipped {
+	shared := teststatus.NormalizeRule(rule) == teststatus.RuleShared
+	if shared {
+		if teststatus.IsPass(final.Status) || teststatus.IsSkip(final.Status) {
+			return true
+		}
+	} else if statusIsPass(final.Status, rule) || final.Status == teststatus.Skipped {
 		return true
 	}
 	start := len(attempts) - 1
@@ -93,32 +112,47 @@ func suiteSpecOK(attempts []specAttempt) bool {
 	for _, a := range attempts[start:] {
 		chain = append(chain, a.Status)
 	}
-	return rollupAttemptStatuses(chain) == statusFlaky
+	return rollupAttemptStatuses(chain, rule) == teststatus.Flaky
 }
 
 // rollupTitleStatus is the consolidated verdict for one unique test title.
 //
 // Rules:
-//  1. Collapse attempts inside each report (retries → flaky).
+//  1. Collapse attempts inside each (report, project) pair (retries → flaky),
+//     then fold independent project verdicts within the report with failure
+//     precedence so a pass in one project never masks a failure in another.
 //  2. Among primary (non-retest) shards: pass on one platform + fail on
 //     another is failed — not flaky (ios vs android, linux vs macos).
 //  3. A primary failure recovered by a retest shard is flaky (web
 //     Playwright/Cypress retest survivors, including Cypress's generic
 //     "run-failed-tests" job name).
-func rollupTitleStatus(cases []titleCase) string {
+func rollupTitleStatus(cases []titleCase, rule teststatus.Rule) string {
 	if len(cases) == 0 {
-		return statusPassed
+		return teststatus.Passed
 	}
+	shared := teststatus.NormalizeRule(rule) == teststatus.RuleShared
 
-	byReport := map[uuid.UUID][]string{}
-	labelByReport := map[uuid.UUID]string{}
+	type reportGroup struct {
+		shardLabel   string
+		byProject    map[string][]string
+		projectOrder []string
+	}
+	byReport := make(map[uuid.UUID]*reportGroup)
 	order := make([]uuid.UUID, 0)
 	for _, c := range cases {
-		if _, ok := byReport[c.ReportID]; !ok {
+		rg, ok := byReport[c.ReportID]
+		if !ok {
+			rg = &reportGroup{
+				shardLabel: c.ShardLabel,
+				byProject:  make(map[string][]string, 1),
+			}
+			byReport[c.ReportID] = rg
 			order = append(order, c.ReportID)
-			labelByReport[c.ReportID] = c.ShardLabel
 		}
-		byReport[c.ReportID] = append(byReport[c.ReportID], c.Status)
+		if _, exists := rg.byProject[c.Project]; !exists {
+			rg.projectOrder = append(rg.projectOrder, c.Project)
+		}
+		rg.byProject[c.Project] = append(rg.byProject[c.Project], c.Status)
 	}
 
 	var primaryFail, primaryPass, primaryFlaky, primarySkip bool
@@ -126,26 +160,33 @@ func rollupTitleStatus(cases []titleCase) string {
 	primaryCount := 0
 
 	for _, id := range order {
-		out := rollupAttemptStatuses(byReport[id])
-		if isRetestShardLabel(labelByReport[id]) {
+		rg := byReport[id]
+		out := teststatus.CombineProjectVerdicts(rg.projectOrder, func(p string) string {
+			return rollupAttemptStatuses(rg.byProject[p], rule)
+		})
+		if isRetestShardLabel(rg.shardLabel) {
 			switch {
-			case statusIsPass(out):
+			case statusIsPass(out, rule):
 				retestPass = true
-			case statusIsFail(out):
+			case statusIsFail(out, rule):
 				retestFail = true
 			}
 			continue
 		}
 		primaryCount++
 		switch out {
-		case statusFailed, statusTimedOut:
-			primaryFail = true
-		case statusFlaky:
+		case teststatus.Flaky:
 			primaryFlaky = true
-		case statusPassed:
+		case teststatus.Passed:
 			primaryPass = true
-		case statusSkipped:
+		case teststatus.Skipped:
 			primarySkip = true
+		case teststatus.Failed, teststatus.TimedOut:
+			primaryFail = true
+		default:
+			if shared {
+				primaryFail = true
+			}
 		}
 	}
 
@@ -154,24 +195,24 @@ func rollupTitleStatus(cases []titleCase) string {
 	// when there is no surviving peer-platform success alongside a failure.
 	if primaryFail {
 		if primaryCount > 1 && (primaryPass || primaryFlaky) {
-			return statusFailed
+			return teststatus.Failed
 		}
 		if retestPass {
-			return statusFlaky
+			return teststatus.Flaky
 		}
-		return statusFailed
+		return teststatus.Failed
 	}
 	if retestFail && !retestPass {
-		return statusFailed
+		return teststatus.Failed
 	}
 	if primaryFlaky {
-		return statusFlaky
+		return teststatus.Flaky
 	}
 	if primaryPass || retestPass {
-		return statusPassed
+		return teststatus.Passed
 	}
 	if primarySkip {
-		return statusSkipped
+		return teststatus.Skipped
 	}
-	return statusPassed
+	return teststatus.Passed
 }

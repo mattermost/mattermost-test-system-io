@@ -99,6 +99,18 @@ describe("Infrastructure", () => {
       });
     });
 
+    test("RDS uses gp3 storage", () => {
+      templates.productionData.hasResourceProperties("AWS::RDS::DBInstance", {
+        StorageType: "gp3",
+      });
+    });
+
+    test("RDS exports the postgresql log to CloudWatch", () => {
+      templates.productionData.hasResourceProperties("AWS::RDS::DBInstance", {
+        EnableCloudwatchLogsExports: ["postgresql"],
+      });
+    });
+
     test("RDS is NOT publicly accessible (FR-030)", () => {
       templates.productionData.hasResourceProperties("AWS::RDS::DBInstance", {
         PubliclyAccessible: false,

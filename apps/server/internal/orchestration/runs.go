@@ -30,6 +30,20 @@ type BeginRunOptions struct {
 	PlaywrightProject    string
 	Branch               string
 	GHPRNumber           *int
+	RunContext           RunContext
+}
+
+// RunContext carries optional CI run context metadata stored on report_groups.
+type RunContext struct {
+	Stage         string
+	ExplicitStage bool
+	EventName     string
+	BaseRef       string
+	HeadRef       string
+	Platform      string
+	ServerVersion string
+	AppVersion    string
+	Edition       string
 }
 
 // OwnerInfo identifies the caller that opened the run. Exactly one of the
@@ -96,33 +110,30 @@ func (s *Store) BeginRun(
 				return ErrConflict
 			}
 			existing = row
-			return nil
 		case errors.Is(err, pgx.ErrNoRows):
-			// fall through to insert
+			newRun, insertErr := insertRunTx(ctx, tx, identity, options, specPaths, owner, hash)
+			if insertErr != nil {
+				return insertErr
+			}
+			existing = newRun
+			created = true
 		default:
 			return fmt.Errorf("lookup existing run: %w", err)
 		}
 
-		newRun, insertErr := insertRunTx(ctx, tx, identity, options, specPaths, owner, hash)
-		if insertErr != nil {
-			return insertErr
-		}
-		existing = newRun
-		created = true
-
-		seedID, seedCreated, seedErr := seedReportGroupTx(ctx, tx, newRun.Identity, options.TotalReportsExpected)
+		seedID, seedCreated, seedErr := seedReportGroupTx(ctx, tx, existing.Identity, options.TotalReportsExpected, options.RunContext)
 		if seedErr != nil {
 			return seedErr
 		}
 		seeded = &SeededReportGroup{
 			ID:         seedID,
 			Created:    seedCreated,
-			Repository: newRun.Identity.Repository,
-			Branch:     newRun.Identity.Branch,
-			CommitSHA:  newRun.Identity.CommitSHA,
-			GHRunID:    newRun.Identity.GHRunID,
-			GHPRNumber: newRun.Identity.GHPRNumber,
-			Framework:  newRun.Identity.Framework,
+			Repository: existing.Identity.Repository,
+			Branch:     existing.Identity.Branch,
+			CommitSHA:  existing.Identity.CommitSHA,
+			GHRunID:    existing.Identity.GHRunID,
+			GHPRNumber: existing.Identity.GHPRNumber,
+			Framework:  existing.Identity.Framework,
 		}
 		return nil
 	})
@@ -151,20 +162,45 @@ func (s *Store) BeginRun(
 // totalReportsExpected is the controller's declared shard count, frozen on
 // insert. A subsequent /reports/begin call with a different value will
 // surface 409 EXPECTED_REPORTS_MISMATCH; matching values are no-ops.
-func seedReportGroupTx(ctx context.Context, tx pgx.Tx, identity CompositeIdentity, totalReportsExpected int) (uuid.UUID, bool, error) {
+func seedReportGroupTx(ctx context.Context, tx pgx.Tx, identity CompositeIdentity, totalReportsExpected int, runCtx RunContext) (uuid.UUID, bool, error) {
+	stage := runCtx.Stage
+	if stage == "" {
+		stage = "other"
+	}
 	row := tx.QueryRow(ctx, `
 		INSERT INTO report_groups (
 			repository, branch, commit_sha, gh_run_id, gh_run_attempt,
-			framework, name, gh_pr_number, total_reports_expected, status
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'in_progress')
+			framework, name, gh_pr_number, total_reports_expected, status,
+			stage, stage_explicit, event_name, base_ref, head_ref, platform, server_version, app_version, edition
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, 'in_progress',
+			$10, $18, NULLIF($11, ''), NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), NULLIF($17, '')
+		)
 		ON CONFLICT (repository, commit_sha, gh_run_id, name, gh_run_attempt)
-		DO UPDATE SET updated_at = now()
+		DO UPDATE SET updated_at = now(),
+		              stage = CASE
+		                  WHEN $18 THEN EXCLUDED.stage
+		                  WHEN NOT report_groups.stage_explicit AND report_groups.stage = 'other' AND EXCLUDED.stage <> 'other'
+		                  THEN EXCLUDED.stage
+		                  ELSE report_groups.stage
+		              END,
+		              stage_explicit = report_groups.stage_explicit OR $18,
+		              event_name = COALESCE(NULLIF(report_groups.event_name, ''), EXCLUDED.event_name),
+		              base_ref = COALESCE(NULLIF(report_groups.base_ref, ''), EXCLUDED.base_ref),
+		              head_ref = COALESCE(NULLIF(report_groups.head_ref, ''), EXCLUDED.head_ref),
+		              platform = COALESCE(NULLIF(report_groups.platform, ''), EXCLUDED.platform),
+		              server_version = COALESCE(NULLIF(report_groups.server_version, ''), EXCLUDED.server_version),
+		              app_version = COALESCE(NULLIF(report_groups.app_version, ''), EXCLUDED.app_version),
+		              edition = COALESCE(NULLIF(report_groups.edition, ''), EXCLUDED.edition)
 		RETURNING id, (xmax = 0) AS created
 	`,
 		identity.Repository, identity.Branch, identity.CommitSHA,
 		identity.GHRunID, identity.GHRunAttempt,
 		identity.Framework, identity.Name, identity.GHPRNumber,
 		totalReportsExpected,
+		stage, runCtx.EventName, runCtx.BaseRef, runCtx.HeadRef,
+		runCtx.Platform, runCtx.ServerVersion, runCtx.AppVersion, runCtx.Edition,
+		runCtx.ExplicitStage,
 	)
 	var id uuid.UUID
 	var created bool
@@ -255,7 +291,7 @@ func (s *Store) fetchUnitsWithLeases(ctx context.Context, runID uuid.UUID) ([]Un
 	rows, err := s.Pool.Query(ctx, `
 		SELECT du.id, du.run_id, du.dispatch_seq, du.spec_path, du.state,
 		       du.current_lease_id, du.lease_count, du.fail_count, du.outcome_set_at,
-		       l.gh_job_name, l.gh_job_id, l.issued_at, l.deadline
+		       l.gh_job_name, l.gh_job_id, l.kind, l.issued_at, l.deadline
 		  FROM dispatch_units du
 		  LEFT JOIN leases l ON l.id = du.current_lease_id
 		 WHERE du.run_id = $1
@@ -272,22 +308,24 @@ func (s *Store) fetchUnitsWithLeases(ctx context.Context, runID uuid.UUID) ([]Un
 			u             UnitView
 			leaseGHName   *string
 			leaseGHID     *string
+			leaseKind     *string
 			leaseIssuedAt *time.Time
 			leaseDeadline *time.Time
 		)
 		if err := rows.Scan(
 			&u.ID, &u.RunID, &u.DispatchSeq, &u.SpecPath, &u.State,
 			&u.CurrentLeaseID, &u.LeaseCount, &u.FailCount, &u.OutcomeSetAt,
-			&leaseGHName, &leaseGHID, &leaseIssuedAt, &leaseDeadline,
+			&leaseGHName, &leaseGHID, &leaseKind, &leaseIssuedAt, &leaseDeadline,
 		); err != nil {
 			return nil, fmt.Errorf("scan unit: %w", err)
 		}
 		if u.CurrentLeaseID != nil && leaseGHName != nil && leaseGHID != nil &&
-			leaseIssuedAt != nil && leaseDeadline != nil {
+			leaseKind != nil && leaseIssuedAt != nil && leaseDeadline != nil {
 			u.CurrentLease = &CurrentLeaseView{
 				ID:        *u.CurrentLeaseID,
 				GHJobName: *leaseGHName,
 				GHJobID:   *leaseGHID,
+				Kind:      *leaseKind,
 				IssuedAt:  *leaseIssuedAt,
 				Deadline:  *leaseDeadline,
 			}
@@ -309,7 +347,7 @@ func (s *Store) attachAttempts(ctx context.Context, runID uuid.UUID, units []Uni
 	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT a.id, a.lease_id, a.dispatch_unit_id, a.run_id, a.spec_path,
-		       a.status, a.actual_duration_ms, a.error_message, a.error_stack,
+		       a.kind, a.status, a.actual_duration_ms, a.error_message, a.error_stack,
 		       a.test_cases, a.reported_at, a.late_report, a.expired, a.created_at,
 		       l.gh_job_name, l.gh_job_id
 		  FROM attempts a
@@ -331,7 +369,7 @@ func (s *Store) attachAttempts(ctx context.Context, runID uuid.UUID, units []Uni
 		var v AttemptView
 		if err := rows.Scan(
 			&v.ID, &v.LeaseID, &v.DispatchUnitID, &v.RunID, &v.SpecPath,
-			&v.Status, &v.ActualDurationMs, &v.ErrorMessage, &v.ErrorStack,
+			&v.Kind, &v.Status, &v.ActualDurationMs, &v.ErrorMessage, &v.ErrorStack,
 			&v.TestCases, &v.ReportedAt, &v.LateReport, &v.Expired, &v.CreatedAt,
 			&v.GHJobName, &v.GHJobID,
 		); err != nil {

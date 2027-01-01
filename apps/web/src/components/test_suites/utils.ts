@@ -159,7 +159,9 @@ export function isFlakyTestSpec(ok: boolean, results: ReadonlyArray<FlakySpecRes
   if (results.some((r) => r.status === 'flaky')) {
     return true;
   }
-  const hasFailure = results.some((r) => r.status === 'failed' || r.status === 'timedOut');
+  const hasFailure = results.some(
+    (r) => r.status === 'failed' || r.status === 'timedOut' || r.status === 'interrupted',
+  );
   const hasPassed = results.some((r) => r.status === 'passed');
   return hasFailure && hasPassed;
 }

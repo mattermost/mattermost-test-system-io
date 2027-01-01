@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS report_json_files_report_id_created_at_idx;

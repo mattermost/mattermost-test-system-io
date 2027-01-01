@@ -12,6 +12,7 @@ import (
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
 	orchdomain "github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 // projectionRefreshTimeout bounds a detached projection refresh.
@@ -30,9 +31,10 @@ func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 // Requests for the same run within Interval collapse into one refresh, and
 // refreshes run one at a time, so they hold at most one pool connection.
 type ProjectionRefresher struct {
-	Pool     *pgxpool.Pool
-	Logger   *slog.Logger
-	Interval time.Duration
+	Pool       *pgxpool.Pool
+	Logger     *slog.Logger
+	Interval   time.Duration
+	StatusRule teststatus.Rule
 
 	mu      sync.Mutex
 	pending map[string]orchdomain.CompositeIdentity
@@ -59,7 +61,7 @@ func (p *ProjectionRefresher) Request(identity orchdomain.CompositeIdentity) {
 // RefreshNow refreshes the run's summary inline, for terminal transitions
 // whose event clients reload on.
 func (p *ProjectionRefresher) RefreshNow(ctx context.Context, identity orchdomain.CompositeIdentity) {
-	refreshIdentity(ctx, p.Pool, p.Logger, identity)
+	refreshIdentity(ctx, p.Pool, p.Logger, p.StatusRule, identity)
 }
 
 // armLocked schedules a flush unless one is already scheduled. Caller holds mu.
@@ -103,7 +105,7 @@ func (p *ProjectionRefresher) flush() {
 			p.refresh(identity)
 			continue
 		}
-		refreshIdentity(context.Background(), p.Pool, p.Logger, identity)
+		refreshIdentity(context.Background(), p.Pool, p.Logger, p.StatusRule, identity)
 	}
 
 	p.mu.Lock()
@@ -120,7 +122,7 @@ func identityKey(i orchdomain.CompositeIdentity) string {
 }
 
 // refreshIdentity resolves the run's report group and refreshes its summary.
-func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, identity orchdomain.CompositeIdentity) {
+func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, statusRule teststatus.Rule, identity orchdomain.CompositeIdentity) {
 	if pool == nil {
 		return
 	}
@@ -135,13 +137,13 @@ func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logge
 		}
 		return
 	}
-	reports.RefreshGroupSummaryBestEffort(ctx, pool, logger, groupID)
+	reports.RefreshGroupSummaryBestEffortWithRule(ctx, pool, logger, groupID, statusRule)
 }
 
 // refreshReportGroupProjection refreshes now; used where freshness matters
 // (run begin, run completion) and the call is rare.
 func (h *Handlers) refreshReportGroupProjection(ctx context.Context, identity orchdomain.CompositeIdentity) {
-	refreshIdentity(ctx, h.Pool, h.Logger, identity)
+	refreshIdentity(ctx, h.Pool, h.Logger, h.StatusRule, identity)
 }
 
 // requestReportGroupProjection refreshes in the background when a
@@ -160,5 +162,5 @@ func (h *Handlers) refreshReportGroupProjectionByID(ctx context.Context, groupID
 	}
 	ctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	reports.RefreshGroupSummaryBestEffort(ctx, h.Pool, h.Logger, groupID)
+	reports.RefreshGroupSummaryBestEffortWithRule(ctx, h.Pool, h.Logger, groupID, h.StatusRule)
 }

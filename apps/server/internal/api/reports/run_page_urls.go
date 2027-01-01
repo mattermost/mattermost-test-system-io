@@ -1,6 +1,10 @@
 package reports
 
-import "net/url"
+import (
+	"net/url"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
+)
 
 func runPageHref(urlPath, ghRunID, ghRunAttempt string) string {
 	if urlPath == "" {
@@ -44,10 +48,15 @@ func containsByte(s string, c byte) bool {
 	return false
 }
 
-func passRatePercent(s *testStats) int {
+func passRatePercent(s *testStats, rule teststatus.Rule) int {
+	if teststatus.NormalizeRule(rule) == teststatus.RuleShared {
+		if s == nil {
+			return -1
+		}
+		return teststatus.PassRatePercent(s.Passed, s.Failed, s.Flaky)
+	}
 	if s == nil || s.Total <= 0 {
 		return -1
 	}
-	passed := s.Passed + s.Flaky
-	return (passed * 100) / s.Total
+	return ((s.Passed + s.Flaky) * 100) / s.Total
 }

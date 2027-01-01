@@ -1,8 +1,12 @@
 package htmlpage
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
 func TestRenderRunDispatch(t *testing.T) {
@@ -134,5 +138,117 @@ func TestPassRateDisplayRun(t *testing.T) {
 	}
 	if got := passRateDisplay(10, 0, 0); got != "100" {
 		t.Fatalf("got %q", got)
+	}
+	if got := passRateDisplay(8, 1, 1); got != "90" {
+		t.Fatalf("passRateDisplay(8,1,1) = %q, want 90", got)
+	}
+	// Live prod Row 1 regression: 1483 passed, 0 failed, 2 flaky, 65 skipped -> "100" / rate-perfect.
+	got := passRateDisplay(1483, 0, 2)
+	if got != "100" || passRateColorClass(got) != "rate-perfect" {
+		t.Fatalf("live prod Row 1 = (%q, %q), want (100, rate-perfect)", got, passRateColorClass(got))
+	}
+	if got := passRateDisplay(0, 0, 0); got != "" {
+		t.Fatalf("all-skipped = %q, want empty", got)
+	}
+	if got := passRateDisplay(9, 1, 0); got != "90" {
+		t.Fatalf("passRateDisplay(9,1,0) = %q, want 90", got)
+	}
+}
+
+func TestApplyRunSummaryAndAggregateUnitTests_CanonicalRules(t *testing.T) {
+	raw, err := json.Marshal([]orchTestCase{
+		{FullTitle: "spec > pass", Title: "pass", Status: "passed"},
+		{FullTitle: "spec > flaky", Title: "flaky", Status: "flaky"},
+		{FullTitle: "spec > pend", Title: "pend", Status: "pending"},
+		{FullTitle: "spec > unk", Title: "unk", Status: "unknown"},
+		{FullTitle: "   ", Title: "empty", Status: "passed"},
+		{FullTitle: "spec > nostatus", Title: "nostatus", Status: ""},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := orchestration.UnitView{
+		DispatchUnit: orchestration.DispatchUnit{State: orchestration.UnitStateCompletedFail},
+		Attempts: []orchestration.AttemptView{
+			{Attempt: orchestration.Attempt{TestCases: raw}},
+		},
+	}
+	gotShared := aggregateUnitTests(unit, teststatus.RuleShared)
+	if gotShared["spec > pass"] != statusPassed || gotShared["spec > flaky"] != statusFlaky ||
+		gotShared["spec > pend"] != statusSkipped || gotShared["spec > unk"] != statusFailed || gotShared["spec > nostatus"] != statusSkipped || len(gotShared) != 5 {
+		t.Fatalf("shared aggregateUnitTests = %v", gotShared)
+	}
+
+	gotLegacy := aggregateUnitTests(unit, teststatus.RuleLegacy)
+	if gotLegacy["spec > pass"] != statusPassed || gotLegacy["spec > flaky"] != statusPassed ||
+		gotLegacy["spec > pend"] != statusFailed || gotLegacy["spec > unk"] != statusFailed ||
+		gotLegacy["   "] != statusPassed || gotLegacy["spec > nostatus"] != statusFailed || len(gotLegacy) != 6 {
+		t.Fatalf("legacy aggregateUnitTests = %v", gotLegacy)
+	}
+
+	// Empty-spec failure (spec-did-not-run) has zero test cases but CompletedFail > 0.
+	emptyFailSnap := &orchestration.RunWithUnits{
+		Run: &orchestration.Run{
+			Status: orchestration.RunStatusCompleted,
+			Counts: orchestration.RunCounts{Total: 1, CompletedFail: 1},
+		},
+		Units: []orchestration.UnitView{
+			{DispatchUnit: orchestration.DispatchUnit{State: orchestration.UnitStateCompletedFail}},
+		},
+	}
+	sharedPage := RunPage{}
+	applyRunSummary(&sharedPage, emptyFailSnap, teststatus.RuleShared)
+	if sharedPage.TestStatus != statusFailed {
+		t.Fatalf("shared empty-spec failed run TestStatus = %q, want failed", sharedPage.TestStatus)
+	}
+	legacyPage := RunPage{}
+	applyRunSummary(&legacyPage, emptyFailSnap, teststatus.RuleLegacy)
+	if legacyPage.TestStatus != statusPassed {
+		t.Fatalf("legacy empty-spec failed run TestStatus = %q, want passed", legacyPage.TestStatus)
+	}
+
+	pendingAttempt := buildTestAttempt(testCaseEntry{tc: orchTestCase{Status: "pending"}}, 1, teststatus.RuleShared)
+	if pendingAttempt.StatusIcon != statusSkipped {
+		t.Fatalf("shared pending attempt icon = %q, want skipped", pendingAttempt.StatusIcon)
+	}
+	legacyPendingAttempt := buildTestAttempt(testCaseEntry{tc: orchTestCase{Status: "pending"}}, 1, teststatus.RuleLegacy)
+	if legacyPendingAttempt.StatusIcon != iconFail {
+		t.Fatalf("legacy pending attempt icon = %q, want fail", legacyPendingAttempt.StatusIcon)
+	}
+	unknownErr := "boom: worker sent unknown"
+	for _, st := range []string{"pending", "unknown", ""} {
+		got := buildTestAttempt(testCaseEntry{tc: orchTestCase{Status: st, ErrorMessage: &unknownErr}}, 1, teststatus.RuleLegacy)
+		if got.StatusIcon != iconFail || got.ErrorText != unknownErr {
+			t.Fatalf("legacy %q attempt = icon %q error %q, want fail icon with error details", st, got.StatusIcon, got.ErrorText)
+		}
+	}
+
+	// Verify applyRunSummary pass rate excludes skipped under both legacy and shared rules.
+	skippedRaw, err := json.Marshal([]orchTestCase{
+		{FullTitle: "s > p", Title: "p", Status: "passed"},
+		{FullTitle: "s > f", Title: "f", Status: "failed"},
+		{FullTitle: "s > sk1", Title: "sk1", Status: "skipped"},
+		{FullTitle: "s > sk2", Title: "sk2", Status: "skipped"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skippedSnap := &orchestration.RunWithUnits{
+		Run: &orchestration.Run{
+			Status: orchestration.RunStatusCompleted,
+			Counts: orchestration.RunCounts{Total: 1, CompletedFail: 1},
+		},
+		Units: []orchestration.UnitView{
+			{
+				DispatchUnit: orchestration.DispatchUnit{State: orchestration.UnitStateCompletedFail},
+				Attempts:     []orchestration.AttemptView{{Attempt: orchestration.Attempt{TestCases: skippedRaw}}},
+			},
+		},
+	}
+	var legSum, shrSum RunPage
+	applyRunSummary(&legSum, skippedSnap, teststatus.RuleLegacy)
+	applyRunSummary(&shrSum, skippedSnap, teststatus.RuleShared)
+	if legSum.PassRate != "50" || shrSum.PassRate != "50" {
+		t.Fatalf("applyRunSummary PassRate legacy=%q shared=%q, want 50 / 50", legSum.PassRate, shrSum.PassRate)
 	}
 }

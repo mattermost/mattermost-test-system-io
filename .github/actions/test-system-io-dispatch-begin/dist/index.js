@@ -26038,6 +26038,63 @@ function truncateDescription(s) {
   return `${s.slice(0, DESCRIPTION_MAX - 1)}\u2026`;
 }
 
+// src/context.ts
+var RUN_CONTEXT_KEYS = [
+  "stage",
+  "event_name",
+  "base_ref",
+  "head_ref",
+  "platform",
+  "server_version",
+  "app_version",
+  "edition"
+];
+function nonEmpty(value) {
+  const trimmed = typeof value === "string" ? value.trim() : void 0;
+  return trimmed ? trimmed : void 0;
+}
+function stripBlankRunContext(identity) {
+  for (const key of RUN_CONTEXT_KEYS) {
+    const val = identity[key];
+    if (typeof val !== "string") {
+      delete identity[key];
+      continue;
+    }
+    const trimmed = val.trim();
+    if (!trimmed) {
+      delete identity[key];
+    } else {
+      identity[key] = trimmed;
+    }
+  }
+}
+function resolveRunContext(inputs, identity, env = process.env) {
+  const out = {};
+  const pairs = [
+    ["stage", nonEmpty(inputs.stage) ?? nonEmpty(identity.stage)],
+    [
+      "event_name",
+      nonEmpty(inputs.eventName) ?? nonEmpty(identity.event_name) ?? nonEmpty(env.GITHUB_EVENT_NAME)
+    ],
+    [
+      "base_ref",
+      nonEmpty(inputs.baseRef) ?? nonEmpty(identity.base_ref) ?? nonEmpty(env.GITHUB_BASE_REF)
+    ],
+    [
+      "head_ref",
+      nonEmpty(inputs.headRef) ?? nonEmpty(identity.head_ref) ?? nonEmpty(env.GITHUB_HEAD_REF)
+    ],
+    ["platform", nonEmpty(inputs.platform) ?? nonEmpty(identity.platform)],
+    ["server_version", nonEmpty(inputs.serverVersion) ?? nonEmpty(identity.server_version)],
+    ["app_version", nonEmpty(inputs.appVersion) ?? nonEmpty(identity.app_version)],
+    ["edition", nonEmpty(inputs.edition) ?? nonEmpty(identity.edition)]
+  ];
+  for (const [key, val] of pairs) {
+    if (val !== void 0) out[key] = val;
+  }
+  return out;
+}
+
 // src/cypress.ts
 var fs3 = __toESM(require("fs"));
 var path = __toESM(require("path"));
@@ -26589,8 +26646,8 @@ var fs6 = __toESM(require("fs"));
 var path4 = __toESM(require("path"));
 var PLAYWRIGHT_DEFAULT_TEST_MATCH = ["**/*.{spec,test}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"];
 var PLAYWRIGHT_DEFAULT_TEST_DIR = ".";
-function discoverPlaywrightSpecs(playwrightDir, excludePaths = []) {
-  const cfg = readPlaywrightSpecConfig(playwrightDir);
+function discoverPlaywrightSpecs(playwrightDir, excludePaths = [], project = "") {
+  const cfg = readPlaywrightSpecConfig(playwrightDir, project);
   const seen = /* @__PURE__ */ new Set();
   for (const pattern of cfg.testMatch) {
     for (const match of fs6.globSync(pattern, { cwd: cfg.testDir })) {
@@ -26600,6 +26657,7 @@ function discoverPlaywrightSpecs(playwrightDir, excludePaths = []) {
       } catch {
         continue;
       }
+      if (matchesFile(abs, cfg.testIgnore)) continue;
       const rel = path4.relative(playwrightDir, abs).split(path4.sep).join("/");
       if (seen.has(rel)) continue;
       seen.add(rel);
@@ -26608,9 +26666,10 @@ function discoverPlaywrightSpecs(playwrightDir, excludePaths = []) {
   const isExcluded = (p) => excludePaths.some((ex) => p === ex || p.endsWith("/" + ex) || p.startsWith(ex));
   return [...seen].filter((p) => !isExcluded(p)).sort();
 }
-function readPlaywrightSpecConfig(playwrightDir) {
+function readPlaywrightSpecConfig(playwrightDir, project = "") {
   let testDirRel = PLAYWRIGHT_DEFAULT_TEST_DIR;
   let testMatch = [...PLAYWRIGHT_DEFAULT_TEST_MATCH];
+  let testIgnore = [];
   for (const name of [
     "playwright.config.ts",
     "playwright.config.js",
@@ -26619,21 +26678,373 @@ function readPlaywrightSpecConfig(playwrightDir) {
   ]) {
     const cfgPath = path4.join(playwrightDir, name);
     if (!fs6.existsSync(cfgPath)) continue;
-    const raw = fs6.readFileSync(cfgPath, "utf8");
-    const text = stripBlocks(raw, [
-      [/\bprojects\s*:\s*\[/, "[", "]"],
-      [/\buse\s*:\s*\{/, "{", "}"]
-    ]);
+    const raw = stripJSComments(fs6.readFileSync(cfgPath, "utf8"));
+    const text = topLevelConfigBody(raw);
     const dirVal = extractStringProp(text, "testDir");
     if (dirVal) testDirRel = dirVal;
     const matchVal = extractStringOrArrayProp2(text, "testMatch");
     if (matchVal.length > 0) testMatch = matchVal;
+    const projectBody = project ? findProjectBody(raw, project) : null;
+    let ignoreVal = projectBody === null ? void 0 : extractPatternProp(projectBody, "testIgnore");
+    if (ignoreVal === void 0) ignoreVal = extractPatternProp(text, "testIgnore");
+    if (ignoreVal === null) {
+      warning(
+        `${name}: testIgnore for project "${project}" is not string or regex literals; queuing its ignored specs too`
+      );
+    } else if (ignoreVal) testIgnore = ignoreVal;
     break;
   }
   return {
     testDir: path4.resolve(playwrightDir, testDirRel),
-    testMatch
+    testMatch,
+    testIgnore
   };
+}
+function matchesFile(abs, patterns) {
+  const unixPath = abs.split(path4.sep).join("/");
+  return patterns.some((p) => {
+    if (typeof p !== "string") {
+      p.lastIndex = 0;
+      return p.test(unixPath);
+    }
+    const glob = p.startsWith("**/") ? p : "**/" + p;
+    return path4.posix.matchesGlob(unixPath.toLowerCase(), glob.toLowerCase());
+  });
+}
+function topLevelConfigOpenIdx(raw) {
+  const m = /\b(?:export\s+default\b[^{;]*|module\.exports\s*=\s*(?:[A-Za-z_$][\w$]*\s*\(\s*)?)\{/.exec(
+    raw
+  );
+  return m ? m.index + m[0].length - 1 : null;
+}
+function topLevelConfigBody(raw) {
+  const openIdx = topLevelConfigOpenIdx(raw);
+  if (openIdx !== null) {
+    return extractDirectObjectBody(raw, openIdx).body;
+  }
+  return stripBlocks(raw, [
+    [/\bprojects\s*:\s*\[/, "[", "]"],
+    [/\buse\s*:\s*\{/, "{", "}"]
+  ]);
+}
+function extractDirectObjectBody(src, openIdx) {
+  let body = "";
+  let depth = 0;
+  let i = openIdx;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = ch;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const end = scanRegexLiteral(src, i);
+      if (depth === 1) body += src.slice(i, end);
+      lastSig = "/";
+      i = end;
+      continue;
+    }
+    if (ch === "{") {
+      depth++;
+      if (depth === 2) body += "{}";
+      lastSig = "{";
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      depth--;
+      if (depth === 0) return { body, closeIdx: i };
+      lastSig = "}";
+      i++;
+      continue;
+    }
+    if (depth === 1) body += ch;
+    if (ch !== " " && ch !== "	" && ch !== "\r") lastSig = ch;
+    i++;
+  }
+  return { body, closeIdx: src.length - 1 };
+}
+function scanQuotedLiteral(src, start) {
+  const quote = src[start];
+  let j = start + 1;
+  while (j < src.length) {
+    if (src[j] === "\\") {
+      j += 2;
+      continue;
+    }
+    if (src[j] === quote) return j + 1;
+    j++;
+  }
+  return j;
+}
+function scanRegexLiteral(src, start) {
+  let j = start + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const rc = src[j];
+    if (rc === "\\") {
+      j += 2;
+      continue;
+    }
+    if (rc === "[") inClass = true;
+    else if (rc === "]" && inClass) inClass = false;
+    else if (rc === "/" && !inClass) {
+      j++;
+      while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
+      return j;
+    } else if (rc === "\n") {
+      return j;
+    }
+    j++;
+  }
+  return j;
+}
+function skipWs(src, idx, endIdx) {
+  let i = idx;
+  while (i < endIdx && (src[i] === " " || src[i] === "	" || src[i] === "\r" || src[i] === "\n")) {
+    i++;
+  }
+  return i;
+}
+function findObjectPropValueStart(src, startIdx, endIdx, key) {
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let atKeyPos = true;
+  let lastSig = "";
+  let i = startIdx;
+  while (i < endIdx) {
+    const ch = src[i];
+    if (ch === " " || ch === "	" || ch === "\r" || ch === "\n") {
+      if (ch === "\n") lastSig = "\n";
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const litEnd = scanQuotedLiteral(src, i);
+      if (braceDepth === 0 && bracketDepth === 0 && atKeyPos) {
+        const ws = skipWs(src, litEnd, endIdx);
+        if (ws < endIdx && src[ws] === ":") {
+          if (src.slice(i + 1, litEnd - 1) === key) {
+            return skipWs(src, ws + 1, endIdx);
+          }
+          atKeyPos = false;
+          lastSig = ":";
+          i = ws + 1;
+          continue;
+        }
+      }
+      atKeyPos = false;
+      lastSig = ch;
+      i = litEnd;
+      continue;
+    }
+    if (ch === "`") {
+      const litEnd = scanQuotedLiteral(src, i);
+      atKeyPos = false;
+      lastSig = ch;
+      i = litEnd;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      const litEnd = scanRegexLiteral(src, i);
+      atKeyPos = false;
+      lastSig = "/";
+      i = litEnd;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      atKeyPos = false;
+      lastSig = "{";
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) braceDepth--;
+      atKeyPos = false;
+      lastSig = "}";
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      atKeyPos = false;
+      lastSig = "[";
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      if (bracketDepth > 0) bracketDepth--;
+      atKeyPos = false;
+      lastSig = "]";
+      i++;
+      continue;
+    }
+    if (braceDepth === 0 && bracketDepth === 0) {
+      if (ch === "," || ch === ";") {
+        atKeyPos = true;
+        lastSig = ch;
+        i++;
+        continue;
+      }
+      if (atKeyPos && /[A-Za-z_$]/.test(ch)) {
+        let idEnd = i + 1;
+        while (idEnd < endIdx && /[A-Za-z0-9_$]/.test(src[idEnd])) idEnd++;
+        const ws = skipWs(src, idEnd, endIdx);
+        if (ws < endIdx && src[ws] === ":") {
+          if (src.slice(i, idEnd) === key) {
+            return skipWs(src, ws + 1, endIdx);
+          }
+          atKeyPos = false;
+          lastSig = ":";
+          i = ws + 1;
+          continue;
+        }
+        atKeyPos = false;
+        lastSig = src[idEnd - 1];
+        i = idEnd;
+        continue;
+      }
+    }
+    atKeyPos = false;
+    lastSig = ch;
+    i++;
+  }
+  return null;
+}
+function findProjectBody(raw, project) {
+  const openIdx = topLevelConfigOpenIdx(raw);
+  let arrayStart = null;
+  let searchEnd = raw.length;
+  if (openIdx !== null) {
+    const { closeIdx } = extractDirectObjectBody(raw, openIdx);
+    searchEnd = closeIdx;
+    arrayStart = findObjectPropValueStart(raw, openIdx + 1, closeIdx, "projects");
+  } else {
+    arrayStart = findObjectPropValueStart(raw, 0, raw.length, "projects");
+  }
+  if (arrayStart === null || raw[arrayStart] !== "[") return null;
+  let i = arrayStart + 1;
+  let bracketDepth = 1;
+  let lastSig = "[";
+  while (i < searchEnd) {
+    const ch = raw[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i = scanQuotedLiteral(raw, i);
+      lastSig = ch;
+      continue;
+    }
+    if (ch === "/" && (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig))) {
+      i = scanRegexLiteral(raw, i);
+      lastSig = "/";
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      lastSig = "[";
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+      lastSig = "]";
+      i++;
+      continue;
+    }
+    if (ch === "{" && bracketDepth === 1) {
+      const obj = extractDirectObjectBody(raw, i);
+      if (extractStringProp(obj.body, "name") === project) {
+        return obj.body;
+      }
+      lastSig = "}";
+      i = obj.closeIdx + 1;
+      continue;
+    }
+    if (ch !== " " && ch !== "	" && ch !== "\r") lastSig = ch;
+    i++;
+  }
+  return null;
+}
+var PATTERN_LITERAL = /\s*(?:(['"`])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuvy]*))/y;
+function extractPatternProp(text, key) {
+  let pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return void 0;
+  const isArray = text[pos] === "[";
+  if (isArray) pos++;
+  const out = [];
+  for (; ; ) {
+    PATTERN_LITERAL.lastIndex = pos;
+    const t = PATTERN_LITERAL.exec(text);
+    if (!t) break;
+    try {
+      out.push(t[3] !== void 0 ? new RegExp(t[3], t[4]) : t[2]);
+    } catch {
+      return null;
+    }
+    pos = PATTERN_LITERAL.lastIndex;
+    if (!isArray) {
+      return /^\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+    }
+    const ws = /^\s*/.exec(text.slice(pos));
+    pos += ws ? ws[0].length : 0;
+    if (text[pos] === ",") {
+      pos++;
+      continue;
+    }
+    break;
+  }
+  return isArray && /^\s*\]\s*(?:,|}|$)/.test(text.slice(pos)) ? out : null;
+}
+function stripJSComments(src) {
+  let out = "";
+  let i = 0;
+  let lastSig = "";
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(src, i);
+      out += src.slice(i, end);
+      lastSig = ch;
+      i = end;
+      continue;
+    }
+    if (ch === "/") {
+      const next = src[i + 1];
+      if (next === "/") {
+        const nl = src.indexOf("\n", i + 2);
+        if (nl === -1) break;
+        out += "\n";
+        lastSig = "\n";
+        i = nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const end = src.indexOf("*/", i + 2);
+        if (end === -1) break;
+        out += " ";
+        i = end + 2;
+        continue;
+      }
+      if (lastSig === "" || ":,=([!&|?{};\n".includes(lastSig)) {
+        const end = scanRegexLiteral(src, i);
+        out += src.slice(i, end);
+        lastSig = "/";
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+    if (ch !== " " && ch !== "	" && ch !== "\r") {
+      lastSig = ch;
+    }
+    i++;
+  }
+  return out;
 }
 function stripBlocks(text, rules) {
   let out = text;
@@ -26657,21 +27068,38 @@ function stripBlocks(text, rules) {
   return out;
 }
 function extractStringProp(text, key) {
-  const re = new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`);
-  const m = re.exec(text);
-  return m ? m[1] : null;
+  const pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return null;
+  const m = /^(['"`])([^'"`]+)\1(?=\s*(?:,|}|$))/.exec(text.slice(pos));
+  return m ? m[2] : null;
 }
 function extractStringOrArrayProp2(text, key) {
-  const arrayRe = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`);
-  const arr = arrayRe.exec(text);
-  if (arr) {
-    const inner = arr[1] ?? "";
-    return [...inner.matchAll(/['"`]([^'"`]+)['"`]/g)].map((m) => m[1]);
+  let pos = findObjectPropValueStart(text, 0, text.length, key);
+  if (pos === null) return [];
+  if (text[pos] !== "[") {
+    const str = /^(['"`])((?:\\.|(?!\1)[^\\])*)\1(?=\s*(?:,|}|$))/.exec(text.slice(pos));
+    return str && str[2] ? [str[2]] : [];
   }
-  const stringRe = new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`);
-  const str = stringRe.exec(text);
-  if (str) return [str[1]];
-  return [];
+  pos++;
+  const out = [];
+  for (; ; ) {
+    pos = skipWs(text, pos, text.length);
+    const ch = text[pos];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const end = scanQuotedLiteral(text, pos);
+      if (end <= pos + 1 || text[end - 1] !== ch) return [];
+      const val = text.slice(pos + 1, end - 1);
+      if (val) out.push(val);
+      pos = skipWs(text, end, text.length);
+      if (text[pos] === ",") {
+        pos++;
+        continue;
+      }
+      break;
+    }
+    break;
+  }
+  return /^\s*\]\s*(?:,|}|$)/.test(text.slice(pos)) ? out : [];
 }
 
 // src/report_url.ts
@@ -26769,6 +27197,19 @@ async function run() {
     throw new Error(`composite-identity is not valid JSON: ${e.message}`);
   }
   normalizeCompositeIdentity(compositeIdentity);
+  const runContext = resolveRunContext(
+    {
+      stage: getInput("stage"),
+      eventName: getInput("event-name"),
+      baseRef: getInput("base-ref"),
+      headRef: getInput("head-ref"),
+      platform: getInput("platform"),
+      serverVersion: getInput("server-version"),
+      appVersion: getInput("app-version"),
+      edition: getInput("edition")
+    },
+    compositeIdentity
+  );
   const durations = durationBaseBranch && (framework === "playwright" || framework === "cypress") ? await loadDurationHints({
     baseURL,
     repository: compositeIdentity.repository,
@@ -26848,7 +27289,11 @@ async function run() {
     endGroup();
   } else {
     const playwrightDir = path5.resolve(repoDir, playwrightDirInput);
-    specs = discoverPlaywrightSpecs(playwrightDir, ["test_setup.ts", "specs/visual/"]);
+    specs = discoverPlaywrightSpecs(
+      playwrightDir,
+      ["test_setup.ts", "specs/visual/"],
+      playwrightProject
+    );
     if (specs.length === 0) {
       throw new Error(`no Playwright specs found under ${playwrightDir}`);
     }
@@ -26866,6 +27311,7 @@ async function run() {
   setSecret(bearer);
   const beginBody = {
     ...compositeIdentity,
+    ...runContext,
     framework,
     lease_timeout_ms: leaseTimeoutMs,
     idle_timeout_ms: idleTimeoutMs,
@@ -26903,7 +27349,9 @@ async function run() {
     {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
-      body: JSON.stringify(identityForReports(compositeIdentity, framework, totalReportsExpected))
+      body: JSON.stringify(
+        identityForReports(compositeIdentity, framework, totalReportsExpected, runContext)
+      )
     },
     "reports/begin"
   );
@@ -26963,7 +27411,7 @@ async function loadDurationHints(opts) {
     return /* @__PURE__ */ new Map();
   }
 }
-function identityForReports(c, framework, totalReportsExpected) {
+function identityForReports(c, framework, totalReportsExpected, runContext) {
   const body = {
     repository: c.repository,
     commit: c.commit_sha,
@@ -26972,7 +27420,8 @@ function identityForReports(c, framework, totalReportsExpected) {
     framework,
     name: c.name,
     branch: c.branch,
-    total_reports_expected: totalReportsExpected
+    total_reports_expected: totalReportsExpected,
+    ...runContext
   };
   if (c.gh_pr_number != null) body.gh_pr_number = c.gh_pr_number;
   return body;
@@ -26999,6 +27448,7 @@ function normalizeCompositeIdentity(c) {
       delete c.gh_pr_number;
     }
   }
+  stripBlankRunContext(c);
 }
 
 // src/index.ts

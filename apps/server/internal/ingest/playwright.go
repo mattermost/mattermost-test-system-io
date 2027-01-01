@@ -1,7 +1,9 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"time"
 )
 
@@ -18,11 +20,13 @@ type playwrightSuite struct {
 
 type playwrightSpec struct {
 	Title string           `json:"title"`
+	Tags  []string         `json:"tags"`
 	Tests []playwrightTest `json:"tests"`
 }
 
 type playwrightTest struct {
 	ProjectName string                 `json:"projectName"`
+	Annotations []json.RawMessage      `json:"annotations"`
 	Results     []playwrightTestResult `json:"results"`
 	Status      string                 `json:"status"`
 }
@@ -31,7 +35,9 @@ type playwrightTestResult struct {
 	Status      string                 `json:"status"`
 	Duration    int64                  `json:"duration"`
 	Errors      []playwrightError      `json:"errors"`
+	Error       *playwrightError       `json:"error"`
 	Retry       int                    `json:"retry"`
+	Annotations []json.RawMessage      `json:"annotations"`
 	Attachments []playwrightAttachment `json:"attachments"`
 	StartTime   string                 `json:"startTime"`
 }
@@ -92,25 +98,39 @@ func walkPlaywrightSuite(
 
 	var cases []ExtractedCase
 	for _, spec := range s.Specs {
+		tags := mergeTags(spec.Tags)
 		for _, t := range spec.Tests {
+			var project *string
+			if t.ProjectName != "" {
+				p := t.ProjectName
+				project = &p
+			}
 			for _, res := range t.Results {
 				tc := ExtractedCase{
-					Title:      spec.Title,
-					FullTitle:  combine(fullPrefix, spec.Title),
-					Status:     mapPlaywrightStatus(res.Status),
-					Outcome:    playwrightOutcome(t.Status),
-					DurationMs: res.Duration,
-					RetryCount: res.Retry,
-					Sequence:   *seq,
+					Title:       spec.Title,
+					FullTitle:   combine(fullPrefix, spec.Title),
+					Status:      mapPlaywrightStatus(res.Status),
+					DurationMs:  res.Duration,
+					RetryCount:  res.Retry,
+					Project:     project,
+					Tags:        tags,
+					Annotations: mergeAnnotations(t.Annotations, res.Annotations),
+					Sequence:    *seq,
 				}
 				*seq++
+				var pwErr *playwrightError
 				if len(res.Errors) > 0 {
-					msg := res.Errors[0].Message
-					if msg == "" {
-						msg = res.Errors[0].Stack
-					}
-					if msg != "" {
+					pwErr = &res.Errors[0]
+				} else if res.Error != nil {
+					pwErr = res.Error
+				}
+				if pwErr != nil {
+					if msg := firstNonEmpty(pwErr.Message, pwErr.Stack); msg != "" {
 						tc.ErrorMessage = &msg
+					}
+					if pwErr.Stack != "" {
+						stk := pwErr.Stack
+						tc.ErrorStack = &stk
 					}
 				}
 				if res.StartTime != "" {
@@ -150,6 +170,63 @@ func walkPlaywrightSuite(
 	return out
 }
 
+func mergeTags(groups ...[]string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	for _, g := range groups {
+		for _, tag := range g {
+			if tag == "" {
+				continue
+			}
+			if _, ok := seen[tag]; ok {
+				continue
+			}
+			seen[tag] = struct{}{}
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+func mergeAnnotations(groups ...[]json.RawMessage) []json.RawMessage {
+	var out []json.RawMessage
+	seen := map[string]struct{}{}
+	for _, g := range groups {
+		for _, raw := range g {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			var v map[string]any
+			if err := dec.Decode(&v); err != nil || v == nil {
+				continue
+			}
+			var trailing any
+			if err := dec.Decode(&trailing); err != io.EOF {
+				continue
+			}
+			// Dedup on canonical numbers ({"id":1} == {"id":1.0}) but keep the first spelling.
+			cv, ok := canonicalJSONValue(v)
+			if !ok {
+				continue
+			}
+			key, err := json.Marshal(cv)
+			if err != nil {
+				continue
+			}
+			canon, err := json.Marshal(v)
+			if err != nil {
+				continue
+			}
+			k := string(key)
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			out = append(out, canon)
+		}
+	}
+	return out
+}
+
 // mapPlaywrightStatus normalizes Playwright's per-result status to our enum.
 // Playwright emits: passed, failed, skipped, timedOut, interrupted. Each row is
 // one attempt and keeps that attempt's own status, as Detox's retries do: a test
@@ -161,25 +238,17 @@ func mapPlaywrightStatus(resultStatus string) string {
 		return StatusPassed
 	case "failed", "unexpected":
 		return StatusFailed
-	case StatusSkipped, cypressStatePending:
+	case StatusFlaky:
+		return StatusFlaky
+	case "", StatusSkipped, cypressStatePending:
 		return StatusSkipped
 	case "timedOut":
 		return StatusTimedOut
 	case "interrupted":
 		return StatusInterrupted
 	default:
-		return StatusPassed
+		return StatusFailed
 	}
-}
-
-// playwrightOutcome keeps Playwright's test-level "flaky" verdict. The attempts
-// alone can't always give it: a test.fail() test that passed and then failed is
-// flaky to Playwright, though its last attempt failed.
-func playwrightOutcome(testStatus string) string {
-	if testStatus == StatusFlaky {
-		return StatusFlaky
-	}
-	return ""
 }
 
 func combine(prefix, title string) string {

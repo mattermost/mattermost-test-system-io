@@ -1,6 +1,10 @@
 package ingest
 
-import "testing"
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+)
 
 func TestExtractPlaywright_RetryAttempts(t *testing.T) {
 	type attempt struct {
@@ -37,6 +41,12 @@ func TestExtractPlaywright_RetryAttempts(t *testing.T) {
 			test:       `{"status":"flaky","expectedStatus":"failed","results":[{"status":"passed","retry":0},{"status":"failed","retry":1,"errors":[{"message":"Error: expected"}]}]}`,
 			attempts:   []attempt{{"passed", 0, ""}, {"failed", 1, "Error: expected"}},
 			wantCounts: [4]int{0, 0, 1, 1},
+		},
+		{
+			name:       "a test.fail() test with status=flaky whose attempts all failed is failed",
+			test:       `{"status":"flaky","expectedStatus":"failed","results":[{"status":"timedOut","retry":0},{"status":"failed","retry":1,"errors":[{"message":"Error: expected"}]}]}`,
+			attempts:   []attempt{{"timedOut", 0, ""}, {"failed", 1, "Error: expected"}},
+			wantCounts: [4]int{0, 1, 0, 1},
 		},
 		{
 			name:       "failed on every attempt is one failure",
@@ -82,5 +92,229 @@ func TestCountStatuses_FlakyStatusWithoutOutcome(t *testing.T) {
 	})
 	if flaky != 1 || unique != 1 {
 		t.Fatalf("flaky=%d unique=%d, want 1 and 1", flaky, unique)
+	}
+}
+
+func TestCountStatuses_CanonicalRules(t *testing.T) {
+	passed, failed, skipped, flaky, unique := countStatuses([]ExtractedCase{
+		{Title: "p", FullTitle: "s > p", Status: StatusPassed},
+		{Title: "fl", FullTitle: "s > fl", Status: StatusPassed},
+		{Title: "fl", FullTitle: "s > fl", Status: StatusFailed},
+		{Title: "int", FullTitle: "s > int", Status: StatusInterrupted},
+		{Title: "unk", FullTitle: "s > unk", Status: "unknown"},
+		{Title: "pend", FullTitle: "s > pend", Status: "pending"},
+		{Title: "notitle", FullTitle: "   ", Status: StatusPassed},
+		{Title: "nostatus", FullTitle: "s > nostatus", Status: ""},
+	})
+	if passed != 1 || failed != 2 || skipped != 2 || flaky != 1 || unique != 6 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 1/2/2/1/6", passed, failed, skipped, flaky, unique)
+	}
+	if got := mapPlaywrightStatus("pending"); got != StatusSkipped {
+		t.Fatalf("mapPlaywrightStatus(pending) = %q, want skipped", got)
+	}
+	if got := mapPlaywrightStatus("unknown"); got != StatusFailed {
+		t.Fatalf("mapPlaywrightStatus(unknown) = %q, want failed", got)
+	}
+	if got := mapPlaywrightStatus(""); got != StatusSkipped {
+		t.Fatalf("mapPlaywrightStatus(blank) = %q, want skipped", got)
+	}
+	if got := mapPlaywrightStatus("bogus"); got != StatusFailed {
+		t.Fatalf("mapPlaywrightStatus(bogus) = %q, want failed", got)
+	}
+	if got := detoxStatus(""); got != StatusSkipped {
+		t.Fatalf("detoxStatus(blank) = %q, want skipped", got)
+	}
+	if got := cypressStatus(cypressTest{}); got != StatusSkipped {
+		t.Fatalf("cypressStatus(blank) = %q, want skipped", got)
+	}
+	if got := detoxStatus("unknown"); got != StatusFailed {
+		t.Fatalf("detoxStatus(unknown) = %q, want failed", got)
+	}
+	if got := cypressStatus(cypressTest{State: "unknown"}); got != StatusFailed {
+		t.Fatalf("cypressStatus(unknown) = %q, want failed", got)
+	}
+	if got := cypressStatus(cypressTest{State: StatusTimedOut}); got != StatusTimedOut {
+		t.Fatalf("cypressStatus(timedOut) = %q, want timedOut", got)
+	}
+	if got := cypressStatus(cypressTest{State: StatusInterrupted}); got != StatusInterrupted {
+		t.Fatalf("cypressStatus(interrupted) = %q, want interrupted", got)
+	}
+}
+
+func TestCountStatuses_CrossProjectDoesNotHideFailure(t *testing.T) {
+	chr := "chromium"
+	ff := "firefox"
+	passed, failed, skipped, flaky, unique := countStatuses([]ExtractedCase{
+		// chromium passes, firefox fails -> failed (not flaky)
+		{Title: "login", FullTitle: "s > login", Project: &chr, Status: StatusPassed, RetryCount: 0},
+		{Title: "login", FullTitle: "s > login", Project: &ff, Status: StatusFailed, RetryCount: 0},
+		// chromium retries and passes (flaky), firefox fails -> failed
+		{Title: "save", FullTitle: "s > save", Project: &chr, Status: StatusFailed, RetryCount: 0},
+		{Title: "save", FullTitle: "s > save", Project: &chr, Status: StatusPassed, RetryCount: 1},
+		{Title: "save", FullTitle: "s > save", Project: &ff, Status: StatusFailed, RetryCount: 0},
+		// chromium retries and passes (flaky), firefox passes -> flaky
+		{Title: "edit", FullTitle: "s > edit", Project: &chr, Status: StatusFailed, RetryCount: 0},
+		{Title: "edit", FullTitle: "s > edit", Project: &chr, Status: StatusPassed, RetryCount: 1},
+		{Title: "edit", FullTitle: "s > edit", Project: &ff, Status: StatusPassed, RetryCount: 0},
+	})
+	if passed != 0 || failed != 2 || skipped != 0 || flaky != 1 || unique != 3 {
+		t.Fatalf("counts p=%d f=%d s=%d fl=%d u=%d, want 0/2/0/1/3", passed, failed, skipped, flaky, unique)
+	}
+}
+
+func TestExtractPlaywright_MetadataAndErrors(t *testing.T) {
+	body := []byte(`{
+		"suites": [{
+			"title": "auth.spec.ts",
+			"file": "auth.spec.ts",
+			"tags": ["@suite-file"],
+			"suites": [{
+				"title": "Login",
+				"tags": ["@suite-nested"],
+				"specs": [{
+					"title": "logs in",
+					"tags": ["smoke", "fast"],
+					"tests": [{
+						"projectName": "chromium",
+						"tags": ["@test-level"],
+						"annotations": [
+							{"type": "issue", "description": "SEC-1"},
+							{"type": "slow"}
+						],
+						"status": "unexpected",
+						"results": [
+							{
+								"status": "failed",
+								"retry": 0,
+								"annotations": [
+									{"description": "SEC-1", "type": "issue"},
+									{"type": "retry-note", "description": "first"}
+								],
+								"errors": [{"message": "Error: boom\n    at auth.spec.ts:10:3", "stack": "Error: boom\n    at auth.spec.ts:10:3", "location": {"file": "auth.spec.ts", "line": 10, "column": 3}}]
+							},
+							{
+								"status": "failed",
+								"retry": 1,
+								"error": {"message": "Error: singular boom\n    at auth.spec.ts:12:3", "stack": "Error: singular boom\n    at auth.spec.ts:12:3", "location": {"file": "auth.spec.ts", "line": 12, "column": 3}}
+							}
+						]
+					}]
+				}]
+			}]
+		}]
+	}`)
+
+	seq := 0
+	suites := extractPlaywright(body, &seq)
+	if len(suites) != 1 || len(suites[0].Cases) != 2 {
+		t.Fatalf("got %d suites, want 1 suite with 2 cases", len(suites))
+	}
+
+	wantTags := []string{"smoke", "fast"}
+	for i, c := range suites[0].Cases {
+		if c.Project == nil || *c.Project != "chromium" {
+			t.Errorf("case %d: project = %v, want chromium", i, c.Project)
+		}
+		if !reflect.DeepEqual(c.Tags, wantTags) {
+			t.Errorf("case %d: tags = %v, want %v", i, c.Tags, wantTags)
+		}
+	}
+
+	c0 := suites[0].Cases[0]
+	if len(c0.Annotations) != 3 {
+		t.Errorf("case 0: annotations len = %d, want 3 (deduped test + result): %s", len(c0.Annotations), c0.Annotations)
+	}
+	if c0.ErrorMessage == nil || *c0.ErrorMessage != "Error: boom\n    at auth.spec.ts:10:3" {
+		t.Errorf("case 0: error_message = %v, want boom message", c0.ErrorMessage)
+	}
+	if c0.ErrorStack == nil || *c0.ErrorStack != "Error: boom\n    at auth.spec.ts:10:3" {
+		t.Errorf("case 0: error_stack = %v, want boom stack", c0.ErrorStack)
+	}
+
+	c1 := suites[0].Cases[1]
+	if len(c1.Annotations) != 2 {
+		t.Errorf("case 1: annotations len = %d, want 2", len(c1.Annotations))
+	}
+	if c1.ErrorMessage == nil || *c1.ErrorMessage != "Error: singular boom\n    at auth.spec.ts:12:3" {
+		t.Errorf("case 1: error_message = %v, want singular boom", c1.ErrorMessage)
+	}
+	if c1.ErrorStack == nil || *c1.ErrorStack != "Error: singular boom\n    at auth.spec.ts:12:3" {
+		t.Errorf("case 1: error_stack = %v, want singular boom stack", c1.ErrorStack)
+	}
+}
+
+func TestExtractPlaywright_MinimalBackwardCompat(t *testing.T) {
+	seq := 0
+	suites := extractPlaywright([]byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[{"status":"expected","results":[{"status":"passed","retry":0}]}]}]}]}`), &seq)
+	if len(suites) != 1 || len(suites[0].Cases) != 1 {
+		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
+	}
+	if c := suites[0].Cases[0]; c.Project != nil || len(c.Tags) != 0 || len(c.Annotations) != 0 || c.ErrorStack != nil {
+		t.Errorf("unexpected metadata on minimal payload: %+v", c)
+	}
+}
+
+func TestExtractPlaywright_StackOnlyErrorFallback(t *testing.T) {
+	seq := 0
+	suites := extractPlaywright([]byte(`{"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[{"title":"t","tests":[{"status":"unexpected","results":[{"status":"failed","retry":0,"errors":[{"message":"","stack":"Error: stack only\n    at a.spec.ts:5:1"}]}]}]}]}]}`), &seq)
+	if len(suites) != 1 || len(suites[0].Cases) != 1 {
+		t.Fatalf("got %d suites, want 1 suite with 1 case", len(suites))
+	}
+	c := suites[0].Cases[0]
+	if c.ErrorMessage == nil || *c.ErrorMessage != "Error: stack only\n    at a.spec.ts:5:1" {
+		t.Errorf("error_message = %v, want stack fallback", c.ErrorMessage)
+	}
+	if c.ErrorStack == nil || *c.ErrorStack != "Error: stack only\n    at a.spec.ts:5:1" {
+		t.Errorf("error_stack = %v, want stack", c.ErrorStack)
+	}
+}
+
+func TestMergeAnnotations_SkipsNonObjects(t *testing.T) {
+	got := mergeAnnotations(
+		[]json.RawMessage{
+			json.RawMessage(`null`),
+			json.RawMessage(`"str"`),
+			json.RawMessage(`123`),
+			json.RawMessage(`true`),
+			json.RawMessage(`["arr"]`),
+			json.RawMessage(`{invalid`),
+			json.RawMessage(`{"type":"trailing"}{"extra":1}`),
+			json.RawMessage(`{"type":"issue","description":"SEC-1","id":9007199254740993}`),
+		},
+		[]json.RawMessage{
+			json.RawMessage(`{"description":"SEC-1","id":9007199254740993,"type":"issue"}`),
+			json.RawMessage(`{"type":"slow"}`),
+		},
+	)
+	want := []string{
+		`{"description":"SEC-1","id":9007199254740993,"type":"issue"}`,
+		`{"type":"slow"}`,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d (%s), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if string(got[i]) != want[i] {
+			t.Errorf("got[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+func TestMergeAnnotations_CanonicalNumberDedupAndRange(t *testing.T) {
+	got := mergeAnnotations([]json.RawMessage{
+		json.RawMessage(`{"id":1}`),
+		json.RawMessage(`{"id":1.0}`),
+		json.RawMessage(`{"id":1e0}`),
+		json.RawMessage(`{"id":9007199254740993}`),
+		json.RawMessage(`{"id":9007199254740992}`),
+		json.RawMessage(`{"id":[{"n":1e200000}]}`),
+	})
+	want := []string{`{"id":1}`, `{"id":9007199254740993}`, `{"id":9007199254740992}`}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d (%s), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if string(got[i]) != want[i] {
+			t.Errorf("got[%d] = %s, want %s", i, got[i], want[i])
+		}
 	}
 }

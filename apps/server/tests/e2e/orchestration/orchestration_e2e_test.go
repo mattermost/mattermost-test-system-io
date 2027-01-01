@@ -4,9 +4,16 @@
 package orchestratione2e
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"sort"
+	"sync"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 )
 
 // TestOrchestrationHappyPath drives the entire User-Story-1 flow against the
@@ -167,5 +174,87 @@ func TestOrchestrationHappyPath(t *testing.T) {
 		fc["completed_pass"] != 6 || fc["completed_fail"] != 0 ||
 		fc["completed_skipped"] != 0 || fc["abandoned"] != 0 {
 		t.Fatalf("final counts = %s, want pass=6, all others 0", fmtCounts(fc))
+	}
+}
+
+// TestConcurrentAtomicCheckoutsNoDeadlock launches simultaneous AtomicCheckout
+// calls from multiple workers against the same run to guard against Postgres
+// 40P01 deadlocks between insertLeaseTx's FK FOR KEY SHARE lock and the
+// counter recount lock on orchestration_runs.
+func TestConcurrentAtomicCheckoutsNoDeadlock(t *testing.T) {
+	env, tok := startEnv(t)
+
+	const numWorkers = 12
+	units := make([]string, numWorkers)
+	for i := range units {
+		units[i] = fmt.Sprintf("tests/concurrent-%02d.spec.ts", i)
+	}
+	beginResp := postJSON(t, env, tok, "/api/v1/orchestration/begin", beginRunBody(units, nil))
+	expectStatus(t, beginResp, http.StatusCreated)
+
+	store := &orchestration.Store{Pool: env.Pool}
+	id := orchestration.CompositeIdentity{
+		Repository:   defaultRepository,
+		CommitSHA:    defaultCommit,
+		GHRunID:      defaultGHRunID,
+		Name:         defaultName,
+		GHRunAttempt: defaultRunAttempt,
+		Framework:    orchestration.FrameworkPlaywright,
+	}
+
+	ctx := context.Background()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, numWorkers)
+	leasedIDs := make(chan uuid.UUID, numWorkers)
+
+	for i := 0; i < numWorkers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			worker := orchestration.WorkerIdentity{
+				GHJobName: fmt.Sprintf("playwright-shard-%02d", idx),
+				GHJobID:   fmt.Sprintf("concurrent-job-%02d", idx),
+			}
+			lease, gotUnits, _, err := store.AtomicCheckout(ctx, id, worker, 1)
+			if err != nil {
+				errs <- fmt.Errorf("worker %d checkout: %w", idx, err)
+				return
+			}
+			if lease == nil || len(gotUnits) != 1 {
+				errs <- fmt.Errorf("worker %d got lease=%v units=%d, want 1 unit", idx, lease, len(gotUnits))
+				return
+			}
+			leasedIDs <- gotUnits[0].ID
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errs)
+	close(leasedIDs)
+
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	seen := map[uuid.UUID]bool{}
+	for uid := range leasedIDs {
+		if seen[uid] {
+			t.Fatalf("unit %s leased to multiple workers", uid)
+		}
+		seen[uid] = true
+	}
+	if len(seen) != numWorkers {
+		t.Fatalf("leased %d distinct units, want %d", len(seen), numWorkers)
+	}
+
+	run, err := store.FindRunByIdentity(ctx, id)
+	if err != nil {
+		t.Fatalf("FindRunByIdentity: %v", err)
+	}
+	if run.Counts.Pending != 0 || run.Counts.Leased != numWorkers {
+		t.Fatalf("run counts = %+v, want pending=0 leased=%d", run.Counts, numWorkers)
 	}
 }

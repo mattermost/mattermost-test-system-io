@@ -11,6 +11,7 @@
 import * as fs from "node:fs";
 import * as core from "@actions/core";
 import { fetchWithAuthRetry, getBearer } from "./auth";
+import type { RunContext } from "./context";
 import { shardJsonParts, shardScreenshotParts } from "./shard";
 import type {
   CompositeIdentity,
@@ -26,6 +27,7 @@ export interface UploadConfig {
   ghJobName: string;
   framework: string;
   compositeIdentity: CompositeIdentity;
+  runContext?: RunContext;
   /** Scrubbed out of the uploaded screenshot paths (a test title can name them). */
   redactNeedles: string[];
 }
@@ -48,7 +50,7 @@ export async function uploadShard(
   }
 
   const regBody: Record<string, unknown> = {
-    ...identityFields(cfg.compositeIdentity, cfg.framework),
+    ...identityFields(cfg.compositeIdentity, cfg.framework, cfg.runContext),
     gh_job_id: cfg.ghJobId,
     gh_job_name: cfg.ghJobName,
     json_files: jsonParts.map((p) => ({ path: p.relPath, size: p.size })),
@@ -115,7 +117,11 @@ async function uploadMultipart(
   }
 }
 
-function identityFields(c: CompositeIdentity, framework: string): Record<string, unknown> {
+function identityFields(
+  c: CompositeIdentity,
+  framework: string,
+  runContext?: RunContext,
+): Record<string, unknown> {
   const body: Record<string, unknown> = {
     repository: c.repository,
     commit: c.commit_sha,
@@ -124,6 +130,7 @@ function identityFields(c: CompositeIdentity, framework: string): Record<string,
     framework,
     name: c.name,
     branch: c.branch,
+    ...runContext,
   };
   if (c.gh_pr_number != null) body.gh_pr_number = c.gh_pr_number;
   return body;

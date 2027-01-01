@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/verdicts"
 )
 
@@ -299,6 +302,7 @@ type testGroupMeta struct {
 }
 
 type testAttemptRec struct {
+	project  string
 	platform string
 	status   string
 	retry    int
@@ -408,7 +412,7 @@ func (s *Store) loadTestCandidateCommitKeys(
 		 WHERE c.test_id = `+testPH+`
 		   AND c.metric_date >= `+fromPH+`
 		   AND c.metric_date <= `+toPH+cFilters+`
-		 GROUP BY c.repository, c.commit_sha, c.lane, c.platform
+		 GROUP BY c.repository, c.commit_sha, c.lane
 		 ORDER BY seen_at DESC
 		 LIMIT 60
 	`, b.args...)
@@ -550,6 +554,7 @@ func (s *Store) loadTestScopedAttemptsQ(
 	tcRows, err := q.Query(ctx, `
 		SELECT r.report_group_id,
 		       COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), ''),
+		       COALESCE(tc.project, ''),
 		       tc.status,
 		       tc.retry_count,
 		       tc.signature_id
@@ -570,16 +575,17 @@ func (s *Store) loadTestScopedAttemptsQ(
 	sigOccMap := map[uuid.UUID]int{}
 	for tcRows.Next() {
 		var gid uuid.UUID
-		var plat, status string
+		var plat, project, status string
 		var retry int
 		var sigID *uuid.UUID
-		if err := tcRows.Scan(&gid, &plat, &status, &retry, &sigID); err != nil {
+		if err := tcRows.Scan(&gid, &plat, &project, &status, &retry, &sigID); err != nil {
 			return nil, nil, err
 		}
 		if platformFilter != "" && plat != platformFilter {
 			continue
 		}
 		attemptsByGroup[gid] = append(attemptsByGroup[gid], testAttemptRec{
+			project:  project,
 			platform: plat,
 			status:   status,
 			retry:    retry,
@@ -593,37 +599,28 @@ func (s *Store) loadTestScopedAttemptsQ(
 }
 
 func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFilter string) (TestDetailRunPoint, bool) {
-	var hasPass, hasFail, hasFlaky, hasSkip bool
 	parts := make([]string, 0, len(atts))
 	sigSet := map[string]struct{}{}
+	statuses := map[string][]string{} // retry chain per project and platform
+	linkPlat := platformFilter
+	if linkPlat == "" && len(atts) > 0 {
+		linkPlat = atts[0].platform
+	}
 	for _, a := range atts {
 		parts = append(parts, fmt.Sprintf("a%d:%s", a.retry+1, a.status))
-		switch strings.TrimSpace(strings.ToLower(a.status)) {
-		case testOutcomePassed:
-			hasPass = true
-		case TestStateFlaky:
-			hasFlaky = true
-		case testOutcomeSkipped, "pending", "":
-			hasSkip = true
-		default:
-			hasFail = true
+		slice := a.project + "\x00" + a.platform
+		statuses[slice] = append(statuses[slice], strings.TrimSpace(a.status))
+		if platformFilter == "" && a.platform != linkPlat {
+			linkPlat = "" // attempts span platforms, so no single filter shows them all
 		}
 		if a.sigID != nil && *a.sigID != uuid.Nil {
 			sigSet[a.sigID.String()] = struct{}{}
 		}
 	}
-	outcome := testOutcomePassed
-	affected := false
-	switch {
-	case hasFlaky || (hasPass && hasFail):
-		outcome = TestStateFlaky
-		affected = true
-	case hasFail:
-		outcome = testOutcomeFailed
-		affected = true
-	case !hasPass && hasSkip:
-		outcome = testOutcomeSkipped
-	}
+	outcome := teststatus.CombineProjectVerdicts(slices.Collect(maps.Keys(statuses)), func(slice string) string {
+		return teststatus.TestVerdict(statuses[slice], false)
+	})
+	affected := outcome == testOutcomeFailed || outcome == TestStateFlaky
 
 	shortSHA := gm.commitSHA
 	if len(shortSHA) > 7 {
@@ -647,12 +644,12 @@ func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFi
 		plat = platformFilter
 	}
 	reportURL := buildRunURL(gm.repo, gm.rawBranch, gm.commitSHA, gm.lane, gm.runGroup, gm.ghRunID, gm.ghAttempt)
-	if reportURL != "/" && plat != "" && !strings.Contains(reportURL, "platform=") {
+	if reportURL != "/" && linkPlat != "" && !strings.Contains(reportURL, "platform=") {
 		sep := "?"
 		if strings.Contains(reportURL, "?") {
 			sep = "&"
 		}
-		reportURL += sep + "platform=" + url.QueryEscape(plat)
+		reportURL += sep + "platform=" + url.QueryEscape(linkPlat)
 	}
 
 	return TestDetailRunPoint{

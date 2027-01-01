@@ -266,6 +266,18 @@ func (s *Store) populateFlakyLastRunURLs(
 		         COALESCE((gr.test_counts -> u.test_id::text ->> 'fail')::int, 0) > 0
 		      OR COALESCE((gr.test_counts -> u.test_id::text ->> 'flaky')::int, 0) > 0
 		   )
+		   -- test_counts has no project, so the failing attempt itself must belong to this one.
+		   AND EXISTS (
+		         SELECT 1
+		           FROM reports r
+		           JOIN suites s ON s.report_id = r.id
+		           JOIN test_cases tc ON tc.suite_id = s.id
+		          WHERE r.report_group_id = rg.id
+		            AND COALESCE(NULLIF(r.platform, ''), NULLIF(rg.platform, ''), '') = u.platform
+		            AND tc.test_id = u.test_id
+		            AND COALESCE(tc.project, '') = u.project
+		            AND COALESCE(tc.status, '') NOT IN ('passed', 'skipped', 'pending', '')
+		   )
 		 ORDER BY u.test_id, u.project, u.platform, rg.repository, rg.commit_sha, rg.name,
 		          rg.created_at DESC
 	`, b.args...)

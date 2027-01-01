@@ -558,14 +558,17 @@ func (s *Store) queryMetricDurationLaneRows(
 		if err := rows.Scan(&repo, &lane, &totRuns, &orchRuns, &p50, &sampleCnt); err != nil {
 			return nil, nil, nil, err
 		}
-		val := ComputePRRunTimeMedian(p50, sampleCnt)
-		if orchRuns == 0 || sampleCnt == 0 || val == nil {
+		if orchRuns == 0 {
 			if totRuns > 0 {
 				unorchRepoSet[repo] = struct{}{}
 			}
 			continue
 		}
 		orchRepoSet[repo] = struct{}{}
+		val := ComputePRRunTimeMedian(p50, sampleCnt)
+		if val == nil {
+			continue // orchestrated, but no finished run to time yet
+		}
 		pending = append(pending, rawDurLane{repo: repo, lane: lane, sampleCnt: sampleCnt, val: val})
 	}
 	if err := rows.Err(); err != nil {

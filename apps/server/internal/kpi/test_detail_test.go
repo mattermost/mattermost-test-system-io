@@ -51,6 +51,35 @@ func TestBuildTestDetailRunPoint_PlatformFilterOverridesGroupPlatform(t *testing
 	if unfiltered.Platform != "android" {
 		t.Fatalf("unfiltered Platform = %q, want android", unfiltered.Platform)
 	}
+	if unfiltered.ReportURL != wantURL {
+		t.Fatalf("unfiltered ReportURL = %q, want the attempts' platform %q", unfiltered.ReportURL, wantURL)
+	}
+
+	mixed, _ := buildTestDetailRunPoint(gm, append(atts, testAttemptRec{platform: "android", status: testOutcomePassed}), "")
+	if strings.Contains(mixed.ReportURL, "platform=") {
+		t.Fatalf("ReportURL across platforms = %q, want no platform filter", mixed.ReportURL)
+	}
+}
+
+func TestBuildTestDetailRunPoint_ClassifiesEachProjectAndPlatform(t *testing.T) {
+	rec := func(project, platform, status string, retry int) testAttemptRec {
+		return testAttemptRec{project: project, platform: platform, status: status, retry: retry}
+	}
+	for _, tc := range []struct {
+		name string
+		atts []testAttemptRec
+		want string
+	}{
+		{"projects disagree", []testAttemptRec{rec("chromium", "linux", "passed", 0), rec("firefox", "linux", "failed", 0)}, testOutcomeFailed},
+		{"platforms disagree", []testAttemptRec{rec("e2e", "ios", "passed", 0), rec("e2e", "android", "timedOut", 0)}, testOutcomeFailed},
+		{"retry passes in one project", []testAttemptRec{rec("chromium", "linux", "failed", 0), rec("chromium", "linux", "passed", 1), rec("firefox", "linux", "passed", 0)}, TestStateFlaky},
+		{"skipped beside passed", []testAttemptRec{rec("chromium", "linux", "passed", 0), rec("firefox", "linux", "skipped", 0)}, testOutcomePassed},
+	} {
+		pt, affected := buildTestDetailRunPoint(testGroupMeta{id: uuid.New()}, tc.atts, "")
+		if wantAffected := tc.want != testOutcomePassed; pt.Outcome != tc.want || affected != wantAffected {
+			t.Errorf("%s: outcome = %q affected = %v, want %q %v", tc.name, pt.Outcome, affected, tc.want, wantAffected)
+		}
+	}
 }
 
 type testDetailFakeRows struct {
@@ -145,12 +174,12 @@ func TestTestDetailPlatformScoping_EffectivePlatformRule(t *testing.T) {
 		q := &testDetailMockQuerier{
 			rows: &testDetailFakeRows{
 				data: [][]any{
-					{matchGroup, wantPlat, testOutcomePassed, 0, (*uuid.UUID)(nil)},
-					{matchGroup, wantPlat, testOutcomeFailed, 1, &sigMatch},
+					{matchGroup, wantPlat, "chromium", testOutcomePassed, 0, (*uuid.UUID)(nil)},
+					{matchGroup, wantPlat, "chromium", testOutcomeFailed, 1, &sigMatch},
 					// Even if a mock/driver returned a blank or different effective platform row,
 					// Go filtering must also exclude it under platformFilter=wantPlat.
-					{otherGroup, otherPlat, testOutcomeFailed, 0, &sigMismatch},
-					{otherGroup, "", testOutcomeFailed, 0, &sigMismatch},
+					{otherGroup, otherPlat, "chromium", testOutcomeFailed, 0, &sigMismatch},
+					{otherGroup, "", "chromium", testOutcomeFailed, 0, &sigMismatch},
 				},
 			},
 		}

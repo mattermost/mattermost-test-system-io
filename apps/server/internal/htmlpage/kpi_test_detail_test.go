@@ -136,6 +136,16 @@ func TestRenderKPITestDetail_RedactsFailureText(t *testing.T) {
 	}
 }
 
+func TestBuildKPITestDetailPage_JiraRedactsTitleAndFile(t *testing.T) {
+	resp := testDetailSeeded()
+	resp.FullTitle = "Login > password=" + tdSecret
+	resp.File = "e2e/token=" + tdSecret + "/login.spec.ts"
+	page := BuildKPITestDetailPage(SiteInfo{}, resp, url.Values{}, nil, tdOrigin, time.Now())
+	if jira := page.Jira.Summary + page.Jira.Body + page.Jira.URL; strings.Contains(jira, tdSecret) || !strings.Contains(page.Jira.Summary, "[REDACTED]") {
+		t.Fatalf("jira ticket carries an unredacted title or file: %q", page.Jira.Body)
+	}
+}
+
 func TestBuildKPITestDetailPage_JiraURLEscaped(t *testing.T) {
 	page := BuildKPITestDetailPage(SiteInfo{}, testDetailSeeded(), url.Values{}, nil, tdOrigin, time.Now())
 	wantSummary := "[Flaky E2E] MM-T4055: " + tdTitle
@@ -145,7 +155,7 @@ func TestBuildKPITestDetailPage_JiraURLEscaped(t *testing.T) {
 	for _, want := range []string{
 		"Test: " + tdTitle, "Zephyr: MM-T4055", "Repository: Desktop (mattermost/desktop)", "File: e2e/links.spec.ts",
 		"Framework: playwright", "Flake rate: 75% (3 of 4 commits, 5 runs affected)",
-		"Top failure signatures:", "- [Timeout] Login failed", "(4 runs)",
+		"Top failure signatures:", "- [Timeout] Login failed", "(4 hits)",
 		"Latest report: " + tdOrigin + tdReportURL, "TSIO Test ID: " + tdTestID,
 	} {
 		if !strings.Contains(page.Jira.Body, want) {

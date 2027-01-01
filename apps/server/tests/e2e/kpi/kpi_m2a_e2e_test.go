@@ -4,6 +4,7 @@
 package kpie2e
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -130,6 +131,16 @@ func TestM2a_RebuildGroupRollupsWeeklyTrendAndETag(t *testing.T) {
 	}
 	if rebuilt.GroupsScanned != 3 || rebuilt.GroupsRebuilt != 3 || rebuilt.GroupsFailed != 0 || rebuilt.BatchesRun != 2 {
 		t.Fatalf("rebuilt summary = %+v, want scanned=3 rebuilt=3 failed=0 batches=2", rebuilt)
+	}
+
+	// Reaching MaxBatches ends the rebuild without the inter-batch wait.
+	cappedCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	capped, err := kpi.RebuildGroupRollups(cappedCtx, env.Pool, kpi.RebuildOptions{
+		BatchSize: 2, MaxBatches: 1, Sleep: time.Hour,
+	})
+	if err != nil || capped.BatchesRun != 1 || capped.GroupsRebuilt != 2 {
+		t.Fatalf("capped rebuild = %+v, err %v; want 1 batch of 2 groups and no wait", capped, err)
 	}
 
 	// QueryOverview weekly trend over 30d ending Nov 26:

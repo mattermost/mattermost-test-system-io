@@ -65,7 +65,6 @@ type KPITestStrip struct {
 type KPITestFailure struct {
 	Category     string
 	Hits         string
-	RunsText     string
 	VerdictClass string
 	VerdictLabel string
 	Href         string
@@ -245,7 +244,6 @@ func kpiTestFailures(groups []kpi.TestDetailFailureGroup, persist url.Values) []
 		f := KPITestFailure{
 			Category: nonEmpty(g.Category, "Failure"),
 			Hits:     kpiInt(g.OccurrenceCount) + " " + pluralWord(g.OccurrenceCount, "hit", "hits"),
-			RunsText: kpiInt(g.OccurrenceCount) + " " + pluralWord(g.OccurrenceCount, "run", "runs"),
 			Summary:  verdicts.RedactString(nonEmpty(g.ShortSummary, g.NormalizedMessage)),
 			Frame:    verdicts.RedactString(nonEmpty(shortFrameLocation(derefString(g.TopFrame)), derefString(g.ErrorClass))),
 		}
@@ -310,7 +308,7 @@ func kpiJiraSummary(resp kpi.TestDetailResponse) string {
 	if z := derefString(resp.ZephyrKey); z != "" {
 		prefix = z + ": "
 	}
-	return "[Flaky E2E] " + prefix + resp.FullTitle
+	return "[Flaky E2E] " + prefix + verdicts.RedactString(resp.FullTitle)
 }
 
 func kpiJiraBody(resp kpi.TestDetailResponse, failures []KPITestFailure, reportURL string) string {
@@ -319,13 +317,13 @@ func kpiJiraBody(resp kpi.TestDetailResponse, failures []KPITestFailure, reportU
 	if v, ok := finite(s.FlakeRate); ok {
 		rate = kpiNum1(v) + "%"
 	}
-	lines := []string{"Test: " + resp.FullTitle}
+	lines := []string{"Test: " + verdicts.RedactString(resp.FullTitle)}
 	if z := derefString(resp.ZephyrKey); z != "" {
 		lines = append(lines, "Zephyr: "+z)
 	}
 	lines = append(lines,
 		"Repository: "+friendlyRepoName(resp.Repository)+" ("+resp.Repository+")",
-		"File: "+resp.File,
+		"File: "+verdicts.RedactString(resp.File),
 		"Framework: "+resp.Framework,
 		"Flake rate: "+rate+" ("+kpiInt(s.FlakyCommits)+" of "+kpiInt(s.TotalCommits)+" "+pluralWord(s.TotalCommits, "commit", "commits")+", "+
 			kpiInt(s.RunsAffected)+" "+pluralWord(s.RunsAffected, "run", "runs")+" affected)",
@@ -333,7 +331,7 @@ func kpiJiraBody(resp kpi.TestDetailResponse, failures []KPITestFailure, reportU
 	if len(failures) > 0 {
 		lines = append(lines, "", "Top failure signatures:")
 		for _, f := range failures[:min(len(failures), kpiJiraMaxSigs)] {
-			lines = append(lines, "- ["+f.Category+"] "+f.Summary+" ("+f.RunsText+")")
+			lines = append(lines, "- ["+f.Category+"] "+f.Summary+" ("+f.Hits+")")
 		}
 	}
 	if reportURL != "" {

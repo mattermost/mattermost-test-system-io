@@ -90,10 +90,6 @@ func RebuildGroupRollups(
 			summary.DurationMs = time.Since(started).Milliseconds()
 			return summary, err
 		}
-		if opts.MaxBatches > 0 && summary.BatchesRun >= opts.MaxBatches {
-			break
-		}
-
 		batch, err := fetchRebuildBatch(ctx, pool, opts, normRepo, cur, batchSize)
 		if err != nil {
 			summary.DurationMs = time.Since(started).Milliseconds()
@@ -109,7 +105,7 @@ func RebuildGroupRollups(
 			summary.DurationMs = time.Since(started).Milliseconds()
 			return summary, err
 		}
-		if len(batch) < batchSize {
+		if len(batch) < batchSize || (opts.MaxBatches > 0 && summary.BatchesRun >= opts.MaxBatches) {
 			break
 		}
 		if err := sleepWithContext(ctx, opts.Sleep); err != nil {

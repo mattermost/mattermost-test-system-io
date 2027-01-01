@@ -75,7 +75,10 @@ func RefreshGroupSummaryWithRule(ctx context.Context, pool *pgxpool.Pool, groupI
 	}
 	var orchJSON []byte
 	if orch != nil {
-		orchJSON, err = json.Marshal(orch)
+		orchJSON, err = json.Marshal(struct {
+			*orchestrationSummary
+			StatusRule teststatus.Rule `json:"status_rule"`
+		}{orch, teststatus.NormalizeRule(rule)})
 		if err != nil {
 			return fmt.Errorf("refresh_group_summary: marshal orchestration: %w", err)
 		}
@@ -203,18 +206,20 @@ func RefreshStaleGroupSummariesCountWithRule(ctx context.Context, pool *pgxpool.
 		          SELECT 1 FROM reports r
 		           WHERE r.report_group_id = g.id
 		             AND r.updated_at > g.last_summary_at)
-		    -- Projection still in progress but the run finished (e.g. a refresh was abandoned).
-		    OR (g.orchestration_json->>'status' = 'in_progress' AND EXISTS (
+		    OR (g.orchestration_json IS NOT NULL AND EXISTS (
 		          SELECT 1 FROM orchestration_runs o
 		           WHERE o.repository = g.repository
 		             AND o.commit_sha = g.commit_sha
 		             AND o.gh_run_id = g.gh_run_id
 		             AND o.name = g.name
 		             AND o.gh_run_attempt = g.gh_run_attempt
-		             AND o.status <> 'in_progress'))
+		             -- Projection still in progress but the run finished (e.g. a refresh was abandoned).
+		             AND ((g.orchestration_json->>'status' = 'in_progress' AND o.status <> 'in_progress')
+		             -- Counted under the other TSIO_STATUS_RULE (rows without a rule predate the field: legacy).
+		               OR COALESCE(g.orchestration_json->>'status_rule', 'legacy') <> $2)))
 		 ORDER BY g.created_at DESC
 		 LIMIT $1
-	`, limit)
+	`, limit, string(teststatus.NormalizeRule(rule)))
 	if err != nil {
 		return 0, err
 	}

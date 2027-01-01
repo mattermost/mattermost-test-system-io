@@ -754,8 +754,8 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		    OR ($7::text IS NOT NULL AND g.gh_run_id = $7::text)
 		    OR (
 		      $6::uuid IS NULL AND $7::text IS NULL
-		      AND (g.gh_run_id, COALESCE($5::text, g.gh_run_attempt)) = (
-		        SELECT g_pick.gh_run_id, COALESCE($5::text, g_pick.gh_run_attempt)
+		      AND (g.gh_run_id, COALESCE($5::text, NULLIF(g.gh_run_attempt, ''), '1')) = (
+		        SELECT g_pick.gh_run_id, COALESCE($5::text, NULLIF(g_pick.gh_run_attempt, ''), '1')
 		        FROM report_groups g_pick
 		        WHERE (g_pick.repository = $1 OR split_part(g_pick.repository, '/', 2) = $1)
 		          AND (g_pick.branch = $2 OR ($8::int IS NOT NULL AND g_pick.gh_pr_number = $8::int))

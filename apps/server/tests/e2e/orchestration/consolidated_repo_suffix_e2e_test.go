@@ -219,6 +219,11 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 	seed("900300", "2")
 	seed("900300", "")
 
+	const mixedCommit = "attemptscope0003"
+	seedCommit = mixedCommit
+	seed("900400", "1")
+	seed("900400", "")
+
 	cases := []struct {
 		name, commit, ghRunID, attempt string
 		want                           []string
@@ -232,6 +237,7 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 		{"sibling of a blank attempt", blankCommit, "", "2", []string{"2"}},
 		{"blank attempt is followed as 1 in a pinned run", blankCommit, "900300", "1", []string{"1"}},
 		{"no attempt with a blank latest", blankCommit, "", "", []string{"1"}},
+		{"blank and 1 are the same attempt", mixedCommit, "", "", []string{"1", "1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

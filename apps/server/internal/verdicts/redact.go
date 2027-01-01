@@ -39,6 +39,7 @@ var (
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)
+	schemePairRE    = regexp.MustCompile(`(?i)^[ \t]+(?:bearer|basic|apikey)[ \t]`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
 	slackTokenRE    = regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
@@ -722,7 +723,7 @@ func trimSchemeWord(s string, from, end int) int {
 	for k > from && s[k-1]|0x20 >= 'a' && s[k-1]|0x20 <= 'z' {
 		k--
 	}
-	if k > from && isSchemeWord(s[k:end]) && schemeTailRE.MatchString(s[end:]) {
+	if k > from && isSchemeWord(s[k:end]) && schemeTailRE.MatchString(s[end:]) && !schemePairRE.MatchString(s[end:]) {
 		return k
 	}
 	return end

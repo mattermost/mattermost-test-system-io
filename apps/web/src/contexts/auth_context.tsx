@@ -77,6 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const logoutSuccessesRef = useRef(0);
+  const reconcileSeqRef = useRef(0);
 
   // Fetch current user on mount (with auto-refresh)
   useEffect(() => {
@@ -97,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const reconcileAfterFailedLogout = useCallback(async (logoutSuccesses: number) => {
+    const seq = ++reconcileSeqRef.current;
     try {
       // Reconcile local UI state directly without calling /auth/refresh.
       const meResp = await fetch(`${API_URL}/auth/me`, {
@@ -105,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!meResp.ok) return;
       const meData = await meResp.json();
       if (logoutSuccessesRef.current !== logoutSuccesses) return;
+      if (reconcileSeqRef.current !== seq) return;
       setUser(meData.user || null);
     } catch {
       // Keep current user state if reconciliation fails.

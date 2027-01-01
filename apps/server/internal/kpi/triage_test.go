@@ -234,6 +234,8 @@ func TestAggregateTriageIndexRows_ConflictKeySeparatesSourceFiles(t *testing.T) 
 		{"parenthesised root directory behind a callee", "fn (C:/Program Files (x86)/App/a (1).spec.ts:10:2)", "fn (C:/Program Files (x86)/App/b (1).spec.ts:10:2)", msg, msg, 0},
 		{"same spaced file on another line", "<repo>/specs/login smoke test.spec.ts:10:2", "<repo>/specs/login smoke test.spec.ts:99", msg, msg, 1},
 		{"same spaced file with and without a callee", "<repo>/specs/login smoke (1).spec.ts:10:2", "Object.<anonymous> (<repo>/specs/login smoke (1).spec.ts:12:2)", msg, msg, 1},
+		{"same file behind different unspaced callees", "com.foo.Bar.baz(Bar.java:10)", "com.foo.Bar.qux(Bar.java:12)", msg, msg, 1},
+		{"different files behind the same unspaced callee", "com.foo.run(Bar.java:10)", "com.foo.run(Baz.java:10)", msg, msg, 0},
 		{"same file behind an unparenthesised callee", "myFunc <repo>/specs/a.spec.ts:10:2", "myFunc (<repo>/specs/a.spec.ts:12:2)", msg, msg, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

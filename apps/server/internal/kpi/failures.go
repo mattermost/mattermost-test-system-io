@@ -818,9 +818,6 @@ func addToSet[K comparable](m map[K]map[uuid.UUID]struct{}, k K, id uuid.UUID) {
 
 // loadFailureGroupStats counts each report group once per canonical signature from
 // kpi_group_signature_rollups, which keeps group membership (the daily rollup does not).
-// shortcut: per-test last_seen_at is the latest observation of the groups containing the
-// test, since the rollup stores one timestamp per (group, platform, signature); upgrade
-// when a per-test timestamp is rolled up.
 func (s *Store) loadFailureGroupStats(
 	ctx context.Context,
 	q dbQuerier,
@@ -844,7 +841,7 @@ func (s *Store) loadFailureGroupStats(
 		sigPH, fromPH, toPH, b.appendSignatureExecFilters("g", f))
 
 	rows, err := q.Query(ctx, `
-		SELECT g.report_group_id, g.signature_id, g.repository, g.metric_date, g.last_seen_at, g.affected_test_ids
+		SELECT g.report_group_id, g.signature_id, g.repository, g.metric_date, g.test_last_seen, g.affected_test_ids
 		  FROM kpi_group_signature_rollups g
 		 WHERE `+where, b.args...)
 	if err != nil {
@@ -856,7 +853,8 @@ func (s *Store) loadFailureGroupStats(
 	for rows.Next() {
 		var gid, sigID uuid.UUID
 		var repo string
-		var date, lastSeen time.Time
+		var date time.Time
+		var lastSeen map[uuid.UUID]time.Time
 		var testIDs []uuid.UUID
 		if err := rows.Scan(&gid, &sigID, &repo, &date, &lastSeen, &testIDs); err != nil {
 			return nil, fmt.Errorf("scan failure group stat: %w", err)
@@ -872,9 +870,9 @@ func (s *Store) loadFailureGroupStats(
 		}
 		d := utcDayNum(date)
 		addToSet(gs.byDay, d, gid)
-		for _, tid := range testIDs {
-			if ts, seen := gs.testLastSeen[tid]; !seen || lastSeen.After(ts) {
-				gs.testLastSeen[tid] = lastSeen
+		for tid, ts := range lastSeen {
+			if ts.After(gs.testLastSeen[tid]) {
+				gs.testLastSeen[tid] = ts
 			}
 		}
 		if d >= curFromDay && d <= curToDay {

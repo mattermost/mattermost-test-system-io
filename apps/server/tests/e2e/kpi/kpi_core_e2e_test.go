@@ -32,6 +32,8 @@ func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())
 	ctx := t.Context()
 
+	down40SQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.down.sql")
+	up40SQL := testenv.ReadMigration(t, "000040_kpi_e2e_lanes.up.sql")
 	upSQL := testenv.ReadMigration(t, "000039_kpi_rollups.up.sql")
 	downSQL := testenv.ReadMigration(t, "000039_kpi_rollups.down.sql")
 	if strings.Contains(strings.ToUpper(upSQL+downSQL), "CONCURRENTLY") {
@@ -84,11 +86,13 @@ func TestMigration000039_UpDownAndNoConcurrentOrTestCasesIndex(t *testing.T) {
 
 	assertRegclass(true)
 
+	env.MustExec(t, down40SQL)
 	env.MustExec(t, downSQL)
 	assertRegclass(false)
 	without := rawIndexes()
 
 	env.MustExec(t, upSQL)
+	env.MustExec(t, up40SQL)
 	assertRegclass(true)
 	if with := rawIndexes(); !slices.Equal(without, with) {
 		t.Fatalf("000039 changed test_cases/suites indexes:\nwithout: %v\nwith:    %v", without, with)

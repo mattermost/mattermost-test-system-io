@@ -1085,6 +1085,156 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `{\"m\":\"[https://ci.example/cb?[REDACTED]]\"}`,
 		},
 		{
+			name: "cookie pairs running into a password key",
+			in:   `cookies=abc; password: SECRETM next`,
+			want: `cookies=[REDACTED] next`,
+		},
+		{
+			name: "single cookie running into a password key",
+			in:   `cookie=abc; password: SECRETM next`,
+			want: `cookie=[REDACTED] next`,
+		},
+		{
+			name: "cookie running into an auth scheme",
+			in:   `cookies=a;Authorization=Bearer XYZSECRET next`,
+			want: `cookies=[REDACTED] next`,
+		},
+		{
+			name: "cookie running into a bracketed password",
+			in:   `cookies=a; password=[x SECRETM] next`,
+			want: `cookies=[REDACTED] next`,
+		},
+		{
+			name: "apostrophe before a cookie running into a quoted password",
+			in:   `can't log in: cookies=abc; password='SECRETM' next`,
+			want: `can't log in: cookies=[REDACTED] next`,
+		},
+		{
+			name: "text after a bracketed value running into a quoted key",
+			in:   `token=[a]password="SECRETM" next`,
+			want: `token=[REDACTED] next`,
+		},
+		{
+			name: "text after a bracketed value running into an unclosed quote",
+			in:   `token=[a]password="SECRETM`,
+			want: `token=[REDACTED]`,
+		},
+		{
+			name: "plain value running into a quoted key",
+			in:   `token=abc.password="SECRETM" next`,
+			want: `token=[REDACTED] next`,
+		},
+		{
+			name: "two nested keys",
+			in:   `token=[a]password=[b]secret="SECRETM" next`,
+			want: `token=[REDACTED] next`,
+		},
+		{
+			name: "escaped JSON string ending in an empty nested key",
+			in:   `{\"m\":\"token=[a]password=\",\"k\":1}`,
+			want: `{\"m\":\"token=[REDACTED]\",\"k\":1}`,
+		},
+		{
+			name: "JSON string ending in an empty nested key",
+			in:   `{"m":"token=[a]password=","k":"v"}`,
+			want: `{"m":"token=[REDACTED]","k":"v"}`,
+		},
+		{
+			name: "quoted URL query value",
+			in:   `https://ci.example/cb?token="SECRETM" next`,
+			want: `https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "quoted URL query value with a space",
+			in:   `https://ci.example/cb?ids[]=1&token="SECRETM x" next`,
+			want: `https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "escaped quoted URL query value",
+			in:   `https://ci.example/cb?ids[]=1&token=\"SECRETM\" next`,
+			want: `https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "bracketed URL query value with a space",
+			in:   `https://ci.example/cb?ids[]=1&token=[x SECRETM] next`,
+			want: `https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "quoted Postgres URL query value",
+			in:   `postgres://db.example/app?ids[]=1&password="SECRETM" next`,
+			want: `postgres://db.example/app?[REDACTED] next`,
+		},
+		{
+			name: "JSON URL ending in an empty credential",
+			in:   `{"url":"https://ci.example/cb?token=","k":1}`,
+			want: `{"url":"https://ci.example/cb?[REDACTED]","k":1}`,
+		},
+		{
+			name: "empty URL credential keeps the following text",
+			in:   `https://ci.example/cb?token= next`,
+			want: `https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "escaped JSON URL keeps its closing quote",
+			in:   `{\"m\":\"https://ci.example/cb?a=b\",\"k\":1}`,
+			want: `{\"m\":\"https://ci.example/cb?[REDACTED]\",\"k\":1}`,
+		},
+		{
+			name: "bracketed URL before an escaped newline keeps the JSON valid",
+			in:   `{\"m\":\"[https://ci.example/cb?a=b]\n\",\"k\":1}`,
+			want: `{\"m\":\"[https://ci.example/cb?[REDACTED]\",\"k\":1}`,
+		},
+		{
+			name: "markdown bold around a bracketed credential",
+			in:   `**password=[a]** next`,
+			want: `**password=[REDACTED]** next`,
+		},
+		{
+			name: "parentheses around a bracketed credential",
+			in:   `(password=[a]) next`,
+			want: `(password=[REDACTED]) next`,
+		},
+		{
+			name: "code span around a bracketed credential",
+			in:   "`password=[a]` next",
+			want: "`password=[REDACTED]` next",
+		},
+		{
+			name: "cookie holding an auth scheme and another pair",
+			in:   `cookies=Bearer SECRETM&b="c" next`,
+			want: `cookies=[REDACTED] next`,
+		},
+		{
+			name: "escaped JSON string ending in an unquoted credential",
+			in:   `{\"m\":\"password=[abc]tail-secret\",\"k\":1}`,
+			want: `{\"m\":\"password=[REDACTED]\",\"k\":1}`,
+		},
+		{
+			name: "URL running into a key with a spaced separator",
+			in:   `https://ci.example/cb?ids[]=1&password: SECRETM next`,
+			want: `https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "apostrophe before a quoted credential starting with punctuation",
+			in:   `can't open https://ci.example/cb?ids[]=1&token='$SECRETM' next`,
+			want: `can't open https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "apostrophe before an empty quoted URL parameter",
+			in:   `can't open https://ci.example/cb?token=''&code=SECRETM next`,
+			want: `can't open https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "apostrophe before a quoted URL parameter starting with a dot",
+			in:   `can't open https://ci.example/cb?token='.SECRETM' next`,
+			want: `can't open https://ci.example/cb?[REDACTED] next`,
+		},
+		{
+			name: "cookie running into an auth scheme under another key",
+			in:   `cookies=a;x=Bearer SECRETM next`,
+			want: `cookies=[REDACTED]Bearer [REDACTED] next`,
+		},
+		{
 			name: "Authorization Digest header redacts all parameters and preserves trailing fields",
 			in:   `Authorization: Digest username="Mufasa", realm="test", nonce="dcd98b", uri="/dir", response="6629fa", opaque="fqhe" status=401` + "\n" + `next=ok`,
 			want: `Authorization: [REDACTED] status=401` + "\n" + `next=ok`,

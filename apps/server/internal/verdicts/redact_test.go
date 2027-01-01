@@ -675,6 +675,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `https://ci.example/a/'Save'%20button.png?[REDACTED] and https://ci.example/a'.png?[REDACTED] done`,
 		},
 		{
+			name: "apostrophes before closing punctuation in a URL path do not stop query redaction",
+			in:   `https://ci.example/getByText('Save').png?sig=opaque https://ci.example/it'?sig=opaque postgres://db/a''b?sig=opaque done`,
+			want: `https://ci.example/getByText('Save').png?[REDACTED] https://ci.example/it'?[REDACTED] postgres://db/a''b?[REDACTED] done`,
+		},
+		{
 			name: "closing single quote still ends a URL without a query",
 			in:   `['https://a.example/x','https://b.example/y'] why? sig=1`,
 			want: `['https://a.example/x','https://b.example/y'] why? sig=1`,

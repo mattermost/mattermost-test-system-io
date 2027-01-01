@@ -695,6 +695,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `request used apikey Bearer [REDACTED]`,
 		},
 		{
+			name: "scheme word ending a URL query before another scheme still redacts the token",
+			in:   `https://h.example/login?next=/Basic Bearer q7P9x2Lm8N4v6Z1r`,
+			want: `https://h.example/login?[REDACTED] Bearer [REDACTED]`,
+		},
+		{
 			name: "leading apikey before Basic still redacts the Basic token",
 			in:   `apikey Basic q7P9x2Lm8N4v6Z1r`,
 			want: `apikey Basic [REDACTED]`,

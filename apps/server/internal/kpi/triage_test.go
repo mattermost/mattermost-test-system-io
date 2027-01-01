@@ -208,3 +208,36 @@ func TestAggregateTriageIndexRows_OverflowingCostTotalIsOmitted(t *testing.T) {
 		t.Fatalf("json.Marshal(total): %v", err)
 	}
 }
+
+func TestAggregateTriageIndexRows_ConflictKeySeparatesSourceFiles(t *testing.T) {
+	const msg = "waiting for selector foo"
+	for _, tc := range []struct {
+		name          string
+		frameA        string
+		frameB        string
+		msgA          string
+		msgB          string
+		wantConflicts int
+	}{
+		{"different source files", "specs/a.spec.ts:10:2", "specs/b.spec.ts:10:2", msg, msg, 0},
+		{"different files behind the same callee", "Object.<anonymous> (<repo>/specs/a.spec.ts:10:2)", "Object.<anonymous> (<repo>/specs/b.spec.ts:10:2)", msg, msg, 0},
+		{"same file on another line", "specs/a.spec.ts:10:2", "specs/a.spec.ts:99:1", msg, msg, 1},
+		{"same file written with callee and repo prefix", "async specs/a.spec.ts:10:2", "Object.<anonymous> (<repo>/specs/a.spec.ts:12:2)", msg, msg, 1},
+		{"same file with different log tails", "specs/a.spec.ts:10:2", "specs/a.spec.ts:10:2", msg + "\nLast log lines:\nworker 1", msg + "\nLast log lines:\nworker 2", 1},
+		{"no frames falls back to the message", "", "", msg, msg, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []PRTriageVerdictRow{
+				{ID: "v1", Repository: repoMattermost, PRNumber: 1, SignatureID: "sig-a", ErrorMessage: tc.msgA, topFrame: tc.frameA, Outcome: triageOutcomeUnblocked},
+				{ID: "v2", Repository: repoMattermost, PRNumber: 1, SignatureID: "sig-b", ErrorMessage: tc.msgB, topFrame: tc.frameB, Outcome: triageOutcomeBlocked},
+			}
+			agg := aggregateTriageIndexRows(rows, nil)
+			if len(agg.conflicts) != tc.wantConflicts {
+				t.Fatalf("len(conflicts) = %d, want %d", len(agg.conflicts), tc.wantConflicts)
+			}
+			if _, _, flagged, _ := filterAndFlagTriageRows(rows, agg.isConflictKey, TriageFilterAll); flagged != 2*tc.wantConflicts {
+				t.Fatalf("conflict verdicts = %d, want %d", flagged, 2*tc.wantConflicts)
+			}
+		})
+	}
+}

@@ -141,7 +141,7 @@ func kpiClampPct(v float64) float64 {
 	return math.Min(100, math.Round(v*10)/10)
 }
 
-func kpiReportsHref(repo, event, status, lane, window string) string {
+func kpiReportsHref(repo, event, status, lane, platform, window string) string {
 	q := url.Values{}
 	if repo != "" {
 		q.Set("repository", repo)
@@ -154,6 +154,9 @@ func kpiReportsHref(repo, event, status, lane, window string) string {
 	}
 	if l := strings.TrimSpace(lane); l != "" {
 		q.Set("lane", l)
+	}
+	if platform != "" {
+		q.Set("platform", platform)
 	}
 	if slices.Contains(kpiReportsWindow, window) {
 		q.Set("window", window)
@@ -221,10 +224,10 @@ func kpiNonZero(a, b int) int {
 	return b
 }
 
-func kpiMetricLaneRow(slug string, r kpi.MetricLaneRow, persist url.Values) KPIMetricLaneRow {
+func kpiMetricLaneRow(slug string, r kpi.MetricLaneRow, persist url.Values, platform, window string) KPIMetricLaneRow {
 	row := KPIMetricLaneRow{
 		Lane:     r.Lane,
-		LaneHref: kpiReportsHref(r.Repository, r.Stage, "", r.Lane, persist.Get("window")),
+		LaneHref: kpiReportsHref(r.Repository, r.Stage, "", r.Lane, platform, window),
 		Repo:     nonEmpty(r.DisplayName, friendlyRepoName(r.Repository)),
 		RepoHref: kpiQueryWith(kpiOverviewPath, persist, "repo", r.Repository, "platform", "", "lane", ""),
 		Value:    kpiNormalizeDisplay(r.DisplayValue, r.Value),
@@ -347,7 +350,7 @@ func BuildKPIMetricPage(site SiteInfo, resp kpi.MetricDetailResponse, slug strin
 	default:
 		page.LanesTitle, page.LanesSubtitle = "Main lanes, worst first", "Lanes with fewer than 5 runs show values but aren't graded"
 	}
-	fillMetricLanes(&page, slug, resp.Lanes.Data, persist)
+	fillMetricLanes(&page, slug, resp.Lanes.Data, persist, resp.Filters.Platform, window)
 
 	page.ShowReasons = !isRunTime
 	if page.ShowReasons {
@@ -366,7 +369,7 @@ func BuildKPIMetricPage(site SiteInfo, resp kpi.MetricDetailResponse, slug strin
 	if resp.FailedRuns.Data != nil {
 		page.Runs = kpiMetricRuns(*resp.FailedRuns.Data, isRunTime, now)
 	}
-	page.ReportsLink = kpiReportsHref(repo, kpiIf(isRunTime, "pr", "main"), kpiIf(isRunTime, "", "failed"), "", window)
+	page.ReportsLink = kpiReportsHref(repo, kpiIf(isRunTime, "pr", "main"), kpiIf(isRunTime, "", "failed"), "", resp.Filters.Platform, window)
 	page.ReportsText = kpiIf(isRunTime, "All PR runs in Reports", "All failed main runs in Reports")
 	return page
 }
@@ -435,7 +438,7 @@ func kpiMetricHero(slug string, h *kpi.MetricDetailHero) *KPIMetricHero {
 	return hero
 }
 
-func fillMetricLanes(page *KPIMetricPage, slug string, d *kpi.MetricLanesPanel, persist url.Values) {
+func fillMetricLanes(page *KPIMetricPage, slug string, d *kpi.MetricLanesPanel, persist url.Values, platform, window string) {
 	isRunTime := slug == kpiSlugRunTime
 	headers := kpiMetricLaneHeaders(slug)
 	page.Lanes = KPIMetricLaneTable{Caption: page.LanesTitle, Headers: headers}
@@ -444,7 +447,7 @@ func fillMetricLanes(page *KPIMetricPage, slug string, d *kpi.MetricLanesPanel, 
 	}
 	var perfect []KPIMetricLaneRow
 	for _, r := range d.Items {
-		row := kpiMetricLaneRow(slug, r, persist)
+		row := kpiMetricLaneRow(slug, r, persist, platform, window)
 		if !isRunTime && r.IsPerfect {
 			perfect = append(perfect, row)
 		} else {

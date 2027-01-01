@@ -80,7 +80,7 @@ func (s *Store) queryWeeklyMainPassRatesQ(ctx context.Context, q dbQuerier, f Fi
 	toPH := b.add(f.CurToDate)
 	var where strings.Builder
 	fmt.Fprintf(&where, "m.stage = 'main' AND m.metric_date >= %s AND m.metric_date <= %s", fromPH, toPH)
-	where.WriteString(b.appendCommonFilters("m", f, false))
+	where.WriteString(b.appendCommonFilters("m", f, true))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
 	wkExpr := fmt.Sprintf("to_char("+pgWeekStartExpr+", 'YYYY-MM-DD')", "m", "m")
@@ -120,7 +120,7 @@ func (s *Store) queryWeeklyE2EDurationQ(ctx context.Context, q dbQuerier, f Filt
 	toPH := b.add(f.CurToDate)
 	var where strings.Builder
 	fmt.Fprintf(&where, "m.stage = 'pr' AND m.metric_date >= %s AND m.metric_date <= %s", fromPH, toPH)
-	where.WriteString(b.appendCommonFilters("m", f, false))
+	where.WriteString(b.appendCommonFilters("m", f, true))
 	where.WriteString(appendPlatformScope(b, "m", f.Platform))
 
 	wkExpr := fmt.Sprintf("to_char("+pgWeekStartExpr+", 'YYYY-MM-DD')", "m", "m")
@@ -158,6 +158,9 @@ func (s *Store) queryWeeklyPRFalseRedRatesQ(
 	f FilterParams,
 	settledCutoff time.Time,
 ) (map[string]weeklyPRFalseRedBucket, error) {
+	if metricStageExcluded(f, "pr") {
+		return map[string]weeklyPRFalseRedBucket{}, nil
+	}
 	override := parseConfiguredE2ELanes(s.E2ELanes)
 	b := &sqlFilterBuilder{}
 	fromPH := b.add(f.CurFromDate)

@@ -223,6 +223,9 @@ func (s *Store) validateRepoFilter(ctx context.Context, q dbQuerier, f *FilterPa
 		return c, nil
 	})
 	if err != nil {
+		if strings.EqualFold(authapi.NormalizeRepository(raw), "mobile") {
+			f.Repo = repoMattermostMobile
+		}
 		return
 	}
 	if canon == "" {

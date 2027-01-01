@@ -203,7 +203,15 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 	}
 
 	// 3. Recent 30 runs via indexed commit outcomes -> kpi_group_rollups_rerun_idx -> report_groups -> scoped test_cases.
-	recentRuns, runsAffected, sigOccMap, err := s.loadTestRecentRunsAndFailures(ctx, testID, f)
+	recentRuns, err := s.loadTestRecentRuns(ctx, testID, f)
+	if err != nil {
+		return TestDetailResponse{}, err
+	}
+	affectedGroups, err := s.loadTestAffectedGroups(ctx, testID, f)
+	if err != nil {
+		return TestDetailResponse{}, err
+	}
+	_, sigOccMap, err := s.loadTestScopedAttempts(ctx, testID, affectedGroups, f.Platform)
 	if err != nil {
 		return TestDetailResponse{}, err
 	}
@@ -241,7 +249,7 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 			FlakeRate:    pctPtr(flakyCommits, totalCommits),
 			FlakyCommits: flakyCommits,
 			TotalCommits: totalCommits,
-			RunsAffected: runsAffected,
+			RunsAffected: len(affectedGroups),
 			TotalRuns:    totalRuns,
 			PassCount:    passCount,
 			FailCount:    failCount,
@@ -297,46 +305,89 @@ type testAttemptRec struct {
 	sigID    *uuid.UUID
 }
 
-func (s *Store) loadTestRecentRunsAndFailures(
+func (s *Store) loadTestRecentRuns(
 	ctx context.Context,
 	testID uuid.UUID,
 	f FilterParams,
-) ([]TestDetailRunPoint, int, map[uuid.UUID]int, error) {
+) ([]TestDetailRunPoint, error) {
 	repos, shas, lanes, err := s.loadTestCandidateCommitKeys(ctx, testID, f)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	if len(repos) == 0 {
-		return []TestDetailRunPoint{}, 0, map[uuid.UUID]int{}, nil
+		return []TestDetailRunPoint{}, nil
 	}
 
 	groups, err := s.loadTestRecentGroups(ctx, testID, repos, shas, lanes, f)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	if len(groups) == 0 {
-		return []TestDetailRunPoint{}, 0, map[uuid.UUID]int{}, nil
+		return []TestDetailRunPoint{}, nil
 	}
 
-	attemptsByGroup, sigOccMap, err := s.loadTestScopedAttempts(ctx, testID, groups, f.Platform)
+	attemptsByGroup, _, err := s.loadTestScopedAttempts(ctx, testID, groups, f.Platform)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 
-	runsAffected := 0
 	out := make([]TestDetailRunPoint, 0, len(groups))
 	for _, gm := range groups {
 		atts := attemptsByGroup[gm.id]
 		if len(atts) == 0 {
 			continue
 		}
-		pt, affected := buildTestDetailRunPoint(gm, atts, f.Platform)
-		if affected {
-			runsAffected++
-		}
+		pt, _ := buildTestDetailRunPoint(gm, atts, f.Platform)
 		out = append(out, pt)
 	}
-	return out, runsAffected, sigOccMap, nil
+	return out, nil
+}
+
+func (s *Store) loadTestAffectedGroups(ctx context.Context, testID uuid.UUID, f FilterParams) ([]testGroupMeta, error) {
+	b := &sqlFilterBuilder{}
+	testPH := b.add(testID)
+	fromPH := b.add(f.CurFromDate)
+	toPH := b.add(f.CurToDate)
+	cFilters := appendCommitFilters(b, "c", f)
+	scope := b.appendCommonFilters("gr", f, true)
+
+	rows, err := s.Pool.Query(ctx, `
+		WITH failed_keys AS (
+			SELECT DISTINCT c.repository, c.commit_sha, c.lane, c.platform
+			  FROM kpi_test_commit_outcomes c
+			 WHERE c.test_id = `+testPH+`
+			   AND c.metric_date >= `+fromPH+`
+			   AND c.metric_date <= `+toPH+cFilters+`
+			   AND c.fail_count > 0
+		)
+		SELECT DISTINCT gr.report_group_id
+		  FROM failed_keys k
+		  JOIN kpi_group_rollups gr
+		    ON gr.repository = k.repository
+		   AND gr.commit_sha = k.commit_sha
+		   AND gr.lane = k.lane
+		   AND gr.is_all_platforms = false
+		   AND gr.platform = k.platform
+		 WHERE gr.metric_date >= `+fromPH+` AND gr.metric_date <= `+toPH+scope+`
+		   AND (
+		         COALESCE((gr.test_counts -> `+testPH+`::uuid::text ->> 'fail')::int, 0) > 0
+		      OR COALESCE((gr.test_counts -> `+testPH+`::uuid::text ->> 'flaky')::int, 0) > 0
+		   )
+	`, b.args...)
+	if err != nil {
+		return nil, fmt.Errorf("load test affected groups %s: %w", testID, err)
+	}
+	defer rows.Close()
+
+	var groups []testGroupMeta
+	for rows.Next() {
+		var gm testGroupMeta
+		if err := rows.Scan(&gm.id); err != nil {
+			return nil, fmt.Errorf("scan test affected group %s: %w", testID, err)
+		}
+		groups = append(groups, gm)
+	}
+	return groups, rows.Err()
 }
 
 func (s *Store) loadTestCandidateCommitKeys(

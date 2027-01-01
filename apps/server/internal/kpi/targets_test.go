@@ -240,3 +240,26 @@ func TestResolveCanonicalRepo_MobileAliasPrecedenceQuery(t *testing.T) {
 		t.Fatalf("expected SQL ORDER BY to prioritize explicit alias $3, got:\n%s", q.sql)
 	}
 }
+
+func TestValidateRepoFilter_TransientErrorMapsMobileAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		repo string
+		want string
+	}{
+		{"mobile alias", "mobile", repoMattermostMobile},
+		{"mobile alias mixed case", " Mobile ", repoMattermostMobile},
+		{"other slug stays raw", "desktop", "desktop"},
+		{"full repo stays raw", repoMattermost, repoMattermost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &stubRepoQuerier{fn: func(int) stubRow { return stubRow{err: errors.New("conn reset")} }}
+			f := FilterParams{Repo: tc.repo}
+			var notices []string
+			(&Store{CacheTTL: time.Minute}).validateRepoFilter(t.Context(), q, &f, &notices)
+			if f.Repo != tc.want || len(notices) != 0 {
+				t.Fatalf("repo=%q notices=%v, want %q with no notices", f.Repo, notices, tc.want)
+			}
+		})
+	}
+}

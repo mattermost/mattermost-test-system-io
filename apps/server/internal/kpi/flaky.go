@@ -606,8 +606,6 @@ func (s *Store) queryFlakyIndexCandidates(
 				(SUM(c.pass_count) FILTER (WHERE c.metric_date >= `+winFromPH+`) > 0
 				 AND SUM(c.fail_count) FILTER (WHERE c.metric_date >= `+winFromPH+`) > 0) AS win_is_mixed,
 				COALESCE(SUM(c.run_count) FILTER (WHERE c.metric_date >= `+winFromPH+`), 0)::integer AS win_commit_runs,
-				(SUM(c.pass_count) FILTER (WHERE c.metric_date >= `+priorFromPH+` AND c.metric_date <= `+priorToPH+`) > 0
-				 AND SUM(c.fail_count) FILTER (WHERE c.metric_date >= `+priorFromPH+` AND c.metric_date <= `+priorToPH+`) > 0) AS prior_is_mixed,
 				(SUM(c.pass_count) FILTER (WHERE c.metric_date >= `+t14PH+`) > 0
 				 AND SUM(c.fail_count) FILTER (WHERE c.metric_date >= `+t14PH+`) > 0) AS is_mixed_14d,
 				ARRAY_AGG(DISTINCT c.lane) AS commit_lanes,
@@ -627,7 +625,6 @@ func (s *Store) queryFlakyIndexCandidates(
 				COUNT(*) FILTER (WHERE ca.win_is_mixed)::integer AS win_flaky_commits,
 				COUNT(*) FILTER (WHERE ca.win_commit_runs > 0 OR ca.win_is_mixed)::integer AS win_total_commits,
 				COALESCE(SUM(ca.win_commit_runs), 0)::integer AS win_total_runs,
-				COUNT(*) FILTER (WHERE ca.prior_is_mixed)::integer AS prior_flaky_commits,
 				COUNT(*) FILTER (WHERE ca.is_mixed_14d)::integer AS flaky_commits_14d,
 				COUNT(*) FILTER (WHERE ca.is_mixed)::integer AS all_flaky_commits,
 				COUNT(*) FILTER (WHERE ca.commit_runs > 0 OR ca.is_mixed)::integer AS all_total_commits,
@@ -660,18 +657,39 @@ func (s *Store) queryFlakyIndexCandidates(
 			   AND c.metric_date <= `+toPH+filters+`
 			 GROUP BY ta.test_id, ta.project, ta.platform
 		),
+		prior_mixed_commits AS (
+			SELECT c.test_id, c.project, c.platform
+			  FROM test_agg ta
+			  JOIN kpi_test_commit_outcomes c
+			    ON c.test_id = ta.test_id
+			   AND c.project = ta.project
+			   AND c.platform = ta.platform
+			   AND c.metric_date >= `+priorFromPH+`
+			   AND c.metric_date <= `+priorToPH+filters+`
+			 WHERE ta.win_flaky_commits >= 2
+			   AND ta.first_flaky_date >= `+t14PH+`
+			 GROUP BY c.repository, c.commit_sha, c.test_id, c.project, c.platform
+			HAVING SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0
+		),
+		prior_flaky AS (
+			SELECT test_id, project, platform, COUNT(*)::integer AS prior_flaky_commits
+			  FROM prior_mixed_commits
+			 GROUP BY test_id, project, platform
+		),
 		qualified AS (
 			SELECT
 				ta.*,
 				COALESCE(ar.runs_after, 0)::integer AS runs_after_last_flaky,
 				CASE
-					WHEN ta.win_flaky_commits >= 2 AND ta.first_flaky_date >= `+t14PH+` AND ta.prior_flaky_commits < 2 THEN '`+FlakyStateNew+`'
+					WHEN ta.win_flaky_commits >= 2 AND ta.first_flaky_date >= `+t14PH+` AND COALESCE(pf.prior_flaky_commits, 0) < 2 THEN '`+FlakyStateNew+`'
 					WHEN ta.win_flaky_commits >= 2 THEN '`+FlakyStateOngoing+`'
 					ELSE '`+FlakyStateFixed+`'
 				END AS flaky_state
 			  FROM test_agg ta
 			  LEFT JOIN after_runs ar
 			    ON ar.test_id = ta.test_id AND ar.project = ta.project AND ar.platform = ta.platform
+			  LEFT JOIN prior_flaky pf
+			    ON pf.test_id = ta.test_id AND pf.project = ta.project AND pf.platform = ta.platform
 			 WHERE ta.win_flaky_commits >= 2
 			    OR COALESCE(ar.runs_after, 0) >= 5
 		),

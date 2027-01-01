@@ -159,18 +159,19 @@ func LoadHomePageDataWithRuleFiltered(ctx context.Context, pool *pgxpool.Pool, l
 func buildHomeStaticRunsQueries(limit, offset int, repository, branchFilter string, runFilters RunFilterParams) (countSQL, listSQL string, countArgs, listArgs []any) {
 	repoFilter := RepositoryFilter(repository)
 	branchF := BranchFilter(branchFilter)
-	staticWhere := strings.Builder{}
-	staticWhere.WriteString(`(orchestration_json IS NULL OR orchestration_json->>'status' IS DISTINCT FROM 'in_progress')`)
+	scope := strings.Builder{}
 	countArgs = []any{}
-	repoFilter.appendSQL(&staticWhere, &countArgs, "repository")
-	branchF.appendSQL(&staticWhere, &countArgs)
-	return pagedRunsQueries(staticWhere.String(), countArgs, runFilters, groupProjectionSelectCols, limit, offset)
+	repoFilter.appendSQL(&scope, &countArgs, "repository")
+	branchF.appendSQL(&scope, &countArgs)
+	staticWhere := `(orchestration_json IS NULL OR orchestration_json->>'status' IS DISTINCT FROM 'in_progress')` + scope.String()
+	liveWhere := `orchestration_json->>'status' = 'in_progress'` + scope.String()
+	return pagedRunsQueries(staticWhere, liveWhere, countArgs, runFilters, groupProjectionSelectCols, limit, offset)
 }
 
 // pagedRunsQueries pages over whole runs: it picks the run_keys of report_groups matching
 // where (filtered by a run-level HAVING when runFilters is active, so mixed runs are never
 // split), then loads every group of the paged runs so merged totals include all siblings.
-func pagedRunsQueries(where string, args []any, runFilters RunFilterParams, selectCols string, limit, offset int) (countSQL, listSQL string, countArgs, listArgs []any) {
+func pagedRunsQueries(where, liveWhere string, args []any, runFilters RunFilterParams, selectCols string, limit, offset int) (countSQL, listSQL string, countArgs, listArgs []any) {
 	matchedRunsSelect := `
 			SELECT run_key, max(created_at) AS run_at
 			  FROM base_runs
@@ -178,10 +179,19 @@ func pagedRunsQueries(where string, args []any, runFilters RunFilterParams, sele
 	if runFilters.Active() {
 		var havingSQL strings.Builder
 		runFilters.AppendHavingSQL(&havingSQL, &args, "rg")
+		notLive := ""
+		if runFilters.Status == runStatusPassed || runFilters.Status == runStatusFlaky {
+			notLive = `
+			 WHERE br.run_key NOT IN (
+				SELECT ` + runKeySQL + `
+				  FROM report_groups
+				 WHERE ` + liveWhere + `
+			)`
+		}
 		matchedRunsSelect = `
 			SELECT br.run_key, max(br.created_at) AS run_at
 			  FROM base_runs br
-			  JOIN report_groups rg ON rg.id = br.id
+			  JOIN report_groups rg ON rg.id = br.id` + notLive + `
 			 GROUP BY br.run_key` + havingSQL.String()
 	}
 

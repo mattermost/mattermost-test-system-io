@@ -355,3 +355,65 @@ func TestKPIBulkhead_ReentrantContextGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestKPIBulkhead_AbandonedNestedFlightKeepsSlotUntilDone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute, MaxConcurrentQueries: 1}
+		gate := make(chan struct{})
+		if _, err := cachedQueryConditional(t.Context(), s, "outer", func(ctx context.Context) (int, bool, error) {
+			p := RunPanel(ctx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
+				return cachedQuery(pCtx, s, "inner", func(context.Context) (int, error) {
+					<-gate
+					return 42, nil
+				})
+			})
+			if p.Error == nil || !p.Error.TimedOut {
+				t.Errorf("nested panel = %+v, want a timeout", p)
+			}
+			return 0, false, nil
+		}); err != nil {
+			t.Errorf("outer query err = %v", err)
+		}
+
+		admit := func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := s.withBulkhead(ctx, func(context.Context) (any, error) { return nil, nil })
+			return err
+		}
+		if err := admit(); !errors.Is(err, ErrOverloaded) {
+			t.Errorf("request while the nested flight runs: err = %v, want ErrOverloaded", err)
+		}
+		close(gate)
+		synctest.Wait()
+		if err := admit(); err != nil {
+			t.Errorf("request after the nested flight finished: err = %v, want nil", err)
+		}
+	})
+}
+
+func TestKPIBulkhead_ReleasedSlotIsNotInherited(t *testing.T) {
+	s := &Store{MaxConcurrentQueries: 1}
+	var staleCtx context.Context
+	if _, err := s.withBulkhead(t.Context(), func(ctx context.Context) (any, error) {
+		staleCtx = ctx
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("first withBulkhead err = %v", err)
+	}
+
+	release := occupyBulkheadSlot(t, s)
+	shortCtx, cancel := context.WithTimeout(staleCtx, 25*time.Millisecond)
+	defer cancel()
+	_, err := s.withBulkhead(shortCtx, func(context.Context) (any, error) { return nil, nil })
+	release()
+	if !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("stale slot holder err = %v, want ErrOverloaded", err)
+	}
+	if _, err := s.withBulkhead(staleCtx, func(context.Context) (any, error) { return nil, nil }); err != nil {
+		t.Fatalf("stale slot holder on a free bulkhead err = %v", err)
+	}
+	if got := len(s.getSem()); got != 0 {
+		t.Fatalf("held slots = %d, want 0", got)
+	}
+}

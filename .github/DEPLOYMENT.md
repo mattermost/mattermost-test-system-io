@@ -205,7 +205,7 @@ WHERE indexrelid = '<name>'::regclass;
 -- indisvalid false -> DROP INDEX CONCURRENTLY <name>; then retry
 ```
 
-**Migration 000039 (`kpi_rollups`) was edited in place on the unmerged KPI v2 branch** (new `kpi_group_signature_rollups.affected_test_projects` column): a database that already applied it needs `ALTER TABLE kpi_group_signature_rollups ADD COLUMN IF NOT EXISTS affected_test_projects text[] NOT NULL DEFAULT '{}'::text[];` and then `tsioctl kpi rebuild --window all` to refill it. Local/dev databases that applied the old 000037-000041 numbering (before `000037_users_entra`) must be reset with `make db-reset`.
+**Migration 000039 (`kpi_rollups`) was edited in place on the unmerged KPI v2 branch** (new `kpi_group_signature_rollups.affected_test_projects` column): a database that already applied it needs `ALTER TABLE kpi_group_signature_rollups ADD COLUMN IF NOT EXISTS affected_test_projects text[] NOT NULL DEFAULT '{}'::text[];` and then `tsioctl kpi rebuild --window all` to refill it. The red rule also changed (failed tests with no retry now make a group red), so run `tsioctl kpi rebuild --window all` on every database with existing rollups, even if the column already exists. Local/dev databases that applied the old 000037-000041 numbering (before `000037_users_entra`) must be reset with `make db-reset`.
 
 ## Recovering from a failed migration
 

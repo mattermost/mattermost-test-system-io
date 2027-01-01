@@ -20,6 +20,8 @@ import (
 
 var reTriageSummaryAICost = regexp.MustCompile(`(?i)ai calls:\s*(\d+)\s*\(\$([0-9]+(?:\.[0-9]+)?)\)`)
 
+var reTriageFrameFile = regexp.MustCompile(`(?:<repo>/)?([^\s(]+?)(?::\d+){0,2}\)*$`)
+
 // maxTriageAICostUSD bounds a parsed cost so rounding and sums stay finite and JSON-encodable.
 const maxTriageAICostUSD = 1e9
 
@@ -87,6 +89,7 @@ type PRTriageVerdictRow struct {
 	NeedsReview        bool      `json:"needs_review"`
 	CreatedAt          time.Time `json:"created_at"`
 	metricDate         time.Time
+	topFrame           string
 }
 
 // TriageGroupDetail holds one report group's metadata, optional stored Markdown workflow summary,
@@ -476,7 +479,8 @@ func (s *Store) queryTriageIndexUncached(
 			fv.triage_url,
 			(fv.reused_from_id IS NOT NULL),
 			fv.created_at,
-			fv.metric_date
+			fv.metric_date,
+			COALESCE(CASE WHEN c.id IS NOT NULL THEN c.top_frame ELSE fs.top_frame END, '')
 		  FROM filtered_verdicts fv
 		  LEFT JOIN tests t ON t.id = fv.test_id
 		  LEFT JOIN failure_signatures fs ON fs.id = fv.signature_id
@@ -555,7 +559,14 @@ func triageConflictSigKey(r PRTriageVerdictRow) string {
 		ec := strings.TrimSpace(r.ErrorClass)
 		errCls = &ec
 	}
-	return nonEmptyOr(CoreSignatureKey(errCls, r.ErrorMessage), r.SignatureID)
+	core := CoreSignatureKey(errCls, r.ErrorMessage)
+	if core == "" {
+		return r.SignatureID
+	}
+	if m := reTriageFrameFile.FindStringSubmatch(r.topFrame); m != nil {
+		return core + "\x00" + m[1]
+	}
+	return core
 }
 
 type triageAggResult struct {
@@ -793,11 +804,13 @@ func scanPRTriageVerdictRow(rows pgx.Rows) (PRTriageVerdictRow, error) {
 
 func scanPRTriageVerdictRowWithMetricDate(rows pgx.Rows) (PRTriageVerdictRow, error) {
 	var metricDate time.Time
-	r, err := scanPRTriageVerdictRowExtra(rows, &metricDate)
+	var topFrame string
+	r, err := scanPRTriageVerdictRowExtra(rows, &metricDate, &topFrame)
 	if err != nil {
 		return PRTriageVerdictRow{}, err
 	}
 	r.metricDate = metricDate
+	r.topFrame = topFrame
 	return r, nil
 }
 

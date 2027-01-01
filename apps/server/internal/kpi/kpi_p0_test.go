@@ -240,7 +240,7 @@ func TestFailuresInvariants_7dLE30d_Rounding_NewRisingSubsetActive(t *testing.T)
 	}
 
 	// Dormant signature with high prior 14d rate must never be "rising".
-	if got := computeFailureTrendDirection(todayDay-5, todayDay-13, 0, 10, floatPtr(-50), false); got == "rising" {
+	if got := computeFailureTrendDirection(todayDay-5, todayDay-13, 0, 10, floatPtr(-50), false); got == trendRising {
 		t.Fatalf("dormant signature marked rising")
 	}
 

@@ -884,7 +884,7 @@ func computeGroupFlags(
 		}
 		isRed := orchStatus == statusTimedOut || orch.FailCount > 0 || orch.AbandonedCount > 0 || hasUnretriedTestFailures(orch, statsPayload, sc)
 		if orch.PreservedIsRed != nil {
-			isRed = *orch.PreservedIsRed
+			isRed = *orch.PreservedIsRed || hasUnretriedTestFailures(orch, statsPayload, sc)
 		}
 		passed := orchStatus == statusCompleted && orch.FailCount == 0 && orch.AbandonedCount == 0 && !isRed
 		att1Pass := isAttempt1 && isCompleted && passed

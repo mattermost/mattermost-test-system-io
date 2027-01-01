@@ -2314,7 +2314,7 @@ func assertNearPtr(t *testing.T, label string, got *float64, want, tol float64) 
 	if got == nil {
 		t.Fatalf("%s = nil, want %.4f", label, want)
 	}
-	if math.Abs(*got-want) > tol {
+	if math.IsNaN(*got) || math.Abs(*got-want) > tol {
 		t.Fatalf("%s = %.6f, want %.6f (tol %.6f)", label, *got, want, tol)
 	}
 }

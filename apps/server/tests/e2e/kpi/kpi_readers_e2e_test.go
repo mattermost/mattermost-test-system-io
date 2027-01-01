@@ -5,6 +5,7 @@ package kpie2e
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,9 @@ func TestKPI_MetricDetailAppliesRequestedStageToEveryPanel(t *testing.T) {
 				"share":   lenOrMinus(md.FailureShareByRepo.Data, func(d *[]kpi.MetricRepoShareRow) int { return len(*d) }),
 				"reasons": lenOrMinus(md.TopReasons.Data, func(d *[]kpi.MetricReasonRow) int { return len(*d) }),
 				"failed":  lenOrMinus(md.FailedRuns.Data, func(d *[]kpi.MetricFailedRunRow) int { return len(*d) }),
+				"weekly": lenOrMinus(md.WeeklyTrend.Data, func(d *kpi.OverviewWeeklyTrendsPanel) int {
+					return weeksWith(d.Overall, func(p kpi.WeeklyTrendPoint) bool { return p.MainLanesTotal != nil })
+				}),
 			} {
 				if p < 0 {
 					t.Fatalf("%s panel has no data (error panel?)", name)
@@ -121,6 +125,19 @@ func TestKPI_OverviewCardsApplyStageFilter(t *testing.T) {
 			if got := overviewCard(t, ov, kpi.MetricPRFalseRedRate).Value; (got != nil) != tc.wantFalseRed {
 				t.Fatalf("false-red value = %v, want present=%v", got, tc.wantFalseRed)
 			}
+			weekly := overviewWeekly(t, ov)
+			for name, w := range map[string]struct {
+				has  func(kpi.WeeklyTrendPoint) bool
+				want bool
+			}{
+				"main lanes": {func(p kpi.WeeklyTrendPoint) bool { return p.MainLanesTotal != nil }, tc.wantMain},
+				"run time":   {func(p kpi.WeeklyTrendPoint) bool { return p.E2ESampleCount != nil }, tc.wantRunTime},
+				"false red":  {func(p kpi.WeeklyTrendPoint) bool { return p.PRSettledRedCount != nil }, tc.wantFalseRed},
+			} {
+				if got := weeksWith(weekly, w.has); (got > 0) != w.want {
+					t.Errorf("weekly %s populated in %d weeks, want present=%v", name, got, w.want)
+				}
+			}
 		})
 	}
 
@@ -161,6 +178,16 @@ func (tr *delayQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (tr *delayQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func weeksWith(points []kpi.WeeklyTrendPoint, has func(kpi.WeeklyTrendPoint) bool) int {
+	n := 0
+	for _, p := range points {
+		if has(p) {
+			n++
+		}
+	}
+	return n
+}
 
 func lenOrMinus[T any](d *T, n func(*T) int) int {
 	if d == nil {
@@ -307,4 +334,75 @@ func (tr *injectAfterTracer) fired() bool {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	return tr.done
+}
+
+func TestKPI_TriageConflictsCompareSignatureSourceFile(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	created := time.Now().UTC().Add(-2 * time.Hour)
+	const repo = "mattermost/mattermost"
+	testID := testenv.InsertTest(t, env.Pool, repo, "playwright", "h:triage-frame", "Triage > frame")
+
+	insertSig := func(fingerprint string, frame *string, mergedInto *uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := env.Pool.QueryRow(ctx, `
+			INSERT INTO failure_signatures (fingerprint, algo_version, error_class, normalized_message, top_frame, merged_into_id, first_seen_at)
+			VALUES ($1, 2, 'TimeoutError', 'waiting for selector foo', $2, $3, $4)
+			RETURNING id
+		`, fingerprint, frame, mergedInto, created).Scan(&id); err != nil {
+			t.Fatalf("insert signature %s: %v", fingerprint, err)
+		}
+		return id
+	}
+	fileA, fileALater, fileB := "specs/a.spec.ts:10:2", "specs/a.spec.ts:99:1", "specs/b.spec.ts:10:2"
+	store := &kpi.Store{Pool: env.Pool}
+	for i, tc := range []struct {
+		name           string
+		frameA, frameB *string
+		merged         bool
+		wantConflicts  int
+	}{
+		{"different files", &fileA, &fileB, false, 0},
+		{"same file on another line", &fileA, &fileALater, false, 1},
+		{"merged signatures from different files", &fileA, &fileB, true, 1},
+		{"merged into a signature without a frame", nil, &fileB, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sigA := insertSig(fmt.Sprintf("fp-frame-a-%d", i), tc.frameA, nil)
+			var mergedInto *uuid.UUID
+			if tc.merged {
+				mergedInto = &sigA
+			}
+			sigB := insertSig(fmt.Sprintf("fp-frame-b-%d", i), tc.frameB, mergedInto)
+			pr := 900 + i
+			for _, v := range []struct {
+				lane, label string
+				sig         uuid.UUID
+			}{{"lane-a", "flaky", sigA}, {"lane-b", "kept_red", sigB}} {
+				gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+					Framework: "playwright", Name: v.lane, Status: "completed",
+					Repo: repo, Branch: fmt.Sprintf("pr-%d", pr), Commit: fmt.Sprintf("frame-sha-%d", i), RunID: fmt.Sprintf("frame-%d", i), Attempt: "1",
+					PRNum: &pr, Stage: "pr", CreatedAt: created,
+				})
+				mustRefresh(t, ctx, env.Pool, gid)
+				if _, err := env.Pool.Exec(ctx, `
+					INSERT INTO verdicts (report_group_id, repository, test_id, signature_id, label, decided_by)
+					VALUES ($1, $2, $3, $4, $5, 'ai')
+				`, gid, repo, testID, v.sig, v.label); err != nil {
+					t.Fatalf("insert verdict: %v", err)
+				}
+			}
+
+			got := 0
+			for _, c := range queryTriageIndex(t, store, "window=30d").Conflicts {
+				if c.GHPRNumber == pr {
+					got++
+				}
+			}
+			if got != tc.wantConflicts {
+				t.Fatalf("conflicts = %d, want %d", got, tc.wantConflicts)
+			}
+		})
+	}
 }

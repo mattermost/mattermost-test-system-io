@@ -32,10 +32,9 @@ var (
 )
 
 var (
-	ipv6HostRE      = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
 	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
-	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
+	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>?#]|'[A-Za-z0-9])+)\?`)
+	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>?#,;]|'[A-Za-z0-9])+)\?`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)

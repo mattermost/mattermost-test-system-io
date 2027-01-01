@@ -660,6 +660,21 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `postgres://db.internal/app(1)?[REDACTED] done`,
 		},
 		{
+			name: "brackets in a URL path do not stop query redaction",
+			in:   `https://ci.example/a/login[chromium].png?X-Amz-Signature=opaque done`,
+			want: `https://ci.example/a/login[chromium].png?[REDACTED] done`,
+		},
+		{
+			name: "apostrophe inside a URL path does not stop query redaction",
+			in:   `https://ci.example/a/it's.png?X-Amz-Signature=opaque done`,
+			want: `https://ci.example/a/it's.png?[REDACTED] done`,
+		},
+		{
+			name: "brackets in a postgres URL path do not stop query redaction",
+			in:   `postgres://[::1]:5432/app[main]?sslkey=opaque done`,
+			want: `postgres://[::1]:5432/app[main]?[REDACTED] done`,
+		},
+		{
 			name: "parentheses around adjacent URLs stay outside both queries",
 			in:   `(https://a.example/x(1)?sig=opaque),(https://b.example/y?sig=opaque)`,
 			want: `(https://a.example/x(1)?[REDACTED]),(https://b.example/y?[REDACTED])`,

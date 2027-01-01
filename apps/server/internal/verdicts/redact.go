@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // MaxErrorContextBytes caps serialized error_context payloads accepted on write.
@@ -199,6 +200,7 @@ func RedactString(s string) string {
 
 func redactURLQueries(s string, prefixRE *regexp.Regexp, terminators string, trimWrappingQuote bool) string {
 	var b strings.Builder
+	cache := &kvScanCache{s: s}
 	last, pos := 0, 0
 	for pos < len(s) {
 		loc := prefixRE.FindStringSubmatchIndex(s[pos:])
@@ -207,10 +209,18 @@ func redactURLQueries(s string, prefixRE *regexp.Regexp, terminators string, tri
 		}
 		matchStart, matchEnd := pos+loc[0], scanURLQueryEnd(s, pos+loc[1], terminators)
 		baseEnd := pos + loc[3]
+		closeQuote := -1
 		if trimWrappingQuote && matchStart > 0 && s[matchStart-1] == '\'' {
-			if closeQuote := strings.IndexByte(s[baseEnd:matchEnd], '\''); closeQuote >= 0 {
-				matchEnd = baseEnd + closeQuote
+			closeQuote = strings.IndexByte(s[baseEnd:matchEnd], '\'')
+		}
+		if closeQuote >= 0 {
+			matchEnd = baseEnd + closeQuote
+		} else {
+			reach := maxKeySuffixBytes
+			if s[matchEnd-1] == '=' {
+				reach = 0 // an empty parameter (?token= next), not a spaced key
 			}
+			matchEnd = cache.extendNestedCred(pos+loc[1], matchEnd, reach)
 		}
 		if b.Len() == 0 {
 			b.Grow(len(s))
@@ -232,9 +242,12 @@ func redactURLQueries(s string, prefixRE *regexp.Regexp, terminators string, tri
 // scanURLQueryEnd returns the end of the query starting at pos. An unmatched ] ends it only
 // where it closes brackets around the URL ([https://host?a=b], next).
 func scanURLQueryEnd(s string, pos int, terminators string) int {
-	depth := 0
+	start, depth := pos, 0
 	for ; pos < len(s); pos++ {
 		switch c := s[pos]; {
+		case c == '"':
+			// the backslashes of an escaped quote belong to the enclosing JSON
+			return start + len(strings.TrimRight(s[start:pos], "\\"))
 		case strings.IndexByte(" \t\n\r\f", c) >= 0 || strings.IndexByte(terminators, c) >= 0:
 			return pos
 		case c == '[':
@@ -647,6 +660,7 @@ func redactKeyValues(s string) string {
 			searchFrom = m.prefixEnd
 			continue
 		}
+		valEnd = cache.extendNestedCred(m.prefixEnd, valEnd, maxKeySuffixBytes)
 		if b.Len() == 0 {
 			b.Grow(len(s))
 		}
@@ -660,6 +674,60 @@ func redactKeyValues(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// maxKeySuffixBytes bounds the quote, spacing and separator between a key and its value.
+const maxKeySuffixBytes = 64
+
+// extendNestedCred moves the end of the redacted span s[from:end] past the value of a credential
+// key the span ran into (cookies=abc; password: x), which the span's own scan cuts at a quote or
+// space. That key's separator may lie up to reach bytes past end.
+func (c *kvScanCache) extendNestedCred(from, end, reach int) int {
+	s := c.s
+	for {
+		locs := kvCredPrefixRE.FindAllStringSubmatchIndex(s[from:min(end+reach, len(s))], -1)
+		for len(locs) > 0 && from+locs[len(locs)-1][0] >= end {
+			locs = locs[:len(locs)-1]
+		}
+		if len(locs) == 0 {
+			return end
+		}
+		loc := locs[len(locs)-1]
+		keyStart, valStart := from+loc[0], from+loc[1]
+		if c.isClosingQuote(valStart) {
+			return min(end, valStart)
+		}
+		key := s[from+loc[2] : from+loc[3]]
+		valEnd, ok := scanCredValue(s, valStart, !isPasswordKey(key), isCookieKey(key, s[keyStart:valStart]), isSensitiveContainerKey(key), c)
+		if !ok || valEnd <= end {
+			return end
+		}
+		from, end = valStart, valEnd
+	}
+}
+
+// isClosingQuote reports whether the quote at pos closes a string opened earlier on its line.
+func (c *kvScanCache) isClosingQuote(pos int) bool {
+	s, qIdx := c.s, pos
+	for qIdx < len(s) && s[qIdx] == '\\' {
+		qIdx++
+	}
+	if qIdx >= len(s) || (s[qIdx] != '"' && s[qIdx] != '\'') {
+		return false
+	}
+	if s[qIdx] == '"' && qIdx == pos {
+		return c.hasUnclosedDoubleQuote(pos)
+	}
+	// An apostrophe earlier on the line (can't) looks like an open quote, so what follows must fit a
+	// closing one. Checking that first also avoids rescanning the line for every opening quote.
+	if qIdx+1 < len(s) && strings.IndexByte(" \t\r\n\f\v,;:.}])>\"'\\", s[qIdx+1]) < 0 {
+		return false
+	}
+	return hasUnclosedLineQuote(s, pos, s[qIdx], qIdx-pos)
+}
+
+func isASCIIAlnum(b byte) bool {
+	return b >= '0' && b <= '9' || b|0x20 >= 'a' && b|0x20 <= 'z'
 }
 
 type kvScanCache struct {
@@ -763,7 +831,7 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 			}
 		}
 		if end, ok := scanUnquotedCredValue(s, pos, allowSemicolon); ok {
-			if schemeEnd == 0 || !isKVAssignmentToken(s, start, pos, end) {
+			if schemeEnd == 0 || allowSemicolon || !isKVAssignmentToken(s, start, pos, end) {
 				return end, true
 			}
 		}
@@ -791,10 +859,16 @@ func scanContainerSuffix(s string, start, end int, allowSemicolon bool) int {
 	if end < len(s) && (s[end] == '}' || s[end] == ']') {
 		return end
 	}
-	if sufEnd, ok := scanUnquotedCredValue(s, end, allowSemicolon); ok {
-		return sufEnd
+	sufEnd, ok := scanUnquotedCredValue(s, end, allowSemicolon)
+	if !ok {
+		return end
 	}
-	return end
+	for i := end; i < sufEnd; i++ {
+		if isASCIIAlnum(s[i]) || s[i] >= utf8.RuneSelf {
+			return sufEnd
+		}
+	}
+	return end // only punctuation, such as the closing ** or ) around the credential
 }
 
 func hasEscapedKeyQuote(prefix string) bool {
@@ -989,6 +1063,10 @@ func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
 			break
 		}
 		end++
+	}
+	if end < len(s) && (s[end] == '"' || s[end] == '\'') {
+		// the backslashes of an escaped quote belong to the enclosing string
+		end = pos + len(strings.TrimRight(s[pos:end], "\\"))
 	}
 	if end == pos {
 		return 0, false

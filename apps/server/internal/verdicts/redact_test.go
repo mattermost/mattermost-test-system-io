@@ -670,6 +670,16 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `https://ci.example/a/it's.png?[REDACTED] done`,
 		},
 		{
+			name: "quoted words inside a URL path do not stop query redaction",
+			in:   `https://ci.example/a/'Save'%20button.png?sig=opaque and https://ci.example/a'.png?sig=opaque done`,
+			want: `https://ci.example/a/'Save'%20button.png?[REDACTED] and https://ci.example/a'.png?[REDACTED] done`,
+		},
+		{
+			name: "closing single quote still ends a URL without a query",
+			in:   `['https://a.example/x','https://b.example/y'] why? sig=1`,
+			want: `['https://a.example/x','https://b.example/y'] why? sig=1`,
+		},
+		{
 			name: "brackets in a postgres URL path do not stop query redaction",
 			in:   `postgres://[::1]:5432/app[main]?sslkey=opaque done`,
 			want: `postgres://[::1]:5432/app[main]?[REDACTED] done`,

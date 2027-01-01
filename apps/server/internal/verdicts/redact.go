@@ -32,10 +32,9 @@ var (
 )
 
 var (
-	ipv6HostRE      = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
 	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
-	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
+	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>?#]|'[^\s"'<>?#,;:)\]}])+)\?`)
+	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>?#,;]|'[^\s"'<>?#,;:)\]}])+)\?`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)
@@ -443,9 +442,10 @@ func isSchemeWord(tok string) bool {
 	return strings.EqualFold(tok, "bearer") || strings.EqualFold(tok, "basic") || strings.EqualFold(tok, "apikey")
 }
 
+// isAPIKeyConfigValue matches unquoted values only (auth_mode=apikey): inside quotes, apikey and the next word are one credential.
 func isAPIKeyConfigValue(s string, start int) bool {
 	i := start - 1
-	for i >= 0 && (s[i] == ' ' || s[i] == '\t' || s[i] == '"' || s[i] == '\'') {
+	for i >= 0 && (s[i] == ' ' || s[i] == '\t') {
 		i--
 	}
 	return i >= 0 && (s[i] == '=' || s[i] == ':')
@@ -885,14 +885,17 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 	}
 	if pos < len(s) {
 		if end, isQuoted, ok := scanQuotedCredValue(s, pos); isQuoted {
-			if ok {
-				return end, true
+			if !ok {
+				return scanUnclosedQuotedCredEnd(s, pos), true
 			}
-			return scanUnclosedQuotedCredEnd(s, pos), true
+			if s[pos] == '`' {
+				return cache.scanSuffix(start, end, allowSemicolon), true
+			}
+			return end, true
 		}
 		if end, isContainer, ok := cache.scanJSONContainerValue(pos); isContainer {
 			if ok {
-				return cache.scanContainerSuffix(start, end, allowSemicolon), true
+				return cache.scanSuffix(start, end, allowSemicolon), true
 			}
 			if allowTruncatedContainer && !cache.hasUnclosedDoubleQuote(pos) {
 				return scanLineEnd(s, pos), true
@@ -915,10 +918,10 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 	return 0, false
 }
 
-// scanContainerSuffix covers text attached to a bracketed value (password=[abc]tail) whose
+// scanSuffix covers text attached to a bracketed or backtick-delimited value (password=[abc]tail) whose
 // value starts at start. An escaped quote ends it, and so does an escaped newline after an
 // escaped JSON key ({\"secrets\":[1]\n}): both belong to the enclosing JSON.
-func (c *kvScanCache) scanContainerSuffix(start, end int, allowSemicolon bool) int {
+func (c *kvScanCache) scanSuffix(start, end int, allowSemicolon bool) int {
 	s := c.s
 	rest := strings.TrimLeft(s[end:], "\\")
 	if rest != "" && len(rest) < len(s)-end {

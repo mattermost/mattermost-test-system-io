@@ -230,6 +230,7 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 		{"explicit older run", scopedCommit, "900100", "3", []string{"3"}},
 		{"blank attempt is followed as 1", blankCommit, "", "1", []string{"1"}},
 		{"sibling of a blank attempt", blankCommit, "", "2", []string{"2"}},
+		{"blank attempt is followed as 1 in a pinned run", blankCommit, "900300", "1", []string{"1"}},
 		{"no attempt with a blank latest", blankCommit, "", "", []string{"1"}},
 	}
 	for _, tc := range cases {

@@ -167,6 +167,8 @@ CREATE TABLE kpi_group_signature_rollups (
     affected_test_ids uuid[]      NOT NULL DEFAULT '{}'::uuid[],
     -- Opaque 'test_id:project' keys: one per execution of this signature in the group/platform.
     affected_test_projects text[] NOT NULL DEFAULT '{}'::text[],
+    -- test_id -> latest time that test hit this signature in the group/platform.
+    test_last_seen    jsonb       NOT NULL DEFAULT '{}'::jsonb,
     last_seen_at      timestamptz NOT NULL,
     PRIMARY KEY (report_group_id, platform, signature_id)
 );

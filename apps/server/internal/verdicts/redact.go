@@ -38,6 +38,7 @@ var (
 	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
 	slackTokenRE    = regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
@@ -690,20 +691,34 @@ func (c *kvScanCache) extendNestedCred(from, end, reach int) int {
 			locs = locs[:len(locs)-1]
 		}
 		if len(locs) == 0 {
-			return end
+			break
 		}
 		loc := locs[len(locs)-1]
 		keyStart, valStart := from+loc[0], from+loc[1]
 		if c.isClosingQuote(valStart) {
-			return min(end, valStart)
+			break
 		}
 		key := s[from+loc[2] : from+loc[3]]
 		valEnd, ok := scanCredValue(s, valStart, !isPasswordKey(key), isCookieKey(key, s[keyStart:valStart]), isSensitiveContainerKey(key), c)
 		if !ok || valEnd <= end {
-			return end
+			break
 		}
 		from, end = valStart, valEnd
 	}
+	return trimSchemeWord(s, from, end)
+}
+
+// trimSchemeWord moves end back before an auth scheme word that ends the span s[from:end] but
+// belongs to the token after it (a=b;x=Bearer token), so the scheme passes still redact that token.
+func trimSchemeWord(s string, from, end int) int {
+	k := end
+	for k > from && s[k-1]|0x20 >= 'a' && s[k-1]|0x20 <= 'z' {
+		k--
+	}
+	if k > from && isSchemeWord(s[k:end]) && schemeTailRE.MatchString(s[end:]) {
+		return k
+	}
+	return end
 }
 
 // isClosingQuote reports whether the quote at pos closes a string opened earlier on its line.

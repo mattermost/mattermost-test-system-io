@@ -31,10 +31,12 @@ var (
 )
 
 var (
-	ipv6HostRE      = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
-	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>)\]#]*`)
-	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>()\]#,;]*`)
+	ipv6HostRE  = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
+	urlSchemeRE = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
+	// A balanced [..] is part of a query (token[]=x); a lone ] closes brackets around the URL.
+	queryBracketRE  = `\[(?:[^\s"<>()\[\]#]|\[[^\s"<>()\[\]#]*\])*\]`
+	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?(?:` + queryBracketRE + `|[^\s"<>)\]#])*`)
+	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?(?:` + queryBracketRE + `|[^\s"<>()\]#,;])*`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	ghTokenRE       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})`)
@@ -721,7 +723,7 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 		}
 		if end, isContainer, ok := cache.scanJSONContainerValue(pos); isContainer {
 			if ok {
-				return end, true
+				return scanContainerSuffix(s, end), true
 			}
 			if allowTruncatedContainer && !cache.hasUnclosedDoubleQuote(pos) {
 				return scanLineEnd(s, pos), true
@@ -742,6 +744,22 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 		return schemeEnd, true
 	}
 	return 0, false
+}
+
+// scanContainerSuffix covers text attached to a bracketed value (password=[abc]tail).
+// An escaped quote or newline ends the value: it belongs to the enclosing JSON string.
+func scanContainerSuffix(s string, end int) int {
+	next := end
+	for next < len(s) && s[next] == '\\' {
+		next++
+	}
+	if next > end && next < len(s) && strings.IndexByte("\"'nrt", s[next]) >= 0 {
+		return end
+	}
+	if sufEnd, ok := scanUnquotedCredValue(s, end, false); ok {
+		return sufEnd
+	}
+	return end
 }
 
 func scanLineEnd(s string, pos int) int {

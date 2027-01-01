@@ -17,7 +17,7 @@ function renderButton() {
     <AuthProvider>
       <LoginButton />
       <LoadingProbe />
-    </AuthProvider>
+    </AuthProvider>,
   );
 }
 
@@ -70,9 +70,11 @@ describe('LoginButton', () => {
     config = { entra_enabled: false, github_oauth_enabled: false };
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation(async () =>
-        Response.json({ user: { id: 'u1', username: 'alice', display_name: 'Alice' } })
-      )
+      vi
+        .fn()
+        .mockImplementation(async () =>
+          Response.json({ user: { id: 'u1', username: 'alice', display_name: 'Alice' } }),
+        ),
     );
     renderButton();
     await screen.findByTestId('loaded');
@@ -85,7 +87,7 @@ describe('LoginButton', () => {
       <AuthProvider>
         <LoginTrigger />
         <LoadingProbe />
-      </AuthProvider>
+      </AuthProvider>,
     );
     await screen.findByTestId('loaded');
     fireEvent.click(screen.getByRole('button', { name: 'go' }));

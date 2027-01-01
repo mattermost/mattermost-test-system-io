@@ -2385,3 +2385,46 @@ func TestKPI_RecurringFailureGroupCountsAreDistinctPerGroupAndTest(t *testing.T)
 		t.Fatalf("list failures = %+v, want 1 row with group_count 2", list.Page.Items)
 	}
 }
+
+func TestKPI_RecurringFailureLastSeenIsPerTestWithinOneGroup(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	const repo = "mattermost/mattermost"
+	day := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	early, late := day.Add(10*time.Hour), day.Add(12*time.Hour)
+
+	sigID := testenv.InsertSignature(t, env.Pool, strings.Repeat("d", 64), errorsig.AlgoVersion, nil)
+	tA := testenv.InsertTest(t, env.Pool, repo, "playwright", "h:seen-a", "Seen > a")
+	tB := testenv.InsertTest(t, env.Pool, repo, "playwright", "h:seen-b", "Seen > b")
+	gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+		Framework: "playwright", Name: "e2e-pr", Status: "completed", Repo: repo,
+		Branch: "pr-1", Commit: "seen-sha", RunID: "seen-1", Attempt: "1", Stage: "pr", CreatedAt: day,
+	})
+	rid := testenv.InsertReport(t, env.Pool, gid, "shard-1", "linux")
+	// Test A hits twice, latest first, so insertion order cannot pick the right time by luck.
+	for _, hit := range []struct {
+		testID uuid.UUID
+		at     time.Time
+	}{{tA, early}, {tA, early.Add(-time.Hour)}, {tB, late}} {
+		sid := testenv.InsertSuite(t, env.Pool, rid, "Seen")
+		if _, err := env.Pool.Exec(ctx, "UPDATE suites SET start_time = $2 WHERE id = $1", sid, hit.at); err != nil {
+			t.Fatalf("set suite start_time: %v", err)
+		}
+		testenv.InsertCaseWithSig(t, env.Pool, sid, hit.testID, sigID, "fail", "failed", 0, 0)
+	}
+	if err := kpi.RefreshGroupRollups(ctx, env.Pool, gid); err != nil {
+		t.Fatalf("refresh rollups: %v", err)
+	}
+
+	detail, err := (&kpi.Store{Pool: env.Pool}).QueryFailureDetail(ctx, sigID, failureFilters("30d", "", "", ""))
+	if err != nil {
+		t.Fatalf("QueryFailureDetail: %v", err)
+	}
+	got := map[string]time.Time{}
+	for _, at := range detail.AffectedTests {
+		got[at.TestID] = at.LastSeenAt
+	}
+	if len(got) != 2 || !got[tA.String()].Equal(early) || !got[tB.String()].Equal(late) {
+		t.Fatalf("affected test last_seen_at = %v, want A=%s B=%s", got, early, late)
+	}
+}

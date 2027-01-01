@@ -650,6 +650,81 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `header="ApiKey [REDACTED]" ok`,
 		},
 		{
+			name: "parentheses in a URL path do not stop query redaction",
+			in:   `https://ci.example/artifacts/failure(1).png?X-Amz-Signature=opaque done`,
+			want: `https://ci.example/artifacts/failure(1).png?[REDACTED] done`,
+		},
+		{
+			name: "parentheses in a postgres URL path do not stop query redaction",
+			in:   `postgres://db.internal/app(1)?sslkey=opaque done`,
+			want: `postgres://db.internal/app(1)?[REDACTED] done`,
+		},
+		{
+			name: "brackets in a URL path do not stop query redaction",
+			in:   `https://ci.example/a/login[chromium].png?X-Amz-Signature=opaque done`,
+			want: `https://ci.example/a/login[chromium].png?[REDACTED] done`,
+		},
+		{
+			name: "apostrophe inside a URL path does not stop query redaction",
+			in:   `https://ci.example/a/it's.png?X-Amz-Signature=opaque done`,
+			want: `https://ci.example/a/it's.png?[REDACTED] done`,
+		},
+		{
+			name: "quoted words inside a URL path do not stop query redaction",
+			in:   `https://ci.example/a/'Save'%20button.png?sig=opaque and https://ci.example/a'.png?sig=opaque done`,
+			want: `https://ci.example/a/'Save'%20button.png?[REDACTED] and https://ci.example/a'.png?[REDACTED] done`,
+		},
+		{
+			name: "closing single quote still ends a URL without a query",
+			in:   `['https://a.example/x','https://b.example/y'] why? sig=1`,
+			want: `['https://a.example/x','https://b.example/y'] why? sig=1`,
+		},
+		{
+			name: "brackets in a postgres URL path do not stop query redaction",
+			in:   `postgres://[::1]:5432/app[main]?sslkey=opaque done`,
+			want: `postgres://[::1]:5432/app[main]?[REDACTED] done`,
+		},
+		{
+			name: "parentheses around adjacent URLs stay outside both queries",
+			in:   `(https://a.example/x(1)?sig=opaque),(https://b.example/y?sig=opaque)`,
+			want: `(https://a.example/x(1)?[REDACTED]),(https://b.example/y?[REDACTED])`,
+		},
+		{
+			name: "double-quoted lowercase apikey credential is redacted",
+			in:   `header="apikey aWQ6c2VjcmV0"`,
+			want: `header="apikey [REDACTED]"`,
+		},
+		{
+			name: "single-quoted lowercase apikey credential after colon is redacted",
+			in:   `header: 'apikey aWQ6c2VjcmV0'`,
+			want: `header: 'apikey [REDACTED]'`,
+		},
+		{
+			name: "JSON string lowercase apikey credential is redacted",
+			in:   `{"header":"apikey aWQ6c2VjcmV0"}`,
+			want: `{"header":"apikey [REDACTED]"}`,
+		},
+		{
+			name: "quoted apikey config value keeps the next word",
+			in:   `auth_mode="apikey" request completed`,
+			want: `auth_mode="apikey" request completed`,
+		},
+		{
+			name: "text attached after a backtick-delimited value is redacted",
+			in:   "password=`alpha`omega next=1",
+			want: "password=[REDACTED] next=1",
+		},
+		{
+			name: "text attached after a double-backtick value is redacted",
+			in:   "token=``al`pha``omega, next",
+			want: "token=[REDACTED], next",
+		},
+		{
+			name: "spaced text and closing punctuation after a backtick-delimited value stay",
+			in:   "**password=`alpha`** then (token=`beta`) omega",
+			want: "**password=[REDACTED]** then (token=[REDACTED]) omega",
+		},
+		{
 			name: "lowercase apikey config value keeps the next word",
 			in:   `auth_mode=apikey request completed`,
 			want: `auth_mode=apikey request completed`,

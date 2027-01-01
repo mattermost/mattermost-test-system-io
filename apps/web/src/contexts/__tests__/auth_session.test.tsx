@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '@/contexts/auth_context';
 import { LoginButton } from '@/components/login_button';
@@ -44,6 +44,7 @@ async function renderSignedIn() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -87,7 +88,89 @@ describe('logout failure handling', () => {
   });
 });
 
+describe('overlapping logouts', () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+  async function startOverlap() {
+    let resolveMe!: (response: Response) => void;
+    let resolveSecondLogout!: (response: Response) => void;
+    const reconcile = new Promise<Response>((resolve) => (resolveMe = resolve));
+    const secondLogout = new Promise<Response>((resolve) => (resolveSecondLogout = resolve));
+    let meCalls = 0;
+    let logoutCalls = 0;
+    stubFetch((url) => {
+      if (url.endsWith('/auth/logout')) {
+        logoutCalls += 1;
+        return logoutCalls === 1
+          ? Promise.resolve(new Response('', { status: 500 }))
+          : secondLogout;
+      }
+      meCalls += 1;
+      return meCalls === 1 ? Promise.resolve(json({ user: USER })) : reconcile;
+    });
+    const button = await renderSignedIn();
+    await waitFor(() => expect(meCalls).toBe(2));
+    fireEvent.click(button);
+    return {
+      resolveReconcile: (user: typeof USER | null) => act(async () => resolveMe(json({ user }))),
+      resolveLogout: () =>
+        act(async () => resolveSecondLogout(new Response(null, { status: 204 }))),
+    };
+  }
+
+  it.each([
+    ['a user', USER],
+    ['no user', null],
+  ])('ignores a late reconciliation returning %s', async (_name, lateUser) => {
+    const { resolveReconcile, resolveLogout } = await startOverlap();
+    await resolveLogout();
+    await resolveReconcile(lateUser);
+    expect(screen.queryByText('Octo Cat')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('clears an earlier failure when the overlapping logout succeeds', async () => {
+    const { resolveReconcile, resolveLogout } = await startOverlap();
+    await resolveReconcile(USER);
+    expect(screen.getByRole('alert')).toHaveTextContent(ALERT);
+    await resolveLogout();
+    expect(screen.queryByText('Octo Cat')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('refresh racing another tab', () => {
+  it.each([
+    { name: 'polls after 409 until a user appears', status: 409, userOnCall: 3, meCalls: 3 },
+    { name: 'gives up after bounded 409 attempts', status: 409, userOnCall: 0, meCalls: 5 },
+    { name: 'does not poll after a successful refresh', status: 204, userOnCall: 0, meCalls: 2 },
+    { name: 'does not poll after a rejected refresh', status: 401, userOnCall: 0, meCalls: 1 },
+  ])('$name', async ({ status, userOnCall, meCalls }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let me = 0;
+    let refreshes = 0;
+    stubFetch((url) => {
+      if (url.endsWith('/auth/refresh')) {
+        refreshes += 1;
+        return Promise.resolve(new Response(null, { status }));
+      }
+      me += 1;
+      const user = me === userOnCall ? USER : null;
+      return Promise.resolve(
+        new Response(JSON.stringify({ user, can_refresh: !user }), { status: 200 }),
+      );
+    });
+    renderApp();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(me).toBe(meCalls);
+    expect(refreshes).toBe(1);
+    expect(screen.queryAllByText('Octo Cat')).toHaveLength(userOnCall ? 1 : 0);
+    expect(screen.queryAllByRole('button', { name: 'Sign in' })).toHaveLength(userOnCall ? 0 : 1);
+  });
+
   it('stays signed in when refresh returns 409 and the retried /auth/me succeeds', async () => {
     let meCalls = 0;
     const calls: string[] = [];

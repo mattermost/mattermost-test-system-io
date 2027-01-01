@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { LoginButton } from '../login_button';
 import { AuthProvider, useAuth } from '@/contexts/auth_context';
@@ -79,6 +79,33 @@ describe('LoginButton', () => {
     renderButton();
     await screen.findByTestId('loaded');
     expect(await screen.findByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+  });
+
+  it('shows a failed sign out and its retry when sign-in is disabled', async () => {
+    config = { entra_enabled: false, github_oauth_enabled: false };
+    let meCalls = 0;
+    let logoutStatus = 500;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.endsWith('/auth/logout')) return new Response(null, { status: logoutStatus });
+        meCalls += 1;
+        return Response.json({
+          user: meCalls === 1 ? { id: 'u1', username: 'alice', display_name: 'Alice' } : null,
+        });
+      }),
+    );
+    renderButton();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.queryByText('Alice')).toBeNull());
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/sign out incomplete/i);
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+
+    logoutStatus = 204;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign out' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('login navigates to /auth/login', async () => {

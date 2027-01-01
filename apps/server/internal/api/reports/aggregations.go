@@ -748,14 +748,15 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		  AND (g.branch = $2 OR ($8::int IS NOT NULL AND g.gh_pr_number = $8::int))
 		  AND g.commit_sha LIKE $3 || '%'
 		  AND (g.run_group = $4 OR g.name = $4)
-		  AND ($5::text IS NULL OR g.gh_run_attempt = $5::text)
+		  AND ($5::text IS NULL OR g.gh_run_attempt = $5::text
+		    OR ($6::uuid IS NULL AND $7::text IS NULL AND $5::text = '1' AND g.gh_run_attempt = ''))
 		  AND (
 		    ($6::uuid IS NOT NULL AND g.id = $6::uuid)
 		    OR ($7::text IS NOT NULL AND g.gh_run_id = $7::text)
 		    OR (
 		      $6::uuid IS NULL AND $7::text IS NULL
-		      AND (g.gh_run_id, g.gh_run_attempt) = (
-		        SELECT g_pick.gh_run_id, g_pick.gh_run_attempt
+		      AND (g.gh_run_id, COALESCE($5::text, g.gh_run_attempt)) = (
+		        SELECT g_pick.gh_run_id, COALESCE($5::text, g_pick.gh_run_attempt)
 		        FROM report_groups g_pick
 		        WHERE (g_pick.repository = $1 OR split_part(g_pick.repository, '/', 2) = $1)
 		          AND (g_pick.branch = $2 OR ($8::int IS NOT NULL AND g_pick.gh_pr_number = $8::int))

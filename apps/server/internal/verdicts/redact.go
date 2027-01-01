@@ -34,8 +34,8 @@ var (
 var (
 	ipv6HostRE      = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
 	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
-	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
+	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
+	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)
@@ -443,9 +443,10 @@ func isSchemeWord(tok string) bool {
 	return strings.EqualFold(tok, "bearer") || strings.EqualFold(tok, "basic") || strings.EqualFold(tok, "apikey")
 }
 
+// isAPIKeyConfigValue matches unquoted values only (auth_mode=apikey): inside quotes, apikey and the next word are one credential.
 func isAPIKeyConfigValue(s string, start int) bool {
 	i := start - 1
-	for i >= 0 && (s[i] == ' ' || s[i] == '\t' || s[i] == '"' || s[i] == '\'') {
+	for i >= 0 && (s[i] == ' ' || s[i] == '\t') {
 		i--
 	}
 	return i >= 0 && (s[i] == '=' || s[i] == ':')

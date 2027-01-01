@@ -448,11 +448,13 @@ Removing a user's assignment in Entra stops new sign-ins, but existing sessions 
 
 1. Ask IT to remove the user's assignment (or block sign-in for the account) and wait for confirmation. This stops new sessions; revoking first would let the user sign in again before the assignment is gone.
 2. Wait about 5 minutes so any sign-in already in progress finishes (the login flow cookie lives 10 minutes at most; waiting the full 10 is safest). This wait is best effort, not a guarantee: the cookie only limits when a callback can start, and a callback stalled on database work can still commit a session after the final revocation. The server has no commit-time guard for a user being offboarded, so a zero count in step 4 only shows the state at the time of the check.
-3. Run against the production database. Find the user first:
+3. Ask IT for the user's Entra object ID and find the user by it in the production database:
 
 ```sql
-SELECT id, email, role FROM users WHERE lower(email) = lower('person@example.com');
+SELECT id, email, role FROM users WHERE entra_oid = '<object-id>';
 ```
+
+Do not rely on `email`: it is empty when the ID token carries no email claim, and out of date if the address changed after the last sign-in. Then revoke the sessions:
 
 ```sql
 BEGIN;

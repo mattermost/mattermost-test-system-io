@@ -885,14 +885,17 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 	}
 	if pos < len(s) {
 		if end, isQuoted, ok := scanQuotedCredValue(s, pos); isQuoted {
-			if ok {
-				return end, true
+			if !ok {
+				return scanUnclosedQuotedCredEnd(s, pos), true
 			}
-			return scanUnclosedQuotedCredEnd(s, pos), true
+			if s[pos] == '`' {
+				return cache.scanSuffix(start, end, allowSemicolon), true
+			}
+			return end, true
 		}
 		if end, isContainer, ok := cache.scanJSONContainerValue(pos); isContainer {
 			if ok {
-				return cache.scanContainerSuffix(start, end, allowSemicolon), true
+				return cache.scanSuffix(start, end, allowSemicolon), true
 			}
 			if allowTruncatedContainer && !cache.hasUnclosedDoubleQuote(pos) {
 				return scanLineEnd(s, pos), true
@@ -915,10 +918,10 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 	return 0, false
 }
 
-// scanContainerSuffix covers text attached to a bracketed value (password=[abc]tail) whose
+// scanSuffix covers text attached to a bracketed or backtick-delimited value (password=[abc]tail) whose
 // value starts at start. An escaped quote ends it, and so does an escaped newline after an
 // escaped JSON key ({\"secrets\":[1]\n}): both belong to the enclosing JSON.
-func (c *kvScanCache) scanContainerSuffix(start, end int, allowSemicolon bool) int {
+func (c *kvScanCache) scanSuffix(start, end int, allowSemicolon bool) int {
 	s := c.s
 	rest := strings.TrimLeft(s[end:], "\\")
 	if rest != "" && len(rest) < len(s)-end {

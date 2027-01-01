@@ -700,6 +700,21 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `auth_mode="apikey" request completed`,
 		},
 		{
+			name: "text attached after a backtick-delimited value is redacted",
+			in:   "password=`alpha`omega next=1",
+			want: "password=[REDACTED] next=1",
+		},
+		{
+			name: "text attached after a double-backtick value is redacted",
+			in:   "token=``al`pha``omega, next",
+			want: "token=[REDACTED], next",
+		},
+		{
+			name: "spaced text and closing punctuation after a backtick-delimited value stay",
+			in:   "**password=`alpha`** then (token=`beta`) omega",
+			want: "**password=[REDACTED]** then (token=[REDACTED]) omega",
+		},
+		{
 			name: "lowercase apikey config value keeps the next word",
 			in:   `auth_mode=apikey request completed`,
 			want: `auth_mode=apikey request completed`,

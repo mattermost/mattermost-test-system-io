@@ -6,8 +6,10 @@ package orchestratione2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -158,6 +160,7 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 	const scopedName = "attempt-scope-name"
 	const scopedCommit = "attemptscope0001"
 
+	seedCommit := scopedCommit
 	seed := func(ghRunID, attempt string) {
 		t.Helper()
 		var groupID, reportID, suiteID string
@@ -166,7 +169,7 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 			                           gh_run_id, gh_run_attempt)
 			VALUES ('playwright', $1, $2, $3, $4, $5, $6)
 			RETURNING id
-		`, scopedName, defaultRepository, defaultBranch, scopedCommit, ghRunID, attempt).Scan(&groupID); err != nil {
+		`, scopedName, defaultRepository, defaultBranch, seedCommit, ghRunID, attempt).Scan(&groupID); err != nil {
 			t.Fatalf("insert report_group run=%s attempt=%s: %v", ghRunID, attempt, err)
 		}
 		if err := env.Pool.QueryRow(ctx, `
@@ -209,5 +212,53 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 	}
 	if body["latest_run_attempt"] != json.Number("2") {
 		t.Fatalf("latest_run_attempt = %v, want 2", body["latest_run_attempt"])
+	}
+
+	const blankCommit = "attemptscope0002"
+	seedCommit = blankCommit
+	seed("900300", "2")
+	seed("900300", "")
+
+	cases := []struct {
+		name, commit, ghRunID, attempt string
+		want                           []string
+	}{
+		{"advertised non-latest attempt", scopedCommit, "", "2", []string{"2"}},
+		{"latest attempt", scopedCommit, "", "1", []string{"1"}},
+		{"no attempt keeps the latest upload only", scopedCommit, "", "", []string{"1"}},
+		{"attempt only in an older run is empty", scopedCommit, "", "3", nil},
+		{"explicit older run", scopedCommit, "900100", "3", []string{"3"}},
+		{"blank attempt is followed as 1", blankCommit, "", "1", []string{"1"}},
+		{"sibling of a blank attempt", blankCommit, "", "2", []string{"2"}},
+		{"no attempt with a blank latest", blankCommit, "", "", []string{"1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := url.Values{}
+			q.Set("repository", defaultRepository)
+			q.Set("branch", defaultBranch)
+			q.Set("commit", tc.commit)
+			q.Set("name", scopedName)
+			if tc.ghRunID != "" {
+				q.Set("gh_run_id", tc.ghRunID)
+			}
+			if tc.attempt != "" {
+				q.Set("run_attempt", tc.attempt)
+			}
+			body := expectStatus(t, getJSON(t, env, tok, "/api/v1/reports/consolidated?"+q.Encode()), http.StatusOK)
+			var got []string
+			specs, _ := body["specs"].([]any)
+			for _, sp := range specs {
+				spec, _ := sp.(map[string]any)
+				history, _ := spec["history"].([]any)
+				for _, h := range history {
+					entry, _ := h.(map[string]any)
+					got = append(got, fmt.Sprint(entry["run_attempt"]))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("spec run attempts = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

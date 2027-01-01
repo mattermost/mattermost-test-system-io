@@ -33,8 +33,8 @@ var (
 var (
 	ipv6HostRE      = `\[[0-9a-fA-F:.]+(?:%(?:[0-9A-Za-z._-]|%[0-9a-fA-F]{2})+)?\]`
 	urlSchemeRE     = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>)\]#]*`)
-	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?[^\s"<>()\]#,;]*`)
+	urlQueryRE      = regexp.MustCompile(`(?i)\b((?:https?|wss?)://(?:[^\s"'<>()\[\]?#]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
+	pgURLQueryRE    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://(?:[^\s"'<>()\[\]?#,;]|\[REDACTED\]|` + ipv6HostRE + `)+)\?`)
 	bearerRE        = regexp.MustCompile(`\b((?i:Bearer|Basic)|ApiKey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	apikeyWordRE    = regexp.MustCompile(`\b(?i:apikey)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	schemeTailRE    = regexp.MustCompile(`^[ \t]+[A-Za-z0-9._~+/=-]`)
@@ -43,7 +43,7 @@ var (
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
 	awsKeyRE        = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["']|[` + "`" + `*_]{1,3})?[ \t]*[=:][ \t]*)`)
+	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["']|[` + "`" + `*_]{1,3}|` + "`+" + `)?[ \t]*[=:][ \t]*)`)
 	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])((?:[A-Za-z0-9_.-]|\\+u[0-9a-fA-F]{4})+)(\\*["']\s*:\s*)`)
 	emailRE         = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
@@ -183,8 +183,8 @@ func RedactErrorContext(raw json.RawMessage) (json.RawMessage, error) {
 func RedactString(s string) string {
 	s = sanitizeUTF8ForRedaction(s)
 	s = redactURLCredentials(s)
-	s = redactHTTPURLQueries(s)
-	s = pgURLQueryRE.ReplaceAllString(s, "${1}?"+redactedPlaceholder)
+	s = redactURLQueries(s, urlQueryRE, "\"<>)#", true)
+	s = redactURLQueries(s, pgURLQueryRE, "\"<>()#,;", false)
 	s = ghTokenRE.ReplaceAllString(s, redactedPlaceholder)
 	s = slackTokenRE.ReplaceAllString(s, redactedPlaceholder)
 	s = skTokenRE.ReplaceAllString(s, redactedPlaceholder)
@@ -198,17 +198,17 @@ func RedactString(s string) string {
 	return s
 }
 
-func redactHTTPURLQueries(s string) string {
+func redactURLQueries(s string, prefixRE *regexp.Regexp, terminators string, trimWrappingQuote bool) string {
 	var b strings.Builder
 	last, pos := 0, 0
 	for pos < len(s) {
-		loc := urlQueryRE.FindStringSubmatchIndex(s[pos:])
+		loc := prefixRE.FindStringSubmatchIndex(s[pos:])
 		if loc == nil {
 			break
 		}
-		matchStart, matchEnd := pos+loc[0], pos+loc[1]
+		matchStart, matchEnd := pos+loc[0], scanURLQueryEnd(s, pos+loc[1], terminators)
 		baseEnd := pos + loc[3]
-		if matchStart > 0 && s[matchStart-1] == '\'' {
+		if trimWrappingQuote && matchStart > 0 && s[matchStart-1] == '\'' {
 			if closeQuote := strings.IndexByte(s[baseEnd:matchEnd], '\''); closeQuote >= 0 {
 				matchEnd = baseEnd + closeQuote
 			}
@@ -228,6 +228,33 @@ func redactHTTPURLQueries(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// scanURLQueryEnd returns the end of the query starting at pos. An unmatched ] ends it only
+// where it closes brackets around the URL ([https://host?a=b], next).
+func scanURLQueryEnd(s string, pos int, terminators string) int {
+	depth := 0
+	for ; pos < len(s); pos++ {
+		switch c := s[pos]; {
+		case strings.IndexByte(" \t\n\r\f", c) >= 0 || strings.IndexByte(terminators, c) >= 0:
+			return pos
+		case c == '[':
+			depth++
+		case c == ']' && depth > 0:
+			depth--
+		case c == ']' && isClosingBracket(s[pos+1:]):
+			return pos
+		}
+	}
+	return pos
+}
+
+func isClosingBracket(rest string) bool {
+	unescaped := strings.TrimLeft(rest, "\\")
+	if len(unescaped) < len(rest) {
+		return unescaped != "" && (unescaped[0] == '"' || unescaped[0] == '\'')
+	}
+	return rest == "" || strings.IndexByte(" \t\n\r\f\"'`*()[]{}<>,.;:!?#", rest[0]) >= 0
 }
 
 func redactURLCredentials(s string) string {
@@ -517,8 +544,11 @@ func isPasswordKey(key string) bool {
 		strings.HasSuffix(lower, "passphrase")
 }
 
-func isCookieKey(key string) bool {
-	return strings.HasSuffix(strings.ToLower(key), "cookie")
+// isCookieKey skips a quoted "cookies" key: cookie values may contain }, which there closes the JSON object.
+func isCookieKey(key, prefix string) bool {
+	lower := strings.ToLower(key)
+	return strings.HasSuffix(lower, "cookie") ||
+		(strings.HasSuffix(lower, "cookies") && !strings.ContainsAny(prefix, "\"'"))
 }
 
 func decodeEmbeddedJSONKey(raw string) string {
@@ -613,7 +643,7 @@ func redactKeyValues(s string) string {
 		if m.start < searchFrom {
 			continue
 		}
-		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key), isSensitiveContainerKey(m.key), cache)
+		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key, s[m.start:m.prefixEnd]), isSensitiveContainerKey(m.key), cache)
 		if !ok {
 			searchFrom = m.prefixEnd
 			continue
@@ -655,7 +685,7 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 	end := valEnd
 	if valEnd < len(s) && s[valEnd] == '`' {
 		if openLen, opener := unclosedMarkdownBacktickLen(s, valEnd); openLen == countBacktickRun(s, valEnd) && c.isRedacted(opener) {
-			if e, ok := scanUnquotedTickedValue(s, valEnd, isCookieKey(m.key), 0); ok {
+			if e, ok := scanUnquotedTickedValue(s, valEnd, isCookieKey(m.key, s[m.start:m.prefixEnd]), 0); ok {
 				end = e
 			}
 		}
@@ -669,7 +699,7 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 		if n.start >= end || n.prefixEnd <= p {
 			break
 		}
-		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookieKey(n.key), isSensitiveContainerKey(n.key), c)
+		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookieKey(n.key, s[n.start:n.prefixEnd]), isSensitiveContainerKey(n.key), c)
 		if !ok || e <= end {
 			break
 		}
@@ -780,7 +810,7 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 		}
 		if end, isContainer, ok := cache.scanJSONContainerValue(pos); isContainer {
 			if ok {
-				return end, true
+				return scanContainerSuffix(s, start, end, allowSemicolon), true
 			}
 			if allowTruncatedContainer && !cache.hasUnclosedDoubleQuote(pos) {
 				return scanLineEnd(s, pos), true
@@ -801,6 +831,35 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 		return schemeEnd, true
 	}
 	return 0, false
+}
+
+// scanContainerSuffix covers text attached to a bracketed value (password=[abc]tail) whose
+// value starts at start. An escaped quote ends it, and so does an escaped newline after an
+// escaped JSON key ({\"secrets\":[1]\n}): both belong to the enclosing JSON.
+func scanContainerSuffix(s string, start, end int, allowSemicolon bool) int {
+	rest := strings.TrimLeft(s[end:], "\\")
+	if rest != "" && len(rest) < len(s)-end {
+		stops := "\"'"
+		if hasEscapedKeyQuote(s[:start]) {
+			stops = "\"'nrt"
+		}
+		if strings.IndexByte(stops, rest[0]) >= 0 {
+			return end
+		}
+	}
+	if end < len(s) && (s[end] == '}' || s[end] == ']') {
+		return end
+	}
+	if sufEnd, ok := scanUnquotedCredValue(s, end, allowSemicolon); ok {
+		return sufEnd
+	}
+	return end
+}
+
+func hasEscapedKeyQuote(prefix string) bool {
+	prefix = strings.TrimRight(prefix, " \t\r\n:=")
+	n := len(prefix)
+	return n >= 2 && (prefix[n-1] == '"' || prefix[n-1] == '\'') && prefix[n-2] == '\\'
 }
 
 func scanLineEnd(s string, pos int) int {
@@ -968,6 +1027,11 @@ func unclosedMarkdownBacktickLen(s string, pos int) (openLen, opener int) {
 		lineStart--
 	}
 	for i := lineStart; i < pos; {
+		// Outside a code span a backslash escapes the next byte, so \` is a literal backtick, not an opener.
+		if openLen == 0 && s[i] == '\\' {
+			i += 2
+			continue
+		}
 		if s[i] == '`' {
 			run := countBacktickRun(s, i)
 			switch {

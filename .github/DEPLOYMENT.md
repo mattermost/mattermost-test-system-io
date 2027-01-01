@@ -431,11 +431,12 @@ Before deploying with Entra enabled:
 
 The server logs a warning at startup when the certificate expires within 30 days. Once it is expired, Entra sign-in is disabled with an error log naming `TSIO_ENTRA_CLIENT_CERT_PEM` while reads and CI keep working, so rotate before expiry (at least 30 days ahead).
 
-1. Generate a new pair (5.2) and send the new public certificate to IT. Entra accepts several certificates on one registration, so keep the old one.
+1. Generate a new pair with the first command block in 5.2 only (not `create-secret` or the cleanup after it) and send the new public certificate to IT. Entra accepts several certificates on one registration, so keep the old one.
 2. Confirm IT has uploaded it and note the new thumbprint.
-3. Write the new bundle: `aws secretsmanager put-secret-value --secret-id <name> --secret-string file://tsio-entra.pem`.
+3. Write the new bundle: `aws secretsmanager put-secret-value --secret-id <name> --secret-string file://tsio-entra.pem`. Once that succeeds, delete the local key files with the `shred`/`rm -P` command in 5.2.
 4. Restart tasks to pick it up: `aws ecs update-service --cluster <cluster> --service <service> --force-new-deployment`.
-5. Verify a sign-in, then ask IT to remove the old certificate.
+5. Wait for the rollout to finish: `aws ecs wait services-stable --cluster <cluster> --services <service>`. Tasks started before the update keep using the old certificate, so confirm the service shows a single deployment.
+6. Verify a sign-in, then ask IT to remove the old certificate.
 
 #### 5.6 Rollback
 

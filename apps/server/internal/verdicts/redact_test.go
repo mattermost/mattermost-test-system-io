@@ -735,6 +735,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "|token=[REDACTED]|linux|failed| and token=[REDACTED]\\nexpected true",
 		},
 		{
+			name: "pipe or backslash attached to a backtick value outside a table is redacted",
+			in:   "password=`abc`|tail-secret password=`abc`\\tail-secret done",
+			want: "password=[REDACTED] password=[REDACTED] done",
+		},
+		{
 			name: "text attached after a double-backtick value is redacted",
 			in:   "token=``al`pha``omega, next",
 			want: "token=[REDACTED], next",

@@ -892,8 +892,7 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 			if !ok {
 				return scanUnclosedQuotedCredEnd(s, pos), true
 			}
-			// A table cell or an escaped newline after the closing backtick is not part of the value.
-			if s[pos] == '`' && end < len(s) && s[end] != '|' && s[end] != '\\' {
+			if s[pos] == '`' && !isTickedValueBoundary(s, start, end) {
 				return cache.scanSuffix(start, end, allowSemicolon), true
 			}
 			return end, true
@@ -921,6 +920,16 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 		return schemeEnd, true
 	}
 	return 0, false
+}
+
+// isTickedValueBoundary reports whether the text after a backtick value is an escaped newline or the next cell of a table row.
+func isTickedValueBoundary(s string, start, end int) bool {
+	rest := s[end:]
+	if strings.HasPrefix(rest, "|") {
+		i := strings.LastIndexAny(s[:start], "|\r\n")
+		return i >= 0 && s[i] == '|'
+	}
+	return strings.HasPrefix(rest, `\n`) || strings.HasPrefix(rest, `\r`)
 }
 
 // scanSuffix covers text attached to a bracketed or backtick-delimited value (password=[abc]tail) whose

@@ -1005,7 +1005,7 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow) 
 		INSERT INTO kpi_group_signature_rollups (
 			report_group_id, platform, signature_id,
 			metric_date, repository, app, stage, lane, gh_pr_number,
-			occurrence_count, raw_attempt_count, affected_test_ids, affected_test_projects, last_seen_at
+			occurrence_count, raw_attempt_count, affected_test_ids, affected_test_projects, test_last_seen, last_seen_at
 		)
 		SELECT
 			$1,
@@ -1016,6 +1016,9 @@ func replaceGroupSignatureRollupsTx(ctx context.Context, tx pgx.Tx, g groupRow) 
 			COUNT(*)::integer,
 			ARRAY_AGG(DISTINCT tc.test_id),
 			ARRAY_AGG(DISTINCT tc.test_id::text || ':' || COALESCE(tc.project, '')),
+			-- jsonb keeps the last value of a repeated key, so ordering by time keeps each test's latest.
+			JSONB_OBJECT_AGG(tc.test_id, COALESCE(s.start_time, r.start_time, r.created_at, g.created_at)
+				ORDER BY COALESCE(s.start_time, r.start_time, r.created_at, g.created_at)),
 			MAX(COALESCE(s.start_time, r.start_time, r.created_at, g.created_at))
 		FROM test_cases tc
 		JOIN suites s ON s.id = tc.suite_id

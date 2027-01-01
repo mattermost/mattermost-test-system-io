@@ -730,12 +730,12 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "password=[REDACTED] next=1",
 		},
 		{
-			name: "table cells and escaped newlines after a backtick-delimited value stay",
-			in:   "|token=`abc`|linux|failed| and token=`abc`\\nexpected true",
-			want: "|token=[REDACTED]|linux|failed| and token=[REDACTED]\\nexpected true",
+			name: "spaced table cells after a backtick-delimited value stay",
+			in:   "| token=`abc` | linux | failed |",
+			want: "| token=[REDACTED] | linux | failed |",
 		},
 		{
-			name: "pipe or backslash attached to a backtick value outside a table is redacted",
+			name: "pipe or backslash attached to a backtick value is redacted",
 			in:   "password=`abc`|tail-secret password=`abc`\\tail-secret done",
 			want: "password=[REDACTED] password=[REDACTED] done",
 		},

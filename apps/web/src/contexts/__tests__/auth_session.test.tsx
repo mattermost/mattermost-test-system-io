@@ -138,6 +138,42 @@ describe('overlapping logouts', () => {
     expect(screen.queryByText('Octo Cat')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it.each([
+    {
+      name: 'stays signed out',
+      newest: () => json({ user: null }),
+      older: USER,
+      shown: 0,
+      alert: /sign out incomplete/i,
+    },
+    {
+      name: 'keeps the current user when the newest fails',
+      newest: () => new Response('', { status: 500 }),
+      older: null,
+      shown: 1,
+      alert: ALERT,
+    },
+  ])('ignores an older reconciliation: $name', async ({ newest, older, shown, alert }) => {
+    const reconciles: ((response: Response) => void)[] = [];
+    let meCalls = 0;
+    stubFetch((url) => {
+      if (url.endsWith('/auth/logout')) return Promise.resolve(new Response('', { status: 500 }));
+      meCalls += 1;
+      if (meCalls === 1) return Promise.resolve(json({ user: USER }));
+      return new Promise<Response>((resolve) => reconciles.push(resolve));
+    });
+    const button = await renderSignedIn();
+    await waitFor(() => expect(reconciles).toHaveLength(1));
+    fireEvent.click(button);
+    await waitFor(() => expect(reconciles).toHaveLength(2));
+
+    await act(async () => reconciles[1]!(newest()));
+    expect(screen.queryAllByText('Octo Cat')).toHaveLength(shown);
+    await act(async () => reconciles[0]!(json({ user: older })));
+    expect(screen.queryAllByText('Octo Cat')).toHaveLength(shown);
+    expect(screen.getByRole('alert')).toHaveTextContent(alert);
+  });
 });
 
 describe('refresh racing another tab', () => {

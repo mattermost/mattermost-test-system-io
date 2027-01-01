@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/errorsig"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/testutil/oidcmock"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/tests/e2e/testenv"
 )
@@ -257,11 +258,15 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 
 	pwCasesBody := getAndValidate(fmt.Sprintf("/api/v1/reports/%s/cases", pw.groupID))
 	var apiCases []struct {
-		Title       string           `json:"title"`
-		Project     *string          `json:"project"`
-		Tags        []string         `json:"tags"`
-		Annotations []map[string]any `json:"annotations"`
-		ErrorStack  *string          `json:"error_stack"`
+		Title                string           `json:"title"`
+		Project              *string          `json:"project"`
+		Tags                 []string         `json:"tags"`
+		Annotations          []map[string]any `json:"annotations"`
+		ErrorStack           *string          `json:"error_stack"`
+		ErrorMessage         *string          `json:"error_message"`
+		TestID               *uuid.UUID       `json:"test_id"`
+		SignatureID          *uuid.UUID       `json:"signature_id"`
+		SignatureFingerprint *string          `json:"signature_fingerprint"`
 	}
 	if err := json.Unmarshal(pwCasesBody, &apiCases); err != nil {
 		t.Fatalf("decode /cases: %v", err)
@@ -280,6 +285,17 @@ func TestIngestFidelity_PlaywrightAndCypress(t *testing.T) {
 	}
 	if apiCases[1].Project != nil || apiCases[1].Tags == nil || len(apiCases[1].Tags) != 0 {
 		t.Errorf("/cases[1] project=%v tags=%v, want nil and []", apiCases[1].Project, apiCases[1].Tags)
+	}
+
+	if apiCases[0].ErrorMessage == nil || apiCases[0].ErrorStack == nil || apiCases[0].TestID == nil || apiCases[0].SignatureID == nil || apiCases[0].SignatureFingerprint == nil {
+		t.Fatalf("/cases[0] missing identity fields: %+v", apiCases[0])
+	}
+	wantSig := errorsig.Compute(errorsig.Input{ErrorMessage: *apiCases[0].ErrorMessage, ErrorStack: *apiCases[0].ErrorStack, Framework: "playwright", Status: "failed"})
+	if *apiCases[0].SignatureFingerprint != wantSig.Fingerprint {
+		t.Errorf("/cases[0].signature_fingerprint = %q, want %q", *apiCases[0].SignatureFingerprint, wantSig.Fingerprint)
+	}
+	if apiCases[1].TestID == nil || apiCases[1].SignatureID != nil || apiCases[1].SignatureFingerprint != nil {
+		t.Errorf("/cases[1] identity = test_id %v signature_id %v fingerprint %v, want test_id set and no signature", apiCases[1].TestID, apiCases[1].SignatureID, apiCases[1].SignatureFingerprint)
 	}
 
 	specsBody := getAndValidate(fmt.Sprintf("/api/v1/reports/%s/suites/%s/specs", pw.groupID, pwSuiteID))

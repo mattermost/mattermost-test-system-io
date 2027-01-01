@@ -48,6 +48,14 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	}
 	rows.Close()
 
+	down38SQL, err := migrations.FS.ReadFile("000038_verdicts.down.sql")
+	if err != nil {
+		t.Fatalf("read 000038 down migration: %v", err)
+	}
+	up38SQL, err := migrations.FS.ReadFile("000038_verdicts.up.sql")
+	if err != nil {
+		t.Fatalf("read 000038 up migration: %v", err)
+	}
 	down36SQL, err := migrations.FS.ReadFile("000036_validate_test_cases_fks.down.sql")
 	if err != nil {
 		t.Fatalf("read 000036 down migration: %v", err)
@@ -65,6 +73,9 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 		t.Fatalf("read up migration: %v", err)
 	}
 
+	if _, err := env.Pool.Exec(ctx, string(down38SQL)); err != nil {
+		t.Fatalf("exec 000038 down migration: %v", err)
+	}
 	if _, err := env.Pool.Exec(ctx, string(down36SQL)); err != nil {
 		t.Fatalf("exec 000036 down migration: %v", err)
 	}
@@ -85,6 +96,9 @@ func TestMigration000035_UpDownAndNoTestCasesIndex(t *testing.T) {
 	}
 	if _, err := env.Pool.Exec(ctx, string(up36SQL)); err != nil {
 		t.Fatalf("re-exec 000036 up migration: %v", err)
+	}
+	if _, err := env.Pool.Exec(ctx, string(up38SQL)); err != nil {
+		t.Fatalf("re-exec 000038 up migration: %v", err)
 	}
 	if err := env.Pool.QueryRow(ctx, `SELECT to_regclass('public.tests'), to_regclass('public.failure_signatures')`).Scan(&testsReg, &sigsReg); err != nil {
 		t.Fatalf("check recreated tables: %v", err)

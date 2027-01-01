@@ -680,6 +680,16 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `https://ci.example/getByText('Save').png?[REDACTED] https://ci.example/it'?[REDACTED] postgres://db/a''b?[REDACTED] done`,
 		},
 		{
+			name: "quote around an earlier URL does not cut the query of the next one",
+			in:   `'https://a.example/x',https://b.example/y?sig=opa'que done`,
+			want: `'https://a.example/x',https://b.example/y?[REDACTED] done`,
+		},
+		{
+			name: "quote opened by the next URL still closes its query",
+			in:   `https://a.example/x,'https://b.example/y?sig=opaque',ok`,
+			want: `https://a.example/x,'https://b.example/y?[REDACTED]',ok`,
+		},
+		{
 			name: "closing single quote still ends a URL without a query",
 			in:   `['https://a.example/x','https://b.example/y'] why? sig=1`,
 			want: `['https://a.example/x','https://b.example/y'] why? sig=1`,

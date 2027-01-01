@@ -212,8 +212,9 @@ func redactURLQueries(s string, prefixRE *regexp.Regexp, terminators string, tri
 		baseEnd := pos + loc[3]
 		closeQuote := -1
 		// A match can span several URLs, so the query is quoted only if the last quote before it opens a URL.
-		if q := strings.LastIndexByte(s[:baseEnd], '\''); trimWrappingQuote && q >= matchStart-1 && q >= 0 {
-			if scheme := urlSchemeRE.FindStringIndex(s[q+1 : baseEnd]); scheme != nil && scheme[0] == 0 {
+		from := max(0, matchStart-1)
+		if q := strings.LastIndexByte(s[from:baseEnd], '\''); trimWrappingQuote && q >= 0 {
+			if scheme := urlSchemeRE.FindStringIndex(s[from+q+1 : baseEnd]); scheme != nil && scheme[0] == 0 {
 				closeQuote = strings.IndexByte(s[baseEnd:matchEnd], '\'')
 			}
 		}

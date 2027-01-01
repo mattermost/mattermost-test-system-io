@@ -249,7 +249,7 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 			FlakeRate:    pctPtr(flakyCommits, totalCommits),
 			FlakyCommits: flakyCommits,
 			TotalCommits: totalCommits,
-			RunsAffected: len(affectedGroups),
+			RunsAffected: failCount + flakyCount,
 			TotalRuns:    totalRuns,
 			PassCount:    passCount,
 			FailCount:    failCount,

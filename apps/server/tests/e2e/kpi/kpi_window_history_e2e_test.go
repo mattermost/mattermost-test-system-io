@@ -127,7 +127,7 @@ func TestKPI_TestDetailCountsAffectedRunsAcrossWindow(t *testing.T) {
 		wantRecent   int
 		wantSigs     map[string]int
 	}{
-		{"all platforms", "window=30d", failedGroups + 1, failedGroups + 3, 30, map[string]int{sigCommon.String(): failedGroups + 1, sigOldest.String(): 1}},
+		{"all platforms", "window=30d", failedGroups + 2, failedGroups + 3, 30, map[string]int{sigCommon.String(): failedGroups + 1, sigOldest.String(): 1}},
 		{"one platform", "window=30d&platform=macos", 1, 1, 1, map[string]int{sigCommon.String(): 1}},
 	}
 	for _, tc := range tests {
@@ -145,6 +145,56 @@ func TestKPI_TestDetailCountsAffectedRunsAcrossWindow(t *testing.T) {
 			}
 			if fmt.Sprint(got) != fmt.Sprint(tc.wantSigs) {
 				t.Errorf("signature counts = %v, want %v", got, tc.wantSigs)
+			}
+		})
+	}
+}
+
+func TestKPI_TestDetailCountsAffectedRunsInTotalRunsUnit(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	store := &kpi.Store{Pool: env.Pool}
+	createdAt := time.Now().UTC().Add(-24 * time.Hour)
+
+	tests := []struct {
+		name         string
+		groups       int
+		platforms    []string
+		projects     []string
+		statuses     []string
+		query        string
+		wantAffected int
+		wantTotal    int
+	}{
+		{"failed on two platforms", 10, []string{"linux", "macos"}, []string{"chrome"}, []string{"failed"}, "window=30d", 20, 20},
+		{"failed on two platforms, one selected", 10, []string{"linux", "macos"}, []string{"chrome"}, []string{"failed"}, "window=30d&platform=macos", 10, 10},
+		{"flaky in two projects", 1, []string{"linux"}, []string{"chrome", "firefox"}, []string{"failed", "passed"}, "window=30d", 2, 2},
+		{"passed on two platforms", 1, []string{"linux", "macos"}, []string{"chrome"}, []string{"passed"}, "window=30d", 0, 2},
+		{"skipped", 1, []string{"linux"}, []string{"chrome"}, []string{"skipped"}, "window=30d", 0, 0},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, fmt.Sprintf("h:affected-unit-%d", i), tc.name)
+			for g := range tc.groups {
+				id := fmt.Sprintf("affected-unit-%d-%d", i, g)
+				gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+					Framework: secPWFramework, Name: secPWFullLane, Status: "completed",
+					Repo: secMMRepo, Branch: "main", Commit: id, RunID: id, Attempt: "1",
+					Stage: "main", CreatedAt: createdAt,
+				})
+				for _, plat := range tc.platforms {
+					s := testenv.InsertReportSuite(t, env.Pool, gid, "shard-"+plat, plat, "Detail")
+					for p, project := range tc.projects {
+						for retry, status := range tc.statuses {
+							testenv.InsertCase(t, env.Pool, s, tid, "affected unit", status, retry, project, p*len(tc.statuses)+retry)
+						}
+					}
+				}
+				mustRefresh(t, t.Context(), env.Pool, gid)
+			}
+
+			td := queryTestDetail(t, store, tid, tc.query)
+			if td.Summary.RunsAffected != tc.wantAffected || td.Summary.TotalRuns != tc.wantTotal {
+				t.Errorf("runs affected/total = %d/%d, want %d/%d", td.Summary.RunsAffected, td.Summary.TotalRuns, tc.wantAffected, tc.wantTotal)
 			}
 		})
 	}

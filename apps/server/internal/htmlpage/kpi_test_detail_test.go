@@ -81,7 +81,7 @@ func TestRenderKPITestDetail_Seeded(t *testing.T) {
 		"Links &gt; opens &lt;b&gt;external&lt;/b&gt; URL &amp; more&#43;stuff #1",
 		"e2e/links.spec.ts · mattermost/desktop · MM-T4055",
 		"Flaky commit rate", "75%", "3 of 4 commits flaky",
-		"CI runs affected", "9 total runs · last 30 days",
+		"Test runs affected", "9 total runs · last 30 days",
 		"Nov 20", "First flaky in window", "3 flaky · 2 failed",
 		"Run history · all 3 runs in window",
 		"Run 1 of 3: Passed · desktop-pr · abcdef1", "Run 2 of 3: Flaky · desktop-pr · abcdef2 · PR #42",

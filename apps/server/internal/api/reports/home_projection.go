@@ -181,6 +181,10 @@ func pagedRunsQueries(where, liveWhere string, args []any, runFilters RunFilterP
 		runFilters.AppendHavingSQL(&havingSQL, &args, "rg")
 		notLive := ""
 		if runFilters.Status == runStatusPassed || runFilters.Status == runStatusFlaky {
+			if plat := strings.ToLower(strings.TrimSpace(runFilters.Platform)); plat != "" {
+				args = append(args, plat)
+				liveWhere += " AND " + platformMatchSQLExpr(sqlColAccessor("report_groups"), fmt.Sprintf("$%d", len(args)))
+			}
 			notLive = `
 			 WHERE br.run_key NOT IN (
 				SELECT ` + runKeySQL + `

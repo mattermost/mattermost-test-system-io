@@ -414,7 +414,7 @@ func BuildKPITestDetailPage(site SiteInfo, resp kpi.TestDetailResponse, q url.Va
 	}
 	page.Tiles = []KPITestTile{
 		{Title: "Flaky commit rate", Value: kpiGradeValue(kpi.GradeResult{Value: s.FlakeRate}, kpi.UnitPercent), Hint: commits},
-		{Title: "CI runs affected", Value: kpiInt(s.RunsAffected), Hint: kpiInt(s.TotalRuns) + " total " + pluralWord(s.TotalRuns, "run", "runs") + " · " + kpiWindowLabel(window)},
+		{Title: "Test runs affected", Value: kpiInt(s.RunsAffected), Hint: kpiInt(s.TotalRuns) + " total " + pluralWord(s.TotalRuns, "run", "runs") + " · " + kpiWindowLabel(window)},
 		first,
 		last,
 	}

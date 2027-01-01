@@ -20,7 +20,7 @@ import (
 
 var reTriageSummaryAICost = regexp.MustCompile(`(?i)ai calls:\s*(\d+)\s*\(\$([0-9]+(?:\.[0-9]+)?)\)`)
 
-var reTriageFrameFile = regexp.MustCompile(`(?:<repo>/)?([^\s(]+?)(?::\d+){0,2}\)*$`)
+var reTriageFrameFile = regexp.MustCompile(`^(?:.*? \((?:<repo>/)?(.+?)(?::\d+){0,2}\)|(?:.*<repo>/|async )?(.+?)(?::\d+){0,2}\)*)$`)
 
 // maxTriageAICostUSD bounds a parsed cost so rounding and sums stay finite and JSON-encodable.
 const maxTriageAICostUSD = 1e9
@@ -564,7 +564,7 @@ func triageConflictSigKey(r PRTriageVerdictRow) string {
 		return r.SignatureID
 	}
 	if m := reTriageFrameFile.FindStringSubmatch(r.topFrame); m != nil {
-		return core + "\x00" + m[1]
+		return core + "\x00" + m[1] + m[2]
 	}
 	return core
 }

@@ -225,6 +225,16 @@ func TestAggregateTriageIndexRows_ConflictKeySeparatesSourceFiles(t *testing.T) 
 		{"same file written with callee and repo prefix", "async specs/a.spec.ts:10:2", "Object.<anonymous> (<repo>/specs/a.spec.ts:12:2)", msg, msg, 1},
 		{"same file with different log tails", "specs/a.spec.ts:10:2", "specs/a.spec.ts:10:2", msg + "\nLast log lines:\nworker 1", msg + "\nLast log lines:\nworker 2", 1},
 		{"no frames falls back to the message", "", "", msg, msg, 1},
+		{"spaced bare file names", "login smoke test.spec.ts:10:2", "signup smoke test.spec.ts:10:2", msg, msg, 0},
+		{"spaced file names behind a callee", "fn (login smoke test.spec.ts:10:2)", "fn (signup smoke test.spec.ts:10:2)", msg, msg, 0},
+		{"spaced file names under the repo", "<repo>/specs/login smoke test.spec.ts:10:2", "<repo>/specs/signup smoke test.spec.ts:10:2", msg, msg, 0},
+		{"spaced file names under the repo behind a callee", "Object.<anonymous> (<repo>/specs/login smoke test.spec.ts:10:2)", "Object.<anonymous> (<repo>/specs/signup smoke test.spec.ts:10:2)", msg, msg, 0},
+		{"parenthesised file names", "<repo>/specs/login (1).spec.ts:10:2", "<repo>/specs/signup (1).spec.ts:10:2", msg, msg, 0},
+		{"parenthesised file names behind a callee", "fn (specs/login (1).spec.ts:10:2)", "fn (specs/signup (1).spec.ts:10:2)", msg, msg, 0},
+		{"parenthesised root directory behind a callee", "fn (C:/Program Files (x86)/App/a (1).spec.ts:10:2)", "fn (C:/Program Files (x86)/App/b (1).spec.ts:10:2)", msg, msg, 0},
+		{"same spaced file on another line", "<repo>/specs/login smoke test.spec.ts:10:2", "<repo>/specs/login smoke test.spec.ts:99", msg, msg, 1},
+		{"same spaced file with and without a callee", "<repo>/specs/login smoke (1).spec.ts:10:2", "Object.<anonymous> (<repo>/specs/login smoke (1).spec.ts:12:2)", msg, msg, 1},
+		{"same file behind an unparenthesised callee", "myFunc <repo>/specs/a.spec.ts:10:2", "myFunc (<repo>/specs/a.spec.ts:12:2)", msg, msg, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := []PRTriageVerdictRow{

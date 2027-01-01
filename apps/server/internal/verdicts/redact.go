@@ -254,7 +254,7 @@ func isClosingBracket(rest string) bool {
 	if len(unescaped) < len(rest) {
 		return unescaped != "" && (unescaped[0] == '"' || unescaped[0] == '\'')
 	}
-	return rest == "" || strings.IndexByte(" \t\n\r\f\"'()[]{}<>,.;:!?#", rest[0]) >= 0
+	return rest == "" || strings.IndexByte(" \t\n\r\f\"'`*()[]{}<>,.;:!?#", rest[0]) >= 0
 }
 
 func redactURLCredentials(s string) string {

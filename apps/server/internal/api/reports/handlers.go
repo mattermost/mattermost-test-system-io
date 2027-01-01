@@ -24,6 +24,7 @@ import (
 	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/policy"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/telemetry"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -618,15 +619,14 @@ func (h *Handlers) JSONFile(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, url, http.StatusFound)
 }
 
-// Delete removes a report group (cascades to reports/suites/cases/artifacts).
+// Delete removes a report group (cascades to reports/suites/cases/artifacts)
+// and atomically recomputes affected KPI rollups.
 func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		api.WriteError(w, r, api.ErrBadRequest)
 		return
 	}
-	// Defense in depth: the authz mode may be log-only, so the one destructive
-	// route checks the role itself for every subject kind before touching the DB.
 	sub, err := authapi.SubjectFromContext(r.Context())
 	if err != nil {
 		api.WriteError(w, r, api.ErrUnauthorized)
@@ -636,8 +636,13 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, api.ErrForbidden)
 		return
 	}
-	if _, err := h.Pool.Exec(r.Context(), `DELETE FROM report_groups WHERE id = $1`, id); err != nil {
+	deleted, err := kpi.DeleteGroupAndRecomputeRollups(r.Context(), h.Pool, id)
+	if err != nil {
 		api.WriteError(w, r, err)
+		return
+	}
+	if !deleted {
+		api.WriteError(w, r, api.ErrNotFound)
 		return
 	}
 	telemetry.LoggerFromContext(r.Context()).Info("report group deleted",

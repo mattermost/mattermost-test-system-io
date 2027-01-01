@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -77,6 +78,8 @@ func (v *OpenAPIValidator) StreamingMiddleware(next http.Handler) http.Handler {
 	return v.middleware(next, 0, true)
 }
 
+var errMalformedQuery = errors.New("malformed query string")
+
 func (v *OpenAPIValidator) logger() *slog.Logger {
 	if v.Logger != nil {
 		return v.Logger
@@ -100,13 +103,22 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 			next.ServeHTTP(w, r)
 			return
 		}
+		var verr error
+		if r.URL != nil && r.URL.RawQuery != "" {
+			if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+				verr = fmt.Errorf("%w: %w", errMalformedQuery, err)
+			}
+		}
 		input := &openapi3filter.RequestValidationInput{
 			Request:    r,
 			PathParams: pathParams,
 			Route:      route,
 			Options:    &openapi3filter.Options{ExcludeRequestBody: streamed},
 		}
-		if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
+		if verr == nil {
+			verr = openapi3filter.ValidateRequest(r.Context(), input)
+		}
+		if err := verr; err != nil {
 			var maxErr *http.MaxBytesError
 			if !v.LogOnly || errors.As(err, &maxErr) {
 				v.writeValidationError(w, r, err)
@@ -131,6 +143,9 @@ func (v *OpenAPIValidator) middleware(next http.Handler, maxBodyBytes int64, str
 // describeValidationError returns where a request failed and why, without the
 // rejected value: kin-openapi SchemaError.Error() embeds it.
 func describeValidationError(err error) (location, reason string) {
+	if errors.Is(err, errMalformedQuery) {
+		return "query", "malformed query string"
+	}
 	location, reason = "unknown", "request validation failed"
 	var reqErr *openapi3filter.RequestError
 	if errors.As(err, &reqErr) {

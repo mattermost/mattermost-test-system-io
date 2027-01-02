@@ -36,9 +36,14 @@ export class RdsPostgres extends Construct {
       props.instanceClass ?? ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO);
     const engineVersion = props.engineVersion ?? rds.PostgresEngineVersion.VER_18_1;
     const allocatedStorage = props.allocatedStorage ?? 20;
-    if (props.maxAllocatedStorage !== undefined && props.maxAllocatedStorage <= allocatedStorage) {
+    // RDS rejects a maximum under 10% above the allocated storage, and only at deploy time.
+    const minMaxAllocatedStorage = Math.ceil((allocatedStorage * 11) / 10);
+    if (
+      props.maxAllocatedStorage !== undefined &&
+      props.maxAllocatedStorage < minMaxAllocatedStorage
+    ) {
       throw new Error(
-        `maxAllocatedStorage (${props.maxAllocatedStorage}) must exceed allocatedStorage (${allocatedStorage})`,
+        `maxAllocatedStorage (${props.maxAllocatedStorage}) must be at least ${minMaxAllocatedStorage}, 10% above allocatedStorage (${allocatedStorage})`,
       );
     }
     const dbName = props.dbName ?? "tsio";

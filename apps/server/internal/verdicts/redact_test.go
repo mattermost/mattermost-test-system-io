@@ -745,6 +745,16 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "password=[REDACTED] next=1",
 		},
 		{
+			name: "backtick opened in the outer value does not end text attached to a nested credential",
+			in:   "token=a`password=[x y]`tail-secret keep",
+			want: "token=[REDACTED] keep",
+		},
+		{
+			name: "backtick opened in a cookie does not end text attached to the credential after it",
+			in:   "cookie=a`b; password: [x y]`tail-secret keep",
+			want: "cookie=[REDACTED] keep",
+		},
+		{
 			name: "backtick opened before a bracketed credential still closes the code span",
 			in:   "see `password=[abc]tail` and keep this",
 			want: "see `password=[REDACTED]` and keep this",

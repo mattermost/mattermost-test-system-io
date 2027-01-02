@@ -130,6 +130,27 @@ func TestKPI_FixedCountsPassesOnTheFlakyCommit(t *testing.T) {
 	}
 }
 
+// A commit that fails one day and passes two days later must not report its first flake after its last.
+func TestKPI_FirstFlakyIsNotAfterLastFlaky(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	testID := testenv.InsertTest(t, env.Pool, secMMRepo, secPWFramework, "h:flaky-order", "Flaky > order")
+	for i, status := range []string{"failed", "passed"} {
+		gid := testenv.InsertGroup(t, env.Pool, testenv.GroupSeed{
+			Framework: secPWFramework, Name: "e2e-main", Status: "completed", Repo: secMMRepo, Branch: "main",
+			Commit: "flaky-order-sha", RunID: fmt.Sprintf("fo-%d", i), Attempt: "1", Stage: "main",
+			CreatedAt: today.AddDate(0, 0, -5+2*i).Add(time.Hour),
+		})
+		sid := testenv.InsertReportSuite(t, env.Pool, gid, "shard-1", "linux", "S")
+		testenv.InsertCase(t, env.Pool, sid, testID, "t", status, 0, "chromium", 0)
+		mustRefresh(t, t.Context(), env.Pool, gid)
+	}
+	sum := queryTestDetail(t, &kpi.Store{Pool: env.Pool}, testID, "window=30d").Summary
+	if sum.FirstFlakyAt == nil || sum.LastFlakyAt == nil || sum.FirstFlakyAt.After(*sum.LastFlakyAt) {
+		t.Fatalf("first_flaky_at = %v, last_flaky_at = %v, want first <= last", sum.FirstFlakyAt, sum.LastFlakyAt)
+	}
+}
+
 // Signatures that only share a message link to separate failure pages, so they stay separate rows.
 func TestKPI_TopReasonsKeepUnmergedSignaturesApart(t *testing.T) {
 	env := testenv.Start(t, testenv.WithReaperDisabled())

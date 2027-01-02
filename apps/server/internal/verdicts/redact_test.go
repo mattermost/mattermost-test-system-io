@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -743,6 +744,16 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			name: "backtick opened inside a bracketed value does not end the text attached to it",
 			in:   "password=[abc`def]`tail-secret next=1",
 			want: "password=[REDACTED] next=1",
+		},
+		{
+			name: "earlier quoted credential inside a multiline backtick value is redacted to its end",
+			in:   "password=`x\nsecret=\"abc token=y` exposed-secret\" keep",
+			want: "password=[REDACTED] keep",
+		},
+		{
+			name: "earlier quoted credential inside a backtick value is redacted to its end",
+			in:   "password=`x secret=\"abc token=y` exposed-secret\" keep",
+			want: "password=[REDACTED] keep",
 		},
 		{
 			name: "backtick opened in the outer value does not end text attached to a nested credential",
@@ -1715,4 +1726,23 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRedactString_NestedCredentialsStayLinear(t *testing.T) {
+	elapsed := func(unit string, n int) time.Duration {
+		in := "password=`" + strings.Repeat(unit, n) + "` keep"
+		best := time.Hour
+		for range 3 {
+			start := time.Now()
+			RedactString(in)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	for _, unit := range []string{"token=`", "token=[", "secret={token="} {
+		// 8 times the input takes about 8 times as long when linear and 64 times when quadratic.
+		if small, large := elapsed(unit, 500), elapsed(unit, 4000); large > 25*small {
+			t.Errorf("%q repeated: %s for 500, %s for 4000, want linear growth", unit, small, large)
+		}
+	}
 }

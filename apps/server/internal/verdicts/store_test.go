@@ -45,6 +45,10 @@ func TestPrepareBatchInput(t *testing.T) {
 				t.Errorf("label %q: items = %+v err = %v, want label %q", label, items, err, want)
 			}
 		}
+		_, _, err = prepareBatchInput(BatchInput{Repository: "mattermost/mattermost", Items: []CreateItem{{Label: strings.Repeat("a", maxLabelBytes+1)}}})
+		if !errors.Is(err, ErrValidation) {
+			t.Errorf("oversize label: err = %v, want ErrValidation", err)
+		}
 		_, _, err = prepareBatchInput(BatchInput{Repository: "mattermost/mattermost", Items: []CreateItem{{Label: "  "}}})
 		if !errors.Is(err, ErrValidation) {
 			t.Fatalf("blank label: got %v, want ErrValidation", err)

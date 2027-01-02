@@ -777,6 +777,7 @@ type kvScanCache struct {
 	spanStart int // start of the value being redacted, which redacted does not list yet
 	lineCursor
 	innerCursor          lineCursor // extendInnerCreds looks behind the span end, so it keeps its own place
+	innerWork            int        // bytes the inner scans have covered, capped so adversarial input stays linear
 	containerEnd         map[int]int
 	containerEndUnclosed map[int]int
 }
@@ -838,6 +839,10 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 		if !ok || e > end && c.isClosingQuote(n.prefixEnd) {
 			continue
 		}
+		if c.innerWork += e - n.prefixEnd; c.innerWork > innerWorkFactor*len(s)+innerWorkFloor {
+			end = len(s) // too many overlapping values to check each: redact the rest rather than miss one
+			break
+		}
 		covered.add(s, n.prefixEnd, e, isCookie, tick)
 		end = max(end, e)
 	}
@@ -847,6 +852,12 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 	}
 	return end
 }
+
+// innerWorkFactor and innerWorkFloor bound the bytes extendInnerCreds may cover, as a multiple of the input.
+const (
+	innerWorkFactor = 8
+	innerWorkFloor  = 1 << 16
+)
 
 // innerCover is how far the values already checked reach.
 type innerCover struct {
@@ -867,7 +878,8 @@ func isBareValueStart(s string, pos int) bool {
 
 func (v *innerCover) add(s string, start, end int, isCookie bool, tick int) {
 	if isCookie {
-		if isBareValueStart(s, start) {
+		// a quote inside the run may pair differently for a scan that starts later, so such a run covers nothing
+		if isBareValueStart(s, start) && !strings.ContainsAny(s[start:end], "\"'") {
 			v.cookieRun, v.cookieTick = max(v.cookieRun, end), tick
 		}
 		return

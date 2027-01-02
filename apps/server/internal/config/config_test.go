@@ -17,6 +17,16 @@ import (
 
 const enforceMode = "enforce"
 
+func isolateConfigEnv(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "TSIO_") {
+			t.Setenv(k, "")
+		}
+	}
+}
+
 func TestValidate_defaults(t *testing.T) {
 	c := Config{
 		LogFormat:                         "json",
@@ -114,6 +124,7 @@ func TestValidate_rejectsNonPositiveSizes(t *testing.T) {
 }
 
 func TestLoad_readsEnv(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DATABASE_URL", "postgres://user:pass@localhost/db?sslmode=disable")
 	t.Setenv("TSIO_S3_BUCKET", "reports")
 	t.Setenv("TSIO_S3_ACCESS_KEY", "minioadmin")
@@ -163,9 +174,60 @@ func TestLoad_readsEnv(t *testing.T) {
 	if len(cfg.KPIE2ELanes) != 0 {
 		t.Errorf("KPIE2ELanes default = %v, want empty", cfg.KPIE2ELanes)
 	}
+	if cfg.KPICacheTTL != 60*time.Second {
+		t.Errorf("KPICacheTTL default = %v, want 60s", cfg.KPICacheTTL)
+	}
+	if !cfg.KPINightlyRebuildEnabled || cfg.KPINightlyRebuildHourUTC != 3 || cfg.KPINightlyRebuildWindow != 2160*time.Hour {
+		t.Errorf("nightly rebuild defaults = (enabled=%v, hour=%d, win=%v), want (true, 3, 2160h)",
+			cfg.KPINightlyRebuildEnabled, cfg.KPINightlyRebuildHourUTC, cfg.KPINightlyRebuildWindow)
+	}
+}
+
+func TestValidate_kpiCacheTTLAndNightlyRebuild(t *testing.T) {
+	base := func() Config {
+		return Config{
+			LogFormat:                         "json",
+			AuthzMode:                         "log-only",
+			OpenAPIValidation:                 "log",
+			StatusRule:                        "legacy",
+			MaxUploadBytes:                    1024,
+			MaxArtifactBytes:                  512,
+			MaxJSONBodyBytes:                  256,
+			MaxOrchestrationCompleteBodyBytes: 512,
+		}
+	}
+
+	for _, validTTL := range []time.Duration{0, -1 * time.Second, 60 * time.Second, 90 * time.Second, 120 * time.Second} {
+		c := base()
+		c.KPICacheTTL = validTTL
+		if err := c.validate(); err != nil {
+			t.Fatalf("KPICacheTTL=%v unexpected error: %v", validTTL, err)
+		}
+	}
+	for _, badTTL := range []time.Duration{30 * time.Second, 121 * time.Second} {
+		c := base()
+		c.KPICacheTTL = badTTL
+		if err := c.validate(); err == nil {
+			t.Fatalf("KPICacheTTL=%v expected validation error", badTTL)
+		}
+	}
+
+	for _, badHour := range []int{-1, 24} {
+		c := base()
+		c.KPINightlyRebuildHourUTC = badHour
+		if err := c.validate(); err == nil {
+			t.Fatalf("KPINightlyRebuildHourUTC=%d expected validation error", badHour)
+		}
+	}
+	c := base()
+	c.KPINightlyRebuildWindow = -time.Hour
+	if err := c.validate(); err == nil {
+		t.Fatal("negative KPINightlyRebuildWindow expected validation error")
+	}
 }
 
 func TestLoad_kpiE2ELanes(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DATABASE_URL", "postgres://user:pass@localhost/db?sslmode=disable")
 	t.Setenv("TSIO_S3_BUCKET", "reports")
 	t.Setenv("TSIO_SESSION_SECRET", "test-secret")
@@ -181,6 +243,7 @@ func TestLoad_kpiE2ELanes(t *testing.T) {
 }
 
 func TestLoad_statusRule(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DATABASE_URL", "postgres://user:pass@localhost/db?sslmode=disable")
 	t.Setenv("TSIO_S3_BUCKET", "reports")
 	t.Setenv("TSIO_SESSION_SECRET", "test-secret")
@@ -218,6 +281,7 @@ func TestLoad_openAPIValidationDefaultsToLog(t *testing.T) {
 }
 
 func TestLoad_assemblesDatabaseURLFromParts(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DB_HOST", "db.internal")
 	t.Setenv("TSIO_DB_PORT", "5433")
 	t.Setenv("TSIO_DB_USER", "tsio")
@@ -241,6 +305,7 @@ func TestLoad_assemblesDatabaseURLFromParts(t *testing.T) {
 }
 
 func TestLoad_directURLWinsOverParts(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DATABASE_URL", "postgres://direct@host/db")
 	t.Setenv("TSIO_DB_HOST", "should-be-ignored")
 	t.Setenv("TSIO_DB_USER", "ignored")
@@ -259,6 +324,7 @@ func TestLoad_directURLWinsOverParts(t *testing.T) {
 }
 
 func TestLoad_missingDatabaseConfigErrors(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_S3_BUCKET", "reports")
 	t.Setenv("TSIO_SESSION_SECRET", "test-secret")
 
@@ -268,6 +334,7 @@ func TestLoad_missingDatabaseConfigErrors(t *testing.T) {
 }
 
 func TestLoad_partialDatabasePartsErrors(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DB_HOST", "db.internal")
 	t.Setenv("TSIO_DB_USER", "tsio")
 	// Missing TSIO_DB_PASSWORD and TSIO_DB_NAME.
@@ -280,6 +347,7 @@ func TestLoad_partialDatabasePartsErrors(t *testing.T) {
 }
 
 func TestLoad_s3KeysOptional(t *testing.T) {
+	isolateConfigEnv(t)
 	// S3 keys are optional so the AWS SDK can fall back to ECS task-role
 	// credentials. Load() must succeed without them.
 	t.Setenv("TSIO_DATABASE_URL", "postgres://user:pass@localhost/db?sslmode=disable")
@@ -296,9 +364,7 @@ func TestLoad_s3KeysOptional(t *testing.T) {
 }
 
 func TestLoadDatabaseURL_splitFieldsWithoutServerSecrets(t *testing.T) {
-	t.Setenv("TSIO_DATABASE_URL", "")
-	t.Setenv("TSIO_S3_BUCKET", "")
-	t.Setenv("TSIO_SESSION_SECRET", "")
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_DB_HOST", "db.internal")
 	t.Setenv("TSIO_DB_PORT", "5433")
 	t.Setenv("TSIO_DB_USER", "tsio")
@@ -317,8 +383,7 @@ func TestLoadDatabaseURL_splitFieldsWithoutServerSecrets(t *testing.T) {
 }
 
 func TestLoadStorageConfig_withoutServerSecrets(t *testing.T) {
-	t.Setenv("TSIO_DATABASE_URL", "")
-	t.Setenv("TSIO_SESSION_SECRET", "")
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_S3_ENDPOINT", "http://minio:9000")
 	t.Setenv("TSIO_S3_REGION", "")
 	t.Setenv("TSIO_S3_BUCKET", "reports")
@@ -340,13 +405,14 @@ func TestLoadStorageConfig_withoutServerSecrets(t *testing.T) {
 }
 
 func TestLoadStorageConfig_requiresBucket(t *testing.T) {
-	t.Setenv("TSIO_S3_BUCKET", "")
+	isolateConfigEnv(t)
 	if _, err := LoadStorageConfig(); err == nil || !strings.Contains(err.Error(), "TSIO_S3_BUCKET") {
 		t.Fatalf("expected TSIO_S3_BUCKET error, got %v", err)
 	}
 }
 
 func TestLoadStorageConfig_rejectsBadForcePathStyle(t *testing.T) {
+	isolateConfigEnv(t)
 	t.Setenv("TSIO_S3_BUCKET", "reports")
 	t.Setenv("TSIO_S3_FORCE_PATH_STYLE", "maybe")
 	if _, err := LoadStorageConfig(); err == nil {

@@ -76,3 +76,47 @@ func TestProjectionRefresherCloseRunsPending(t *testing.T) {
 		t.Fatalf("request after Close ran: %v", got)
 	}
 }
+
+type spyInvalidator struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *spyInvalidator) InvalidateCache() {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+}
+
+func TestProjectionRefresherCoalescesKPIInvalidationPerBatch(t *testing.T) {
+	inv := &spyInvalidator{}
+	p := &ProjectionRefresher{
+		Interval:       time.Hour,
+		KPIInvalidator: inv,
+		refreshOK: func(i orchdomain.CompositeIdentity) bool {
+			return i.GHRunID != "failed"
+		},
+	}
+
+	p.Request(orchdomain.CompositeIdentity{GHRunID: "1"})
+	p.Request(orchdomain.CompositeIdentity{GHRunID: "2"})
+	p.Request(orchdomain.CompositeIdentity{GHRunID: "failed"})
+	p.flush()
+
+	inv.mu.Lock()
+	gotCalls := inv.calls
+	inv.mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("InvalidateCache calls after 3-item batch = %d, want 1", gotCalls)
+	}
+
+	// If all refreshes in a batch fail, InvalidateCache must not be called.
+	p.Request(orchdomain.CompositeIdentity{GHRunID: "failed"})
+	p.flush()
+	inv.mu.Lock()
+	gotCalls = inv.calls
+	inv.mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("InvalidateCache calls after failed-only batch = %d, want 1", gotCalls)
+	}
+}

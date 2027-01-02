@@ -1,0 +1,181 @@
+{{define "kpi-metric-lane-table"}}
+<div class="kpi-table-scroll">
+  <table class="kpi-table">
+    <caption class="kpi-sr-only">{{.Caption}}</caption>
+    <thead><tr>{{range .Headers}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+    <tbody>
+      {{range .Rows}}
+      <tr>
+        <th scope="row"><a href="{{.LaneHref}}" class="kpi-sig-link">{{.Lane}}</a></th>
+        <td><a href="{{.RepoHref}}" class="kpi-sig-link">{{.Repo}}</a></td>
+        <td class="tabular{{if .Warn}} kpi-value-warn{{end}}">{{.Value}}</td>
+        {{range .Extra}}<td class="tabular">{{.}}</td>
+        {{end}}
+        <td>{{template "kpi-score-cell" .Status}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
+
+{{define "kpi-metric-content"}}
+<div class="kpi-overview kpi-metric">
+<p class="kpi-card-link-row"><a href="{{.BackHref}}" class="kpi-inline-link">&larr; Back to overview</a></p>
+<header class="kpi-page-header">
+  <h2 class="kpi-page-title">{{.Heading}}</h2>
+  {{if .Subtitle}}<p class="kpi-page-subtitle">{{.Subtitle}}</p>{{end}}
+</header>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Scope}}
+<p class="kpi-muted-text kpi-metric-scope">Scoped to {{.Scope}} &middot; <a href="{{.ClearScopeHref}}" class="kpi-inline-link">Clear scope</a></p>
+{{end}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-overview-section" aria-label="{{.Heading}}">
+  {{if .HeroErr}}{{template "kpi-panel-error" .HeroErr}}{{else if .Hero}}
+  <div class="kpi-metric-hero">
+    <article class="kpi-card">
+      <div class="kpi-card-head">{{template "kpi-grade-pill" .Hero.Grade}}</div>
+      <div class="kpi-card-value tabular" aria-label="{{.Heading}}: {{.Hero.Value}}">{{.Hero.Value}}</div>
+      {{if .Hero.Sample}}<p class="kpi-card-meta tabular">{{.Hero.Sample}}</p>{{end}}
+      <p class="kpi-card-meta tabular">Target {{.Hero.TargetText}}{{if .Hero.GapText}} &middot; {{.Hero.GapText}}{{end}}</p>
+      <svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <rect class="kpi-target-track" x="0" y="2" width="100" height="4" rx="2"/>
+        <rect class="kpi-target-fill {{.Hero.FillClass}}" x="0" y="2" width="{{.Hero.FillW}}" height="4" rx="2"/>
+        <rect class="kpi-target-marker" x="{{.Hero.TargetX}}" y="0" width="1.5" height="8"/>
+      </svg>
+      {{if or .Hero.Comparison .Hero.Direction}}<p class="kpi-card-meta tabular">{{.Hero.Comparison}}{{if and .Hero.Comparison .Hero.Direction}} &middot; {{end}}{{if .Hero.Direction}}<span class="{{.Hero.DirectionClass}}">{{.Hero.Direction}}</span>{{end}}</p>{{end}}
+    </article>
+    <aside class="kpi-card kpi-metric-definition" aria-labelledby="kpi-metric-def-title">
+      <h3 class="kpi-panel-title" id="kpi-metric-def-title">How this is measured</h3>
+      <p class="kpi-muted-text">{{.Hero.Definition}}</p>
+    </aside>
+  </div>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-metric-trend-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-metric-trend-title">{{.TrendTitle}}</h3>
+    <span class="kpi-panel-subtitle">UTC Monday-start weeks. Empty weeks appear as gaps.</span>
+  </header>
+  {{if .TrendErr}}{{template "kpi-panel-error" .TrendErr}}{{else}}
+  {{template "kpi-line-chart" .Chart}}
+  {{if .HasTrendTbl}}
+  <details class="kpi-chart-data">
+    <summary>Show data table</summary>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">{{.TrendTable.Caption}}</caption>
+        <thead><tr>{{range .TrendTable.Headers}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+        <tbody>
+          {{range .TrendTable.Rows}}<tr><th scope="row">{{.Label}}</th>{{range .Cells}}<td class="tabular">{{.}}</td>{{end}}</tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {{end}}
+  {{end}}
+</section>
+
+{{if .ShowShare}}
+<section class="kpi-panel" aria-labelledby="kpi-metric-share-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-metric-share-title">{{.ShareHeading}}</h3>
+    <span class="kpi-panel-subtitle">{{.ShareSubtitle}}</span>
+  </header>
+  {{if .ShareErr}}{{template "kpi-panel-error" .ShareErr}}{{else if not .Shares}}
+  <p class="kpi-card-empty">No repository breakdown available in this window.</p>
+  {{else}}
+  <ul class="kpi-share-list">
+    {{range .Shares}}
+    <li class="kpi-share-row">
+      <a href="{{.Href}}" class="kpi-sig-link">{{.Name}}</a>
+      <svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label="{{.Name}}: {{.Summary}}, {{.Detail}}">
+        <title>{{.Name}}: {{.Summary}}, {{.Detail}}</title>
+        <rect class="kpi-target-track" x="0" y="0" width="100" height="8" rx="2"/>
+        <rect class="{{.Class}}" x="0" y="0" width="{{.BarW}}" height="8" rx="2"/>
+      </svg>
+      <span class="tabular kpi-muted-text">{{.Summary}} &middot; {{.Detail}}</span>
+    </li>
+    {{end}}
+  </ul>
+  {{end}}
+</section>
+{{end}}
+
+<section class="kpi-panel" aria-labelledby="kpi-metric-lanes-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-metric-lanes-title">{{.LanesTitle}}</h3>
+    <span class="kpi-panel-subtitle">{{.LanesSubtitle}}</span>
+  </header>
+  {{if .LanesErr}}{{template "kpi-panel-error" .LanesErr}}{{else if not .Lanes.Rows}}
+  <p class="kpi-card-empty">No lane data recorded in this window.</p>
+  {{else}}
+  {{template "kpi-metric-lane-table" .Lanes}}
+  {{if .PerfectLanes.Rows}}
+  <details class="kpi-chart-data">
+    <summary>{{.PerfectLabel}}</summary>
+    {{template "kpi-metric-lane-table" .PerfectLanes}}
+  </details>
+  {{end}}
+  {{if .LanesNote}}<p class="kpi-muted-text">{{.LanesNote}}</p>{{end}}
+  {{end}}
+</section>
+
+<div class="kpi-metric-evidence{{if .ShowReasons}} has-reasons{{end}}">
+  {{if .ShowReasons}}
+  <section class="kpi-panel" aria-labelledby="kpi-metric-reasons-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-metric-reasons-title">{{.ReasonsTitle}}</h3>
+    </header>
+    <p class="kpi-panel-subtitle">{{.ReasonsSub}}</p>
+    {{if .ReasonsErr}}{{template "kpi-panel-error" .ReasonsErr}}{{else}}
+    {{if not .Reasons}}<p class="kpi-card-empty">No recurring failure reasons recorded in this window.</p>{{else}}
+    <ul class="kpi-action-list">
+      {{range .Reasons}}
+      <li>
+        <div class="kpi-action-meta"><span class="kpi-badge kpi-badge-neutral">{{.Category}}</span> <span class="tabular">{{.Counts}}</span></div>
+        <a href="{{.Href}}" class="kpi-sig-link">{{.Summary}}</a>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    <p class="kpi-card-link-row"><a href="{{.ReasonsLink}}" class="kpi-inline-link">All patterns &rarr;</a></p>
+    {{end}}
+  </section>
+  {{end}}
+
+  <section class="kpi-panel" aria-labelledby="kpi-metric-runs-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-metric-runs-title">{{.RunsTitle}}</h3>
+    </header>
+    <p class="kpi-panel-subtitle">The evidence behind the number. Each row opens its report.</p>
+    {{if .RunsErr}}{{template "kpi-panel-error" .RunsErr}}{{else}}
+    {{if not .Runs}}<p class="kpi-card-empty">{{.RunsEmpty}}</p>{{else}}
+    <ul class="kpi-action-list">
+      {{range .Runs}}
+      <li>
+        {{if .Href}}<a href="{{.Href}}" class="kpi-sig-link">{{.Title}}</a>{{else}}<span class="kpi-sig-msg">{{.Title}}</span>{{end}}
+        <div class="kpi-sig-meta tabular">{{.Meta}}</div>
+        {{if .Href}}<a href="{{.Href}}" class="kpi-inline-link">Open report &rarr;</a>{{end}}
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    <p class="kpi-card-link-row"><a href="{{.ReportsLink}}" class="kpi-inline-link">{{.ReportsText}} &rarr;</a></p>
+    {{end}}
+  </section>
+</div>
+</div>
+{{end}}

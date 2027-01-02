@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +32,7 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/auth/session"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/events"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/htmlpage"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/storage"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
@@ -88,7 +90,8 @@ type Deps struct {
 	KPICacheTTL        time.Duration
 	KPIMaxConcurrent   int
 	KPIRateLimitPerMin int
-	OpenAPISpecPath    string // path to openapi.yaml (absolute or relative to cwd); mounts the spec + swagger UI
+	KPIStore           *kpi.Store // optional — constructed from above KPI settings when nil
+	OpenAPISpecPath    string     // path to openapi.yaml (absolute or relative to cwd); mounts the spec + swagger UI
 	// OpenAPIValidator validates /api/v1 requests when set (nil disables validation).
 	OpenAPIValidator                  *apimw.OpenAPIValidator
 	MaxJSONBodyBytes                  int64
@@ -138,6 +141,15 @@ func Build(d Deps) chi.Router {
 	}
 	statusRule := teststatus.NormalizeRule(d.StatusRule)
 
+	kpiStore := d.KPIStore
+	if kpiStore == nil {
+		kpiStore = &kpi.Store{
+			Pool:                 d.Pool,
+			E2ELanes:             d.KPIE2ELanes,
+			CacheTTL:             d.KPICacheTTL,
+			MaxConcurrentQueries: d.KPIMaxConcurrent,
+		}
+	}
 	reportsH := &reports.Handlers{
 		Pool:             d.Pool,
 		Store:            d.Store,
@@ -150,12 +162,16 @@ func Build(d Deps) chi.Router {
 		FinalizeTimeout:  d.FinalizeTimeout,
 		AuthzMode:        authzMode,
 		StatusRule:       statusRule,
+		KPIInvalidator:   kpiStore,
+		KPIE2ELanes:      d.KPIE2ELanes,
 	}
 	artifactsH := &artifactapi.Handlers{Pool: d.Pool, Store: d.Store, PresignTTL: d.PresignTTL}
 	verdictsH := &verdictsapi.Handlers{
-		Store:  &verdicts.Store{Pool: d.Pool},
-		Logger: d.Logger,
+		Store:          &verdicts.Store{Pool: d.Pool},
+		Logger:         d.Logger,
+		KPIInvalidator: kpiStore,
 	}
+	kpiLimiter := apimw.NewIPRateLimiter(d.KPIRateLimitPerMin, 0)
 	wsH := &wsapi.Handler{Hub: d.Hub}
 	authH := &authapi.Handlers{
 		Flow:              d.OAuth,
@@ -217,6 +233,10 @@ func Build(d Deps) chi.Router {
 	}))
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+			apiroot.WriteError(w, r, apiroot.ErrNotFound)
+		})
+
 		// Bootstrap uses its own credentials before schema validation.
 		r.With(authH.RequireAdminKey, validate(publicMaxBodyBytes)).Post("/auth/oidc-policies", authH.CreateOIDCPolicy)
 
@@ -274,6 +294,7 @@ func Build(d Deps) chi.Router {
 				LeaseRetentionMs:   60_000,
 				MaxScreenshotBytes: 10 * 1024 * 1024,
 				StatusRule:         statusRule,
+				KPIInvalidator:     kpiStore,
 			}
 			orchapi.RegisterPublic(r, publicOrchH)
 		})
@@ -313,6 +334,7 @@ func Build(d Deps) chi.Router {
 				MaxScreenshotBytes: 10 * 1024 * 1024,
 				AuthzMode:          authzMode,
 				StatusRule:         statusRule,
+				KPIInvalidator:     kpiStore,
 			}
 			orchapi.Register(jsonRoutes, r.With(completeGate(completeSlotCount, completeSlotWait, completeBodyReadTimeout), validate(completeMaxBodyBytes)), uploadRoutes, orchH)
 		})
@@ -331,6 +353,7 @@ func Build(d Deps) chi.Router {
 		htmlH := &htmlpage.Handler{
 			Pool: d.Pool,
 			Orch: d.OrchestrationStore,
+			KPI:  kpiStore,
 			Site: htmlpage.SiteInfo{
 				ServerVersion: d.Version,
 				CommitSHA:     d.CommitSHA,
@@ -339,17 +362,36 @@ func Build(d Deps) chi.Router {
 				RepoURL:       d.RepoURL,
 				LoginEnabled:  d.OAuth != nil || d.Entra != nil,
 			},
-			Logger:     d.Logger,
-			Fallback:   webHandler,
-			StatusRule: statusRule,
+			Logger:      d.Logger,
+			Fallback:    webHandler,
+			StatusRule:  statusRule,
+			KPIE2ELanes: d.KPIE2ELanes,
 		}
 		r.Get("/", htmlH.ServeHome)
 		r.Get("/reports", htmlH.ServeHome)
+		r.Group(func(r chi.Router) {
+			r.Use(kpiLimiter.Middleware)
+			r.Get("/kpi", htmlH.ServeKPIOverview)
+			r.Get("/kpi/main-pass", htmlH.ServeKPIMetric("main-pass"))
+			r.Get("/kpi/first-try", htmlH.ServeKPIMetric("first-try"))
+			r.Get("/kpi/run-time", htmlH.ServeKPIMetric("run-time"))
+			r.Get("/kpi/false-red", htmlH.ServeKPIFalseRed)
+			r.Get("/kpi/flaky", htmlH.ServeKPIFlaky)
+			r.Get("/kpi/tests/{id}", htmlH.ServeKPITestDetail)
+			r.Get("/kpi/failures", htmlH.ServeKPIFailures)
+			r.Get("/kpi/failures/{id}", htmlH.ServeKPIFailureDetail)
+			r.Get("/kpi/triage", htmlH.ServeKPITriage)
+			r.Get("/kpi/triage/{id}", htmlH.ServeKPITriageDetail)
+		})
 		r.Get("/reports/fragment/home-live", htmlH.ServeHomeLiveFragment)
 		r.Get("/reports/fragment/run-dispatch-live", htmlH.ServeRunDispatchLiveFragment)
 		r.Get("/reports/{repo}/{branch}/{sha}/{name}", htmlH.ServeRun)
 		r.Get("/reports/{repo}", func(w http.ResponseWriter, r *http.Request) {
-			repo := chi.URLParam(r, "repo")
+			repo := strings.TrimSpace(chi.URLParam(r, "repo"))
+			if !htmlpage.IsSafeRepoSegment(repo) {
+				http.NotFound(w, r)
+				return
+			}
 			if htmlpage.IsRepoPageSegment(repo) {
 				htmlH.ServeRepo(w, r)
 				return

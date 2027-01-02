@@ -205,6 +205,10 @@ WHERE indexrelid = '<name>'::regclass;
 -- indisvalid false -> DROP INDEX CONCURRENTLY <name>; then retry
 ```
 
+**Migration 000039 (`kpi_rollups`) was edited in place on the unmerged KPI v2 branch** (new `kpi_group_signature_rollups.affected_test_projects` and `test_last_seen` columns): a database that already applied it needs `ALTER TABLE kpi_group_signature_rollups ADD COLUMN IF NOT EXISTS affected_test_projects text[] NOT NULL DEFAULT '{}'::text[], ADD COLUMN IF NOT EXISTS test_last_seen jsonb NOT NULL DEFAULT '{}'::jsonb;` and then `tsioctl kpi rebuild --window all` to refill them. The red rule also changed (failed tests with no retry now make a group red), so run `tsioctl kpi rebuild --window all` on every database with existing rollups, even if the columns already exist. Local/dev databases that applied the old 000037-000041 numbering (before `000037_users_entra`) must be reset with `make db-reset`.
+
+**The KPI test detail page needs `test_cases_test_id_idx` before it is deployed.** The KPI migrations do not create it: build it by hand and check that it is valid, following [section 4 of the SEC-11506 runbook](../docs/kpi/sec-11506-backfill-rds-runbook.md#4-concurrent-indexes-manual-after-the-backfill). Without it the page scans every case of each affected report group in the window (up to 180 days), or the whole table.
+
 ## Recovering from a failed migration
 
 Migrations that alter `test_cases` set `lock_timeout = '5s'`, so a long

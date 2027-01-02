@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/reports"
+	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/kpi"
 	orchdomain "github.com/mattermost/mattermost-test-system-io/apps/server/internal/orchestration"
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
@@ -31,10 +32,11 @@ func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 // Requests for the same run within Interval collapse into one refresh, and
 // refreshes run one at a time, so they hold at most one pool connection.
 type ProjectionRefresher struct {
-	Pool       *pgxpool.Pool
-	Logger     *slog.Logger
-	Interval   time.Duration
-	StatusRule teststatus.Rule
+	Pool           *pgxpool.Pool
+	Logger         *slog.Logger
+	Interval       time.Duration
+	StatusRule     teststatus.Rule
+	KPIInvalidator kpi.CacheInvalidator
 
 	mu      sync.Mutex
 	pending map[string]orchdomain.CompositeIdentity
@@ -44,7 +46,8 @@ type ProjectionRefresher struct {
 	// flushMu serializes flushes so Close waits for one in flight.
 	flushMu sync.Mutex
 	// refresh overrides refreshIdentity in tests.
-	refresh func(identity orchdomain.CompositeIdentity)
+	refresh   func(identity orchdomain.CompositeIdentity)
+	refreshOK func(identity orchdomain.CompositeIdentity) bool
 }
 
 // Request schedules a refresh of the run's report-group summary.
@@ -61,7 +64,9 @@ func (p *ProjectionRefresher) Request(identity orchdomain.CompositeIdentity) {
 // RefreshNow refreshes the run's summary inline, for terminal transitions
 // whose event clients reload on.
 func (p *ProjectionRefresher) RefreshNow(ctx context.Context, identity orchdomain.CompositeIdentity) {
-	refreshIdentity(ctx, p.Pool, p.Logger, p.StatusRule, identity)
+	if refreshIdentity(ctx, p.Pool, p.Logger, p.StatusRule, identity) && p.KPIInvalidator != nil {
+		p.KPIInvalidator.InvalidateCache()
+	}
 }
 
 // armLocked schedules a flush unless one is already scheduled. Caller holds mu.
@@ -100,12 +105,24 @@ func (p *ProjectionRefresher) flush() {
 	p.pending = nil
 	p.mu.Unlock()
 
+	refreshedAny := false
 	for _, identity := range batch {
+		if p.refreshOK != nil {
+			if p.refreshOK(identity) {
+				refreshedAny = true
+			}
+			continue
+		}
 		if p.refresh != nil {
 			p.refresh(identity)
 			continue
 		}
-		refreshIdentity(context.Background(), p.Pool, p.Logger, p.StatusRule, identity)
+		if refreshIdentity(context.Background(), p.Pool, p.Logger, p.StatusRule, identity) {
+			refreshedAny = true
+		}
+	}
+	if refreshedAny && p.KPIInvalidator != nil {
+		p.KPIInvalidator.InvalidateCache()
 	}
 
 	p.mu.Lock()
@@ -122,9 +139,9 @@ func identityKey(i orchdomain.CompositeIdentity) string {
 }
 
 // refreshIdentity resolves the run's report group and refreshes its summary.
-func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, statusRule teststatus.Rule, identity orchdomain.CompositeIdentity) {
+func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, statusRule teststatus.Rule, identity orchdomain.CompositeIdentity) bool {
 	if pool == nil {
-		return
+		return false
 	}
 	ctx, cancel := detachedCtx(ctx)
 	defer cancel()
@@ -135,15 +152,25 @@ func refreshIdentity(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logge
 			logger.Warn("resolve report group for projection refresh failed",
 				"error", err.Error())
 		}
-		return
+		return false
 	}
-	reports.RefreshGroupSummaryBestEffortWithRule(ctx, pool, logger, groupID, statusRule)
+	if err := reports.RefreshGroupSummaryWithRule(ctx, pool, groupID, statusRule); err != nil {
+		if logger != nil {
+			logger.Warn("refresh_group_summary failed",
+				"group_id", groupID.String(),
+				"error", err.Error())
+		}
+		return false
+	}
+	return true
 }
 
 // refreshReportGroupProjection refreshes now; used where freshness matters
 // (run begin, run completion) and the call is rare.
 func (h *Handlers) refreshReportGroupProjection(ctx context.Context, identity orchdomain.CompositeIdentity) {
-	refreshIdentity(ctx, h.Pool, h.Logger, h.StatusRule, identity)
+	if refreshIdentity(ctx, h.Pool, h.Logger, h.StatusRule, identity) && h.KPIInvalidator != nil {
+		h.KPIInvalidator.InvalidateCache()
+	}
 }
 
 // requestReportGroupProjection refreshes in the background when a
@@ -162,5 +189,15 @@ func (h *Handlers) refreshReportGroupProjectionByID(ctx context.Context, groupID
 	}
 	ctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	reports.RefreshGroupSummaryBestEffortWithRule(ctx, h.Pool, h.Logger, groupID, h.StatusRule)
+	if err := reports.RefreshGroupSummaryWithRule(ctx, h.Pool, groupID, h.StatusRule); err != nil {
+		if h.Logger != nil {
+			h.Logger.Warn("refresh_group_summary failed",
+				"group_id", groupID.String(),
+				"error", err.Error())
+		}
+		return
+	}
+	if h.KPIInvalidator != nil {
+		h.KPIInvalidator.InvalidateCache()
+	}
 }

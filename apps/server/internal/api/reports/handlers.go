@@ -46,6 +46,10 @@ type Handlers struct {
 	AuthzMode authapi.AuthzMode
 	// StatusRule controls read-time status and pass-rate aggregation ("" means legacy).
 	StatusRule teststatus.Rule
+	// KPIInvalidator, when set, clears cached KPI read responses after group mutations.
+	KPIInvalidator kpi.CacheInvalidator
+	// KPIE2ELanes optionally overrides kpi_e2e_lanes for PR false-red/settled filters.
+	KPIE2ELanes []string
 
 	// groupedCache memoizes /reports/grouped responses per (limit, offset)
 	// for a short TTL so polling tabs collapse onto one DB hit per window.
@@ -308,6 +312,15 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 	repository := r.URL.Query().Get("repository")
 	commit := r.URL.Query().Get("commit")
 	name := r.URL.Query().Get("name")
+	if !isSafeSQLString(repository) || !isSafeSQLString(commit) || !isSafeSQLString(name) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"reports": []reportSummary{},
+			"total":   0,
+			"limit":   limit,
+			"offset":  offset,
+		})
+		return
+	}
 	where := `WHERE ($1 = '' OR repository = $1) AND ($2 = '' OR commit_sha = $2) AND ($3 = '' OR name = $3)`
 
 	var total int
@@ -520,6 +533,10 @@ func (h *Handlers) Cases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	statusFilter := r.URL.Query().Get("status")
+	if statusFilter != "" && !isSafeSQLString(statusFilter) {
+		writeJSON(w, http.StatusOK, []map[string]any{})
+		return
+	}
 	var sf *string
 	if statusFilter != "" {
 		sf = &statusFilter
@@ -644,6 +661,9 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		api.WriteError(w, r, api.ErrNotFound)
 		return
+	}
+	if h.KPIInvalidator != nil {
+		h.KPIInvalidator.InvalidateCache()
 	}
 	telemetry.LoggerFromContext(r.Context()).Info("report group deleted",
 		slog.String("report_group_id", id.String()),

@@ -3,6 +3,7 @@ package kpi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -256,5 +257,163 @@ func TestKPIBulkhead_RejectsAlreadyCanceledContext(t *testing.T) {
 	}
 	if entered.Load() != 0 {
 		t.Fatalf("canceled context entered bulkhead callback %d times", entered.Load())
+	}
+}
+
+func TestKPICache_InvalidateCacheClearsAndBlocksStaleInflight(t *testing.T) {
+	s := &Store{CacheTTL: time.Minute}
+
+	leaderStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	var seq atomic.Int32
+
+	type result struct {
+		val int
+		err error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+			n := int(seq.Add(1))
+			if n == 1 {
+				close(leaderStarted)
+				<-releaseOld
+			}
+			return n * 100, nil
+		})
+		resCh <- result{val: v, err: err}
+	}()
+
+	select {
+	case <-leaderStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseOld)
+		t.Fatal("timed out waiting for initial flight")
+	}
+
+	// Invalidate while the first flight is in progress.
+	s.InvalidateCache()
+	close(releaseOld)
+
+	r1 := <-resCh
+	if r1.err != nil {
+		t.Fatalf("r1 err = %v", r1.err)
+	}
+	// Subsequent lookup must hit cached fresh value 200 (not stale 100).
+	v2, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+		return int(seq.Add(1)) * 100, nil
+	})
+	if err != nil || v2 != 200 {
+		t.Fatalf("post-invalidation lookup = (%d, %v), want (200, nil)", v2, err)
+	}
+
+	// A second invalidation clears completed entries too.
+	s.InvalidateCache()
+	v3, err := cachedQuery(t.Context(), s, "inv-key", func(context.Context) (int, error) {
+		return int(seq.Add(1)) * 100, nil
+	})
+	if err != nil || v3 != 300 {
+		t.Fatalf("after second invalidation = (%d, %v), want (300, nil)", v3, err)
+	}
+}
+
+func TestKPIBulkhead_ReentrantContextGuard(t *testing.T) {
+	for _, cacheDisabled := range []bool{false, true} {
+		name := "cached"
+		if cacheDisabled {
+			name = "uncached"
+		}
+		t.Run(name, func(t *testing.T) {
+			ttl := time.Minute
+			if cacheDisabled {
+				ttl = 0
+			}
+			s := &Store{
+				CacheTTL:             ttl,
+				MaxConcurrentQueries: 1,
+			}
+
+			// Simulate outer cachedQueryConditional holding the sole bulkhead slot while nested
+			// RunPanel calls cachedQuery (via re-entrant ctx guard).
+			res, err := cachedQueryConditional(t.Context(), s, "outer-key", func(outerCtx context.Context) (int, bool, error) {
+				p1 := RunPanel(outerCtx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
+					return cachedQuery(pCtx, s, "inner-targets-key", func(context.Context) (int, error) {
+						return 42, nil
+					})
+				})
+				if p1.Error != nil || p1.Data == nil {
+					return 0, false, fmt.Errorf("nested cachedQuery failed: %+v", p1.Error)
+				}
+				return *p1.Data, true, nil
+			})
+			if err != nil {
+				t.Fatalf("outer cachedQueryConditional err = %v", err)
+			}
+			if res != 42 {
+				t.Fatalf("outer res = %d, want 42", res)
+			}
+		})
+	}
+}
+
+func TestKPIBulkhead_AbandonedNestedFlightKeepsSlotUntilDone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Store{CacheTTL: time.Minute, MaxConcurrentQueries: 1}
+		gate := make(chan struct{})
+		if _, err := cachedQueryConditional(t.Context(), s, "outer", func(ctx context.Context) (int, bool, error) {
+			p := RunPanel(ctx, 250*time.Millisecond, func(pCtx context.Context) (int, error) {
+				return cachedQuery(pCtx, s, "inner", func(context.Context) (int, error) {
+					<-gate
+					return 42, nil
+				})
+			})
+			if p.Error == nil || !p.Error.TimedOut {
+				t.Errorf("nested panel = %+v, want a timeout", p)
+			}
+			return 0, false, nil
+		}); err != nil {
+			t.Errorf("outer query err = %v", err)
+		}
+
+		admit := func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := s.withBulkhead(ctx, func(context.Context) (any, error) { return nil, nil })
+			return err
+		}
+		if err := admit(); !errors.Is(err, ErrOverloaded) {
+			t.Errorf("request while the nested flight runs: err = %v, want ErrOverloaded", err)
+		}
+		close(gate)
+		synctest.Wait()
+		if err := admit(); err != nil {
+			t.Errorf("request after the nested flight finished: err = %v, want nil", err)
+		}
+	})
+}
+
+func TestKPIBulkhead_ReleasedSlotIsNotInherited(t *testing.T) {
+	s := &Store{MaxConcurrentQueries: 1}
+	var staleCtx context.Context
+	if _, err := s.withBulkhead(t.Context(), func(ctx context.Context) (any, error) {
+		staleCtx = ctx
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("first withBulkhead err = %v", err)
+	}
+
+	release := occupyBulkheadSlot(t, s)
+	shortCtx, cancel := context.WithTimeout(staleCtx, 25*time.Millisecond)
+	defer cancel()
+	_, err := s.withBulkhead(shortCtx, func(context.Context) (any, error) { return nil, nil })
+	release()
+	if !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("stale slot holder err = %v, want ErrOverloaded", err)
+	}
+	if _, err := s.withBulkhead(staleCtx, func(context.Context) (any, error) { return nil, nil }); err != nil {
+		t.Fatalf("stale slot holder on a free bulkhead err = %v", err)
+	}
+	if got := len(s.getSem()); got != 0 {
+		t.Fatalf("held slots = %d, want 0", got)
 	}
 }

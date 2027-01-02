@@ -1,0 +1,180 @@
+{{define "kpi-test-detail-content"}}
+<div class="kpi-overview kpi-test-detail">
+<p class="kpi-card-link-row"><a href="{{.BackHref}}" class="kpi-inline-link">&larr; Back to flaky tests</a></p>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-panel" aria-labelledby="kpi-td-title">
+  <div class="kpi-td-badges">
+    <span class="{{.Hero.StateClass}}">{{.Hero.StateLabel}}</span>
+    <span class="kpi-muted-text">{{.Hero.Where}}</span>
+    {{if .Hero.VerdictLabel}}<span class="{{.Hero.VerdictClass}}">{{.Hero.VerdictLabel}}</span>{{end}}
+  </div>
+  <h2 class="kpi-page-title kpi-td-title" id="kpi-td-title">{{.Hero.Title}}</h2>
+  <p class="kpi-muted-text kpi-td-meta">{{.Hero.Meta}}</p>
+  <p class="kpi-td-actions">
+    {{if .Hero.ReportHref}}<a href="{{.Hero.ReportHref}}" class="kpi-btn kpi-btn-ghost">Latest report &rarr;</a>{{end}}
+    {{if .Hero.FileURL}}<a href="{{.Hero.FileURL}}" class="kpi-btn kpi-btn-ghost" target="_blank" rel="noopener noreferrer">Open file in GitHub</a>{{end}}
+    <button type="button" class="kpi-btn kpi-btn-ghost" data-kpi-dialog-open="kpi-jira-dialog">Create Jira ticket</button>
+  </p>
+</section>
+
+<section class="kpi-overview-section" aria-label="Test summary metrics">
+  <div class="kpi-cards-grid kpi-cards-grid-4">
+    {{range .Tiles}}
+    <article class="kpi-card">
+      <h3 class="kpi-card-title">{{.Title}}</h3>
+      <div class="kpi-card-value tabular">{{.Value}}</div>
+      <p class="kpi-card-meta tabular">{{.Hint}}</p>
+    </article>
+    {{end}}
+  </div>
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-td-strip-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-td-strip-title">{{.Strip.Title}}</h3>
+    <span class="kpi-panel-subtitle">Each square opens that run's report.</span>
+  </header>
+  <ul class="kpi-run-legend">
+    <li><span class="kpi-run-sq kpi-run-ok" aria-hidden="true">&check;</span> Passed</li>
+    <li><span class="kpi-run-sq kpi-run-flaky" aria-hidden="true">&#8635;</span> Flaky (failed, then passed on retry)</li>
+    <li><span class="kpi-run-sq kpi-run-bad" aria-hidden="true">&#10005;</span> Failed</li>
+    {{if .Strip.HasSkipped}}<li><span class="kpi-run-sq kpi-run-skip" aria-hidden="true">&ndash;</span> Skipped</li>{{end}}
+  </ul>
+  {{if not .Strip.Items}}
+  <p class="kpi-card-empty">No runs recorded for this test in this window.</p>
+  {{else}}
+  <div class="kpi-run-strip">
+    {{range .Strip.Items}}{{if .Href}}<a href="{{.Href}}" class="{{.Class}}" aria-label="{{.AriaLabel}}" title="{{.Title}}">{{.Symbol}}</a>{{else}}<span class="{{.Class}}" role="img" aria-label="{{.AriaLabel}}" title="{{.Title}}">{{.Symbol}}</span>{{end}}
+    {{end}}
+  </div>
+  <p class="kpi-run-strip-ends kpi-muted-text"><span>Oldest</span><span>Newest</span></p>
+  {{end}}
+</section>
+
+<div class="kpi-td-pair">
+  <section class="kpi-panel" aria-labelledby="kpi-td-fails-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-td-fails-title">How it fails</h3>
+      <span class="kpi-panel-subtitle">The different error messages this test has failed with, grouped by pattern</span>
+    </header>
+    {{if not .Failures}}
+    <p class="kpi-card-empty">No failure signatures recorded in this window.</p>
+    {{else}}
+    <ul class="kpi-action-list">
+      {{range .Failures}}
+      <li>
+        <div class="kpi-action-meta">
+          <span class="kpi-badge kpi-badge-muted">{{.Category}}</span>
+          <span class="tabular">{{.Hits}}</span>
+          {{if .VerdictLabel}}<span class="{{.VerdictClass}}">{{.VerdictLabel}}</span>{{end}}
+        </div>
+        {{if .Href}}<a href="{{.Href}}" class="kpi-sig-link">{{.Summary}}</a>{{else}}<span class="kpi-sig-msg">{{.Summary}}</span>{{end}}
+        {{if .Frame}}<div class="kpi-sig-meta mono">{{.Frame}}</div>{{end}}
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+  </section>
+
+  <section class="kpi-panel" aria-labelledby="kpi-td-lanes-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-td-lanes-title">Where it flakes</h3>
+      <span class="kpi-panel-subtitle">Breakdown across CI lanes and platforms</span>
+    </header>
+    {{if not .Lanes}}
+    <p class="kpi-card-empty">No lane breakdown recorded in this window.</p>
+    {{else}}
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">Lanes where this test runs and flakes</caption>
+        <thead>
+          <tr>
+            <th scope="col">Lane</th>
+            <th scope="col" class="num">CI runs</th>
+            <th scope="col" class="num" title="Runs in this lane where the test both passed and failed on the same commit. This can differ from the commit rate above, which compares results across all lanes.">Flaky runs</th>
+            <th scope="col" class="num">Flaky run rate</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Lanes}}
+          <tr>
+            <th scope="row" class="kpi-sig-cell"><span class="kpi-sig-msg">{{.Lane}}</span><div class="kpi-sig-meta">{{.Where}}</div></th>
+            <td class="num tabular">{{.Runs}}</td>
+            <td class="num tabular{{if .FlakyWarn}} kpi-value-warn{{end}}">{{.Flaky}}</td>
+            <td class="num tabular">{{.Rate}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{end}}
+  </section>
+</div>
+
+<section class="kpi-panel" aria-labelledby="kpi-td-runs-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-td-runs-title">Recent runs</h3>
+    <span class="kpi-panel-subtitle">Newest first &middot; each row links to the run report</span>
+  </header>
+  {{if not .Runs}}
+  <p class="kpi-card-empty">No recent runs recorded in this window.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Recent CI runs for this test</caption>
+      <thead>
+        <tr>
+          <th scope="col">When</th>
+          <th scope="col">Lane</th>
+          <th scope="col">PR and commit</th>
+          <th scope="col">Result</th>
+          <th scope="col">Attempts</th>
+          <th scope="col">Report</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Runs}}
+        <tr>
+          <th scope="row">{{if .WhenISO}}<time datetime="{{.WhenISO}}" title="{{.WhenISO}}" class="tabular">{{.WhenRel}}</time>{{else}}<span class="tabular">{{.WhenRel}}</span>{{end}}</th>
+          <td>{{.Lane}}{{if .Platform}}<div class="kpi-sig-meta">{{.Platform}}</div>{{end}}</td>
+          <td class="tabular">{{if .PRURL}}<a href="{{.PRURL}}" class="kpi-inline-link" target="_blank" rel="noopener noreferrer">{{.PRLabel}}</a>{{else}}{{.PRLabel}}{{end}}{{if .SHA}} <span class="kpi-muted-text mono">&middot; {{.SHA}}</span>{{end}}</td>
+          <td><span class="{{.ResultClass}}">{{.ResultLabel}}</span></td>
+          <td>{{.Attempts}}</td>
+          <td>{{if .ReportHref}}<a href="{{.ReportHref}}" class="kpi-inline-link">Report &rarr;</a>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+
+<dialog id="kpi-jira-dialog" class="kpi-dialog" aria-labelledby="kpi-jira-title">
+  <form method="dialog" class="kpi-dialog-body">
+    <h3 class="kpi-panel-title" id="kpi-jira-title">Create Jira ticket</h3>
+    <p class="kpi-muted-text">Copy the prefilled test summary or open Jira with these details pre-populated.</p>
+    <label class="kpi-dialog-field" for="kpi-jira-summary"><span>Summary</span>
+      <input id="kpi-jira-summary" type="text" readonly value="{{.Jira.Summary}}">
+    </label>
+    <label class="kpi-dialog-field" for="kpi-jira-body"><span>Description</span>
+      <textarea id="kpi-jira-body" readonly rows="8">{{.Jira.Body}}</textarea>
+    </label>
+    <div class="kpi-dialog-actions">
+      <span class="kpi-muted-text kpi-dialog-status" role="status" aria-live="polite" data-kpi-copy-status></span>
+      <button type="button" class="kpi-btn kpi-btn-ghost" data-kpi-copy="kpi-jira-summary kpi-jira-body">Copy details</button>
+      <a href="{{.Jira.URL}}" class="kpi-btn kpi-btn-ghost" target="_blank" rel="noopener noreferrer">Open in Jira</a>
+      <button type="submit" class="kpi-btn kpi-btn-ghost" value="close">Close</button>
+    </div>
+  </form>
+</dialog>
+</div>
+{{end}}

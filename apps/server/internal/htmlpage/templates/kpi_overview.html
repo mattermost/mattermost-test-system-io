@@ -1,0 +1,285 @@
+{{define "kpi-panel-error"}}
+<div class="kpi-panel-error" role="alert">
+  <div>
+    <p class="kpi-panel-error-title">{{.Title}}: {{if .TimedOut}}Section query timed out{{else}}Section unavailable{{end}}</p>
+    <p class="kpi-panel-error-msg">{{.Message}}</p>
+  </div>
+  <a class="kpi-btn" href="{{.RetryHref}}">Retry</a>
+</div>
+{{end}}
+
+{{define "kpi-score-cell"}}{{if .Plain}}<div class="tabular">{{.Value}}</div>{{if .Note}}<div class="kpi-sig-meta">{{.Note}}</div>{{end}}{{else}}{{template "kpi-grade-pill" .Grade}}{{if .Note}}<div class="kpi-sig-meta">{{.Note}}</div>{{end}}{{end}}{{end}}
+
+{{define "kpi-overview-content"}}
+<div class="kpi-overview">
+<header class="kpi-page-header">
+  <h2 class="kpi-page-title">Test Health KPIs</h2>
+  <p class="kpi-page-subtitle">{{.Subtitle}}</p>
+</header>
+
+{{template "kpi-chrome" .Chrome}}
+
+{{if .Notices}}
+<ul class="kpi-notices" role="status">
+  {{range .Notices}}<li>{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+
+<section class="kpi-overview-section" aria-label="KPI summary cards">
+  {{if .CardsErr}}{{template "kpi-panel-error" .CardsErr}}{{else}}
+  <div class="kpi-rollup">
+    <span class="kpi-rollup-period">{{.Rollup.Period}}</span>
+    {{range .Rollup.Pills}}{{template "kpi-grade-pill" .}}
+    {{end}}
+    {{if .Rollup.Empty}}<p class="kpi-muted-text">No KPI data recorded in this window yet.</p>{{end}}
+  </div>
+  {{if .CardsEmpty}}
+  <p class="kpi-card kpi-card-empty">No KPI summary data recorded in this window yet.</p>
+  {{else}}
+  <div class="kpi-cards-grid kpi-cards-grid-5">
+    {{range .Cards}}
+    <article class="kpi-card{{if .NotTracked}} is-untracked{{end}}">
+      <div class="kpi-card-head">
+        <h3 class="kpi-card-title">{{.Title}}</h3>
+        {{template "kpi-grade-pill" .Grade}}
+      </div>
+      <div class="kpi-card-valuerow">
+        <div>
+          <div class="kpi-card-value tabular" aria-label="{{.Title}}: {{.Value}}">{{.Value}}</div>
+          {{if .Sample}}<p class="kpi-card-meta tabular">{{.Sample}}</p>{{end}}
+        </div>
+        {{if .HasSpark}}{{template "kpi-sparkline" .Spark}}{{end}}
+      </div>
+      {{if not .NotTracked}}
+      <p class="kpi-card-meta tabular">Target {{.TargetText}}</p>
+      <svg class="kpi-target-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <rect class="kpi-target-track" x="0" y="2" width="100" height="4" rx="2"/>
+        <rect class="kpi-target-fill {{.FillClass}}" x="0" y="2" width="{{.FillW}}" height="4" rx="2"/>
+        <rect class="kpi-target-marker" x="{{.TargetX}}" y="0" width="1.5" height="8"/>
+      </svg>
+      {{end}}
+      {{if .GapText}}<p class="kpi-card-meta tabular">{{.GapText}}</p>{{end}}
+      {{if .Comparison}}<p class="kpi-card-meta tabular">{{.Comparison}}</p>{{end}}
+      {{if .Direction}}<p class="kpi-card-meta"><span class="{{.DirectionClass}}">{{.Direction}}</span></p>{{end}}
+      {{if .Href}}<p class="kpi-card-link-row"><a href="{{.Href}}" class="kpi-inline-link">View details &rarr;</a></p>{{end}}
+    </article>
+    {{end}}
+  </div>
+  {{end}}
+  {{end}}
+</section>
+
+<ul class="kpi-grade-legend" aria-label="KPI grade legend">
+  <li><span class="kpi-badge kpi-state-quiet">On track</span> Meets its target</li>
+  <li><span class="kpi-badge kpi-reason-elsewhere">At risk</span> Close to the target (e.g. 86% or better when the target is 95%), or meets it but is worse than the previous period</li>
+  <li><span class="kpi-badge kpi-state-active">Off track</span> Further from target than that</li>
+</ul>
+
+<section class="kpi-panel" aria-labelledby="kpi-trend-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-trend-title">Weekly KPI Trends</h3>
+    <span class="kpi-panel-subtitle">{{.TrendDef}}</span>
+  </header>
+  {{if .TrendErr}}{{template "kpi-panel-error" .TrendErr}}{{else}}
+  <nav class="kpi-pill-group" aria-label="Select weekly trend metric">
+    {{range .MetricTabs}}<a class="kpi-pill{{if .Active}} is-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>
+    {{end}}
+  </nav>
+  <p class="kpi-chart-title">{{.TrendTitle}}</p>
+  {{template "kpi-line-chart" .Chart}}
+  {{if .HasTrendTbl}}
+  <details class="kpi-chart-data">
+    <summary>Show data table</summary>
+    <div class="kpi-table-scroll">
+      <table class="kpi-table">
+        <caption class="kpi-sr-only">{{.TrendTable.Caption}}</caption>
+        <thead><tr>{{range .TrendTable.Headers}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+        <tbody>
+          {{range .TrendTable.Rows}}<tr><th scope="row">{{.Label}}</th>{{range .Cells}}<td class="tabular">{{.}}</td>{{end}}</tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {{end}}
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-mom-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-mom-title">Month over month &middot; all repos</h3>
+    <span class="kpi-panel-subtitle">Actual monthly values across all repositories</span>
+  </header>
+  {{if .MoMErr}}{{template "kpi-panel-error" .MoMErr}}{{else if not .MoMRows}}
+  <p class="kpi-card-empty">No monthly history recorded yet.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Month over month KPI comparison across all repositories</caption>
+      <thead>
+        <tr>
+          <th scope="col">KPI</th>
+          <th scope="col">Target</th>
+          {{range .MoMMonths}}<th scope="col" class="num{{if .Partial}} kpi-mom-partial{{end}}">{{.Label}}{{if .Partial}} (partial){{end}}</th>
+          {{end}}
+          <th scope="col">{{.MoMCompare}}</th>
+          <th scope="col">Latest month grade</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .MoMRows}}
+        <tr>
+          <th scope="row">{{.Title}}{{if .Subtext}}<div class="kpi-sig-meta">{{.Subtext}}</div>{{end}}</th>
+          <td class="kpi-muted-text">{{.Target}}</td>
+          {{range .Cells}}<td class="num tabular {{.Class}}">{{.Value}}{{if .Samples}}<div class="kpi-sig-meta">{{.Samples}}</div>{{end}}</td>
+          {{end}}
+          <td><span class="{{.DirectionClass}}">{{.Direction}}</span></td>
+          <td>{{template "kpi-grade-pill" .Status}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+
+<section class="kpi-panel" aria-labelledby="kpi-score-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-score-title">Repository scorecard &middot; {{.WindowLbl}}</h3>
+    <span class="kpi-panel-subtitle">Each repository is graded against the same targets, using only its own runs</span>
+  </header>
+  {{if .ScoreErr}}{{template "kpi-panel-error" .ScoreErr}}{{else if not .Scorecard}}
+  <p class="kpi-card-empty">No repository runs recorded in this window.</p>
+  {{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Repository KPI scorecard for {{.WindowLbl}}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Repository</th>
+          <th scope="col">Main pass rate</th>
+          <th scope="col">First-try tests</th>
+          <th scope="col">PR false-red</th>
+          <th scope="col">Flaky test rate</th>
+          <th scope="col">PR run time</th>
+          <th scope="col"><span class="kpi-sr-only">Drill down</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Scorecard}}
+        <tr>
+          <th scope="row"><a href="{{.Href}}" class="kpi-sig-link">{{.Name}}</a><div class="kpi-sig-meta">{{.Meta}}</div></th>
+          <td>{{template "kpi-score-cell" .Main}}</td>
+          <td>{{template "kpi-score-cell" .FirstTry}}</td>
+          <td>{{template "kpi-score-cell" .FalseRed}}</td>
+          <td>{{template "kpi-score-cell" .Flaky}}</td>
+          <td>{{if .NotOrchestra}}<span class="kpi-muted-text" title="This repository does not run its PR E2E tests through the orchestrated pipeline, so run time is not measured.">Not orchestrated yet</span>{{else}}{{template "kpi-score-cell" .RunTime}}{{end}}</td>
+          <td><a href="{{.Href}}" class="kpi-inline-link">Drill down &rarr;</a></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+
+{{if .ShowPlatforms}}
+<section class="kpi-panel" aria-labelledby="kpi-platform-title">
+  <header class="kpi-panel-head">
+    <h3 class="kpi-panel-title" id="kpi-platform-title">Platform comparison &middot; {{.WindowLbl}}</h3>
+    <span class="kpi-panel-subtitle">Select a platform to filter this overview</span>
+  </header>
+  {{if .PlatformErr}}{{template "kpi-panel-error" .PlatformErr}}{{else}}
+  <div class="kpi-table-scroll">
+    <table class="kpi-table">
+      <caption class="kpi-sr-only">Platform comparison for {{.PlatformRepo}}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Platform</th>
+          <th scope="col" class="num">Runs</th>
+          <th scope="col">Main pass rate</th>
+          <th scope="col">First-try tests</th>
+          <th scope="col">PR false-red</th>
+          <th scope="col">Flaky test rate</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Platforms}}
+        <tr>
+          <th scope="row"><a href="{{.Href}}" class="kpi-sig-link"{{if .Selected}} aria-current="true"{{end}}>{{.Name}}</a></th>
+          <td class="num tabular">{{.Runs}}</td>
+          <td>{{template "kpi-score-cell" .Main}}</td>
+          <td>{{template "kpi-score-cell" .FirstTry}}</td>
+          <td>{{template "kpi-score-cell" .FalseRed}}</td>
+          <td>{{template "kpi-score-cell" .Flaky}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+<div class="kpi-action-grid">
+  <section class="kpi-panel" aria-labelledby="kpi-failures-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-failures-title">Where to act: failure patterns</h3>
+    </header>
+    <p class="kpi-panel-subtitle">Top by occurrences, classified by error type</p>
+    {{if .FailuresErr}}{{template "kpi-panel-error" .FailuresErr}}{{else}}
+    {{if not .Failures}}<p class="kpi-card-empty">No failure patterns recorded in this window.</p>{{else}}
+    <ul class="kpi-action-list">
+      {{range .Failures}}
+      <li>
+        <div class="kpi-action-meta"><span class="kpi-badge kpi-badge-neutral">{{.Category}}</span> <strong class="tabular">{{.Hits}}</strong> <span class="tabular">{{.Spread}}{{if .State}} &middot; {{.State}}{{end}}</span></div>
+        <a href="{{.Href}}" class="kpi-sig-link">{{.Summary}}</a>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    <p class="kpi-card-link-row"><a href="{{.FailuresLink}}" class="kpi-inline-link">{{.FailuresLabel}} &rarr;</a></p>
+    {{end}}
+  </section>
+
+  <section class="kpi-panel" aria-labelledby="kpi-flaky-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-flaky-title">Where to act: flaky tests</h3>
+    </header>
+    <p class="kpi-panel-subtitle">All repos, {{.WindowLbl}}, by impact</p>
+    {{if .FlakyErr}}{{template "kpi-panel-error" .FlakyErr}}{{else}}
+    {{if not .Flaky}}<p class="kpi-card-empty">No flaky tests detected in this window.</p>{{else}}
+    <ul class="kpi-action-list">
+      {{range .Flaky}}
+      <li>
+        <div class="kpi-action-meta"><strong class="tabular">{{.Commits}}</strong> <span class="tabular">{{.Rate}}</span></div>
+        <a href="{{.Href}}" class="kpi-sig-link">{{.Title}}</a>
+        <div class="kpi-sig-meta">{{.Repo}}</div>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    <p class="kpi-card-link-row"><a href="{{.FlakyLink}}" class="kpi-inline-link">{{.FlakyLabel}} &rarr;</a></p>
+    {{end}}
+  </section>
+
+  <section class="kpi-panel" aria-labelledby="kpi-triage-title">
+    <header class="kpi-panel-head">
+      <h3 class="kpi-panel-title" id="kpi-triage-title">AI triage verdicts</h3>
+    </header>
+    {{if .TriageErr}}{{template "kpi-panel-error" .TriageErr}}{{else}}
+    <p class="kpi-panel-subtitle tabular">{{.Triage.Subtitle}}</p>
+    {{if not .Triage.HasData}}<p class="kpi-card-empty">No AI triage verdicts recorded in this window.</p>{{else}}
+    <div class="kpi-triage-pair">
+      <div class="kpi-triage-tile"><span class="kpi-badge kpi-state-quiet">Unblocked</span><p class="tabular kpi-triage-count">{{.Triage.Unblocked}}</p></div>
+      <div class="kpi-triage-tile"><span class="kpi-badge kpi-state-active">Blocked</span><p class="tabular kpi-triage-count">{{.Triage.Blocked}}</p></div>
+    </div>
+    {{if .Triage.Attention}}<p class="kpi-muted-text tabular">{{.Triage.Attention}}</p>{{end}}
+    {{if .Triage.DecidedBy}}<p class="kpi-muted-text tabular">Decided by {{.Triage.DecidedBy}}</p>{{end}}
+    {{end}}
+    <p class="kpi-card-link-row"><a href="{{.TriageLink}}" class="kpi-inline-link">View AI triage analysis &rarr;</a></p>
+    {{end}}
+  </section>
+</div>
+{{end}}

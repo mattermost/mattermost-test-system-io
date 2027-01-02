@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -14,6 +15,11 @@ const (
 	kpiCacheMaxEntries = 512
 	kpiFlightTimeout   = 10 * time.Second
 )
+
+// CacheInvalidator invalidates cached KPI read responses after rollup mutations.
+type CacheInvalidator interface {
+	InvalidateCache()
+}
 
 type kpiCacheEntry struct {
 	val any
@@ -142,21 +148,62 @@ func (s *Store) getSem() chan struct{} {
 
 type bulkheadHeldKey struct{ store *Store }
 
+type bulkheadSlot struct {
+	sem  chan struct{}
+	refs atomic.Int32
+}
+
+func (h *bulkheadSlot) retain() bool {
+	for {
+		n := h.refs.Load()
+		if n == 0 {
+			return false
+		}
+		if h.refs.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func (h *bulkheadSlot) release() {
+	if h.refs.Add(-1) == 0 {
+		<-h.sem
+	}
+}
+
 func (s *Store) withBulkhead(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, err)
 	}
 	sem := s.getSem()
-	if sem == nil || ctx.Value(bulkheadHeldKey{store: s}) != nil {
+	if sem == nil {
+		return fn(ctx)
+	}
+	if held, ok := ctx.Value(bulkheadHeldKey{store: s}).(*bulkheadSlot); ok && held.retain() {
+		defer held.release()
 		return fn(ctx)
 	}
 	select {
 	case sem <- struct{}{}:
-		defer func() { <-sem }()
-		return fn(context.WithValue(ctx, bulkheadHeldKey{store: s}, true))
+		slot := &bulkheadSlot{sem: sem}
+		slot.refs.Store(1)
+		defer slot.release()
+		return fn(context.WithValue(ctx, bulkheadHeldKey{store: s}, slot))
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrOverloaded, ctx.Err())
 	}
+}
+
+func cachedQuery[T any](
+	ctx context.Context,
+	s *Store,
+	key string,
+	compute func(context.Context) (T, error),
+) (T, error) {
+	return cachedQueryConditional(ctx, s, key, func(ctx context.Context) (T, bool, error) {
+		val, err := compute(ctx)
+		return val, err == nil, err
+	})
 }
 
 func cachedQueryConditional[T any](

@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	authapi "github.com/mattermost/mattermost-test-system-io/apps/server/internal/api/auth"
 )
 
 // ErrValidation indicates an invalid KPI query parameter.
@@ -15,6 +18,13 @@ var ErrNotFound = errors.New("kpi resource not found")
 
 // ErrOverloaded indicates the KPI read concurrency bulkhead rejected or timed out the request.
 var ErrOverloaded = errors.New("kpi store overloaded")
+
+const (
+	maxAppLen      = 64
+	maxRepoLen     = 256
+	maxLaneLen     = 256
+	maxPlatformLen = 64
+)
 
 // WindowDays returns the number of UTC days in a window literal.
 func WindowDays(w string) (int, bool) {
@@ -27,6 +37,8 @@ func WindowDays(w string) (int, bool) {
 		return 30, true
 	case Window90d:
 		return 90, true
+	case Window6m:
+		return 180, true
 	default:
 		return 0, false
 	}
@@ -43,6 +55,32 @@ func WindowBounds(now time.Time, days int) (curFrom, curTo, priorFrom, priorTo t
 	priorTo = curFrom.AddDate(0, 0, -1)
 	priorFrom = curFrom.AddDate(0, 0, -days)
 	return curFrom, curTo, priorFrom, priorTo
+}
+
+// HasASCIIControlChar reports whether s contains any ASCII control character (0x00-0x1f or 0x7f).
+func HasASCIIControlChar(s string) bool {
+	for _, r := range s {
+		if r <= 0x1f || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// IsValidRepoSlug reports whether raw (after NormalizeRepository) is non-empty,
+// valid UTF-8, free of ASCII control characters (0x00-0x1f, 0x7f), and <= maxRepoLen runes.
+func IsValidRepoSlug(raw string) bool {
+	norm := authapi.NormalizeRepository(raw)
+	return norm != "" && utf8.ValidString(norm) && !HasASCIIControlChar(norm) && utf8.RuneCountInString(norm) <= maxRepoLen
+}
+
+func isValidStage(s string) bool {
+	switch s {
+	case "pr", "main", "release", "nightly", "manual", "other":
+		return true
+	default:
+		return false
+	}
 }
 
 // sqlFilterBuilder helps construct parameterized WHERE clauses cleanly.
@@ -81,16 +119,6 @@ func (b *sqlFilterBuilder) appendCommonFilters(alias string, f FilterParams, inc
 }
 
 func (b *sqlFilterBuilder) appendSignatureExecFilters(alias string, f FilterParams) string {
-	var sb strings.Builder
-	sb.WriteString(b.appendCommonFilters(alias, f, true))
-	if f.Platform != "" {
-		ph := b.add(f.Platform)
-		fmt.Fprintf(&sb, " AND %s.platform = %s", alias, ph)
-	}
-	return sb.String()
-}
-
-func appendCommitFilters(b *sqlFilterBuilder, alias string, f FilterParams) string {
 	var sb strings.Builder
 	sb.WriteString(b.appendCommonFilters(alias, f, true))
 	if f.Platform != "" {

@@ -133,6 +133,13 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS test_cases_signature_id_idx
     ON test_cases (signature_id) WHERE signature_id IS NOT NULL;
 ```
 
+`test_cases_test_id_idx` is a **deploy prerequisite for the KPI test detail
+page** (`/kpi/tests/{id}`, `GET /api/v1/kpi/tests/{id}`): it reads `test_cases`
+by `test_id` for every affected report group in a window of up to 180 days, and
+without the index each read scans every case of those groups, or the whole
+table. Build it, and pass the validity check below, before the release that
+serves the page.
+
 Why not a migration: `golang-migrate` runs each file in a transaction, and
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block. A plain
 `CREATE INDEX` would hold a `SHARE` lock on `test_cases` and block ingest

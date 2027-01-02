@@ -24,41 +24,58 @@
 
   var repoSelect = document.getElementById('filter-repo');
   var branchSelect = document.getElementById('filter-branch');
+  var eventSelect = document.getElementById('filter-event');
+  var statusSelect = document.getElementById('filter-status');
+  var causeSelect = document.getElementById('filter-cause');
+  var clearLaneBtn = document.getElementById('clear-lane-filter');
+  var clearAllBtn = document.getElementById('clear-all-filters');
 
   function navigateWithFilters(updates) {
     var params = new URLSearchParams(location.search);
-    if (updates.repository !== undefined) {
-      if (updates.repository) params.set('repository', updates.repository);
-      else params.delete('repository');
+    if (updates.clearAll) {
+      params.delete('repository');
       params.delete('branch_filter');
-    }
-    if (updates.branchFilter !== undefined) {
-      if (updates.branchFilter) params.set('branch_filter', updates.branchFilter);
-      else params.delete('branch_filter');
+      params.delete('event');
+      params.delete('status');
+      params.delete('cause');
+      params.delete('lane');
+      params.delete('window');
+      params.delete('settled');
+    } else {
+      if (updates.repository !== undefined) {
+        if (updates.repository) params.set('repository', updates.repository);
+        else params.delete('repository');
+        params.delete('branch_filter');
+        params.delete('lane');
+      }
+      if (updates.branchFilter !== undefined) {
+        if (updates.branchFilter) params.set('branch_filter', updates.branchFilter);
+        else params.delete('branch_filter');
+      }
+      if (updates.event !== undefined) {
+        if (updates.event) params.set('event', updates.event);
+        else params.delete('event');
+      }
+      if (updates.status !== undefined) {
+        if (updates.status) params.set('status', updates.status);
+        else params.delete('status');
+      }
+      if (updates.cause !== undefined) {
+        if (updates.cause) params.set('cause', updates.cause);
+        else params.delete('cause');
+      }
+      if (updates.lane !== undefined) {
+        if (updates.lane) params.set('lane', updates.lane);
+        else params.delete('lane');
+      }
     }
     params.delete('page');
     var q = params.toString();
     location.href = location.pathname + (q ? '?' + q : '');
   }
 
-  function selectedRepository() {
-    if (repoSelect && repoSelect.value) return repoSelect.value;
-    return new URLSearchParams(location.search).get('repository') || '';
-  }
-
-  function selectedBranchFilter() {
-    if (branchSelect && branchSelect.value) return branchSelect.value;
-    return new URLSearchParams(location.search).get('branch_filter') || '';
-  }
-
   function liveFragmentURL() {
-    var params = new URLSearchParams();
-    var repo = selectedRepository();
-    var branch = selectedBranchFilter();
-    if (repo) params.set('repository', repo);
-    if (branch) params.set('branch_filter', branch);
-    var q = params.toString();
-    return q ? '/reports/fragment/home-live?' + q : '/reports/fragment/home-live';
+    return '/reports/fragment/home-live' + location.search;
   }
 
   if (repoSelect) {
@@ -69,6 +86,31 @@
   if (branchSelect) {
     branchSelect.addEventListener('change', function () {
       navigateWithFilters({ branchFilter: branchSelect.value });
+    });
+  }
+  if (eventSelect) {
+    eventSelect.addEventListener('change', function () {
+      navigateWithFilters({ event: eventSelect.value });
+    });
+  }
+  if (statusSelect) {
+    statusSelect.addEventListener('change', function () {
+      navigateWithFilters({ status: statusSelect.value });
+    });
+  }
+  if (causeSelect) {
+    causeSelect.addEventListener('change', function () {
+      navigateWithFilters({ cause: causeSelect.value });
+    });
+  }
+  if (clearLaneBtn) {
+    clearLaneBtn.addEventListener('click', function () {
+      navigateWithFilters({ lane: '' });
+    });
+  }
+  if (clearAllBtn) {
+    clearAllBtn.addEventListener('click', function () {
+      navigateWithFilters({ clearAll: true });
     });
   }
 

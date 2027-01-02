@@ -1792,9 +1792,6 @@ func ratePer1kPtr(occurrences, affectedRuns int) *float64 {
 		return nil
 	}
 	v := math.Round(float64(occurrences)*10000.0/float64(affectedRuns)) / 10.0
-	if v > 1000.0 {
-		v = 1000.0
-	}
 	return &v
 }
 

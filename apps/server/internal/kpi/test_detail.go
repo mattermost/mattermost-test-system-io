@@ -163,8 +163,8 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 		SELECT
 			COUNT(*) FILTER (WHERE is_mixed)::integer,
 			COUNT(*)::integer,
-			MIN(LEAST(mixed_since, last_fail_at)) FILTER (WHERE is_mixed),
-			MAX(last_fail_at) FILTER (WHERE is_mixed)
+			MIN(mixed_since) FILTER (WHERE is_mixed),
+			MAX(GREATEST(mixed_since, last_fail_at)) FILTER (WHERE is_mixed)
 		  FROM commit_agg
 	`, bc.args...).Scan(&flakyCommits, &totalCommits, &firstFlakyAt, &lastFlakyAt)
 	if err != nil {

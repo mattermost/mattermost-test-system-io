@@ -1111,6 +1111,11 @@ func (s *Store) queryTestsBehindFalseReds(
 	where.WriteString(appendE2ELanesFilter(b, "gr", override))
 	where.WriteString(b.appendCommonFilters("gr", f, false))
 	where.WriteString(appendPlatformScope(b, "gr", f.Platform))
+	// the runs beside the false reds are scoped like them: the selected app, repository, lane and platform
+	execScope := b.appendCommonFilters("e", f, false)
+	if f.Platform != "" {
+		execScope += " AND e.platform = " + b.add(f.Platform)
+	}
 
 	rows, err := q.Query(ctx, `
 		WITH false_red_groups AS (
@@ -1142,7 +1147,7 @@ func (s *Store) queryTestsBehindFalseReds(
 				  FROM kpi_daily_test_executions e
 				 WHERE e.test_id = t.id
 				   AND e.metric_date >= `+fromPH+`
-				   AND e.metric_date <= `+toPH+`
+				   AND e.metric_date <= `+toPH+execScope+`
 			), 0)::integer AS runs_count
 		  FROM test_hits th
 		  JOIN tests t ON t.id = th.test_id

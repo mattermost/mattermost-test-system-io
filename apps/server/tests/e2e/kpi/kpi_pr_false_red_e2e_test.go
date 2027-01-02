@@ -845,6 +845,48 @@ func TestKPI_UploadOnlyPRLaneHTTPFlowToPRFalseRed(t *testing.T) {
 	}
 }
 
+// The runs beside a test's false reds count only what the request selects: its lane, platform and app.
+func TestKPI_FalseRedTestRunsFollowTheFilters(t *testing.T) {
+	env := testenv.Start(t, testenv.WithReaperDisabled())
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	const repo = "mattermost/mattermost"
+	testID := testenv.InsertTest(t, env.Pool, repo, "playwright", "h:fr-filters", "FR > filters")
+	sig := insertFailureSig(t, ctx, env, "fp-fr-filters")
+	pr := 601
+	at := func(h int) time.Time { return now.Add(-time.Duration(h) * time.Hour) }
+	seed := func(lane string, h int, attempt, status string, sigID uuid.UUID) {
+		seedRun(t, ctx, env, testenv.GroupSeed{
+			Framework: "playwright", Name: lane, Status: "completed", Repo: repo, Branch: "pr-601", Commit: "sha-601",
+			RunID: "run-601-" + lane + "-" + attempt, Attempt: attempt, PRNum: &pr, Stage: "pr", CreatedAt: at(h),
+		}, testID, sigID, status)
+	}
+	seed("lane-a", 40, "1", "failed", sig) // red, then green again: a false red of lane-a
+	seed("lane-a", 30, "2", "passed", uuid.Nil)
+	for i := range 4 { // the same test in another lane, never red
+		seed("lane-b", 20-i, fmt.Sprint(i+1), "passed", uuid.Nil)
+	}
+	store := &kpi.Store{Pool: env.Pool, Now: func() time.Time { return now }, E2ELanes: []string{"lane-a", "lane-b"}}
+	runs := func(raw string) int {
+		t.Helper()
+		q, _ := url.ParseQuery(raw)
+		res, err := store.QueryFalseRed(ctx, testKPIFilters(q, now, true), "", "")
+		if err != nil {
+			t.Fatalf("QueryFalseRed %q: %v", raw, err)
+		}
+		if len(res.TestsBehindFalseReds) != 1 {
+			t.Fatalf("%q: tests behind false reds = %+v, want one", raw, res.TestsBehindFalseReds)
+		}
+		return res.TestsBehindFalseReds[0].RunsCount
+	}
+	if got := runs(""); got != 6 {
+		t.Errorf("unfiltered runs = %d, want 6", got)
+	}
+	if got := runs("lane=lane-a"); got != 2 {
+		t.Errorf("lane-a runs = %d, want 2: the other lane's runs are not this test's false-red runs", got)
+	}
+}
+
 func testKPIFilters(q url.Values, now time.Time, withPagination bool) kpi.FilterParams {
 	return kpi.ParseKPIQuery(q, now, kpi.AllowlistOptions{
 		DefaultWindow:  kpi.Window30d,

@@ -182,6 +182,9 @@ func TestParseTriageSummaryCost_RejectsOutOfRangeAmounts(t *testing.T) {
 		{"rounds to four decimals", "AI calls: 1 ($0.123456)", true, 1, 0.1235},
 		{"305 digit amount", "AI calls: 2 ($" + strings.Repeat("9", 305) + ")", false, 0, 0},
 		{"above the cap", "AI calls: 2 ($1000000001)", false, 0, 0},
+		{"call count above the cap", "AI calls: 1000001 ($1)", false, 0, 0},
+		{"call count at the cap", "AI calls: 1000000 ($1)", true, 1000000, 1},
+		{"call count that overflows", "AI calls: 99999999999999999999 ($1)", false, 0, 0},
 		{"no cost line", "nothing here", false, 0, 0},
 	}
 	for _, tc := range tests {
@@ -191,6 +194,20 @@ func TestParseTriageSummaryCost_RejectsOutOfRangeAmounts(t *testing.T) {
 				t.Fatalf("parseTriageSummaryCost = (%d, %v, %v), want (%d, %v, %v)", calls, cost, ok, tc.wantCalls, tc.wantCost, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestAggregateTriageIndexRows_CallCountsNeverWrap(t *testing.T) {
+	cost := 1.0
+	row := func(id string) PRTriageVerdictRow {
+		return PRTriageVerdictRow{ID: id, ReportGroupID: id, Repository: "r", PRNumber: 1, AICostUSD: &cost, aiCallsCount: maxTriageAICalls}
+	}
+	rows := make([]PRTriageVerdictRow, 0, 3000)
+	for i := range 3000 {
+		rows = append(rows, row(fmt.Sprint("g", i)))
+	}
+	if got := aggregateTriageIndexRows(rows, nil).aiCallsCount; got != 3000*maxTriageAICalls {
+		t.Fatalf("aiCallsCount = %d, want %d", got, 3000*maxTriageAICalls)
 	}
 }
 

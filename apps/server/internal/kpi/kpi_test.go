@@ -174,6 +174,9 @@ func TestRatePer1kZeroDenominatorGuards(t *testing.T) {
 	if got := ratePer1kPtr(0, 500); got == nil || *got != 0.0 {
 		t.Fatalf("ratePer1kPtr(0, 500) = %v, want 0.0", got)
 	}
+	if got := ratePer1kPtr(2, 1); got == nil || *got != 2000.0 {
+		t.Fatalf("ratePer1kPtr(2, 1) = %v, want 2000.0: two occurrences in one run are not clamped to one", got)
+	}
 	if got := ratePer1kPtr(5, 250); got == nil || *got != 20.0 {
 		t.Fatalf("ratePer1kPtr(5, 250) = %v, want 20.0", got)
 	}

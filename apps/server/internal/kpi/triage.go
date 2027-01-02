@@ -22,6 +22,9 @@ var reTriageSummaryAICost = regexp.MustCompile(`(?i)ai calls:\s*(\d+)\s*\(\$([0-
 
 var reTriageFrameFile = regexp.MustCompile(`^(?:(?:.*? |[^\s(/]+)\((?:<repo>/)?(.+?)(?::\d+){0,2}\)|(?:.*<repo>/|async )?(.+?)(?::\d+){0,2}\)*)$`)
 
+// maxTriageAICalls bounds a parsed call count so the totals across report groups cannot overflow an int.
+const maxTriageAICalls = 1_000_000
+
 // maxTriageAICostUSD bounds a parsed cost so rounding and sums stay finite and JSON-encodable.
 const maxTriageAICostUSD = 1e9
 
@@ -43,7 +46,7 @@ func parseTriageSummaryCost(summary string) (calls int, costUSD float64, ok bool
 	}
 	c, err1 := strconv.Atoi(m[1])
 	v, err2 := strconv.ParseFloat(m[2], 64)
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || c < 0 || c > maxTriageAICalls {
 		return 0, 0, false
 	}
 	rounded, valid := roundTriageCostUSD(v)

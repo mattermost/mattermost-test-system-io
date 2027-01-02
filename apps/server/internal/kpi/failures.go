@@ -638,7 +638,7 @@ func (s *Store) loadSignatureFamilyByID(ctx context.Context, q dbQuerier, sigID 
 				AlgoVersion:           algo,
 				ErrorClass:            errCls,
 				NormalizedMessage:     normMsg,
-				TopFrame:              redactOptionalFrame(topFrame),
+				TopFrame:              redactOptional(topFrame),
 				SampleMessage:         sampleMsg,
 				FirstSeenAt:           memberFirstSeen,
 				FirstSeenGroupID:      memberFirstGroup,
@@ -1153,9 +1153,8 @@ func (s *Store) loadLatestFailureVerdict(
 	if err != nil {
 		return nil, fmt.Errorf("load latest failure verdict: %w", err)
 	}
-	if v.Summary != nil {
-		redacted := verdicts.RedactString(*v.Summary)
-		v.Summary = &redacted
+	for _, field := range []**string{&v.DecidedBy, &v.Rule, &v.Summary, &v.Model} {
+		*field = redactOptional(*field)
 	}
 	return &v, nil
 }
@@ -1278,10 +1277,10 @@ func sortedSetInts(m map[int]struct{}) []int {
 	return out
 }
 
-func redactOptionalFrame(frame *string) *string {
-	if frame == nil {
+func redactOptional(p *string) *string {
+	if p == nil {
 		return nil
 	}
-	r := verdicts.RedactString(*frame)
+	r := verdicts.RedactString(*p)
 	return &r
 }

@@ -848,6 +848,12 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 			   AND ($6::text IS NULL OR g.gh_run_id = $6::text)
 			   AND ($6::text IS NOT NULL OR g.gh_run_id IN (
 			         SELECT sel.gh_run_id FROM report_groups sel WHERE sel.id = ANY($7::uuid[])))
+			   AND EXISTS (
+			         SELECT 1
+			           FROM reports r
+			           JOIN suites s ON s.report_id = r.id
+			           JOIN test_cases tc ON tc.suite_id = s.id
+			          WHERE r.report_group_id = g.id)
 		`, repository, branch, latestCommit, name, prBranchNumber, pinnedGHRunID, selectedGroupIDs)
 		if attErr != nil {
 			api.WriteError(w, r, attErr)

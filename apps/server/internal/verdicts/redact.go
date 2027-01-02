@@ -940,7 +940,11 @@ func (c *kvScanCache) scanSuffix(start, end int, allowSemicolon bool) int {
 	if end < len(s) && (s[end] == '}' || s[end] == ']') {
 		return end
 	}
-	sufEnd, ok := c.scanUnquotedCredValue(end, allowSemicolon)
+	openLen, opener := c.unclosedBacktickLen(end)
+	if opener >= start {
+		openLen = 0 // opened inside the value, so it is redacted too and delimits nothing
+	}
+	sufEnd, ok := scanUnquotedTickedValue(s, end, allowSemicolon, openLen)
 	if !ok {
 		return end
 	}

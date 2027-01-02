@@ -740,6 +740,16 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "password=[REDACTED] password=[REDACTED] done",
 		},
 		{
+			name: "backtick opened inside a bracketed value does not end the text attached to it",
+			in:   "password=[abc`def]`tail-secret next=1",
+			want: "password=[REDACTED] next=1",
+		},
+		{
+			name: "backtick opened before a bracketed credential still closes the code span",
+			in:   "see `password=[abc]tail` and keep this",
+			want: "see `password=[REDACTED]` and keep this",
+		},
+		{
 			name: "text attached after a double-backtick value is redacted",
 			in:   "token=``al`pha``omega, next",
 			want: "token=[REDACTED], next",

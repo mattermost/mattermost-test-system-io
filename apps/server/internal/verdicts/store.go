@@ -262,6 +262,9 @@ func (s *Store) LookupBySignatureFingerprint(ctx context.Context, fingerprint st
 	return &v, nil
 }
 
+// maxLabelBytes bounds a verdict label, which is redacted and shown on several pages.
+const maxLabelBytes = 256
+
 func prepareBatchInput(in BatchInput) (string, []preparedItem, error) {
 	repo := authapi.NormalizeRepository(in.Repository)
 	if repo == "" || strings.EqualFold(repo, ".git") {
@@ -276,6 +279,9 @@ func prepareBatchInput(in BatchInput) (string, []preparedItem, error) {
 
 	out := make([]preparedItem, len(in.Items))
 	for i, item := range in.Items {
+		if len(item.Label) > maxLabelBytes {
+			return "", nil, fmt.Errorf("%w: verdicts[%d].label must be at most %d bytes", ErrValidation, i, maxLabelBytes)
+		}
 		label := RedactString(item.Label) // every verdict page shows it
 		if strings.TrimSpace(label) == "" {
 			return "", nil, fmt.Errorf("%w: verdicts[%d].label is required", ErrValidation, i)

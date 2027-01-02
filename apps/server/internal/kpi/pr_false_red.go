@@ -508,8 +508,9 @@ func (s *Store) QueryFalseRed(
 		cursorKey = rawCursor
 	}
 
-	res, err := cachedQuery(ctx, s, filterCacheKey("false-red-v2", f, causeFilter+":"+cursorKey), func(ctx context.Context) (FalseRedResponse, error) {
-		return s.queryFalseRedUncached(ctx, f, causeFilter, cur, hasCur)
+	res, err := cachedQueryConditional(ctx, s, filterCacheKey("false-red-v2", f, causeFilter+":"+cursorKey), func(ctx context.Context) (FalseRedResponse, bool, error) {
+		resp, err := s.queryFalseRedUncached(ctx, f, causeFilter, cur, hasCur)
+		return resp, err == nil && !resp.FilterOptions.loadFailed, err
 	})
 	if err != nil {
 		return FalseRedResponse{}, err
@@ -625,10 +626,7 @@ func (s *Store) queryFalseRedUncached(
 		},
 	}
 
-	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopePR)
-	if optErr != nil {
-		filterOpts = emptyFilterOptions()
-	}
+	filterOpts := s.loadFilterOptionsOrEmpty(ctx, f, FilterScopePR)
 
 	return FalseRedResponse{
 		ComputedAt:        s.now(),

@@ -182,7 +182,7 @@ func queryTestFlakyHistoryQ(
 				c.commit_sha,
 				c.project,
 				c.platform,
-				MAX(c.metric_date) AS max_metric_date,
+				MAX(c.metric_date) FILTER (WHERE c.fail_count > 0) AS last_fail_date,
 				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed,
 				(SUM(c.pass_count) FILTER (WHERE c.metric_date >= `+fT14PH+`) > 0
 				 AND SUM(c.fail_count) FILTER (WHERE c.metric_date >= `+fT14PH+`) > 0) AS is_mixed_14d,
@@ -201,7 +201,7 @@ func queryTestFlakyHistoryQ(
 				COUNT(*) FILTER (WHERE is_mixed_14d)::integer AS flaky_commits_14d,
 				COUNT(*) FILTER (WHERE is_mixed_win)::integer AS flaky_commits_win,
 				COUNT(*) FILTER (WHERE is_mixed)::integer AS historical_flaky_commits,
-				MAX(max_metric_date) FILTER (WHERE is_mixed) AS last_flaky_date
+				MAX(last_fail_date) FILTER (WHERE is_mixed) AS last_flaky_date
 			  FROM commit_window
 			 GROUP BY project, platform
 		),

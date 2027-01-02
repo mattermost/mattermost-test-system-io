@@ -237,10 +237,7 @@ func (s *Store) queryOverviewUncached(
 	refNow := s.effectiveRefNow(f)
 	timeout := DefaultPanelTimeout
 
-	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeAll)
-	if optErr != nil {
-		filterOpts = emptyFilterOptions()
-	}
+	filterOpts := s.loadFilterOptionsOrEmpty(ctx, f, FilterScopeAll)
 
 	var (
 		cardsPanel     PanelResult[OverviewCardsPanel]
@@ -319,7 +316,7 @@ func (s *Store) queryOverviewUncached(
 
 	wg.Wait()
 
-	degraded := optErr != nil ||
+	degraded := filterOpts.loadFailed ||
 		cardsPanel.Error != nil ||
 		weeklyPanel.Error != nil ||
 		momPanel.Error != nil ||

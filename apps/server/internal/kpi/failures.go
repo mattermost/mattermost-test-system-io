@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1566,30 +1568,28 @@ func (s *Store) loadLatestVerdictLabelsBatch(
 	if len(memberToCanon) == 0 {
 		return map[uuid.UUID]string{}, nil
 	}
-	sigIDs := make([]uuid.UUID, 0, len(memberToCanon))
-	canonIDs := make([]uuid.UUID, 0, len(memberToCanon))
-	for mid, cid := range memberToCanon {
-		sigIDs = append(sigIDs, mid)
-		canonIDs = append(canonIDs, cid)
-	}
-
 	b := &sqlFilterBuilder{}
-	sigPH := b.add(sigIDs)
-	canonPH := b.add(canonIDs)
+	canonPH := b.add(slices.Collect(maps.Values(memberToCanon)))
 	scopeWhere := appendVerdictScopeFilters(b, f)
 
 	// error_context is deliberately omitted from SELECT so it can never leak.
 	rows, err := q.Query(ctx, `
-		WITH sig_map AS (
-			SELECT * FROM UNNEST(`+sigPH+`::uuid[], `+canonPH+`::uuid[]) AS m(sig_id, canonical_id)
+		WITH RECURSIVE family AS (
+			SELECT c.id AS canonical_id, c.id AS member_id, ARRAY[c.id] AS path
+			  FROM (SELECT DISTINCT UNNEST(`+canonPH+`::uuid[]) AS id) c
+			UNION ALL
+			SELECT fam.canonical_id, c.id, fam.path || c.id
+			  FROM family fam
+			  JOIN failure_signatures c ON c.merged_into_id = fam.member_id
+			 WHERE NOT (c.id = ANY(fam.path))
 		)
-		SELECT DISTINCT ON (sm.canonical_id)
-		       sm.canonical_id,
+		SELECT DISTINCT ON (fam.canonical_id)
+		       fam.canonical_id,
 		       v.label
 		  FROM verdicts v
-		  JOIN sig_map sm ON sm.sig_id = v.signature_id
+		  JOIN family fam ON fam.member_id = v.signature_id
 		 WHERE v.superseded_at IS NULL`+scopeWhere+`
-		 ORDER BY sm.canonical_id, v.created_at DESC, v.id DESC
+		 ORDER BY fam.canonical_id, v.created_at DESC, v.id DESC
 	`, b.args...)
 	if err != nil {
 		return nil, fmt.Errorf("load latest verdict labels: %w", err)
@@ -1962,8 +1962,9 @@ func (s *Store) QueryFailuresIndex(
 	searchQ = SanitizeSearchQuery(searchQ, 128, &notices)
 
 	extra := fmt.Sprintf("%s:%q:%q:%q", stateFilter, errorType, tokenFilter, searchQ)
-	res, err := cachedQuery(ctx, s, filterCacheKey("failures-index", f, extra), func(ctx context.Context) (FailuresIndexResponse, error) {
-		return s.queryFailuresIndexUncached(ctx, f, stateFilter, errorType, tokenFilter, searchQ)
+	res, err := cachedQueryConditional(ctx, s, filterCacheKey("failures-index", f, extra), func(ctx context.Context) (FailuresIndexResponse, bool, error) {
+		resp, err := s.queryFailuresIndexUncached(ctx, f, stateFilter, errorType, tokenFilter, searchQ)
+		return resp, err == nil && !resp.FilterOptions.loadFailed, err
 	})
 	if err != nil {
 		return FailuresIndexResponse{}, err
@@ -2032,10 +2033,7 @@ func (s *Store) queryFailuresIndexUncached(
 	sortRecurringFailures(filtered, f.Sort)
 
 	page := pageOf(filtered, f.Page, f.Limit)
-	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeFailures)
-	if optErr != nil {
-		filterOpts = emptyFilterOptions()
-	}
+	filterOpts := s.loadFilterOptionsOrEmpty(ctx, f, FilterScopeFailures)
 
 	return FailuresIndexResponse{
 		ComputedAt:       s.now(),

@@ -3,6 +3,7 @@ package kpi
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,25 @@ func TestBuildTestDetailRunPoint_ClassifiesEachProjectAndPlatform(t *testing.T) 
 		if wantAffected := tc.want != testOutcomePassed; pt.Outcome != tc.want || affected != wantAffected {
 			t.Errorf("%s: outcome = %q affected = %v, want %q %v", tc.name, pt.Outcome, affected, tc.want, wantAffected)
 		}
+	}
+}
+
+func TestBuildTestDetailRunPoint_AttemptChainsOnlyAcrossProjects(t *testing.T) {
+	failed := testAttemptRec{project: "chromium", platform: "linux", status: "failed"}
+	retried := testAttemptRec{project: "chromium", platform: "linux", status: "passed", retry: 1}
+	other := testAttemptRec{project: "firefox", platform: "linux", status: "passed"}
+
+	retry, _ := buildTestDetailRunPoint(testGroupMeta{id: uuid.New()}, []testAttemptRec{failed, retried}, "")
+	if retry.AttemptChains != nil {
+		t.Errorf("one retry chain = %+v, want none listed", retry.AttemptChains)
+	}
+	mixed, _ := buildTestDetailRunPoint(testGroupMeta{id: uuid.New()}, []testAttemptRec{failed, other, retried}, "")
+	want := []TestDetailAttemptChain{
+		{Project: "chromium", Platform: "linux", AttemptsSummary: "a1:failed, a2:passed"},
+		{Project: "firefox", Platform: "linux", AttemptsSummary: "a1:passed"},
+	}
+	if !slices.Equal(mixed.AttemptChains, want) {
+		t.Errorf("chains = %+v, want %+v", mixed.AttemptChains, want)
 	}
 }
 

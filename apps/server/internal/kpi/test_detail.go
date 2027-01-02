@@ -48,6 +48,16 @@ type TestDetailRunPoint struct {
 	GitHubPRURL     string    `json:"github_pr_url,omitempty"`
 	AttemptsSummary string    `json:"attempts_summary"`
 	SignatureIDs    []string  `json:"signature_ids"`
+
+	// AttemptChains is set only when the run covers several projects or platforms, whose attempts are not retries of each other.
+	AttemptChains []TestDetailAttemptChain `json:"attempt_chains,omitempty"`
+}
+
+// TestDetailAttemptChain holds the attempts of one project and platform within a run.
+type TestDetailAttemptChain struct {
+	Project         string `json:"project,omitempty"`
+	Platform        string `json:"platform,omitempty"`
+	AttemptsSummary string `json:"attempts_summary"`
 }
 
 // TestDetailFailureGroup summarizes one canonical failure signature observed on the test.
@@ -143,7 +153,7 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 				-- A commit turns flaky once it has both a pass and a fail, not at its first run.
 				GREATEST(MIN(c.first_seen_at) FILTER (WHERE c.pass_count > 0),
 				         MIN(c.first_seen_at) FILTER (WHERE c.fail_count > 0)) AS mixed_since,
-				MAX(c.last_seen_at) AS last_seen_at
+				MAX(c.last_seen_at) FILTER (WHERE c.fail_count > 0) AS last_fail_at
 			  FROM kpi_test_commit_outcomes c
 			 WHERE c.test_id = `+cTestPH+`
 			   AND c.metric_date >= `+cFromPH+`
@@ -154,7 +164,7 @@ func (s *Store) queryTestDetailUncached(ctx context.Context, testID uuid.UUID, f
 			COUNT(*) FILTER (WHERE is_mixed)::integer,
 			COUNT(*)::integer,
 			MIN(mixed_since) FILTER (WHERE is_mixed),
-			MAX(last_seen_at) FILTER (WHERE is_mixed)
+			MAX(last_fail_at) FILTER (WHERE is_mixed)
 		  FROM commit_agg
 	`, bc.args...).Scan(&flakyCommits, &totalCommits, &firstFlakyAt, &lastFlakyAt)
 	if err != nil {
@@ -600,6 +610,7 @@ func (s *Store) loadTestScopedAttemptsQ(
 
 func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFilter string) (TestDetailRunPoint, bool) {
 	parts := make([]string, 0, len(atts))
+	var chains []TestDetailAttemptChain
 	sigSet := map[string]struct{}{}
 	statuses := map[string][]string{} // retry chain per project and platform
 	linkPlat := platformFilter
@@ -607,7 +618,13 @@ func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFi
 		linkPlat = atts[0].platform
 	}
 	for _, a := range atts {
-		parts = append(parts, fmt.Sprintf("a%d:%s", a.retry+1, a.status))
+		part := fmt.Sprintf("a%d:%s", a.retry+1, a.status)
+		parts = append(parts, part)
+		if i := slices.IndexFunc(chains, func(c TestDetailAttemptChain) bool { return c.Project == a.project && c.Platform == a.platform }); i >= 0 {
+			chains[i].AttemptsSummary += ", " + part
+		} else {
+			chains = append(chains, TestDetailAttemptChain{Project: a.project, Platform: a.platform, AttemptsSummary: part})
+		}
 		slice := a.project + "\x00" + a.platform
 		statuses[slice] = append(statuses[slice], strings.TrimSpace(a.status))
 		if platformFilter == "" && a.platform != linkPlat {
@@ -621,6 +638,9 @@ func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFi
 		return teststatus.TestVerdict(statuses[slice], false)
 	})
 	affected := outcome == testOutcomeFailed || outcome == TestStateFlaky
+	if len(chains) < 2 {
+		chains = nil
+	}
 
 	shortSHA := gm.commitSHA
 	if len(shortSHA) > 7 {
@@ -667,6 +687,7 @@ func buildTestDetailRunPoint(gm testGroupMeta, atts []testAttemptRec, platformFi
 		GitHubPRURL:     prURL,
 		AttemptsSummary: strings.Join(parts, ", "),
 		SignatureIDs:    sigs,
+		AttemptChains:   chains,
 	}, affected
 }
 

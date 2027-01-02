@@ -3,6 +3,7 @@ package kpi
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -29,6 +30,8 @@ type FilterOptions struct {
 	Stages    []string `json:"stages"`
 	Lanes     []string `json:"lanes"`
 	Platforms []string `json:"platforms"`
+
+	loadFailed bool // the page was served with empty options, so it must not be cached
 }
 
 func emptyFilterOptions() FilterOptions {
@@ -39,6 +42,17 @@ func emptyFilterOptions() FilterOptions {
 		Lanes:     []string{},
 		Platforms: []string{},
 	}
+}
+
+// loadFilterOptionsOrEmpty keeps the page up when the dropdown values cannot be loaded.
+func (s *Store) loadFilterOptionsOrEmpty(ctx context.Context, f FilterParams, scope FilterOptionsScope) FilterOptions {
+	opts, err := s.loadFilterOptionsScopedUncached(ctx, f, scope)
+	if err != nil {
+		slog.Default().Warn("kpi filter options load failed", slog.String("scope", string(scope)), slog.String("error", err.Error()))
+		opts = emptyFilterOptions()
+		opts.loadFailed = true
+	}
+	return opts
 }
 
 func (s *Store) loadFilterOptionsScopedUncached(ctx context.Context, f FilterParams, scope FilterOptionsScope) (FilterOptions, error) {

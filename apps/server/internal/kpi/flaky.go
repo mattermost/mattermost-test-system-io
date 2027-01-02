@@ -525,10 +525,7 @@ func (s *Store) queryFlakyIndexUncached(
 	grade := GradeWithCounts(MetricFlakyTestRate, curRate, target, curFlakyCnt, curTotalTested, curTotalTested, priorRate, priorTotalTested, 0, "")
 	allCount := newCount + ongoingCount + fixedCount
 	stateWinDays := flakyStateWindowDays(f.WindowDays)
-	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeFlaky)
-	if optErr != nil {
-		filterOpts = emptyFilterOptions()
-	}
+	filterOpts := s.loadFilterOptionsOrEmpty(ctx, f, FilterScopeFlaky)
 
 	return FlakyIndexResponse{
 		ComputedAt:      s.now(),
@@ -557,7 +554,7 @@ func (s *Store) queryFlakyIndexUncached(
 		ByApp:        byApp,
 		WeeklySeries: weeklySeries,
 		Page:         page,
-	}, shouldCache, nil
+	}, shouldCache && !filterOpts.loadFailed, nil
 }
 
 func flakyIdentityKey(r FlakyTestRow) string {
@@ -611,8 +608,9 @@ func (s *Store) queryFlakyIndexCandidates(
 				-- A commit turns flaky once it has both a pass and a fail, not at its first run.
 				GREATEST(MIN(c.metric_date) FILTER (WHERE c.pass_count > 0),
 				         MIN(c.metric_date) FILTER (WHERE c.fail_count > 0)) AS mixed_since_date,
-				MAX(c.metric_date) AS max_metric_date,
-				MAX(c.last_seen_at) AS last_seen_at,
+				-- The last failure, not the last run: later passes on the same commit count toward Fixed.
+				MAX(c.metric_date) FILTER (WHERE c.fail_count > 0) AS last_fail_date,
+				MAX(c.last_seen_at) FILTER (WHERE c.fail_count > 0) AS last_fail_at,
 				SUM(c.run_count)::integer AS commit_runs,
 				(SUM(c.pass_count) > 0 AND SUM(c.fail_count) > 0) AS is_mixed,
 				(SUM(c.pass_count) FILTER (WHERE c.metric_date >= `+winFromPH+`) > 0
@@ -642,9 +640,9 @@ func (s *Store) queryFlakyIndexCandidates(
 				COUNT(*) FILTER (WHERE ca.commit_runs > 0 OR ca.is_mixed)::integer AS all_total_commits,
 				COALESCE(SUM(ca.commit_runs), 0)::integer AS all_total_runs,
 				MIN(ca.mixed_since_date) FILTER (WHERE ca.is_mixed) AS first_flaky_date,
-				MAX(ca.last_seen_at) FILTER (WHERE ca.is_mixed) AS last_flaky_at,
-				MAX(ca.max_metric_date) FILTER (WHERE ca.is_mixed) AS last_flaky_date,
-				(ARRAY_AGG(ca.commit_sha ORDER BY ca.last_seen_at DESC, ca.commit_sha ASC)
+				MAX(ca.last_fail_at) FILTER (WHERE ca.is_mixed) AS last_flaky_at,
+				MAX(ca.last_fail_date) FILTER (WHERE ca.is_mixed) AS last_flaky_date,
+				(ARRAY_AGG(ca.commit_sha ORDER BY ca.last_fail_at DESC, ca.commit_sha ASC)
 					FILTER (WHERE ca.is_mixed))[1] AS last_commit_sha
 			  FROM commit_agg ca
 			 GROUP BY ca.test_id, ca.project, ca.platform

@@ -239,3 +239,16 @@ func TestKPIRequestOrigin(t *testing.T) {
 		t.Fatalf("empty host origin = %q", got)
 	}
 }
+
+func TestKPIRunAttempts_ListsProjectsSeparately(t *testing.T) {
+	independent := kpi.TestDetailRunPoint{AttemptsSummary: "a1:failed, a1:passed", AttemptChains: []kpi.TestDetailAttemptChain{
+		{Project: "chromium", Platform: "linux", AttemptsSummary: "a1:failed"},
+		{Project: "firefox", AttemptsSummary: "a1:passed"},
+	}}
+	if got, want := kpiRunAttempts(independent), "chromium / linux: Failed (1 attempt); firefox: Passed first try"; got != want {
+		t.Errorf("independent attempts = %q, want %q", got, want)
+	}
+	if got := kpiRunAttempts(kpi.TestDetailRunPoint{AttemptsSummary: "a1:failed, a2:passed"}); got != "Failed, then passed" {
+		t.Errorf("retry = %q, want the recovery label", got)
+	}
+}

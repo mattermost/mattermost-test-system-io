@@ -381,8 +381,9 @@ func (s *Store) QueryTriageIndex(
 		[]string{TriageFilterAll, TriageFilterUnblocked, TriageFilterBlocked, TriageFilterNeedsReview},
 		nil, &notices)
 
-	res, err := cachedQuery(ctx, s, filterCacheKey("triage-index", f, verdictFilter), func(ctx context.Context) (TriageIndexResponse, error) {
-		return s.queryTriageIndexUncached(ctx, f, verdictFilter)
+	res, err := cachedQueryConditional(ctx, s, filterCacheKey("triage-index", f, verdictFilter), func(ctx context.Context) (TriageIndexResponse, bool, error) {
+		resp, err := s.queryTriageIndexUncached(ctx, f, verdictFilter)
+		return resp, err == nil && !resp.FilterOptions.loadFailed, err
 	})
 	if err != nil {
 		return TriageIndexResponse{}, err
@@ -512,10 +513,7 @@ func (s *Store) queryTriageIndexUncached(
 	agg := aggregateTriageIndexRows(allRows, BuildUTCMondayWeeks(f.CurFromDate, f.CurToDate, refNow))
 	filtered, needsReviewCount, conflictVerdictCount, lowConfidenceCount := filterAndFlagTriageRows(allRows, agg.isConflictKey, verdictFilter)
 	page := pageOf(filtered, f.Page, f.Limit)
-	filterOpts, optErr := s.loadFilterOptionsScopedUncached(ctx, f, FilterScopeTriage)
-	if optErr != nil {
-		filterOpts = emptyFilterOptions()
-	}
+	filterOpts := s.loadFilterOptionsOrEmpty(ctx, f, FilterScopeTriage)
 
 	return TriageIndexResponse{
 		ComputedAt:    s.now(),

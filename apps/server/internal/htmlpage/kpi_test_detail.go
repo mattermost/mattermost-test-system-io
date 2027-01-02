@@ -158,6 +158,19 @@ func kpiTestOutcome(outcome string) (symbol, squareClass, badgeClass, label stri
 	return "–", "kpi-run-sq kpi-run-skip", kpiBadgeNeutral, kpiLabelSkipped
 }
 
+// kpiRunAttempts lists each project and platform on its own, so one failing beside another passing does not read as a retry.
+func kpiRunAttempts(r kpi.TestDetailRunPoint) string {
+	if len(r.AttemptChains) == 0 {
+		return kpiAttemptsSummary(r.AttemptsSummary)
+	}
+	parts := make([]string, len(r.AttemptChains))
+	for i, c := range r.AttemptChains {
+		name := strings.Trim(c.Project+" / "+c.Platform, " /")
+		parts[i] = nonEmpty(name, "Other") + ": " + kpiAttemptsSummary(c.AttemptsSummary)
+	}
+	return strings.Join(parts, "; ")
+}
+
 func kpiAttemptsSummary(raw string) string {
 	var statuses []string
 	for _, p := range strings.Split(raw, ",") {
@@ -284,7 +297,7 @@ func kpiTestRuns(runs []kpi.TestDetailRunPoint, now time.Time) []KPITestRun {
 			SHA:         r.ShortSHA,
 			ResultClass: class,
 			ResultLabel: label,
-			Attempts:    kpiAttemptsSummary(r.AttemptsSummary),
+			Attempts:    kpiRunAttempts(r),
 			ReportHref:  safeRunHref(r.ReportURL),
 		}
 		if r.GHPRNumber != nil {

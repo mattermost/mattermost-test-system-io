@@ -656,7 +656,7 @@ func redactKeyValues(s string) string {
 	}
 	var b strings.Builder
 	cache := &kvScanCache{s: s}
-	last, searchFrom, inner := 0, 0, 0
+	last, searchFrom, inner, scanned := 0, 0, 0, 0
 	for i, m := range matches {
 		if m.start < searchFrom {
 			continue
@@ -670,6 +670,7 @@ func redactKeyValues(s string) string {
 		valEnd = cache.extendNestedCred(m.prefixEnd, valEnd, maxKeySuffixBytes)
 		searchFrom = valEnd
 		end := cache.extendCredValue(matches, i, &inner, valEnd)
+		end = cache.extendInnerCreds(matches, i, &scanned, end)
 		if m.prefixEnd <= last {
 			last = max(last, end)
 			cache.redacted[len(cache.redacted)-1][1] = last
@@ -762,14 +763,20 @@ func isASCIIAlnum(b byte) bool {
 	return b >= '0' && b <= '9' || b|0x20 >= 'a' && b|0x20 <= 'z'
 }
 
+// lineCursor is the quote and code-span state up to a position, kept so a long line is scanned once.
+type lineCursor struct {
+	ticks       tickScan
+	quoteCursor int
+	quoteOpen   bool
+	bsRun       int
+}
+
 type kvScanCache struct {
-	s                    string
-	redacted             [][2]int
-	spanStart            int // start of the value being redacted, which redacted does not list yet
-	ticks                tickScan
-	quoteCursor          int
-	quoteOpen            bool
-	bsRun                int
+	s         string
+	redacted  [][2]int
+	spanStart int // start of the value being redacted, which redacted does not list yet
+	lineCursor
+	innerCursor          lineCursor // extendInnerCreds looks behind the span end, so it keeps its own place
 	containerEnd         map[int]int
 	containerEndUnclosed map[int]int
 }
@@ -803,6 +810,81 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 		end = trimSchemeWord(s, m.prefixEnd, end)
 	}
 	return end
+}
+
+// extendInnerCreds moves the end of the span of matches[i] past the value of every credential that starts
+// inside it: a quoted one may close after the span does. scanned is the last match already checked, so each
+// is checked once, and covered skips the values whose end an earlier one has already reached.
+func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *int, end int) int {
+	s, spanEnd := c.s, end
+	outer := c.lineCursor
+	var covered innerCover
+	for *scanned = max(*scanned, i); *scanned+1 < len(matches) && matches[*scanned+1].start < end; {
+		*scanned++
+		n := matches[*scanned]
+		if n.prefixEnd <= matches[i].prefixEnd || n.prefixEnd >= len(s) {
+			continue
+		}
+		c.lineCursor = c.innerCursor
+		c.unclosedBacktickLen(n.prefixEnd)
+		c.hasUnclosedDoubleQuote(n.prefixEnd)
+		c.innerCursor = c.lineCursor
+		isCookie := isCookieKey(n.key, s[n.start:n.prefixEnd])
+		if covered.contains(c, n, isCookie) {
+			continue
+		}
+		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookie, isSensitiveContainerKey(n.key), c)
+		if !ok || e > end && c.isClosingQuote(n.prefixEnd) {
+			continue
+		}
+		covered.add(s, e, isCookie)
+		end = max(end, e)
+	}
+	c.lineCursor = outer
+	if end > spanEnd {
+		end = trimSchemeWord(s, matches[i].prefixEnd, end)
+	}
+	return end
+}
+
+// innerCover is how far the values already checked reach: any value, a cookie value, or a whole line.
+type innerCover struct{ plain, cookie, line int }
+
+func (v *innerCover) add(s string, end int, isCookie bool) {
+	v.plain = max(v.plain, end)
+	if isCookie {
+		v.cookie = max(v.cookie, end)
+	}
+	if end == len(s) || s[end] == '\r' || s[end] == '\n' {
+		v.line = max(v.line, end)
+	}
+}
+
+// contains reports whether the value of n ends within the cover. Text attached to a quoted or bracketed
+// value ends where the unquoted run around it does, so only the end of the quoted part has to be found.
+func (v *innerCover) contains(c *kvScanCache, n kvCredMatch, isCookie bool) bool {
+	s, head, reach := c.s, n.prefixEnd, v.plain
+	if isCookie {
+		reach = v.cookie
+	}
+	if qEnd, isQuoted, ok := scanQuotedCredValue(s, head); ok {
+		head = qEnd
+	} else if isQuoted {
+		reach = 0
+	} else if cEnd, isContainer, ok := c.scanJSONContainerValue(head); ok {
+		head = cEnd
+	} else if isContainer && isSensitiveContainerKey(n.key) || startsWithSchemeWord(s[head:]) {
+		reach = 0
+	}
+	return head < max(reach, v.line)
+}
+
+func startsWithSchemeWord(s string) bool {
+	k := 0
+	for k < len(s) && s[k]|0x20 >= 'a' && s[k]|0x20 <= 'z' {
+		k++
+	}
+	return isSchemeWord(s[:k])
 }
 
 func (c *kvScanCache) isRedacted(pos int) bool {

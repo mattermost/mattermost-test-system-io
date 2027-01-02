@@ -224,6 +224,22 @@ func TestConsolidatedAttemptDiscoveryScopedToSelectedRun(t *testing.T) {
 	seed("900400", "1")
 	seed("900400", "")
 
+	const begunCommit = "attemptscope0004"
+	seedCommit = begunCommit
+	seed("900500", "1")
+	if _, err := env.Pool.Exec(ctx, `
+		INSERT INTO report_groups (framework, name, repository, branch, commit_sha, gh_run_id, gh_run_attempt)
+		VALUES ('playwright', $1, $2, $3, $4, '900500', '2')
+	`, scopedName, defaultRepository, defaultBranch, begunCommit); err != nil {
+		t.Fatalf("insert report_group without results: %v", err)
+	}
+	q.Set("commit", begunCommit)
+	body = expectStatus(t, getJSON(t, env, tok, "/api/v1/reports/consolidated?"+q.Encode()), http.StatusOK)
+	avail, _ = body["available_run_attempts"].([]any)
+	if len(avail) != 1 || avail[0] != json.Number("1") || body["latest_run_attempt"] != json.Number("1") {
+		t.Fatalf("attempts with a rerun that has no results = %v latest %v, want [1] latest 1", avail, body["latest_run_attempt"])
+	}
+
 	cases := []struct {
 		name, commit, ghRunID, attempt string
 		want                           []string

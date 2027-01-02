@@ -35,10 +35,14 @@ func TestPrepareBatchInput(t *testing.T) {
 			t.Fatalf("oversized batch: got %v, want ErrValidation", err)
 		}
 
-		for _, label := range []string{"flaky password=s3cretlabel", "ask oncall@example.com"} {
-			_, _, err = prepareBatchInput(BatchInput{Repository: "mattermost/mattermost", Items: []CreateItem{{Label: label}}})
-			if !errors.Is(err, ErrValidation) || strings.Contains(err.Error(), label) {
-				t.Errorf("label %q: err = %v, want ErrValidation without the label", label, err)
+		for label, want := range map[string]string{
+			"flaky password=s3cretlabel": "flaky password=[REDACTED]",
+			"Bearer token expired":       "Bearer [REDACTED] expired", // masked, but the batch is stored
+			"caused by PR":               "caused by PR",
+		} {
+			_, items, err := prepareBatchInput(BatchInput{Repository: "mattermost/mattermost", Items: []CreateItem{{Label: label}}})
+			if err != nil || items[0].label != want {
+				t.Errorf("label %q: items = %+v err = %v, want label %q", label, items, err, want)
 			}
 		}
 		_, _, err = prepareBatchInput(BatchInput{Repository: "mattermost/mattermost", Items: []CreateItem{{Label: "  "}}})

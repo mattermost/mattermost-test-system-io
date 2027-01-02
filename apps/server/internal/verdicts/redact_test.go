@@ -756,6 +756,26 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "password=[REDACTED] keep",
 		},
 		{
+			name: "digest credentials after an earlier value inside a redacted span are redacted",
+			in:   "password=`x token=1 cookie=a Digest username=\"bob\", response=\"SEC\" keep",
+			want: "password=[REDACTED]",
+		},
+		{
+			name: "cookie with a quoted value crossing a line end inside a redacted span is redacted",
+			in:   "password=`x token=1\nfoo cookie=\"a\nSEC\" tail` keep",
+			want: "password=[REDACTED] keep",
+		},
+		{
+			name: "cookie keys inside a redacted span are scanned even when an earlier value covers them",
+			in:   " ,password=Cookie: `={Cookie: ,SECCookie: abpassword=`secret=,SEC\\\"`",
+			want: " ,password=[REDACTED]",
+		},
+		{
+			name: "cookie and scheme words after a quoted value inside a redacted span are scanned",
+			in:   "\r\n`=token=cookie=\"cookie=token=\"Basic ab\\\"SEC}",
+			want: "\r\n`=token=[REDACTED]",
+		},
+		{
 			name: "backtick opened in the outer value does not end text attached to a nested credential",
 			in:   "token=a`password=[x y]`tail-secret keep",
 			want: "token=[REDACTED] keep",

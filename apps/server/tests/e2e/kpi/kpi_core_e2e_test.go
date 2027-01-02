@@ -766,7 +766,8 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 				"label":        "flaky-infra",
 				"decided_by":   "llm",
 				"summary":      "Redis connection dropped; ping oncall@example.com password=s3cretsum",
-				"model":        "claude-sonnet",
+				"rule":         "main-match password=s3cretrule",
+				"model":        "claude-sonnet password=s3cretmodel",
 				"triage_url":   "https://github.com/mattermost/mattermost/actions/runs/999",
 				"error_context": map[string]any{
 					"token": "ghp_super_secret_error_context_12345",
@@ -797,7 +798,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("marshal detail: %v", err)
 	}
 	rawDetail := string(detailJSON)
-	for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "oncall@example.com"} {
+	for _, secret := range []string{"s3cretpw", "hunter2", "abc123", "s3cretpass", "s3cretsum", "s3cretrule", "s3cretmodel", "oncall@example.com"} {
 		if strings.Contains(rawDetail, secret) {
 			t.Fatalf("failure detail leaked stored credential %q", secret)
 		}
@@ -821,7 +822,7 @@ func TestKPI_RecurringFailuresStatesLineageTrendRateAndVerdictRedaction(t *testi
 		t.Fatalf("detail first_seen = %+v", detail.FirstSeen)
 	}
 	if detail.LatestVerdict == nil || detail.LatestVerdict.Label != "flaky-infra" ||
-		detail.LatestVerdict.Model == nil || *detail.LatestVerdict.Model != "claude-sonnet" ||
+		detail.LatestVerdict.Model == nil || *detail.LatestVerdict.Model != "claude-sonnet password=[REDACTED]" ||
 		detail.LatestVerdict.TriageURL == nil || detail.LatestVerdict.Summary == nil {
 		t.Fatalf("detail latest_verdict = %+v", detail.LatestVerdict)
 	}

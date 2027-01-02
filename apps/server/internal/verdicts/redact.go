@@ -661,6 +661,7 @@ func redactKeyValues(s string) string {
 		if m.start < searchFrom {
 			continue
 		}
+		cache.spanStart = m.prefixEnd
 		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key, s[m.start:m.prefixEnd]), isSensitiveContainerKey(m.key), cache)
 		if !ok {
 			searchFrom = m.prefixEnd
@@ -764,6 +765,7 @@ func isASCIIAlnum(b byte) bool {
 type kvScanCache struct {
 	s                    string
 	redacted             [][2]int
+	spanStart            int // start of the value being redacted, which redacted does not list yet
 	ticks                tickScan
 	quoteCursor          int
 	quoteOpen            bool
@@ -776,7 +778,7 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 	s, m := c.s, matches[i]
 	end := valEnd
 	if valEnd < len(s) && s[valEnd] == '`' {
-		if openLen, opener := c.unclosedBacktickLen(valEnd); openLen == countBacktickRun(s, valEnd) && c.isRedacted(opener) {
+		if openLen, opener := c.unclosedBacktickLen(valEnd); openLen == countBacktickRun(s, valEnd) && (opener >= c.spanStart || c.isRedacted(opener)) {
 			if e, ok := scanUnquotedTickedValue(s, valEnd, isCookieKey(m.key, s[m.start:m.prefixEnd]), 0); ok {
 				end = e
 			}
@@ -941,8 +943,8 @@ func (c *kvScanCache) scanSuffix(start, end int, allowSemicolon bool) int {
 		return end
 	}
 	openLen, opener := c.unclosedBacktickLen(end)
-	if opener >= start {
-		openLen = 0 // opened inside the value, so it is redacted too and delimits nothing
+	if opener >= c.spanStart || c.isRedacted(opener) {
+		openLen = 0 // the opener is redacted too, so it delimits nothing
 	}
 	sufEnd, ok := scanUnquotedTickedValue(s, end, allowSemicolon, openLen)
 	if !ok {

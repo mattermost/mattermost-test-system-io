@@ -671,6 +671,9 @@ func redactKeyValues(s string) string {
 		searchFrom = valEnd
 		end := cache.extendCredValue(matches, i, &inner, valEnd)
 		end = cache.extendInnerCreds(matches, i, &scanned, end)
+		if cache.innerExhausted {
+			searchFrom = len(s)
+		}
 		if m.prefixEnd <= last {
 			last = max(last, end)
 			cache.redacted[len(cache.redacted)-1][1] = last
@@ -778,6 +781,7 @@ type kvScanCache struct {
 	lineCursor
 	innerCursor          lineCursor // extendInnerCreds looks behind the span end, so it keeps its own place
 	innerWork            int        // bytes the inner scans have covered, capped so adversarial input stays linear
+	innerExhausted       bool       // the cap was reached: the rest of the input is redacted
 	containerEnd         map[int]int
 	containerEndUnclosed map[int]int
 }
@@ -818,6 +822,9 @@ func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, 
 // is checked once, and covered skips the values whose end an earlier one has already reached.
 func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *int, end int) int {
 	s, spanEnd := c.s, end
+	if c.innerExhausted {
+		return len(s)
+	}
 	outer := c.lineCursor
 	var covered innerCover
 	for *scanned = max(*scanned, i); *scanned+1 < len(matches) && matches[*scanned+1].start < end; {
@@ -835,13 +842,15 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 		if covered.contains(c, n, isCookie, tick) {
 			continue
 		}
+		if c.innerWork > innerWorkFactor*len(s)+innerWorkFloor {
+			// too many overlapping values to check each: redact the rest, and check nothing more, rather than miss one
+			c.innerExhausted, end = true, len(s)
+			break
+		}
 		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookie, isSensitiveContainerKey(n.key), c)
+		c.innerWork += innerScanCost + max(e-n.prefixEnd, 0)
 		if !ok || e > end && c.isClosingQuote(n.prefixEnd) {
 			continue
-		}
-		if c.innerWork += e - n.prefixEnd; c.innerWork > innerWorkFactor*len(s)+innerWorkFloor {
-			end = len(s) // too many overlapping values to check each: redact the rest rather than miss one
-			break
 		}
 		covered.add(s, n.prefixEnd, e, isCookie, tick)
 		end = max(end, e)
@@ -857,6 +866,7 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 const (
 	innerWorkFactor = 8
 	innerWorkFloor  = 1 << 16
+	innerScanCost   = 64 // charged per scan, so many short ones count too
 )
 
 // innerCover is how far the values already checked reach.

@@ -99,9 +99,15 @@ func (m *Manager) Verify(ctx context.Context, token string) (Session, error) {
 	return s, nil
 }
 
-// Revoke marks the session revoked so subsequent Verify calls fail.
-func (m *Manager) Revoke(ctx context.Context, id uuid.UUID) error {
-	_, err := m.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, id)
+// RevokeByToken marks the session matching the opaque cookie token revoked,
+// regardless of whether expires_at has already elapsed.
+func (m *Manager) RevokeByToken(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	_, err := m.Pool.Exec(ctx,
+		`UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()) WHERE token_hash = $1`,
+		hashToken(token))
 	return err
 }
 

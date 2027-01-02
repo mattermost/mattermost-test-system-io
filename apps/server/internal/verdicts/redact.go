@@ -830,14 +830,15 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 		c.hasUnclosedDoubleQuote(n.prefixEnd)
 		c.innerCursor = c.lineCursor
 		isCookie := isCookieKey(n.key, s[n.start:n.prefixEnd])
-		if covered.contains(c, n, isCookie) {
+		tick, _ := c.unclosedBacktickLen(n.prefixEnd)
+		if covered.contains(c, n, isCookie, tick) {
 			continue
 		}
 		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookie, isSensitiveContainerKey(n.key), c)
 		if !ok || e > end && c.isClosingQuote(n.prefixEnd) {
 			continue
 		}
-		covered.add(s, e, isCookie)
+		covered.add(s, n.prefixEnd, e, isCookie, tick)
 		end = max(end, e)
 	}
 	c.lineCursor = outer
@@ -848,23 +849,41 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 }
 
 // innerCover is how far the values already checked reach.
-type innerCover struct{ plain, cookie int }
+type innerCover struct {
+	plain int
+	// cookieRun is the end of the last bare cookie value and cookieTick its backtick state: another bare cookie
+	// value that starts inside the run in the same state is scanned with the same delimiters, so it ends there too.
+	cookieRun, cookieTick int
+}
 
-func (v *innerCover) add(s string, end int, isCookie bool) {
-	v.plain = max(v.plain, end)
+func startsAuthScheme(s string, pos int) bool {
+	_, scheme, _ := skipAuthSchemePrefix(s, pos)
+	return scheme > 0
+}
+
+func isBareValueStart(s string, pos int) bool {
+	return pos < len(s) && strings.IndexByte("\"'`\\[{", s[pos]) < 0
+}
+
+func (v *innerCover) add(s string, start, end int, isCookie bool, tick int) {
 	if isCookie {
-		v.cookie = max(v.cookie, end)
+		if isBareValueStart(s, start) {
+			v.cookieRun, v.cookieTick = max(v.cookieRun, end), tick
+		}
+		return
 	}
+	v.plain = max(v.plain, end)
 }
 
 // contains reports whether the value of n ends within the cover. Text attached to a quoted or bracketed
 // value ends where the unquoted run around it does, so only the end of the quoted part has to be found.
-func (v *innerCover) contains(c *kvScanCache, n kvCredMatch, isCookie bool) bool {
+func (v *innerCover) contains(c *kvScanCache, n kvCredMatch, isCookie bool, tick int) bool {
 	s, head, reach := c.s, n.prefixEnd, v.plain
 	if isCookie {
-		return false // a cookie value may hold quotes, semicolons and line ends, so it is always scanned
+		// a cookie value may hold quotes, semicolons and line ends: only a bare one inside an earlier bare run is skipped
+		return isBareValueStart(s, head) && head < v.cookieRun && tick == v.cookieTick && !startsAuthScheme(s, head)
 	}
-	if _, scheme, _ := skipAuthSchemePrefix(s, head); scheme > 0 {
+	if startsAuthScheme(s, head) {
 		return false // an auth scheme starts a credential of its own
 	}
 	if qEnd, isQuoted, ok := scanQuotedCredValue(s, head); ok {

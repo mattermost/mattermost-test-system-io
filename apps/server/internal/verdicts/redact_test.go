@@ -1759,7 +1759,7 @@ func TestRedactString_NestedCredentialsStayLinear(t *testing.T) {
 		}
 		return best
 	}
-	for _, unit := range []string{"token=`", "token=[", "secret={token="} {
+	for _, unit := range []string{"token=`", "token=[", "secret={token=", "cookie=", "cookie=a;", "cookie=\"a ", "cookie=[a ", "Cookie: a=b; ", "cookie=`a "} {
 		// 8 times the input takes about 8 times as long when linear and 64 times when quadratic.
 		if small, large := elapsed(unit, 500), elapsed(unit, 4000); large > 25*small {
 			t.Errorf("%q repeated: %s for 500, %s for 4000, want linear growth", unit, small, large)

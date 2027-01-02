@@ -836,5 +836,6 @@ func scanPRTriageVerdictRowExtra(rows pgx.Rows, extra ...any) (PRTriageVerdictRo
 	}
 	r.RunURL = buildRunURL(r.Repository, branch, r.CommitSHA, r.Lane, runGroup, ghRunID, ghRunAttempt)
 	r.Outcome = classifyTriageOutcome(r.Label, r.Rule)
+	r.DecidedBy, r.Rule, r.Model = verdicts.RedactString(r.DecidedBy), verdicts.RedactString(r.Rule), verdicts.RedactString(r.Model)
 	return r, nil
 }

@@ -20,6 +20,7 @@ export interface ProductionEnvConfig {
   readonly maximumPercent: number;
   readonly dbInstanceClass: ec2.InstanceType;
   readonly dbAllocatedStorage: number;
+  readonly dbMaxAllocatedStorage: number;
   readonly dbBackupRetentionDays: number;
 }
 
@@ -61,6 +62,7 @@ export const APP_CONFIG: AppConfig = {
     maximumPercent: 200,
     dbInstanceClass: ec2.InstanceType.of(ec2.InstanceClass.M7G, ec2.InstanceSize.LARGE),
     dbAllocatedStorage: 100,
+    dbMaxAllocatedStorage: 500,
     dbBackupRetentionDays: 7,
   },
 };

@@ -117,6 +117,50 @@ describe("Infrastructure", () => {
       });
     });
 
+    test("enables RDS storage autoscaling above allocated storage (SEC-11506)", () => {
+      templates.productionData.hasResourceProperties("AWS::RDS::DBInstance", {
+        AllocatedStorage: "100",
+        MaxAllocatedStorage: 500,
+      });
+    });
+
+    // RDS rejects a maximum under 10% above the allocated storage, and only at deploy time.
+    test.each([100, 101, 109])(
+      "rejects maxAllocatedStorage %i when it is under 10 percent above allocatedStorage",
+      (max) => {
+        const app = new cdk.App();
+        const net = new NetworkingStack(app, `BadRdsNet${max}`, {
+          config: testConfig,
+          env: testEnv,
+        });
+        expect(
+          () =>
+            new ProductionDataStack(app, `BadRdsData${max}`, {
+              env: testEnv,
+              projectName: testConfig.projectName,
+              vpc: net.vpc,
+              appSecurityGroup: net.appSecurityGroup,
+              production: { ...testConfig.production, dbMaxAllocatedStorage: max },
+            }),
+        ).toThrow(/maxAllocatedStorage/);
+      },
+    );
+
+    test("accepts maxAllocatedStorage exactly 10% above allocatedStorage", () => {
+      const app = new cdk.App();
+      const net = new NetworkingStack(app, "EdgeRdsNet", { config: testConfig, env: testEnv });
+      expect(
+        () =>
+          new ProductionDataStack(app, "EdgeRdsData", {
+            env: testEnv,
+            projectName: testConfig.projectName,
+            vpc: net.vpc,
+            appSecurityGroup: net.appSecurityGroup,
+            production: { ...testConfig.production, dbMaxAllocatedStorage: 110 },
+          }),
+      ).not.toThrow();
+    });
+
     test("creates S3 bucket with public access blocked (FR-030)", () => {
       templates.productionData.hasResourceProperties("AWS::S3::Bucket", {
         PublicAccessBlockConfiguration: {

@@ -37,6 +37,7 @@ export class ProductionDataStack extends cdk.Stack {
       appSecurityGroup: props.appSecurityGroup,
       instanceClass: production.dbInstanceClass,
       allocatedStorage: production.dbAllocatedStorage,
+      maxAllocatedStorage: production.dbMaxAllocatedStorage,
       backupRetention: cdk.Duration.days(production.dbBackupRetentionDays),
       removalPolicy: cdk.RemovalPolicy.RETAIN,
       multiAz: true,

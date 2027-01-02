@@ -776,6 +776,11 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: "\r\n`=token=[REDACTED]",
 		},
 		{
+			name: "quoted cookie pairs inside a redacted span pair the same way for every key",
+			in:   "set-cookie= cookie=a=\"cookie=a=set-cookie=\"';a=b\\\";SEC]Digest ",
+			want: "set-cookie= [REDACTED]",
+		},
+		{
 			name: "backtick opened in the outer value does not end text attached to a nested credential",
 			in:   "token=a`password=[x y]`tail-secret keep",
 			want: "token=[REDACTED] keep",
@@ -1759,7 +1764,7 @@ func TestRedactString_NestedCredentialsStayLinear(t *testing.T) {
 		}
 		return best
 	}
-	for _, unit := range []string{"token=`", "token=[", "secret={token=", "cookie=", "cookie=a;", "cookie=\"a ", "cookie=[a ", "Cookie: a=b; ", "cookie=`a "} {
+	for _, unit := range []string{"token=`", "token=[", "secret={token=", "cookie=", "cookie=a;", "cookie=\"a ", "cookie=a=\"b\";", "cookie=a='b' ", "cookie=[a ", "Cookie: a=b; ", "cookie=`a "} {
 		// 8 times the input takes about 8 times as long when linear and 64 times when quadratic.
 		if small, large := elapsed(unit, 500), elapsed(unit, 4000); large > 25*small {
 			t.Errorf("%q repeated: %s for 500, %s for 4000, want linear growth", unit, small, large)

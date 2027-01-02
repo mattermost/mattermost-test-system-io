@@ -295,6 +295,9 @@ func prepareBatchInput(in BatchInput) (string, []preparedItem, error) {
 		if strings.TrimSpace(label) == "" {
 			return "", nil, fmt.Errorf("%w: verdicts[%d].label is required", ErrValidation, i)
 		}
+		if RedactString(label) != label {
+			return "", nil, fmt.Errorf("%w: verdicts[%d].label must not contain secrets or email addresses", ErrValidation, i)
+		}
 		if item.Confidence != nil {
 			c := *item.Confidence
 			if math.IsNaN(c) || math.IsInf(c, 0) || c < 0 || c > 1 {

@@ -708,14 +708,14 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 		  AND (g.branch = $2 OR ($8::int IS NOT NULL AND g.gh_pr_number = $8::int))
 		  AND g.commit_sha LIKE $3 || '%'
 		  AND (g.run_group = $4 OR g.name = $4)
-		  AND ($5::text IS NULL OR g.gh_run_attempt = $5::text)
+		  AND ($5::text IS NULL OR COALESCE(NULLIF(g.gh_run_attempt, ''), '1') = $5::text)
 		  AND (
 		    ($6::uuid IS NOT NULL AND g.id = $6::uuid)
 		    OR ($7::text IS NOT NULL AND g.gh_run_id = $7::text)
 		    OR (
 		      $6::uuid IS NULL AND $7::text IS NULL
-		      AND (g.gh_run_id, g.gh_run_attempt) = (
-		        SELECT g_pick.gh_run_id, g_pick.gh_run_attempt
+		      AND (g.gh_run_id, COALESCE($5::text, NULLIF(g.gh_run_attempt, ''), '1')) = (
+		        SELECT g_pick.gh_run_id, COALESCE($5::text, NULLIF(g_pick.gh_run_attempt, ''), '1')
 		        FROM report_groups g_pick
 		        WHERE (g_pick.repository = $1 OR split_part(g_pick.repository, '/', 2) = $1)
 		          AND (g_pick.branch = $2 OR ($8::int IS NOT NULL AND g_pick.gh_pr_number = $8::int))
@@ -818,15 +818,66 @@ func (h *Handlers) Consolidated(w http.ResponseWriter, r *http.Request) {
 	}
 	latestAttempt := 0
 	attemptSet := map[int]bool{}
+	var selectedGroupIDs []uuid.UUID
+	seenSelected := map[uuid.UUID]bool{}
 	for _, c := range inputs {
 		if c.CommitSHA != latestCommit {
 			continue
+		}
+		if !seenSelected[c.GroupID] {
+			seenSelected[c.GroupID] = true
+			selectedGroupIDs = append(selectedGroupIDs, c.GroupID)
 		}
 		n := atoiDefault(c.RunAttempt, 1)
 		attemptSet[n] = true
 		if n > latestAttempt {
 			latestAttempt = n
 		}
+	}
+	// When the caller pins run_attempt (e.g. ?gh_run_id=X&gh_run_attempt=2), the
+	// main query only loaded that attempt's rows. Fetch the full set of attempts
+	// for the run so available_run_attempts keeps all attempts selectable.
+	if pinnedAttempt != nil && pinnedGroup == nil {
+		attRows, attErr := h.Pool.Query(r.Context(), `
+			SELECT DISTINCT COALESCE(NULLIF(g.gh_run_attempt, ''), '1')
+			  FROM report_groups g
+			 WHERE (g.repository = $1 OR split_part(g.repository, '/', 2) = $1)
+			   AND (g.branch = $2 OR ($5::int IS NOT NULL AND g.gh_pr_number = $5::int))
+			   AND g.commit_sha = $3
+			   AND (g.run_group = $4 OR g.name = $4)
+			   AND ($6::text IS NULL OR g.gh_run_id = $6::text)
+			   AND ($6::text IS NOT NULL OR g.gh_run_id IN (
+			         SELECT sel.gh_run_id FROM report_groups sel WHERE sel.id = ANY($7::uuid[])))
+			   AND EXISTS (
+			         SELECT 1
+			           FROM reports r
+			           JOIN suites s ON s.report_id = r.id
+			           JOIN test_cases tc ON tc.suite_id = s.id
+			          WHERE r.report_group_id = g.id)
+		`, repository, branch, latestCommit, name, prBranchNumber, pinnedGHRunID, selectedGroupIDs)
+		if attErr != nil {
+			api.WriteError(w, r, attErr)
+			return
+		}
+		for attRows.Next() {
+			var rawAtt string
+			if scanErr := attRows.Scan(&rawAtt); scanErr != nil {
+				attRows.Close()
+				api.WriteError(w, r, scanErr)
+				return
+			}
+			n := atoiDefault(rawAtt, 1)
+			attemptSet[n] = true
+			if n > latestAttempt {
+				latestAttempt = n
+			}
+		}
+		if rowsErr := attRows.Err(); rowsErr != nil {
+			attRows.Close()
+			api.WriteError(w, r, rowsErr)
+			return
+		}
+		attRows.Close()
 	}
 	if latestAttempt == 0 {
 		latestAttempt = 1

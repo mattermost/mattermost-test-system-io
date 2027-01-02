@@ -75,6 +75,16 @@ jobs:
           go-version-file: apps/server/go.mod
           cache-dependency-path: apps/server/go.sum
 
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build web bundle (embedded in server)
+        run: make install-web build-web
+
       # make test-server-e2e runs every -tags=e2e package (admin_cli, oidc,
       # contract) against a testcontainers Postgres and exercises embedded
       # migrations as a side-effect.

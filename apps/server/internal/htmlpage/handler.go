@@ -15,6 +15,8 @@ import (
 	"github.com/mattermost/mattermost-test-system-io/apps/server/internal/teststatus"
 )
 
+const maxHTMLPage = 1000
+
 // Handler serves HTML report pages.
 type Handler struct {
 	Pool   *pgxpool.Pool
@@ -37,7 +39,7 @@ func (h *Handler) ServeHome(w http.ResponseWriter, r *http.Request) {
 	offset := 0
 	if p := r.URL.Query().Get("page"); p != "" {
 		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 {
+		if err != nil || n < 1 || n > maxHTMLPage {
 			http.Error(w, "invalid page", http.StatusBadRequest)
 			return
 		}
@@ -104,7 +106,7 @@ func (h *Handler) ServeRepo(w http.ResponseWriter, r *http.Request) {
 	offset := 0
 	if p := r.URL.Query().Get("page"); p != "" {
 		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 {
+		if err != nil || n < 1 || n > maxHTMLPage {
 			http.Error(w, "invalid page", http.StatusBadRequest)
 			return
 		}
@@ -213,6 +215,8 @@ func (h *Handler) ServeRun(w http.ResponseWriter, r *http.Request) {
 		GHRunAttempt: strings.TrimSpace(r.URL.Query().Get("gh_run_attempt")),
 		Page:         pageNum,
 		StatusRule:   h.StatusRule,
+		HasFallback:  h.Fallback != nil,
+		Logger:       h.Logger,
 	}
 	page, redirectQ, err := BuildRunPage(r.Context(), h.Pool, h.Orch, h.Site, repo, branch, sha, name, opts)
 	if err != nil {

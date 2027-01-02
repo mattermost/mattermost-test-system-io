@@ -103,3 +103,14 @@ func buildRunURL(repository, branch, commitSHA, lane, runGroup, ghRunID, ghRunAt
 	}
 	return u
 }
+
+func appendGroupIDParam(rawURL, groupID string) string {
+	if rawURL == "" || rawURL == "/" || groupID == "" {
+		return rawURL
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + "gid=" + url.QueryEscape(groupID)
+}

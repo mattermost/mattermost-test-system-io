@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -725,6 +726,86 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			want: `auth_mode="apikey" request completed`,
 		},
 		{
+			name: "text attached after a backtick-delimited value is redacted",
+			in:   "password=`alpha`omega next=1",
+			want: "password=[REDACTED] next=1",
+		},
+		{
+			name: "spaced table cells after a backtick-delimited value stay",
+			in:   "| token=`abc` | linux | failed |",
+			want: "| token=[REDACTED] | linux | failed |",
+		},
+		{
+			name: "pipe or backslash attached to a backtick value is redacted",
+			in:   "password=`abc`|tail-secret password=`abc`\\tail-secret done",
+			want: "password=[REDACTED] password=[REDACTED] done",
+		},
+		{
+			name: "backtick opened inside a bracketed value does not end the text attached to it",
+			in:   "password=[abc`def]`tail-secret next=1",
+			want: "password=[REDACTED] next=1",
+		},
+		{
+			name: "earlier quoted credential inside a multiline backtick value is redacted to its end",
+			in:   "password=`x\nsecret=\"abc token=y` exposed-secret\" keep",
+			want: "password=[REDACTED] keep",
+		},
+		{
+			name: "earlier quoted credential inside a backtick value is redacted to its end",
+			in:   "password=`x secret=\"abc token=y` exposed-secret\" keep",
+			want: "password=[REDACTED] keep",
+		},
+		{
+			name: "digest credentials after an earlier value inside a redacted span are redacted",
+			in:   "password=`x token=1 cookie=a Digest username=\"bob\", response=\"SEC\" keep",
+			want: "password=[REDACTED]",
+		},
+		{
+			name: "cookie with a quoted value crossing a line end inside a redacted span is redacted",
+			in:   "password=`x token=1\nfoo cookie=\"a\nSEC\" tail` keep",
+			want: "password=[REDACTED] keep",
+		},
+		{
+			name: "cookie keys inside a redacted span are scanned even when an earlier value covers them",
+			in:   " ,password=Cookie: `={Cookie: ,SECCookie: abpassword=`secret=,SEC\\\"`",
+			want: " ,password=[REDACTED]",
+		},
+		{
+			name: "cookie and scheme words after a quoted value inside a redacted span are scanned",
+			in:   "\r\n`=token=cookie=\"cookie=token=\"Basic ab\\\"SEC}",
+			want: "\r\n`=token=[REDACTED]",
+		},
+		{
+			name: "quoted cookie pairs inside a redacted span pair the same way for every key",
+			in:   "set-cookie= cookie=a=\"cookie=a=set-cookie=\"';a=b\\\";SEC]Digest ",
+			want: "set-cookie= [REDACTED]",
+		},
+		{
+			name: "backtick opened in the outer value does not end text attached to a nested credential",
+			in:   "token=a`password=[x y]`tail-secret keep",
+			want: "token=[REDACTED] keep",
+		},
+		{
+			name: "backtick opened in a cookie does not end text attached to the credential after it",
+			in:   "cookie=a`b; password: [x y]`tail-secret keep",
+			want: "cookie=[REDACTED] keep",
+		},
+		{
+			name: "backtick opened before a bracketed credential still closes the code span",
+			in:   "see `password=[abc]tail` and keep this",
+			want: "see `password=[REDACTED]` and keep this",
+		},
+		{
+			name: "text attached after a double-backtick value is redacted",
+			in:   "token=``al`pha``omega, next",
+			want: "token=[REDACTED], next",
+		},
+		{
+			name: "spaced text and closing punctuation after a backtick-delimited value stay",
+			in:   "**password=`alpha`** then (token=`beta`) omega",
+			want: "**password=[REDACTED]** then (token=[REDACTED]) omega",
+		},
+		{
 			name: "lowercase apikey config value keeps the next word",
 			in:   `auth_mode=apikey request completed`,
 			want: `auth_mode=apikey request completed`,
@@ -1048,6 +1129,26 @@ func TestRedactString_MultiEscapedAndBoundaryCases(t *testing.T) {
 			name: "unclosed bracket on sensitive container key inside JSON string preserves sibling",
 			in:   `{"msg":"credentials=[abc","arr":"]"}`,
 			want: `{"msg":"credentials=[REDACTED]","arr":"]"}`,
+		},
+		{
+			name: "four-backtick key and value",
+			in:   "````password```` = ````sunflower-42````",
+			want: "````password```` = [REDACTED]",
+		},
+		{
+			name: "escaped backtick does not open a code span",
+			in:   "Escaped \\` marker; password=abc`def123 user=bob",
+			want: "Escaped \\` marker; password=[REDACTED] user=bob",
+		},
+		{
+			name: "escaped backslash before a code span keeps the closing backtick",
+			in:   "Escaped \\\\`code password=abc` tail",
+			want: "Escaped \\\\`code password=[REDACTED]` tail",
+		},
+		{
+			name: "escaped backtick then a code span keeps the closing backtick",
+			in:   "\\``password=abc` tail",
+			want: "\\``password=[REDACTED]` tail",
 		},
 		{
 			name: "plain URL query value",
@@ -1560,6 +1661,19 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 		}
 	})
 
+	t.Run("redacts markdown-formatted credential keys while preserving safe markdown", func(t *testing.T) {
+		in := "Check `password` = `sunflower-42`, **password**: `secret value`, `token = ghp_1234567890abcdef`, and keep `count` = `42`."
+		got := RedactString(in)
+		for _, leak := range []string{"sunflower-42", "secret value", "ghp_1234567890abcdef"} {
+			if strings.Contains(got, leak) {
+				t.Fatalf("markdown credential leaked %q in %q", leak, got)
+			}
+		}
+		if !strings.Contains(got, "`count` = `42`") {
+			t.Fatalf("non-sensitive markdown altered: %q", got)
+		}
+	})
+
 	t.Run("empty credential header does not consume next header and multiline JSON keeps redacting", func(t *testing.T) {
 		in := "X-API-Key:\nX-API-Key: supersecret123\n{\n  \"password\":\n    \"json-secret-456\"\n}"
 		got := RedactString(in)
@@ -1582,4 +1696,86 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 			t.Fatalf("RedactString(%q) = %q, want %q", mixed, gotMixed, wantMixed)
 		}
 	})
+
+	t.Run("redacts multi-backtick markdown values and interior backticks in unquoted or cookie credentials", func(t *testing.T) {
+		inDouble := "token=``ghp_DoubleTickSecret123`` token=``sec`ret456`` token=``unclosed_tick_secret"
+		gotDouble := RedactString(inDouble)
+		for _, leak := range []string{"ghp_DoubleTickSecret123", "sec`ret456", "ret456", "unclosed_tick_secret"} {
+			if strings.Contains(gotDouble, leak) {
+				t.Fatalf("multi-backtick secret leaked %q in %q", leak, gotDouble)
+			}
+		}
+
+		inPlain := "password=abc`def123\nCookie: sid=ck`secret99; Path=/"
+		gotPlain := RedactString(inPlain)
+		for _, leak := range []string{"abc`def123", "def123", "ck`secret99", "secret99"} {
+			if strings.Contains(gotPlain, leak) {
+				t.Fatalf("unquoted/cookie interior-backtick secret leaked %q in %q", leak, gotPlain)
+			}
+		}
+
+		inSpan := "``token = inner`secret77`` and keep ``count=5``"
+		gotSpan := RedactString(inSpan)
+		if strings.Contains(gotSpan, "inner") || strings.Contains(gotSpan, "secret77") {
+			t.Fatalf("multi-backtick markdown span secret leaked in %q", gotSpan)
+		}
+		if !strings.Contains(gotSpan, "``count=5``") || !strings.HasPrefix(gotSpan, "``token = [REDACTED]``") {
+			t.Fatalf("multi-backtick markdown span formatting unexpected: %q", gotSpan)
+		}
+
+		for _, tc := range []struct {
+			in    string
+			leaks []string
+		}{
+			{"password=abc`def password=ghi`jkl", []string{"abc", "def", "ghi", "jkl"}},
+			{"token=`first\npassword=`s3cr3tv4l`", []string{"first", "s3cr3tv4l"}},
+			{"token=`first\nmiddleSECRET\npassword=`s3cr3tv4l`", []string{"first", "middleSECRET", "s3cr3tv4l"}},
+			{"password=abc`def password=ghi`jklauthorization=Bearer tok123", []string{"abc", "def", "ghi", "jkl", "tok123"}},
+			{"password=abc`def password=ghi`Bearer tok123", []string{"abc", "def", "ghi", "tok123"}},
+			{"token=`first\npassword=x`apikey opaque123", []string{"first", "opaque123"}},
+		} {
+			got := RedactString(tc.in)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("interior-backtick secret leaked %q in RedactString(%q) = %q", leak, tc.in, got)
+				}
+			}
+		}
+
+		for _, tc := range []struct{ in, want string }{
+			{"password=abc`def password=ghi`basic", "password=[REDACTED] password=[REDACTED]"},
+			{"password=abc`def password=ghi`basic,user=bob", "password=[REDACTED] password=[REDACTED],user=bob"},
+		} {
+			if got := RedactString(tc.in); got != tc.want {
+				t.Errorf("RedactString(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+	})
+}
+
+func TestRedactString_NestedCredentialsStayLinear(t *testing.T) {
+	elapsed := func(unit string, n int) time.Duration {
+		in := strings.Repeat(unit, n) + " keep"
+		if strings.HasPrefix(unit, "`") {
+			in = "password=`" + strings.Repeat(unit[1:], n) + "` keep"
+		}
+		best := time.Hour
+		for range 3 {
+			start := time.Now()
+			RedactString(in)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	// a unit starting with a backtick is wrapped in a backtick-delimited password value, the others stand alone
+	units := []string{"token=`", "token=[", "secret={token=", "cookie=", "cookie=a;", "cookie=\"a ", "cookie=a=\"b\";", "cookie=a='b' ", "cookie=[a ", "Cookie: a=b; ", "cookie=`a ", "password=cookie=token=x;a=\"b\";", "password=cookie=a;", "password=`cookie=a "}
+	for _, u := range units[:11] {
+		units = append(units, "`"+u)
+	}
+	for _, unit := range units {
+		// 8 times the input takes about 8 times as long when linear and 64 times when quadratic.
+		if small, large := elapsed(unit, 500), elapsed(unit, 4000); large > 25*small {
+			t.Errorf("%q repeated: %s for 500, %s for 4000, want linear growth", unit, small, large)
+		}
+	}
 }

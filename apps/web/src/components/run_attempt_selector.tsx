@@ -20,8 +20,10 @@ export function RunAttemptSelector({
       const next = new URLSearchParams(prev);
       if (attempt === undefined) {
         next.delete('run_attempt');
+        next.delete('gh_run_attempt');
       } else {
         next.set('run_attempt', String(attempt));
+        next.delete('gh_run_attempt');
       }
       return next;
     });

@@ -38,6 +38,7 @@ type Handlers struct {
 type createBatchBody struct {
 	Repository    string              `json:"repository"`
 	ReportGroupID *string             `json:"report_group_id"`
+	TriageSummary *string             `json:"triage_summary"`
 	Verdicts      boundedVerdictItems `json:"verdicts"`
 }
 
@@ -270,6 +271,7 @@ func toBatchInput(body createBatchBody) (verdicts.BatchInput, error) {
 	return verdicts.BatchInput{
 		Repository:    body.Repository,
 		ReportGroupID: rgID,
+		TriageSummary: body.TriageSummary,
 		Items:         items,
 	}, nil
 }

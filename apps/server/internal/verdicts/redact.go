@@ -44,7 +44,7 @@ var (
 	skTokenRE       = regexp.MustCompile(`\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}`)
 	awsKeyRE        = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["'])?[ \t]*[=:][ \t]*)`)
+	kvCredPrefixRE  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|passphrase|secrets?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|secretkey|admin[_-]?key|adminkey|client[_-]?secret|authorization|cookies?|credentials?|auth[_-]?headers?|license))((?:\\*["']|[` + "`" + `*_]{1,3}|` + "`+" + `)?[ \t]*[=:][ \t]*)`)
 	jsonKeyPrefixRE = regexp.MustCompile(`(\\*["'])((?:[A-Za-z0-9_.-]|\\+u[0-9a-fA-F]{4})+)(\\*["']\s*:\s*)`)
 	emailRE         = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
@@ -656,24 +656,36 @@ func redactKeyValues(s string) string {
 	}
 	var b strings.Builder
 	cache := &kvScanCache{s: s}
-	last, searchFrom := 0, 0
-	for _, m := range matches {
+	last, searchFrom, inner, scanned := 0, 0, 0, 0
+	for i, m := range matches {
 		if m.start < searchFrom {
 			continue
 		}
+		cache.spanStart = m.prefixEnd
 		valEnd, ok := scanCredValue(s, m.prefixEnd, !isPasswordKey(m.key), isCookieKey(m.key, s[m.start:m.prefixEnd]), isSensitiveContainerKey(m.key), cache)
 		if !ok {
 			searchFrom = m.prefixEnd
 			continue
 		}
 		valEnd = cache.extendNestedCred(m.prefixEnd, valEnd, maxKeySuffixBytes)
+		searchFrom = valEnd
+		end := cache.extendCredValue(matches, i, &inner, valEnd)
+		end = cache.extendInnerCreds(matches, i, &scanned, end)
+		if cache.innerExhausted {
+			searchFrom = len(s)
+		}
+		if m.prefixEnd <= last {
+			last = max(last, end)
+			cache.redacted[len(cache.redacted)-1][1] = last
+			continue
+		}
 		if b.Len() == 0 {
 			b.Grow(len(s))
 		}
 		b.WriteString(s[last:m.prefixEnd])
 		b.WriteString(redactedPlaceholder)
-		last = valEnd
-		searchFrom = valEnd
+		last = end
+		cache.redacted = append(cache.redacted, [2]int{m.prefixEnd, end})
 	}
 	if last == 0 {
 		return s
@@ -732,6 +744,10 @@ func (c *kvScanCache) isClosingQuote(pos int) bool {
 	for qIdx < len(s) && s[qIdx] == '\\' {
 		qIdx++
 	}
+	if pos < len(s) && s[pos] == '`' {
+		openLen, _ := c.unclosedBacktickLen(pos)
+		return openLen > 0 && openLen == countBacktickRun(s, pos)
+	}
 	if qIdx >= len(s) || (s[qIdx] != '"' && s[qIdx] != '\'') {
 		return false
 	}
@@ -750,13 +766,171 @@ func isASCIIAlnum(b byte) bool {
 	return b >= '0' && b <= '9' || b|0x20 >= 'a' && b|0x20 <= 'z'
 }
 
+// lineCursor is the quote and code-span state up to a position, kept so a long line is scanned once.
+type lineCursor struct {
+	ticks       tickScan
+	quoteCursor int
+	quoteOpen   bool
+	bsRun       int
+}
+
 type kvScanCache struct {
-	s                    string
-	quoteCursor          int
-	quoteOpen            bool
-	bsRun                int
+	s         string
+	redacted  [][2]int
+	spanStart int // start of the value being redacted, which redacted does not list yet
+	lineCursor
+	innerCursor          lineCursor // extendInnerCreds looks behind the span end, so it keeps its own place
+	innerWork            int        // bytes the inner scans have covered, capped so adversarial input stays linear
+	innerExhausted       bool       // the cap was reached: the rest of the input is redacted
 	containerEnd         map[int]int
 	containerEndUnclosed map[int]int
+}
+
+func (c *kvScanCache) extendCredValue(matches []kvCredMatch, i int, inner *int, valEnd int) int {
+	s, m := c.s, matches[i]
+	end := valEnd
+	if valEnd < len(s) && s[valEnd] == '`' {
+		if openLen, opener := c.unclosedBacktickLen(valEnd); openLen == countBacktickRun(s, valEnd) && (opener >= c.spanStart || c.isRedacted(opener)) {
+			if e, ok := scanUnquotedTickedValue(s, valEnd, isCookieKey(m.key, s[m.start:m.prefixEnd]), 0); ok {
+				end = e
+			}
+		}
+	}
+	*inner = max(*inner, i)
+	for p := m.prefixEnd; end-p > 1 && s[p] == '`' && s[end-1] == '`' && strings.ContainsAny(s[p:end], "\r\n"); {
+		for *inner+1 < len(matches) && matches[*inner+1].start < end {
+			*inner++
+		}
+		n := matches[*inner]
+		if n.start >= end || n.prefixEnd <= p {
+			break
+		}
+		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookieKey(n.key, s[n.start:n.prefixEnd]), isSensitiveContainerKey(n.key), c)
+		if !ok || e <= end {
+			break
+		}
+		p, end = n.prefixEnd, e
+	}
+	if end > valEnd {
+		end = trimSchemeWord(s, m.prefixEnd, end)
+	}
+	return end
+}
+
+// extendInnerCreds moves the end of the span of matches[i] past the value of every credential that starts
+// inside it: a quoted one may close after the span does. scanned is the last match already checked, so each
+// is checked once, and covered skips the values whose end an earlier one has already reached.
+func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *int, end int) int {
+	s, spanEnd := c.s, end
+	if c.innerExhausted {
+		return len(s)
+	}
+	outer := c.lineCursor
+	var covered innerCover
+	for *scanned = max(*scanned, i); *scanned+1 < len(matches) && matches[*scanned+1].start < end; {
+		*scanned++
+		n := matches[*scanned]
+		if n.prefixEnd <= matches[i].prefixEnd || n.prefixEnd >= len(s) {
+			continue
+		}
+		c.lineCursor = c.innerCursor
+		c.unclosedBacktickLen(n.prefixEnd)
+		c.hasUnclosedDoubleQuote(n.prefixEnd)
+		c.innerCursor = c.lineCursor
+		isCookie := isCookieKey(n.key, s[n.start:n.prefixEnd])
+		tick, _ := c.unclosedBacktickLen(n.prefixEnd)
+		if covered.contains(c, n, isCookie, tick) {
+			continue
+		}
+		if c.innerWork > innerWorkFactor*len(s)+innerWorkFloor {
+			// too many overlapping values to check each: redact the rest, and check nothing more, rather than miss one
+			c.innerExhausted, end = true, len(s)
+			break
+		}
+		e, ok := scanCredValue(s, n.prefixEnd, !isPasswordKey(n.key), isCookie, isSensitiveContainerKey(n.key), c)
+		c.innerWork += innerScanCost + max(e-n.prefixEnd, 0)
+		if !ok || e > end && c.isClosingQuote(n.prefixEnd) {
+			continue
+		}
+		covered.add(s, n.prefixEnd, e, isCookie, tick)
+		end = max(end, e)
+	}
+	c.lineCursor = outer
+	if end > spanEnd {
+		end = trimSchemeWord(s, matches[i].prefixEnd, end)
+	}
+	return end
+}
+
+// innerWorkFactor and innerWorkFloor bound the bytes extendInnerCreds may cover, as a multiple of the input.
+const (
+	innerWorkFactor = 8
+	innerWorkFloor  = 1 << 16
+	innerScanCost   = 64 // charged per scan, so many short ones count too
+)
+
+// innerCover is how far the values already checked reach.
+type innerCover struct {
+	plain int
+	// cookieRun is the end of the last bare cookie value and cookieTick its backtick state: another bare cookie
+	// value that starts inside the run in the same state is scanned with the same delimiters, so it ends there too.
+	cookieRun, cookieTick int
+}
+
+func startsAuthScheme(s string, pos int) bool {
+	_, scheme, _ := skipAuthSchemePrefix(s, pos)
+	return scheme > 0
+}
+
+func isBareValueStart(s string, pos int) bool {
+	return pos < len(s) && strings.IndexByte("\"'`\\[{", s[pos]) < 0
+}
+
+func (v *innerCover) add(s string, start, end int, isCookie bool, tick int) {
+	if isCookie {
+		// a quote inside the run may pair differently for a scan that starts later, so such a run covers nothing
+		if isBareValueStart(s, start) && !strings.ContainsAny(s[start:end], "\"'") {
+			v.cookieRun, v.cookieTick = max(v.cookieRun, end), tick
+		}
+		return
+	}
+	v.plain = max(v.plain, end)
+}
+
+// contains reports whether the value of n ends within the cover. Text attached to a quoted or bracketed
+// value ends where the unquoted run around it does, so only the end of the quoted part has to be found.
+func (v *innerCover) contains(c *kvScanCache, n kvCredMatch, isCookie bool, tick int) bool {
+	s, head, reach := c.s, n.prefixEnd, v.plain
+	if isCookie {
+		// a cookie value may hold quotes, semicolons and line ends: only a bare one inside an earlier bare run is skipped
+		return isBareValueStart(s, head) && head < v.cookieRun && tick == v.cookieTick && !startsAuthScheme(s, head)
+	}
+	if startsAuthScheme(s, head) {
+		return false // an auth scheme starts a credential of its own
+	}
+	if qEnd, isQuoted, ok := scanQuotedCredValue(s, head); ok {
+		head = qEnd
+	} else if isQuoted {
+		reach = 0
+	} else if cEnd, isContainer, ok := c.scanJSONContainerValue(head); ok {
+		head = cEnd
+	} else if isContainer && isSensitiveContainerKey(n.key) {
+		reach = 0
+	}
+	return head < reach
+}
+
+func (c *kvScanCache) isRedacted(pos int) bool {
+	_, found := slices.BinarySearchFunc(c.redacted, pos, func(r [2]int, p int) int {
+		switch {
+		case r[1] <= p:
+			return -1
+		case r[0] > p:
+			return 1
+		}
+		return 0
+	})
+	return found
 }
 
 func (c *kvScanCache) hasUnclosedDoubleQuote(pos int) bool {
@@ -832,25 +1006,28 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 	}
 	if pos < len(s) {
 		if end, isQuoted, ok := scanQuotedCredValue(s, pos); isQuoted {
-			if ok {
-				return end, true
+			if !ok {
+				return scanUnclosedQuotedCredEnd(s, pos), true
 			}
-			return scanUnclosedQuotedCredEnd(s, pos), true
+			if s[pos] == '`' {
+				return cache.scanSuffix(start, end, allowSemicolon), true
+			}
+			return end, true
 		}
 		if end, isContainer, ok := cache.scanJSONContainerValue(pos); isContainer {
 			if ok {
-				return scanContainerSuffix(s, start, end, allowSemicolon), true
+				return cache.scanSuffix(start, end, allowSemicolon), true
 			}
 			if allowTruncatedContainer && !cache.hasUnclosedDoubleQuote(pos) {
 				return scanLineEnd(s, pos), true
 			}
 		}
 		if isDigest {
-			if end, ok := scanDigestAuthValue(s, pos); ok {
+			if end, ok := cache.scanDigestAuthValue(pos); ok {
 				return end, true
 			}
 		}
-		if end, ok := scanUnquotedCredValue(s, pos, allowSemicolon); ok {
+		if end, ok := cache.scanUnquotedCredValue(pos, allowSemicolon); ok {
 			if schemeEnd == 0 || allowSemicolon || !isKVAssignmentToken(s, start, pos, end) {
 				return end, true
 			}
@@ -862,10 +1039,11 @@ func scanCredValue(s string, start int, allowAuthScheme, allowSemicolon, allowTr
 	return 0, false
 }
 
-// scanContainerSuffix covers text attached to a bracketed value (password=[abc]tail) whose
+// scanSuffix covers text attached to a bracketed or backtick-delimited value (password=[abc]tail) whose
 // value starts at start. An escaped quote ends it, and so does an escaped newline after an
 // escaped JSON key ({\"secrets\":[1]\n}): both belong to the enclosing JSON.
-func scanContainerSuffix(s string, start, end int, allowSemicolon bool) int {
+func (c *kvScanCache) scanSuffix(start, end int, allowSemicolon bool) int {
+	s := c.s
 	rest := strings.TrimLeft(s[end:], "\\")
 	if rest != "" && len(rest) < len(s)-end {
 		stops := "\"'"
@@ -879,7 +1057,11 @@ func scanContainerSuffix(s string, start, end int, allowSemicolon bool) int {
 	if end < len(s) && (s[end] == '}' || s[end] == ']') {
 		return end
 	}
-	sufEnd, ok := scanUnquotedCredValue(s, end, allowSemicolon)
+	openLen, opener := c.unclosedBacktickLen(end)
+	if opener >= c.spanStart || c.isRedacted(opener) {
+		openLen = 0 // the opener is redacted too, so it delimits nothing
+	}
+	sufEnd, ok := scanUnquotedTickedValue(s, end, allowSemicolon, openLen)
 	if !ok {
 		return end
 	}
@@ -996,7 +1178,8 @@ func skipAuthSchemePrefix(s string, pos int) (nextPos, schemeEnd int, isDigest b
 	return pos, 0, false
 }
 
-func scanDigestAuthValue(s string, pos int) (int, bool) {
+func (c *kvScanCache) scanDigestAuthValue(pos int) (int, bool) {
+	s := c.s
 	p, lastEnd := pos, 0
 	for p < len(s) {
 		nameStart := p
@@ -1024,7 +1207,7 @@ func scanDigestAuthValue(s string, pos int) (int, bool) {
 				return scanUnclosedQuotedCredEnd(s, p), true
 			}
 			p = qEnd
-		} else if uEnd, ok := scanUnquotedCredValue(s, p, false); ok {
+		} else if uEnd, ok := c.scanUnquotedCredValue(p, false); ok {
 			p = uEnd
 		} else {
 			break
@@ -1048,7 +1231,62 @@ func scanDigestAuthValue(s string, pos int) (int, bool) {
 	return 0, false
 }
 
-func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
+func countBacktickRun(s string, pos int) int {
+	n := 0
+	for pos+n < len(s) && s[pos+n] == '`' {
+		n++
+	}
+	return n
+}
+
+// tickScan is the code-span state of a line scanned up to next.
+type tickScan struct {
+	pos, next, openLen, opener int
+}
+
+// unclosedBacktickLen returns the length and position of the backtick run that opens the code span
+// around pos on its line, resuming from the previous call so a long line is scanned once.
+func (c *kvScanCache) unclosedBacktickLen(pos int) (openLen, opener int) {
+	s, t := c.s, c.ticks
+	if pos < t.pos {
+		lineStart := strings.LastIndexAny(s[:pos], "\r\n") + 1
+		t = tickScan{next: lineStart}
+	}
+	for t.next < pos {
+		switch i := t.next; s[i] {
+		case '\r', '\n':
+			t.openLen = 0
+			t.next++
+		case '\\':
+			t.next++
+			// Outside a code span a backslash escapes the next byte, so \` is a literal backtick, not an opener.
+			if t.openLen == 0 && t.next < len(s) && s[t.next] != '\r' && s[t.next] != '\n' {
+				t.next++
+			}
+		case '`':
+			run := countBacktickRun(s, i)
+			switch t.openLen {
+			case 0:
+				t.openLen, t.opener = run, i
+			case run:
+				t.openLen = 0
+			}
+			t.next += run
+		default:
+			t.next++
+		}
+	}
+	t.pos = pos
+	c.ticks = t
+	return t.openLen, t.opener
+}
+
+func (c *kvScanCache) scanUnquotedCredValue(pos int, allowSemicolon bool) (int, bool) {
+	openTickLen, _ := c.unclosedBacktickLen(pos)
+	return scanUnquotedTickedValue(c.s, pos, allowSemicolon, openTickLen)
+}
+
+func scanUnquotedTickedValue(s string, pos int, allowSemicolon bool, openTickLen int) (int, bool) {
 	delims := " \t\n\r\f\v\"',;&}]"
 	if allowSemicolon {
 		// RFC 6265 permits '&', ']', and '}' inside unquoted Cookie/Set-Cookie values.
@@ -1068,6 +1306,14 @@ func scanUnquotedCredValue(s string, pos int, allowSemicolon bool) (int, bool) {
 				end = qEnd
 				continue
 			}
+		}
+		if openTickLen > 0 && s[end] == '`' {
+			run := countBacktickRun(s, end)
+			if run == openTickLen {
+				break
+			}
+			end += run
+			continue
 		}
 		if allowSemicolon && s[end] == ';' {
 			next := end + 1
@@ -1108,10 +1354,25 @@ func scanQuotedCredValue(s string, start int) (end int, isQuoted, ok bool) {
 		nSlash++
 	}
 	qIdx := start + nSlash
-	if qIdx >= len(s) || (s[qIdx] != '"' && s[qIdx] != '\'') {
+	if qIdx >= len(s) || (s[qIdx] != '"' && s[qIdx] != '\'' && (nSlash != 0 || s[qIdx] != '`')) {
 		return 0, false, false
 	}
 	quote := s[qIdx]
+	if quote == '`' && nSlash == 0 {
+		openLen := countBacktickRun(s, qIdx)
+		for i := qIdx + openLen; i < len(s); {
+			if s[i] == '`' {
+				run := countBacktickRun(s, i)
+				if run == openLen {
+					return i + run, true, true
+				}
+				i += run
+				continue
+			}
+			i++
+		}
+		return 0, true, false
+	}
 	step := 2 * (nSlash + 1)
 	for i := qIdx + 1; i < len(s); {
 		if s[i] == '\\' {

@@ -13,6 +13,9 @@ var ErrValidation = errors.New("invalid KPI query parameter")
 // ErrNotFound indicates a requested KPI resource (such as a signature ID) does not exist.
 var ErrNotFound = errors.New("kpi resource not found")
 
+// ErrOverloaded indicates the KPI read concurrency bulkhead rejected or timed out the request.
+var ErrOverloaded = errors.New("kpi store overloaded")
+
 // WindowDays returns the number of UTC days in a window literal.
 func WindowDays(w string) (int, bool) {
 	switch w {

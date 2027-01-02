@@ -4,6 +4,7 @@ package kpi
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,15 @@ type Store struct {
 	Now func() time.Time
 	// E2ELanes optionally overrides kpi_e2e_lanes ("owner/repo:lane" or "lane" entries).
 	E2ELanes []string
+	// CacheTTL enables singleflight + bounded TTL caching for KPI read queries when > 0.
+	CacheTTL time.Duration
+	// MaxConcurrentQueries caps uncached concurrent DB flights on the shared pool when > 0.
+	MaxConcurrentQueries int
+
+	cacheOnce sync.Once
+	cache     *kpiCache
+	semOnce   sync.Once
+	sem       chan struct{}
 }
 
 // NowTime returns the current UTC time (honoring Store.Now when set).
@@ -317,6 +327,7 @@ type FailureFirstSeen struct {
 	Branch        *string   `json:"branch"`
 	CommitSHA     *string   `json:"commit_sha"`
 	GHPRNumber    *int      `json:"gh_pr_number"`
+	RunURL        string    `json:"-"`
 }
 
 // FailureDailyPoint is one UTC day in the failure's daily occurrence & rate series.
@@ -387,6 +398,7 @@ type FailureDetailResponse struct {
 	AffectedRuns7d       int                   `json:"affected_runs_7d"`
 	LastSeenAt           *time.Time            `json:"last_seen_at"`
 	FirstSeen            FailureFirstSeen      `json:"first_seen"`
+	LatestRunURL         string                `json:"-"`
 	LatestVerdict        *FailureVerdict       `json:"latest_verdict"`
 	DailySeries          []FailureDailyPoint   `json:"daily_series"`
 	AffectedTests        []FailureAffectedTest `json:"affected_tests"`

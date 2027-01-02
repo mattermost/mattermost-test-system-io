@@ -12,6 +12,7 @@ import {
   GitPullRequest,
   Play,
   ExternalLink,
+  BarChart3,
 } from 'lucide-react';
 import {
   formatDuration,
@@ -19,6 +20,7 @@ import {
   getPassRateColorClass,
   formatTimeline,
 } from '@/components/report_card_parts';
+import { useHtmlViewEnabled } from '@/contexts/html_view_context';
 
 // Idle window past which an in-flight report group is rendered as
 // `incomplete` even though the server hasn't yet committed to the
@@ -288,6 +290,7 @@ export function ReportSummary(props: ReportSummaryProps) {
     ? `${passed} passed${failed > 0 ? `, ${failed} unique test${failed === 1 ? '' : 's'} failed` : ''}${flaky > 0 ? `, ${flaky} flaky` : ''}${skipped > 0 ? `, ${skipped} skipped` : ''} — ${total} unique test${total === 1 ? '' : 's'} (cross-shard / cross-platform titles rolled up)`
     : `${passed} passed${failed > 0 ? `, ${failed} failed` : ''}${flaky > 0 ? `, ${flaky} flaky` : ''}${skipped > 0 ? `, ${skipped} skipped` : ''} — ${total} total`;
 
+  const htmlViewEnabled = useHtmlViewEnabled();
   const hasMetadata =
     createdAt || framework || reportCount != null || totalSpecs != null || progressStatus;
   const hasGitContext = repository;
@@ -606,6 +609,24 @@ export function ReportSummary(props: ReportSummaryProps) {
             >
               <Play className="h-3 w-3" />
               Job {ghJobId}
+            </a>
+          )}
+          {htmlViewEnabled && (
+            <a
+              href={`/kpi?repo=${encodeURIComponent(repository)}`}
+              className="inline-flex items-center gap-1.5 px-2 py-1 bg-gray-100 rounded-md text-xs text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors"
+            >
+              <BarChart3 className="h-3 w-3" />
+              Repo KPIs
+            </a>
+          )}
+          {htmlViewEnabled && name && (
+            <a
+              href={`/kpi?lane=${encodeURIComponent(name)}&repo=${encodeURIComponent(repository)}`}
+              className="inline-flex items-center gap-1.5 px-2 py-1 bg-gray-100 rounded-md text-xs text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors"
+            >
+              <BarChart3 className="h-3 w-3" />
+              Lane KPIs
             </a>
           )}
         </div>

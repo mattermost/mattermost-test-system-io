@@ -1755,7 +1755,10 @@ func TestRedactErrorContext_DynamicMapKeysAndNumericLeaves(t *testing.T) {
 
 func TestRedactString_NestedCredentialsStayLinear(t *testing.T) {
 	elapsed := func(unit string, n int) time.Duration {
-		in := "password=`" + strings.Repeat(unit, n) + "` keep"
+		in := strings.Repeat(unit, n) + " keep"
+		if strings.HasPrefix(unit, "`") {
+			in = "password=`" + strings.Repeat(unit[1:], n) + "` keep"
+		}
 		best := time.Hour
 		for range 3 {
 			start := time.Now()
@@ -1764,7 +1767,12 @@ func TestRedactString_NestedCredentialsStayLinear(t *testing.T) {
 		}
 		return best
 	}
-	for _, unit := range []string{"token=`", "token=[", "secret={token=", "cookie=", "cookie=a;", "cookie=\"a ", "cookie=a=\"b\";", "cookie=a='b' ", "cookie=[a ", "Cookie: a=b; ", "cookie=`a "} {
+	// a unit starting with a backtick is wrapped in a backtick-delimited password value, the others stand alone
+	units := []string{"token=`", "token=[", "secret={token=", "cookie=", "cookie=a;", "cookie=\"a ", "cookie=a=\"b\";", "cookie=a='b' ", "cookie=[a ", "Cookie: a=b; ", "cookie=`a ", "password=cookie=token=x;a=\"b\";", "password=cookie=a;", "password=`cookie=a "}
+	for _, u := range units[:11] {
+		units = append(units, "`"+u)
+	}
+	for _, unit := range units {
 		// 8 times the input takes about 8 times as long when linear and 64 times when quadratic.
 		if small, large := elapsed(unit, 500), elapsed(unit, 4000); large > 25*small {
 			t.Errorf("%q repeated: %s for 500, %s for 4000, want linear growth", unit, small, large)

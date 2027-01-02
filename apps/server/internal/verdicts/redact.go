@@ -847,16 +847,13 @@ func (c *kvScanCache) extendInnerCreds(matches []kvCredMatch, i int, scanned *in
 	return end
 }
 
-// innerCover is how far the values already checked reach: any value, a cookie value, or a whole line.
-type innerCover struct{ plain, cookie, line int }
+// innerCover is how far the values already checked reach.
+type innerCover struct{ plain, cookie int }
 
 func (v *innerCover) add(s string, end int, isCookie bool) {
 	v.plain = max(v.plain, end)
 	if isCookie {
 		v.cookie = max(v.cookie, end)
-	}
-	if end == len(s) || s[end] == '\r' || s[end] == '\n' {
-		v.line = max(v.line, end)
 	}
 }
 
@@ -865,7 +862,10 @@ func (v *innerCover) add(s string, end int, isCookie bool) {
 func (v *innerCover) contains(c *kvScanCache, n kvCredMatch, isCookie bool) bool {
 	s, head, reach := c.s, n.prefixEnd, v.plain
 	if isCookie {
-		reach = v.cookie
+		return false // a cookie value may hold quotes, semicolons and line ends, so it is always scanned
+	}
+	if _, scheme, _ := skipAuthSchemePrefix(s, head); scheme > 0 {
+		return false // an auth scheme starts a credential of its own
 	}
 	if qEnd, isQuoted, ok := scanQuotedCredValue(s, head); ok {
 		head = qEnd
@@ -873,18 +873,10 @@ func (v *innerCover) contains(c *kvScanCache, n kvCredMatch, isCookie bool) bool
 		reach = 0
 	} else if cEnd, isContainer, ok := c.scanJSONContainerValue(head); ok {
 		head = cEnd
-	} else if isContainer && isSensitiveContainerKey(n.key) || startsWithSchemeWord(s[head:]) {
+	} else if isContainer && isSensitiveContainerKey(n.key) {
 		reach = 0
 	}
-	return head < max(reach, v.line)
-}
-
-func startsWithSchemeWord(s string) bool {
-	k := 0
-	for k < len(s) && s[k]|0x20 >= 'a' && s[k]|0x20 <= 'z' {
-		k++
-	}
-	return isSchemeWord(s[:k])
+	return head < reach
 }
 
 func (c *kvScanCache) isRedacted(pos int) bool {

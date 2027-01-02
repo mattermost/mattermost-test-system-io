@@ -276,12 +276,9 @@ func prepareBatchInput(in BatchInput) (string, []preparedItem, error) {
 
 	out := make([]preparedItem, len(in.Items))
 	for i, item := range in.Items {
-		label := sanitizeUTF8(item.Label)
+		label := RedactString(item.Label) // every verdict page shows it
 		if strings.TrimSpace(label) == "" {
 			return "", nil, fmt.Errorf("%w: verdicts[%d].label is required", ErrValidation, i)
-		}
-		if RedactString(label) != label {
-			return "", nil, fmt.Errorf("%w: verdicts[%d].label must not contain secrets or email addresses", ErrValidation, i)
 		}
 		if item.Confidence != nil {
 			c := *item.Confidence
